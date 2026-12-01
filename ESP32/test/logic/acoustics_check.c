@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <math.h>
+#include <stdlib.h>
 
 /* Модели низкого стука, одиночного щелчка и двух блоков широкополосного хлопка */
 static void QuietRoom(void)
@@ -55,16 +56,41 @@ static void Bearings(void)
             input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] = source[index + 4];
             input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT] = source[index + 4 - lag];
         }
-        assert(Acoustics_Bearing(input, FRAMES) == (lag > 0 ? BEARING_FIRST : lag < 0 ? BEARING_SECOND : BEARING_CENTER));
+        int observed = Acoustics_Bearing(input, FRAMES);
+        if (abs(lag) == 3)
+            assert(observed == BEARING_UNKNOWN);
+        else
+            assert(abs(observed + 50 * lag) <= 3);
     }
     for (unsigned index = 0; index < FRAMES; ++index)
         input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT] = source[index + 4] / 2;
-    assert(Acoustics_Bearing(input, FRAMES) == BEARING_FIRST);
+    assert(abs(Acoustics_Bearing(input, FRAMES)) <= 3);
     for (unsigned index = 0; index < FRAMES; ++index)
         input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT] = other[index];
     assert(Acoustics_Bearing(input, FRAMES) == BEARING_UNKNOWN);
     for (unsigned index = 0; index < FRAMES; ++index)
         input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT] = 0;
+    assert(Acoustics_Bearing(input, FRAMES) == BEARING_UNKNOWN);
+
+    /* Широкополосный сигнал с дробной задержкой. У зеркальных источников одна проекция */
+    for (int degrees = 0; degrees < 360; degrees += 18) {
+        double projection = cos(degrees * 0.017453293);
+        double delay = -projection * MIC_SPACING_MM * MIC_RATE_HZ / 343000.0;
+        for (int i = 0; i < FRAMES; ++i) {
+            for (int ch = 0; ch < 2; ++ch) {
+                double position = i - (ch ? delay : 0);
+                input[i * MIC_FRAME_WORDS + (ch ? MIC_SECOND_SLOT : MIC_FIRST_SLOT)] =
+                    (int16_t)(5000 * sin(position * 0.32) + 3600 * sin(position * 0.74) + 2750 * cos(position * 1.61));
+            }
+        }
+        int observed = Acoustics_Bearing(input, FRAMES);
+        assert(observed != BEARING_UNKNOWN);
+        assert(fabs(acos(observed / 100.0) - acos(projection)) * 57.29578 < 18);
+    }
+    for (int i = 0; i < FRAMES; ++i) {
+        input[i * MIC_FRAME_WORDS + MIC_FIRST_SLOT] = (int16_t)(4000 * sin(i * 1.5707963));
+        input[i * MIC_FRAME_WORDS + MIC_SECOND_SLOT] = (int16_t)(4000 * sin((i - 2) * 1.5707963));
+    }
     assert(Acoustics_Bearing(input, FRAMES) == BEARING_UNKNOWN);
 
     AcousticFocus_t focus = {0};

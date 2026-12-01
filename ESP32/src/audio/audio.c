@@ -17,7 +17,7 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 
-enum { RATE = 16000, BLOCK = 160, RAM_SECONDS = 30, MAX_TRACKS = 32, PATH_BYTES = 272 };
+enum { RATE = MIC_RATE_HZ, BLOCK = 160, RAM_SECONDS = 30, MAX_TRACKS = 32, PATH_BYTES = 272 };
 typedef struct {
     AudioCommand_t command; // Операция рабочего потока
     int value;              // Громкость, чувствительность или номер звука

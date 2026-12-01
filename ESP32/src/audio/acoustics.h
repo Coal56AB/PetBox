@@ -6,10 +6,13 @@
 typedef enum { NO_NOISE, NOISE_CLAP, NOISE_LOUD, NOISE_VOICE } Noise_t;
 
 enum { MIC_FIRST_SLOT = 1, MIC_SECOND_SLOT = 3, MIC_FRAME_WORDS = 4 };
-typedef enum { BEARING_UNKNOWN, BEARING_FIRST, BEARING_CENTER, BEARING_SECOND } SoundBearing_t;
+/* Проекция направления на линию микрофонов, от -100 у первого до +100 у второго */
+typedef int16_t SoundBearing_t;
+enum { BEARING_UNKNOWN = -128, BEARING_FIRST = -100, BEARING_CENTER = 0, BEARING_SECOND = 100,
+    MIC_SPACING_MM = 43, MIC_RATE_HZ = 16000, MIC_AXIS_DEG = -19 }; // Геометрия V2 по фото, USB снизу
 
 typedef struct {
-    SoundBearing_t candidate; // Сторона последних согласованных блоков
+    SoundBearing_t candidate; // Сглаженная проекция по согласованным блокам, проценты
     unsigned blocks;          // Число блоков подряд с общей стороной
     int64_t last_ms;          // Последнее подтверждение, мс
     int64_t next_ms;          // Ближайший самостоятельный перевод взгляда, мс

@@ -102,15 +102,15 @@ Noise_t Acoustics_Update(AcousticState_t *state, AcousticBlock_t block, unsigned
     return event;
 }
 
-/* При 16 кГц три отсчета покрывают разность пути до 6,4 см */
+/* Внешние точки окна корреляции окружают физический максимум задержки около двух отсчетов */
 SoundBearing_t Acoustics_Bearing(const int16_t *frames, unsigned count)
 {
     enum { MAX_LAG = 3 };
     if (count < 24)
         return BEARING_UNKNOWN;
 
-    float first_energy = 0, second_energy = 0, center_score = 0, best_score = 0;
-    float first_score = 0, second_score = 0;
+    float first_energy = 0, second_energy = 0;
+    float scores[2 * MAX_LAG + 1]; // Корреляция по индексу задержка + MAX_LAG
     int best_lag = 0;
     for (int lag = -MAX_LAG; lag <= MAX_LAG; ++lag) {
         float aa = 0, bb = 0, ab = 0;
@@ -125,37 +125,37 @@ SoundBearing_t Acoustics_Bearing(const int16_t *frames, unsigned count)
             ab += a * b;
         }
         float score = aa > 0 && bb > 0 ? ab / (sqrtf(aa) * sqrtf(bb)) : 0;
+        scores[lag + MAX_LAG] = score;
         if (lag == 0) {
-            center_score = score;
             first_energy = aa;
             second_energy = bb;
         }
-        else if (lag > 0)
-            first_score = fmaxf(first_score, score);
-        else
-            second_score = fmaxf(second_score, score);
-        if (score > best_score) {
-            best_score = score;
+    }
+
+    for (int lag = -MAX_LAG; lag <= MAX_LAG; ++lag) {
+        if (scores[lag + MAX_LAG] > scores[best_lag + MAX_LAG])
             best_lag = lag;
-        }
+    }
+    int peak = best_lag + MAX_LAG;
+    if (abs(best_lag) == MAX_LAG || scores[peak] < 0.68f ||
+        first_energy < count * 100.0f || second_energy < count * 100.0f)
+        return BEARING_UNKNOWN;
+
+    /* Сопоставимый дальний пик у периодического звука оставляет угол неизвестным */
+    for (int lag = -MAX_LAG; lag <= MAX_LAG; ++lag) {
+        if (abs(lag - best_lag) > 1 && scores[lag + MAX_LAG] >= scores[peak] - 0.06f)
+            return BEARING_UNKNOWN;
     }
 
-    /* Тихие, несогласованные и одноканальные сигналы направления не дают */
-    if (best_score < 0.72f || first_energy < count * 100.0f || second_energy < count * 100.0f)
+    float curvature = 2 * scores[peak] - scores[peak - 1] - scores[peak + 1];
+    if (curvature < 0.035f)
         return BEARING_UNKNOWN;
-    if (best_lag && best_score > center_score + 0.075f) {
-        float opposite = best_lag > 0 ? second_score : first_score;
-        if (best_score > opposite + 0.06f)
-            return best_lag > 0 ? BEARING_FIRST : BEARING_SECOND;
+    float lag = best_lag + 0.5f * (scores[peak + 1] - scores[peak - 1]) / curvature;
+    float projection = -lag * (343000.0f / (MIC_SPACING_MM * MIC_RATE_HZ));
+    if (fabsf(projection) > 1.15f)
         return BEARING_UNKNOWN;
-    }
 
-    /* Сильная разница уровней уточняет сторону близкого источника */
-    if (first_energy > second_energy * 2.25f)
-        return BEARING_FIRST;
-    if (second_energy > first_energy * 2.25f)
-        return BEARING_SECOND;
-    return BEARING_CENTER;
+    return (SoundBearing_t)lroundf(100 * fmaxf(-1, fminf(1, projection)));
 }
 
 SoundBearing_t Acoustics_Focus(AcousticFocus_t *focus, SoundBearing_t bearing, Noise_t event, int64_t now_ms)
@@ -165,20 +165,23 @@ SoundBearing_t Acoustics_Focus(AcousticFocus_t *focus, SoundBearing_t bearing, N
         focus->blocks = 0;
     }
     if (bearing != BEARING_UNKNOWN) {
-        if (focus->candidate != bearing || now_ms - focus->last_ms > 15)
+        if (!focus->blocks || abs(focus->candidate - bearing) > 24 || now_ms - focus->last_ms > 15) {
             focus->blocks = 0;
-        focus->candidate = bearing;
+            focus->candidate = bearing;
+        }
+        else
+            focus->candidate = (2 * focus->candidate + bearing) / 3;
         focus->last_ms = now_ms;
         if (focus->blocks < 3)
             ++focus->blocks;
     }
     if (event != NO_NOISE && (bearing != BEARING_UNKNOWN || event == NOISE_CLAP)) {
         focus->next_ms = now_ms + 400;
-        return focus->candidate;
+        return focus->blocks ? focus->candidate : BEARING_UNKNOWN;
     }
     if (bearing != BEARING_UNKNOWN && focus->blocks >= 3 && now_ms >= focus->next_ms) {
-        focus->next_ms = now_ms + 400;
-        return bearing;
+        focus->next_ms = now_ms + 150;
+        return focus->candidate;
     }
     return BEARING_UNKNOWN;
 }

@@ -33,8 +33,7 @@ static lv_obj_t *role_buttons[PET_COLOR_COUNT];  // Кнопка выбора д
 static lv_obj_t *channels[3];                    // Ползунки красного, зеленого и синего каналов
 static lv_obj_t *palette_preview;
 static lv_obj_t *sound_ring;
-typedef enum { RING_EMPTY, RING_LEFT, RING_RIGHT, RING_BOTH } RingSector_t;
-static RingSector_t ring_sector;
+static SoundBearing_t ring_projection = BEARING_UNKNOWN;
 
 static int64_t startup_profile_until_ms;
 static Page_t page, target;
@@ -181,7 +180,7 @@ static void ScreenLoaded(lv_event_t *event)
 
 static void BuildPalette(View_t *view);
 
-/* На круге видны возможные стороны. У равной оценки симметричные участки сверху и снизу */
+/* Кольцо показывает обе позиции с одной задержкой относительно линии микрофонов */
 static void DrawSoundRing(lv_event_t *event)
 {
     lv_area_t box;
@@ -194,14 +193,16 @@ static void DrawSoundRing(lv_event_t *event)
     pen.color = lv_color_hex(CARD);
     lv_draw_arc(ctx, &pen, &center, 172, 0, 360);
     pen.color = lv_color_hex(MINT);
-    if (ring_sector == RING_LEFT)
-        lv_draw_arc(ctx, &pen, &center, 172, 90, 270);
-    else if (ring_sector == RING_RIGHT)
-        lv_draw_arc(ctx, &pen, &center, 172, 270, 90);
-    else if (ring_sector == RING_BOTH) {
-        lv_draw_arc(ctx, &pen, &center, 172, 60, 120);
-        lv_draw_arc(ctx, &pen, &center, 172, 240, 300);
-    }
+    if (ring_projection == BEARING_UNKNOWN)
+        return;
+
+    /* Две зеркальные дуги имеют одну задержку. Вдоль линии микрофонов они совпадают */
+    int angle = (int)lroundf(acosf(ring_projection / 100.0f) * 57.29578f);
+    int first = (360 + MIC_AXIS_DEG + angle) % 360;
+    int second = (360 + MIC_AXIS_DEG - angle) % 360;
+    lv_draw_arc(ctx, &pen, &center, 172, (first + 342) % 360, (first + 18) % 360);
+    if (first != second)
+        lv_draw_arc(ctx, &pen, &center, 172, (second + 342) % 360, (second + 18) % 360);
 }
 
 /* Последняя отметка кратко видна после хлопка и затем гаснет */
@@ -209,7 +210,7 @@ static void RefreshLocator(View_t *view)
 {
     const AudioStatus_t *audio = &app->audio;
     int64_t now = App_Now();
-    RingSector_t sector = RING_EMPTY;
+    SoundBearing_t projection = BEARING_UNKNOWN;
     const char *caption;
     if (!audio->ready)
         caption = "Микрофоны недоступны";
@@ -220,9 +221,8 @@ static void RefreshLocator(View_t *view)
     else if (audio->mode == AUDIO_MUSIC || audio->mode == AUDIO_REPLAY)
         caption = "Идет воспроизведение";
     else if (audio->bearing_ms && now - audio->bearing_ms <= 500) {
-        int side = App_SoundSide(app);
-        sector = side < 0 ? RING_LEFT : side > 0 ? RING_RIGHT : RING_BOTH;
-        caption = side < 0 ? "Слева" : side > 0 ? "Справа" : "Спереди или сзади";
+        projection = App_SoundProjection(app);
+        caption = abs(projection) >= 96 ? "Вдоль оси" : "Две позиции";
     }
     else if (!audio->locating)
         caption = "Пауза измерения";
@@ -234,12 +234,12 @@ static void RefreshLocator(View_t *view)
     Ui_Text(&view->value, "%s", caption);
     if (audio->ready && audio->mode == AUDIO_QUIET && (audio->locating || !app->settings.values[SET_SENSE]))
         Ui_Text(&view->detail, "Уровень %u%%", audio->level);
-    else if (sector != RING_EMPTY)
+    else if (projection != BEARING_UNKNOWN)
         Ui_Text(&view->detail, "Последний отклик");
     else
         Ui_Text(&view->detail, "");
-    if (sector != ring_sector) {
-        ring_sector = sector;
+    if (projection != ring_projection) {
+        ring_projection = projection;
         lv_obj_invalidate(sound_ring);
     }
 }

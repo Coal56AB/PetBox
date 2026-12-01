@@ -126,14 +126,12 @@ void App_Audio(App_t *app, AudioCommand_t command)
 }
 
 /* Одинаковая ориентация для взгляда и индикатора на экране */
-int App_SoundSide(const App_t *app)
+int App_SoundProjection(const App_t *app)
 {
-    int first = app->settings.values[SET_MIC_FLIP] ? 1 : -1;
-    if (app->audio.bearing == BEARING_FIRST)
-        return first;
-    if (app->audio.bearing == BEARING_SECOND)
-        return -first;
-    return 0;
+    int projection = app->audio.bearing;
+    if (projection == BEARING_UNKNOWN)
+        return 0;
+    return app->settings.values[SET_MIC_FLIP] ? -projection : projection;
 }
 
 /* Обслуживает все события без ожидания периферии */
@@ -178,8 +176,9 @@ void App_Update(App_t *app)
     }
     /* Слабый боковой звук ведет взгляд, касание и сон сохраняют приоритет */
     if (previous_look != app->audio.look_serial && !app->pet.tracking && app->pet.mood != PET_SLEEP) {
-        app->pet.gaze_x = App_SoundSide(app) * 22;
-        app->pet.gaze_y = 0;
+        int projection = App_SoundProjection(app);
+        app->pet.gaze_x = projection * 21 / 100;
+        app->pet.gaze_y = -projection * 7 / 100;
         app->pet.glance_ms = now + 1900;
     }
 
