@@ -216,7 +216,7 @@ static void Click(lv_event_t *event)
             int amount = setting_field == SET_SLEEP || setting_field == SET_SOUNDS || setting_field == SET_MIC_FLIP ? 1 : 5;
             if (setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV)
                 amount = 10;
-            if (setting_field == SET_DETAIL || setting_field == SET_DND)
+            if (setting_field == SET_DETAIL || setting_field == SET_DND || setting_field == SET_TEMPERAMENT)
                 amount = 1;
             App_Adjust(app, setting_field, step * amount);
             if (setting_field == SET_DETAIL) {
@@ -894,7 +894,8 @@ static void Refresh(View_t *view)
     static const char *const settings[SET_COUNT] = { [SET_LIGHT] = "Яркость", [SET_VOLUME] = "Громкость",
         [SET_SOUNDS] = "Звуки питомца", [SET_SENSE] = "Чувствительность", [SET_SLEEP] = "Сон через",
         [SET_EMPTY_MV] = "Батарея 0%", [SET_FULL_MV] = "Батарея 100%", [SET_MIC_FLIP] = "Стороны звука",
-        [SET_DETAIL] = "Вид утилит", [SET_DND] = "Не беспокоить" };
+        [SET_DETAIL] = "Вид утилит", [SET_DND] = "Не беспокоить", [SET_TEMPERAMENT] = "Характер" };
+    static const char *const temperament[TEMPERAMENT_COUNT] = { "Спокойный", "Обычный", "Живой" };
     struct tm *date = &app->sensors.date;
     unsigned seconds = (app->left_ms + 999) / 1000;
     char battery_text[48];
@@ -1062,6 +1063,8 @@ static void Refresh(View_t *view)
             Ui_Text(&view->detail, "%s", app->settings.values[SET_SOUNDS] ? "Включены" : "Выключены");
         else if (setting_field == SET_DND)
             Ui_Text(&view->detail, "%s", app->settings.dnd ? "Вкл." : "Выкл.");
+        else if (setting_field == SET_TEMPERAMENT)
+            Ui_Text(&view->detail, "%s", temperament[app->settings.temperament]);
         else
             Ui_Text(&view->detail, "%u %s", Setting_Value(&app->settings, setting_field), setting_field == SET_SLEEP ? "мин" : "%");
         if (app->sensors.storage_error)

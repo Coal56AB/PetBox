@@ -106,6 +106,8 @@ void App_Adjust(App_t *app, Setting_t field, int delta)
         return;
     if (field == SET_DND)
         app->settings.dnd = (uint8_t)value;
+    else if (field == SET_TEMPERAMENT)
+        app->settings.temperament = (uint8_t)value;
     else
         app->settings.values[field] = (uint16_t)value;
     if (field == SET_VOLUME)
@@ -391,6 +393,8 @@ void App_Update(App_t *app)
     }
     else if (app->sensors.battery.mode != BAT_CONNECTED || app->sensors.battery.percent >= 8)
         battery_low = false;
+    static const unsigned activity[TEMPERAMENT_COUNT] = {70, 100, 160}; // Темп по характеру, проценты
+    Pet_SetActivity(&app->pet, activity[app->settings.temperament], now);
     if (!TapLaughActive(app, now))
         Pet_Update(&app->pet, now, app->settings.values[SET_SLEEP], Night(app),
             !sleep_requested && !app->alarms.ringing && app->pet.mood != PET_SLEEP && app->audio.mode == AUDIO_MUSIC);

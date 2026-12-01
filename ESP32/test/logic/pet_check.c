@@ -58,11 +58,35 @@ static void Glances(void)
     assert(!Pet_LongRest(&quiet, 180101));
 }
 
+/* Одинаковое состояние генератора отделяет темп от случайного интервала. */
+static void Activity(void)
+{
+    Pet_t normal = { .glance_random = 123 };
+    Pet_t calm = normal, lively = normal;
+    Pet_SetActivity(&calm, 70, 0);
+    Pet_SetActivity(&lively, 160, 0);
+    Pet_Update(&calm, 4000, 5, false, false);
+    Pet_Update(&normal, 4000, 5, false, false);
+    Pet_Update(&lively, 4000, 5, false, false);
+    assert(calm.glance_ms > normal.glance_ms && normal.glance_ms > lively.glance_ms);
+    assert(calm.gaze_x == normal.gaze_x && lively.gaze_y == normal.gaze_y);
+
+    int64_t left = calm.glance_ms - 4500;
+    Pet_SetActivity(&calm, 160, 4500);
+    assert(calm.glance_ms == 4500 + left * 70 / 160);
+    Pet_SetActivity(&lively, 0, 4500);
+    assert(lively.activity == 160);
+    Pet_Update(&calm, 60000, 1, false, false);
+    Pet_Update(&lively, 60000, 1, false, false);
+    assert(calm.mood == PET_SLEEP && lively.mood == PET_SLEEP);
+}
+
 /* Проверяет переходы между автономным поведением и реакцией на музыку */
 int main(void)
 {
     Behaviour();
     Glances();
+    Activity();
     Pet_t pet = {0};
     Face_t pose = {0};
     Pet_React(&pet, PET_GIGGLE, 100, true);

@@ -5,7 +5,8 @@
 #include "alarm.h"
 
 typedef enum { SET_LIGHT, SET_VOLUME, SET_SOUNDS, SET_SENSE, SET_SLEEP,
-    SET_EMPTY_MV, SET_FULL_MV, SET_MIC_FLIP, SET_DETAIL, SET_DND, SET_COUNT } Setting_t;
+    SET_EMPTY_MV, SET_FULL_MV, SET_MIC_FLIP, SET_DETAIL, SET_DND, SET_TEMPERAMENT, SET_COUNT } Setting_t;
+typedef enum { TEMPERAMENT_CALM, TEMPERAMENT_NORMAL, TEMPERAMENT_LIVELY, TEMPERAMENT_COUNT } Temperament_t;
 typedef enum { PACE_FOLLOW, PACE_STROKE, PACE_TICKLE, PACE_COUNT } PaceSample_t;
 typedef enum { COLOR_EYES, COLOR_EXPRESSION, COLOR_CHEEKS, PET_COLOR_COUNT } PetColor_t;
 enum { CLOCK_ZONE_ZERO = 48, CLOCK_ZONE_MAX = 104, CLOCK_ZONE_AUTO = 128, CLOCK_ZONE_STEP_MIN = 15 };
@@ -21,9 +22,10 @@ typedef struct {
     AlarmConfig_t reminders[ALARM_COUNT]; // Расписания по номеру напоминания
     uint8_t dnd;                 // Режим "Не беспокоить", 0 или 1
     uint8_t clock_zone;          // Смещение UTC со сдвигом на CLOCK_ZONE_ZERO в четвертях часа, старший бит автовремени
+    uint8_t temperament;         // Характер питомца по Temperament_t
 } Settings_t;
 
-/* Восстанавливает действующие поля версий 1-10 поверх начальных настроек */
+/* Восстанавливает действующие поля версий 1-11 поверх начальных настроек */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size);
 /* Возвращает значение по номеру настройки независимо от поля хранения */
 unsigned Setting_Value(const Settings_t *settings, Setting_t setting);

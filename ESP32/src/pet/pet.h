@@ -14,6 +14,7 @@ typedef struct {
     int64_t contact_ms;      // Последнее взаимодействие, мс
     int64_t glance_ms;       // Следующая самостоятельная реакция, мс
     uint32_t glance_random;  // Состояние генератора самостоятельных реакций
+    uint8_t activity;        // Темп самостоятельных реакций, %, 0 для обычного темпа
     int gaze_x, gaze_y;      // Смещение взгляда, пиксели
     PetTouch_t touch_expression; // Источник и длительность мимики от пальца
     bool tracking;           // Взгляд следует за пальцем
@@ -34,6 +35,8 @@ void Pet_React(Pet_t *pet, PetMood_t mood, int64_t now_ms, bool contact);
 bool Pet_LongRest(const Pet_t *pet, int64_t now_ms);
 /* Завершает только мимику текущего пальца */
 void Pet_Release(Pet_t *pet, int64_t now_ms, bool settle);
+/* Меняет темп самостоятельных реакций, сохраняя долю оставшегося интервала. */
+void Pet_SetActivity(Pet_t *pet, unsigned percent, int64_t now_ms);
 /* Выбирает поведение между событиями */
 void Pet_Update(Pet_t *pet, int64_t now_ms, unsigned sleep_minutes, bool night, bool music);
 /* Переводит настроение в плавную позу по физическому времени */

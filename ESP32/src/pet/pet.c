@@ -2,6 +2,8 @@
 
 #include <math.h>
 
+enum { ACTIVITY_NORMAL = 100 };
+
 /* Повторное событие продлевает контакт */
 void Pet_React(Pet_t *pet, PetMood_t mood, int64_t now_ms, bool contact)
 {
@@ -32,6 +34,22 @@ void Pet_Release(Pet_t *pet, int64_t now_ms, bool settle)
         pet->touch_expression = PET_TOUCH_BRIEF;
 }
 
+/* Нулевая инициализация сохраняет обычный темп. */
+static unsigned Activity(const Pet_t *pet)
+{
+    return pet->activity ? pet->activity : ACTIVITY_NORMAL;
+}
+
+void Pet_SetActivity(Pet_t *pet, unsigned percent, int64_t now_ms)
+{
+    unsigned previous = Activity(pet);
+    if (!percent || percent > UINT8_MAX || percent == previous)
+        return;
+    if (pet->glance_ms > now_ms)
+        pet->glance_ms = now_ms + (pet->glance_ms - now_ms) * previous / percent;
+    pet->activity = (uint8_t)percent;
+}
+
 /* Взгляд и интервал меняются только в момент самостоятельной реакции */
 static void Glance(Pet_t *pet, int64_t now_ms, bool calm)
 {
@@ -45,14 +63,15 @@ static void Glance(Pet_t *pet, int64_t now_ms, bool calm)
 
     pet->gaze_x = (int)(random % 25) - 12;
     pet->gaze_y = (int)((random >> 8) % 13) - 6;
-    pet->glance_ms = now_ms + 5000 + (random >> 16) % 5000;
+    unsigned interval = 5000 + (random >> 16) % 5000;
     if (calm) {
         pet->gaze_x /= 2;
         pet->gaze_y /= 2;
-        pet->glance_ms += 6000;
+        interval += 6000;
     }
     else if ((random & 7u) < 2)
         Pet_React(pet, PET_CURIOUS, now_ms, false);
+    pet->glance_ms = now_ms + interval * ACTIVITY_NORMAL / Activity(pet);
 }
 
 /* Короткие реакции завершаются раньше фоновых состояний */
