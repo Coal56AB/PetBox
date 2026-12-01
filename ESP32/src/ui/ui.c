@@ -1057,9 +1057,10 @@ static void Refresh(View_t *view)
             Ui_Text(&view->detail, "Нет звука");
         else if (app->audio.music_seeking && !app->audio.music_paused)
             Ui_Text(&view->detail, "Перемотка");
+        else if (app->audio.music_buffering)
+            Ui_Text(&view->detail, "Ожидание");
         else
-            Ui_Text(&view->detail, "%s%u%%", app->audio.music_paused ? "Пауза  " :
-                app->audio.music_buffering ? "Ожидание  " : "", app->settings.values[SET_VOLUME]);
+            Ui_Text(&view->detail, "%s%u%%", app->audio.music_paused ? "Пауза  " : "", app->settings.values[SET_VOLUME]);
         Ui_TransportUpdate(&player_control, app->audio.mode == AUDIO_MUSIC ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
         break;
     }

@@ -2,6 +2,7 @@
 #include "recordings.h"
 #include "id3.h"
 #include "mp3_source.h"
+#include "radio_playback.h"
 #include "speech_segment.h"
 #include "wav_source.h"
 #include "network/radio_stream.h"
@@ -87,6 +88,7 @@ static atomic_uint ring_volume;
 static FILE *stream;
 static MusicSource_t music; // Источник текущего потока плеера
 static MusicPause_t paused_music;
+static RadioPlayback_t station; // Единственное сетевое воспроизведение, включая паузу
 static uint32_t position, total, memory_length;
 static unsigned replay_peak;
 static uint32_t record_overruns;
@@ -221,7 +223,7 @@ static void ScanCard(void)
 static void ReleaseMusicSource(MusicSource_t *source)
 {
     if (source->radio)
-        RadioStream_Stop();
+        RadioPlayback_Stop(&station);
     Mp3Source_Close(source->mp3);
     WavSource_Close(source->wav);
     *source = (MusicSource_t){0};
@@ -382,23 +384,13 @@ static bool ReadMediaUrl(FILE *file, char url[RADIO_URL_BYTES])
     return false;
 }
 
-/* Аудиозадача забирает только уже полученные сетевые байты. */
-static size_t ReadStation(void *context, uint8_t *dst, size_t capacity, bool *ended, bool *error)
-{
-    (void)context;
-    return RadioStream_Read(dst, capacity, ended, error);
-}
-
 static void StartStation(FILE *playlist)
 {
     char url[RADIO_URL_BYTES];
     bool valid = ReadMediaUrl(playlist, url);
     fclose(playlist);
     stream = NULL;
-    if (!valid || !RadioStream_Start(url))
-        return;
-    music.radio = true;
-    music.mp3 = Mp3Source_OpenInput(ReadStation, NULL);
+    music.radio = valid && RadioPlayback_Start(&station, url);
 }
 
 /* Название сохраняет целую строку UTF-8 по границе буфера. */
@@ -445,7 +437,7 @@ static bool StartTrack(const char *path)
     } else {
         music.wav = WavSource_Open(stream);
     }
-    if (!music.mp3 && !music.wav) {
+    if (!music.radio && !music.mp3 && !music.wav) {
         Stop();
         return false;
     }
@@ -641,6 +633,8 @@ static void StartSelectedMusic(void)
 static void ToggleMusic(void)
 {
     if (state.mode == AUDIO_MUSIC) {
+        if (music.radio)
+            RadioPlayback_Pause(&station, Now());
         paused_music = (MusicPause_t){ .stream = stream, .source = music, .position = position, .total = total };
         stream = NULL;
         music = (MusicSource_t){0};
@@ -658,6 +652,8 @@ static void ToggleMusic(void)
     if (state.music_paused) {
         stream = paused_music.stream;
         music = paused_music.source;
+        if (music.radio)
+            RadioPlayback_Resume(&station, Now());
         position = paused_music.position;
         total = paused_music.total;
         sound = SOUND_MELODY;
@@ -690,6 +686,8 @@ static void SeekMusic(int seconds)
     if ((!paused && state.mode != AUDIO_MUSIC) || !seconds)
         return;
     MusicSource_t *source = paused ? &paused_music.source : &music;
+    if (source->radio)
+        return;
     if (source->wav) {
         if (!WavSource_Seek(source->wav, seconds)) {
             StopMusic();
@@ -1109,6 +1107,8 @@ static void PlayBlock(void)
     if (voice.pcm) {
         count = PetVoice_Read(&voice, mono, BLOCK);
         ended = !voice.pcm;
+    } else if (music.radio) {
+        count = RadioPlayback_Read(&station, mono, BLOCK, Now(), &ended, &failed);
     } else if (music.mp3) {
         count = Mp3Source_Read(music.mp3, mono, BLOCK, &ended, &failed);
     } else if (music.wav) {
@@ -1229,7 +1229,7 @@ static void PublishAudio(void)
 {
     const MusicSource_t *source = state.music_paused ? &paused_music.source : &music;
     state.music_seekable = (state.music_paused || state.mode == AUDIO_MUSIC) &&
-        (!source->mp3 || Mp3Source_CanSeek(source->mp3));
+        !source->radio && (!source->mp3 || Mp3Source_CanSeek(source->mp3));
     state.music_seeking = Mp3Source_Seeking(source->mp3);
     state.track_number = selected + 1;
     state.track_total = track_count + 1;
