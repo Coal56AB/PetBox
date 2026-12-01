@@ -1,6 +1,6 @@
 #pragma once
 
-#include "app.h"
+#include "app/app.h"
 
 /* Готовит страницы и выводит персонажа */
 void Ui_Init(App_t *app);

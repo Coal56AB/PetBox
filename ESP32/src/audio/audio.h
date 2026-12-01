@@ -1,7 +1,7 @@
 #pragma once
 
 #include <stdint.h>
-#include "board.h"
+#include "board/board.h"
 #include "acoustics.h"
 
 typedef enum { SOUND_HELLO, SOUND_WAKE, SOUND_JOY, SOUND_SURPRISE, SOUND_STROKE, SOUND_SLEEP,

@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
-#include "button.h"
+#include "input/button.h"
 
 typedef struct {
     ButtonState_t key;       // Состояние фильтра

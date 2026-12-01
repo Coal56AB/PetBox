@@ -1,10 +1,10 @@
 #pragma once
 
-#include "board.h"
-#include "button.h"
+#include "board/board.h"
+#include "input/button.h"
 #include "battery.h"
 
-#include "settings.h"
+#include "app/settings.h"
 
 typedef struct {
     struct tm date;         // Последняя достоверная дата RTC

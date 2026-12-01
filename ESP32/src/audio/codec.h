@@ -1,6 +1,6 @@
 #pragma once
 
-#include "board.h"
+#include "board/board.h"
 #include "esp_codec_dev.h"
 
 typedef struct {

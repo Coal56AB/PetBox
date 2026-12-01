@@ -1,7 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "wav.h"
+#include "audio/wav.h"
 
 /* Проверяет файл диктофона, неверный формат и усеченные данные */
 static void Wav(void)

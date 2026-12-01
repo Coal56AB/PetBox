@@ -1,8 +1,8 @@
 #pragma once
 
-#include "audio.h"
-#include "services.h"
-#include "pet.h"
+#include "audio/audio.h"
+#include "sensors/services.h"
+#include "pet/pet.h"
 
 typedef struct {
     Settings_t settings;       // Текущие параметры

@@ -1,6 +1,6 @@
 #include "display_port.h"
-#include "services.h"
-#include "performance.h"
+#include "sensors/services.h"
+#include "diagnostics/performance.h"
 
 #include "driver/ledc.h"
 #include "driver/spi_master.h"

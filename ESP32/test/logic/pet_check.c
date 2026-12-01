@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
-#include "pet.h"
+#include "pet/pet.h"
 
 /* Время сна и пробуждения не зависит от числа вызовов обновления */
 static void Behaviour(void)

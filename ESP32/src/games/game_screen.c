@@ -1,0 +1,226 @@
+#include "game_screen.h"
+#include "games.h"
+#include "ui/widgets.h"
+
+#include <stdlib.h>
+
+static Label_t round_title, round_detail;
+static GameKind_t selected_game;
+static GameRound_t round_state;
+static lv_obj_t *game_strip, *game_cards[GAME_COUNT]; // Карточки по GameKind_t
+static lv_obj_t *game_keys[MEMORY_KEYS];              // Клавиши по номеру ответа
+static Label_t key_text[MEMORY_KEYS];                 // Подпись по номеру клавиши
+static int strip_origin_y;
+enum { CARD_HEIGHT = 72, CARD_STEP = 80, STRIP_CENTER = 62 };
+static const char *const game_titles[GAME_COUNT] = { "Огоньки", "Сигнал", "Эхо" };
+static const char *const game_hints[GAME_COUNT] = { "Поймай пять огоньков", "Дождись сигнала", "Повтори вспышки" };
+
+/* Геометрия игровой карточки или клавиши задает и видимую область, и область касания */
+static lv_obj_t *GameBox(lv_obj_t *parent, int x, int y, int width, int height, int radius, uint32_t color)
+{
+    lv_obj_t *box = lv_obj_create(parent);
+    lv_obj_remove_style_all(box);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_ADV_HITTEST);
+    lv_obj_set_size(box, width, height);
+    lv_obj_set_pos(box, x, y);
+    lv_obj_set_style_radius(box, radius, 0);
+    lv_obj_set_style_bg_color(box, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    return box;
+}
+
+static void StripPosition(void *strip, int32_t y)
+{
+    lv_obj_set_y(strip, y);
+}
+
+/* У границ списка остается пустое место со стороны отсутствующей карточки */
+static void SelectGame(int index, bool animate)
+{
+    if (index >= 0 && index < GAME_COUNT)
+        selected_game = (GameKind_t)index;
+    for (unsigned i = 0; i < GAME_COUNT; ++i)
+        lv_obj_set_style_bg_color(game_cards[i], lv_color_hex(i == (unsigned)selected_game ? 0x346661 : CARD), 0);
+
+    int y = STRIP_CENTER - (int)selected_game * CARD_STEP;
+    lv_anim_del(game_strip, StripPosition);
+    if (!animate) {
+        lv_obj_set_y(game_strip, y);
+        return;
+    }
+    lv_anim_t slide;
+    lv_anim_init(&slide);
+    lv_anim_set_var(&slide, game_strip);
+    lv_anim_set_exec_cb(&slide, StripPosition);
+    lv_anim_set_values(&slide, lv_obj_get_y(game_strip), y);
+    lv_anim_set_path_cb(&slide, lv_anim_path_ease_out);
+    lv_anim_set_time(&slide, 130);
+    lv_anim_start(&slide);
+}
+
+void GameList_Build(lv_obj_t *root)
+{
+    Ui_Label(root, 46, 180, "Игры");
+    lv_obj_t *window = GameBox(root, 45, 70, 270, 196, 0, BACKGROUND);
+    game_strip = GameBox(window, 0, 0, 270, GAME_COUNT * CARD_STEP, 0, BACKGROUND);
+    for (unsigned i = 0; i < GAME_COUNT; ++i) {
+        game_cards[i] = GameBox(game_strip, 5, i * CARD_STEP, 260, CARD_HEIGHT, 22, CARD);
+        Ui_Label(game_cards[i], 24, 242, game_titles[i]);
+        lv_obj_t *hint = Ui_Label(game_cards[i], 51, 246, game_hints[i]);
+        lv_obj_set_style_text_color(hint, lv_color_hex(MINT), 0);
+    }
+    SelectGame(selected_game, false);
+}
+
+static bool GameHit(lv_obj_t *object, int x, int y)
+{
+    lv_point_t point = { .x = x, .y = y };
+    return !lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN) && lv_obj_hit_test(object, &point);
+}
+
+/* Покой до касания, вертикальный сдвиг за пальцем и один шаг после отпускания */
+bool GameList_Touch(const TouchGesture_t *touch, bool started, bool released, int x, int y)
+{
+    if (started) {
+        lv_anim_del(game_strip, StripPosition);
+        strip_origin_y = lv_obj_get_y(game_strip);
+    }
+    int dy = y - touch->origin_y, dx = x - touch->origin_x;
+    if (touch->down && abs(dy) > 10 && abs(dy) > abs(dx)) {
+        int position = strip_origin_y + dy;
+        position = LV_CLAMP(STRIP_CENTER - (GAME_COUNT - 1) * CARD_STEP, position, STRIP_CENTER);
+        lv_obj_set_y(game_strip, position);
+    }
+    if (!released)
+        return false;
+
+    int selected = selected_game;
+    if (abs(dy) >= 38 && abs(dy) > abs(dx))
+        selected += dy < 0 ? 1 : -1;
+    else if (!touch->skip_click && GameHit(lv_obj_get_parent(game_strip), x, y)) {
+        for (int i = 0; i < GAME_COUNT; ++i) {
+            if (GameHit(game_cards[i], x, y)) {
+                if (i == selected)
+                    return true;
+                selected = i;
+                break;
+            }
+        }
+    }
+    SelectGame(selected, true);
+    return false;
+}
+
+void GameScreen_Build(lv_obj_t *root)
+{
+    round_title.text[0] = 0;
+    round_detail.text[0] = 0;
+    round_title.object = Ui_Label(root, 48, 188, "");
+    round_detail.object = Ui_Label(root, 94, 250, "");
+    for (unsigned i = 0; i < MEMORY_KEYS; ++i) {
+        game_keys[i] = GameBox(root, 0, 0, 66, 66, 33, CARD);
+        key_text[i].object = Ui_Label(game_keys[i], 33, 64, "");
+        key_text[i].text[0] = 0;
+    }
+}
+
+/* Содержимое площадки меняется на границах игровых состояний */
+static void PaintRound(void)
+{
+    GameRound_t *round = &round_state;
+    bool ended = round->phase == ROUND_LOST || round->phase == ROUND_WON;
+    Ui_Text(&round_title, "%s", game_titles[round->kind]);
+    if (ended) {
+        if (round->phase == ROUND_LOST)
+            Ui_Text(&round_detail, "%s", round->kind == GAME_SIGNAL ? "Рановато!" : "Другая клавиша");
+        else if (round->kind == GAME_LIGHTS)
+            Ui_Text(&round_detail, "Пять за %lld,%02lld с", (long long)(round->result_ms / 1000), (long long)(round->result_ms / 10 % 100));
+        else if (round->kind == GAME_SIGNAL)
+            Ui_Text(&round_detail, "Реакция %lld мс", (long long)round->result_ms);
+        else
+            Ui_Text(&round_detail, "Все пять верно!");
+    }
+    else if (round->kind == GAME_LIGHTS)
+        Ui_Text(&round_detail, "Огоньки %u / %u", round->hits, LIGHT_COUNT);
+    else if (round->kind == GAME_SIGNAL)
+        Ui_Text(&round_detail, "%s", round->phase == ROUND_WAIT ? "Жди зеленого" : "Жми сейчас!");
+    else
+        Ui_Text(&round_detail, round->phase == ROUND_INPUT ? "Твой ход %u / %u" : "Запомни %u / %u",
+            round->phase == ROUND_INPUT ? round->hits : round->shown + 1, round->length);
+
+    static const int centers[LIGHT_POSITIONS][2] = { // Позиция огонька, координаты x и y в пикселях
+        {90,144}, {150,142}, {215,142}, {270,154}, {264,222}, {205,238}, {144,224}, {88,210}
+    };
+    unsigned count = !ended && round->kind == GAME_MEMORY ? MEMORY_KEYS : 1;
+    for (unsigned i = 0; i < MEMORY_KEYS; ++i) {
+        lv_obj_t *key = game_keys[i];
+        if (i >= count) {
+            lv_obj_add_flag(key, LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        int x = 180, y = 181, size = 100;
+        uint32_t color = CARD;
+        if (ended)
+            Ui_Text(&key_text[i], "Еще раз");
+        else if (round->kind == GAME_LIGHTS) {
+            x = centers[round->light][0];
+            y = centers[round->light][1];
+            size = 54;
+            color = 0xffc566;
+            Ui_Text(&key_text[i], "");
+        }
+        else if (round->kind == GAME_SIGNAL) {
+            color = round->phase == ROUND_WAIT ? 0x80504e : 0x3e8468;
+            Ui_Text(&key_text[i], "%s", round->phase == ROUND_WAIT ? "Жди" : "Жми!");
+        }
+        else {
+            x = 98 + 82 * (int)i;
+            size = 68;
+            if (round->phase == ROUND_FLASH && round->sequence[round->shown] == i)
+                color = 0x598d76;
+            Ui_Text(&key_text[i], "%u", i + 1);
+        }
+        lv_obj_clear_flag(key, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_size(key, size, size);
+        lv_obj_set_pos(key, x - size / 2, y - size / 2);
+        lv_obj_set_style_radius(key, size / 2, 0);
+        lv_obj_set_style_bg_color(key, lv_color_hex(color), 0);
+        lv_obj_set_width(key_text[i].object, size);
+        lv_obj_center(key_text[i].object);
+    }
+}
+
+/* Одна игровая команда на начало контакта, включая фальстарт до сигнала */
+void GameScreen_Touch(int x, int y, int64_t now)
+{
+    for (unsigned i = 0; i < MEMORY_KEYS; ++i) {
+        if (!GameHit(game_keys[i], x, y))
+            continue;
+        if (round_state.phase == ROUND_WON || round_state.phase == ROUND_LOST)
+            Game_Start(&round_state, selected_game, now);
+        else
+            Game_Press(&round_state, i, now);
+        PaintRound();
+        return;
+    }
+}
+
+
+void GameScreen_Start(int64_t now_ms)
+{
+    Game_Start(&round_state, selected_game, now_ms);
+    PaintRound();
+}
+
+void GameScreen_Ready(int64_t now_ms)
+{
+    if (round_state.kind == GAME_LIGHTS)
+        round_state.start_ms = now_ms;
+}
+
+void GameScreen_Update(int64_t now_ms)
+{
+    if (Game_Tick(&round_state, now_ms))
+        PaintRound();
+}

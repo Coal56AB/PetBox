@@ -2,7 +2,7 @@
 
 #include <math.h>
 #include <string.h>
-#include "display_port.h"
+#include "display/display_port.h"
 #include "esp_timer.h"
 
 /* Таймер устройства не зависит от перевода часов RTC */

@@ -1,5 +1,5 @@
-#include "battery.h"
-#include "settings.h"
+#include "sensors/battery.h"
+#include "app/settings.h"
 #include <assert.h>
 #include <stdio.h>
 
