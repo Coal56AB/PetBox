@@ -20,6 +20,9 @@ void Pet_Update(Pet_t *pet, int64_t now_ms, unsigned sleep_minutes, bool night, 
     if (night)
         delay = delay / 2;
 
+    if (music && age < 2700 && (pet->mood == PET_DIZZY || pet->mood == PET_GIGGLE ||
+        pet->mood == PET_LOVE || pet->mood == PET_WINK))
+        return;
     if (music) {
         if (pet->mood != PET_DANCE)
             Pet_React(pet, PET_DANCE, now_ms, true);
@@ -28,9 +31,10 @@ void Pet_Update(Pet_t *pet, int64_t now_ms, unsigned sleep_minutes, bool night, 
     }
     if (pet->mood == PET_SLEEP)
         return;
+    int duration_ms = pet->mood == PET_DIZZY || pet->mood == PET_LOVE || pet->mood == PET_GIGGLE ? 2700 : 1700;
     if (pet->mood == PET_LISTEN && age > 1000)
         Pet_React(pet, PET_TALK, now_ms, false);
-    else if (pet->mood == PET_DANCE || (pet->mood != PET_IDLE && pet->mood != PET_DROWSY && age > 1700))
+    else if (pet->mood == PET_DANCE || (pet->mood != PET_IDLE && pet->mood != PET_DROWSY && age > duration_ms))
         Pet_React(pet, PET_IDLE, now_ms, false);
 
     /* Тихие анимации оставляют время на взаимодействие */
@@ -52,19 +56,24 @@ void Pet_Update(Pet_t *pet, int64_t now_ms, unsigned sleep_minutes, bool night, 
 void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms, unsigned level)
 {
     float t = (now_ms % 60000) * 0.001f;
+    float beat = (now_ms - pet->since_ms) * 0.001f;
     float eye = 27, width = 24, mouth = 7, smile = 8, blush = 2, tilt = 0, lift = 0;
     switch (pet->mood) {
-    case PET_HAPPY: eye = 13; smile = 19; blush = 12; break;
-    case PET_SURPRISED: eye = 35; mouth = 15; smile = 0; break;
+    case PET_HAPPY: eye = 15; smile = 30; blush = 15; lift = -6 * fabsf(sinf(beat * 6)); break;
+    case PET_WINK: tilt = 12; smile = 19; blush = 8; break;
+    case PET_LOVE: eye = 28; smile = 25; blush = 19; lift = -4 * sinf(beat * 5); break;
+    case PET_GIGGLE: eye = 13; mouth = 18; smile = 22; blush = 18; lift = -9 * fabsf(sinf(beat * 10)); break;
+    case PET_DIZZY: eye = 31; width = 30; mouth = 13; smile = 1; tilt = 10 * sinf(beat * 6); break;
+    case PET_SURPRISED: eye = 37; width = 33; mouth = 17; smile = 0; lift = -9 * expf(-beat * 4); break;
     case PET_CURIOUS: tilt = 9; width = 21; break;
-    case PET_SHY: eye = 17; blush = 15; tilt = -3; break;
+    case PET_SHY: eye = 14; blush = 23; tilt = -8; mouth = 3; smile = 3; lift = 7; break;
     case PET_DROWSY: eye = 9; mouth = 8 + 4 * sinf(t * 2); break;
     case PET_SLEEP: eye = 2; mouth = 4; smile = 2; break;
     case PET_WAKE: eye = 33; blush = 7; break;
     case PET_LISTEN: eye = 30; tilt = 5; smile = 3; break;
     case PET_TALK: mouth = 12 + 6 * sinf(t * 17); break;
-    case PET_LOUD: width = 17; eye = 33; tilt = -8; mouth = 14; break;
-    case PET_DANCE: lift = sinf(t * 9) * (4 + level * 0.2f); smile = 15; break;
+    case PET_LOUD: width = 24; eye = 14; tilt = -12; mouth = 17; lift = 5 * sinf(beat * 24); break;
+    case PET_DANCE: lift = sinf(beat * 9) * (6 + level * 0.16f); smile = 15; break;
     default: break;
     }
     /* Короткий моргательный цикл не требует отдельного таймера */

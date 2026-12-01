@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "gesture.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -31,9 +32,11 @@ typedef struct {
 enum { BACKGROUND = 0x142932, CARD = 0x254652, MINT = 0x9fe5cd, INK = 0x142d35,
     WHITE = 0xf3f2db, PINK = 0xe7a49b };
 static View_t pages[PAGE_COUNT];
+static Shape_t tongue;
 static Shape_t eyes[2], pupils[2], glints[2], cheeks[2], brows[2], mouth, mouth_cover;
 static App_t *app;
 static Face_t pose;
+static Trace_t trace;
 static Label_t face_charge;
 static lv_obj_t *menu_hint;
 static int64_t hint_until_ms, startup_profile_until_ms;
@@ -288,6 +291,111 @@ static void ChargeIndicator(void)
     Text(&face_charge, "%d%%", percent);
 }
 
+typedef enum { OPEN_EYE, ARC_EYE, HEART_EYE, SPIRAL_EYE, SQUEEZE_EYE, STAR_EYE } EyeKind_t;
+typedef struct {
+    EyeKind_t eye[2];       // Силуэт слева и справа
+    unsigned accent;        // Цвет акцента RGB888
+} Expression_t;
+
+/* Индекс палитры и силуэтов совпадает с настроением питомца */
+static const Expression_t expressions[] = {
+    [PET_IDLE] = { {OPEN_EYE, OPEN_EYE}, MINT },
+    [PET_HAPPY] = { {ARC_EYE, ARC_EYE}, 0xffc857 },
+    [PET_SURPRISED] = { {OPEN_EYE, OPEN_EYE}, 0xffb84a },
+    [PET_CURIOUS] = { {OPEN_EYE, OPEN_EYE}, 0x62dfff },
+    [PET_SHY] = { {OPEN_EYE, OPEN_EYE}, 0xff82b6 },
+    [PET_DROWSY] = { {OPEN_EYE, OPEN_EYE}, 0xac9fef },
+    [PET_SLEEP] = { {ARC_EYE, ARC_EYE}, 0xada4ee },
+    [PET_WAKE] = { {OPEN_EYE, OPEN_EYE}, 0xffcd70 },
+    [PET_LISTEN] = { {OPEN_EYE, OPEN_EYE}, 0x58eccd },
+    [PET_TALK] = { {OPEN_EYE, OPEN_EYE}, 0xffa285 },
+    [PET_LOUD] = { {SQUEEZE_EYE, SQUEEZE_EYE}, 0xff775b },
+    [PET_DANCE] = { {STAR_EYE, STAR_EYE}, 0x66efff },
+    [PET_WINK] = { {ARC_EYE, OPEN_EYE}, 0xffc879 },
+    [PET_LOVE] = { {HEART_EYE, HEART_EYE}, 0xff659b },
+    [PET_GIGGLE] = { {SQUEEZE_EYE, SQUEEZE_EYE}, 0xffd35c },
+    [PET_DIZZY] = { {SPIRAL_EYE, SPIRAL_EYE}, 0xc39bff }
+};
+
+/* Контуры занимают малую область каждого глаза, точки заданы в процентах */
+static void DrawEye(lv_event_t *event)
+{
+    static const lv_point_t arch[] = {{0,80},{18,41},{35,20},{50,16},{65,20},{82,41},{100,80}};
+    static const lv_point_t heart[] = {{50,98},{14,63},{2,43},{1,26},{9,11},{25,5},{39,9},{50,22},
+        {61,9},{75,5},{91,11},{99,26},{98,43},{86,63},{50,98}};
+    static const lv_point_t spiral[] = {{51,49},{57,44},{64,51},{62,62},{49,69},{36,62},{32,49},
+        {38,33},{52,25},{70,29},{81,43},{80,64},{66,81},{45,86},{24,76},{11,57},{13,32},
+        {29,12},{54,4},{78,12},{98,33}};
+    static const lv_point_t squeeze[] = {{10,4},{87,51},{10,96}};
+    static const lv_point_t star[] = {{50,2},{63,36},{98,49},{63,63},{50,98},{36,64},{2,49},{36,36},{50,2}};
+    typedef struct {
+        const lv_point_t *points;  // Координаты по номеру вершины
+        unsigned count;           // Число вершин
+    } Outline_t;
+    static const Outline_t outlines[] = {
+        [ARC_EYE] = {arch, sizeof(arch) / sizeof(*arch)}, [HEART_EYE] = {heart, sizeof(heart) / sizeof(*heart)},
+        [SPIRAL_EYE] = {spiral, sizeof(spiral) / sizeof(*spiral)},
+        [SQUEEZE_EYE] = {squeeze, sizeof(squeeze) / sizeof(*squeeze)}, [STAR_EYE] = {star, sizeof(star) / sizeof(*star)}
+    };
+    unsigned side = (unsigned)(uintptr_t)lv_event_get_user_data(event);
+    const Expression_t *expression = &expressions[app->pet.mood];
+    EyeKind_t kind = expression->eye[side];
+    if (kind == OPEN_EYE)
+        return;
+
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_draw_line_dsc_t pen;
+    lv_draw_line_dsc_init(&pen);
+    pen.width = kind == SPIRAL_EYE ? 4 : 6;
+    pen.round_start = true;
+    pen.round_end = true;
+    pen.color = lv_color_hex(expression->accent);
+    int width = lv_area_get_width(&box) - pen.width;
+    int height = lv_area_get_height(&box) - pen.width;
+    lv_point_t previous = {0};
+    for (unsigned vertex = 0; vertex < outlines[kind].count; ++vertex) {
+        lv_point_t point = outlines[kind].points[vertex];
+        int x = side ? 100 - point.x : point.x;
+        int y = app->pet.mood == PET_SLEEP ? 100 - point.y : point.y;
+        lv_point_t next = {box.x1 + pen.width / 2 + x * width / 100,
+            box.y1 + pen.width / 2 + y * height / 100};
+        if (vertex)
+            lv_draw_line(lv_event_get_draw_ctx(event), &pen, &previous, &next);
+        previous = next;
+    }
+}
+
+/* Цвета и видимость обновляются один раз при смене выражения */
+static void StyleFace(PetMood_t mood)
+{
+    static int last_mood = -1;
+    if (last_mood == (int)mood)
+        return;
+    last_mood = mood;
+    const Expression_t *style = &expressions[mood];
+    for (unsigned side = 0; side < 2; ++side) {
+        bool open = style->eye[side] == OPEN_EYE;
+        lv_obj_set_style_bg_opa(eyes[side].object, open ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_color(brows[side].object, lv_color_hex(style->accent), 0);
+        lv_obj_set_style_bg_color(cheeks[side].object, lv_color_hex(mood == PET_SHY || mood == PET_LOVE ? 0xff639b : PINK), 0);
+        if (open) {
+            lv_obj_clear_flag(pupils[side].object, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(glints[side].object, LV_OBJ_FLAG_HIDDEN);
+        }
+        else {
+            lv_obj_add_flag(pupils[side].object, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(glints[side].object, LV_OBJ_FLAG_HIDDEN);
+        }
+        lv_obj_invalidate(eyes[side].object);
+    }
+    lv_obj_set_style_bg_color(mouth.object, lv_color_hex(style->accent), 0);
+    if (mood == PET_GIGGLE || mood == PET_TALK)
+        lv_obj_clear_flag(tongue.object, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(tongue.object, LV_OBJ_FLAG_HIDDEN);
+}
+
 /* Согласованная поза управляет геометрией глаз, бликов, щек и рта */
 static void DrawFace(void)
 {
@@ -297,11 +405,20 @@ static void DrawFace(void)
         hint_until_ms = 0;
     }
     Pet_Animate(&app->pet, &pose, App_Now(), app->audio.level);
+    PetMood_t mood = app->pet.mood;
+    StyleFace(mood);
     for (unsigned side = 0; side < 2; ++side) {
         int sign = side ? 1 : -1;
         int x = 180 + sign * 64, y = 157 + pose.lift;
         int height = fmaxf(3, pose.eye * 2);
-        int pupil = fminf(32, height - 2);
+        EyeKind_t kind = expressions[mood].eye[side];
+        if (kind == ARC_EYE)
+            height = mood == PET_SLEEP ? 12 : 27;
+        if (kind == SQUEEZE_EYE)
+            height = mood == PET_LOUD ? 38 : 28;
+        if (mood == PET_CURIOUS && side)
+            height = height * 2 / 3;
+        int pupil = fminf(mood == PET_SURPRISED ? 14 : 32, height - 2);
         int shine = fminf(9, pupil / 3);
         Place(&eyes[side], x, y, pose.width * 2, height);
         Place(&pupils[side], x + pose.x / 3, y + pose.y / 3, pupil, pupil);
@@ -309,7 +426,10 @@ static void DrawFace(void)
         Place(&cheeks[side], x + sign * 21, 200 + pose.lift, 25 + pose.blush, 5 + pose.blush / 2);
         Place(&brows[side], x, y - 43 + sign * pose.tilt, 29, 6);
     }
-    Place(&mouth, 180, 213 + pose.lift, 26 + pose.smile, 2 * pose.mouth + pose.smile);
+    int mouth_w = mood == PET_SURPRISED || mood == PET_DIZZY ? 22 : 26 + pose.smile;
+    Place(&mouth, 180, 213 + pose.lift, mouth_w, 2 * pose.mouth + pose.smile);
+    if (mood == PET_GIGGLE || mood == PET_TALK)
+        Place(&tongue, 180, 217 + pose.lift + pose.mouth / 2, mouth_w / 2, fmaxf(4, pose.mouth * 0.6f));
     Place(&mouth_cover, 180, 202 + pose.lift, 35 + pose.smile, 2 * pose.smile);
 }
 
@@ -322,11 +442,13 @@ void Ui_Init(App_t *device)
         InitShape(&cheeks[side], PINK);
         InitShape(&brows[side], MINT);
         InitShape(&eyes[side], WHITE);
+        lv_obj_add_event_cb(eyes[side].object, DrawEye, LV_EVENT_DRAW_MAIN_END, (void *)(uintptr_t)side);
         InitShape(&pupils[side], INK);
         InitShape(&glints[side], WHITE);
     }
     InitShape(&mouth, MINT);
     InitShape(&mouth_cover, BACKGROUND);
+    InitShape(&tongue, 0xff7190);
     charge_icon = lv_obj_create(pages[FACE].root);
     lv_obj_remove_style_all(charge_icon);
     lv_obj_set_pos(charge_icon, 137, 55);
@@ -369,6 +491,7 @@ void Ui_Touch(bool down, int x, int y)
                 App_Contact(app, PET_WAKE, SOUND_WAKE);
             app->pet.contact_ms = now;
         }
+        Trace_Begin(&trace, x, y);
         press_ms = now;
         travel = 0;
     }
@@ -377,6 +500,11 @@ void Ui_Touch(bool down, int x, int y)
         previous_x = x;
         previous_y = y;
         if (page == FACE) {
+            TraceKind_t gesture = Trace_Move(&trace, x, y);
+            if (gesture == TRACE_CIRCLE)
+                App_Contact(app, PET_DIZZY, SOUND_SURPRISE);
+            else if (gesture == TRACE_SCRATCH)
+                App_Contact(app, PET_GIGGLE, SOUND_JOY);
             app->pet.tracking = true;
             app->pet.gaze_x = (x - 180) / 9;
             app->pet.gaze_y = (y - 180) / 10;
@@ -388,6 +516,10 @@ void Ui_Touch(bool down, int x, int y)
         return;
     pressed = false;
     app->pet.tracking = false;
+    if (trace.kind != TRACE_NONE) {
+        tap_ms = 0;
+        return;
+    }
     int dy = y - start_y;
     if (abs(dy) > 65 && abs(dy) > 2 * abs(x - start_x) && travel < abs(dy) * 2) {
         skip_click = true;
@@ -396,11 +528,13 @@ void Ui_Touch(bool down, int x, int y)
     }
     else if (page == FACE) {
         if (travel > 45)
-            App_Contact(app, PET_HAPPY, SOUND_STROKE);
+            App_Contact(app, PET_LOVE, SOUND_STROKE);
         else if (now - press_ms >= 550)
             App_Contact(app, PET_SHY, SOUND_STROKE);
         else if (tap_ms && now - tap_ms < 350)
             App_Contact(app, PET_SURPRISED, SOUND_SURPRISE);
+        else if (abs(abs(x - 180) - 64) < 32 && abs(y - 157) < 34)
+            App_Contact(app, PET_WINK, SOUND_JOY);
         else
             App_Contact(app, PET_CURIOUS, SOUND_JOY);
         tap_ms = now;

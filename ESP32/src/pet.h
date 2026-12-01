@@ -4,7 +4,7 @@
 #include <stdbool.h>
 
 typedef enum { PET_IDLE, PET_HAPPY, PET_SURPRISED, PET_CURIOUS, PET_SHY, PET_DROWSY,
-    PET_SLEEP, PET_WAKE, PET_LISTEN, PET_TALK, PET_LOUD, PET_DANCE } PetMood_t;
+    PET_SLEEP, PET_WAKE, PET_LISTEN, PET_TALK, PET_LOUD, PET_DANCE, PET_WINK, PET_LOVE, PET_GIGGLE, PET_DIZZY } PetMood_t;
 
 typedef struct {
     PetMood_t mood;          // Текущее выражение

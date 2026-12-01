@@ -22,6 +22,15 @@ static void Behaviour(void)
 int main(void)
 {
     Behaviour();
+    Pet_t pet = {0};
+    Face_t pose = {0};
+    Pet_React(&pet, PET_GIGGLE, 100, true);
+    Pet_Animate(&pet, &pose, 600, 0);
+    assert(pose.blush > 15 && pose.mouth > 15);
+    Pet_Update(&pet, 800, 5, false, true);
+    assert(pet.mood == PET_GIGGLE);
+    Pet_Update(&pet, 3000, 5, false, true);
+    assert(pet.mood == PET_DANCE);
     puts("pet: OK");
     return 0;
 }
