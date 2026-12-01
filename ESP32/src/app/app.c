@@ -483,9 +483,12 @@ void App_Update(App_t *app)
             Contact(app, PET_WAKE, SOUND_WAKE, false);
         else if (app->audio.noise == NOISE_VOICE)
             Pet_React(&app->pet, PET_LISTEN, now, true);
+        else if (app->audio.noise == NOISE_CLAP) {
+            if (!app->alarms.ringing && Pet_Clap(&app->pet, now))
+                Effect(app, SOUND_SURPRISE);
+        }
         else
-            Contact(app, app->audio.noise == NOISE_CLAP ? PET_SURPRISED : PET_LOUD,
-                app->audio.noise == NOISE_CLAP ? SOUND_SURPRISE : SOUND_STARTLE, false);
+            Contact(app, PET_LOUD, SOUND_STARTLE, false);
     }
     /* Слабый боковой звук ведет взгляд, касание и сон сохраняют приоритет */
     if (previous_look != app->audio.look_serial && !app->pet.tracking && app->pet.mood != PET_SLEEP &&
