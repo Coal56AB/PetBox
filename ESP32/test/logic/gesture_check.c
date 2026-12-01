@@ -360,12 +360,16 @@ static void WideTickle(void)
 static void TapBurst(void)
 {
     TouchGesture_t same = {0};
-    const TouchAction_t expected_same[] = { TOUCH_TAP, TOUCH_DOUBLE, TOUCH_TAP_BURST, TOUCH_NONE };
+    const TouchAction_t expected_same[] = { TOUCH_TAP, TOUCH_DOUBLE, TOUCH_TAP_BURST, TOUCH_TAP_BURST };
+    int64_t start = 100;
     for (unsigned tap = 0; tap < sizeof(expected_same) / sizeof(*expected_same); ++tap) {
-        int64_t start = 100 + tap * 100;
         assert(Gesture_Sample(&same, true, true, 180, 170, EYE_OUTSIDE, start) == TOUCH_NONE);
         assert(Gesture_Sample(&same, true, false, 180, 170, EYE_OUTSIDE, start + 35) == expected_same[tap]);
+        start += tap == 2 ? TAP_BURST_KEEP_MS - 1 : 100;
     }
+    start += TAP_BURST_KEEP_MS;
+    Gesture_Sample(&same, true, true, 180, 170, EYE_OUTSIDE, start);
+    assert(Gesture_Sample(&same, true, false, 180, 170, EYE_OUTSIDE, start + 35) == TOUCH_TAP);
 
     TouchGesture_t contact = {0};
     int ms = 100;
@@ -376,10 +380,8 @@ static void TapBurst(void)
             Gesture_Sample(&contact, true, true, x, 170, eye, ms);
             TouchAction_t action = Gesture_Sample(&contact, true, false, x, 170, eye, ms + 30);
             TouchAction_t expected = eye == EYE_LEFT ? TOUCH_WINK_LEFT : TOUCH_TAP;
-            if (tap == 2)
+            if (tap >= 2)
                 expected = TOUCH_TAP_BURST;
-            else if (tap > 2)
-                expected = TOUCH_NONE;
             assert(action == expected);
             ms += 130;
         }

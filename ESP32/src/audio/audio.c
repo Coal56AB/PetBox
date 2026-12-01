@@ -68,7 +68,6 @@ static atomic_int pet_state;
 static int observed_pet_state;
 static Sound_t pending_held;
 static int64_t pet_allowed_us;
-static int64_t laugh_until_us;
 static int16_t mono[BLOCK], input[BLOCK * MIC_FRAME_WORDS];
 static int32_t output[BLOCK * 2];
 static int64_t quiet_until;
@@ -244,16 +243,15 @@ static void ApplyPetState(void)
     if (desired != observed_pet_state) {
         observed_pet_state = desired;
         pending_held = SOUND_NONE;
-        if (voice.pcm && (voice.loop || desired == PET_MUTED))
-            PetVoice_End(&voice, false);
+        if (voice.pcm) {
+            /* Серия касаний заменяет звук ее первых касаний */
+            bool tap_intro = desired == SOUND_GIGGLE &&
+                (sound == SOUND_CURIOSITY || sound == SOUND_SURPRISE || sound == SOUND_WINK);
+            if (voice.loop || desired == PET_MUTED || tap_intro)
+                PetVoice_End(&voice, tap_intro);
+        }
         if (desired > SOUND_NONE && (state.mode == AUDIO_QUIET || voice.pcm))
             pending_held = desired;
-    }
-    if (laugh_until_us && (desired == PET_MUTED || Now() > laugh_until_us))
-        laugh_until_us = 0;
-    if (laugh_until_us && state.mode == AUDIO_QUIET) {
-        laugh_until_us = 0;
-        StartPet(SOUND_GIGGLE, false);
     }
     if (pending_held != SOUND_NONE && state.mode == AUDIO_QUIET) {
         StartPet(pending_held, true);
@@ -280,14 +278,7 @@ static void Command(Request_t request)
             if (atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED ||
                 now - request.queued_us > PET_EVENT_MAX_US)
                 return;
-            /* Серия касаний заменяет звук ее первых касаний */
-            bool laugh = request.value == SOUND_GIGGLE;
-            if (laugh && voice.pcm && !voice.loop &&
-                (sound == SOUND_CURIOSITY || sound == SOUND_SURPRISE || sound == SOUND_WINK)) {
-                PetVoice_End(&voice, true);
-                laugh_until_us = request.queued_us + PET_EVENT_MAX_US;
-            }
-            else if (state.mode == AUDIO_QUIET && !laugh_until_us && (laugh || now >= pet_allowed_us)) {
+            if (state.mode == AUDIO_QUIET && now >= pet_allowed_us) {
                 state.error = false;
                 StartPet(request.value, false);
             }
@@ -300,7 +291,6 @@ static void Command(Request_t request)
     }
     Stop();
     pending_held = SOUND_NONE;
-    laugh_until_us = 0;
     state.error = false;
     switch (request.command) {
     case AUDIO_NEXT:

@@ -688,7 +688,7 @@ void Ui_Touch(bool down, int x, int y)
     }
     switch (action) {
     case TOUCH_TAP_BURST:
-        TouchExpression(PET_GIGGLE, SOUND_GIGGLE, false);
+        App_TapLaugh(app);
         break;
     case TOUCH_CIRCLE: TouchExpression(PET_DIZZY, down ? SOUND_NONE : SOUND_DIZZY, down); break;
     case TOUCH_SCRATCH: TouchExpression(PET_GIGGLE, down ? SOUND_NONE : SOUND_GIGGLE, down); break;

@@ -3,6 +3,7 @@
 #include <math.h>
 #include <string.h>
 #include "display/display_port.h"
+#include "input/gesture.h"
 #include "esp_timer.h"
 
 /* Таймер устройства не зависит от перевода часов RTC */
@@ -25,8 +26,15 @@ static void Effect(App_t *app, Sound_t sound)
 }
 
 /* Реакция удерживается движением пальца, а не неподвижным касанием */
+static bool TapLaughActive(const App_t *app, int64_t now)
+{
+    return app->pet.mood == PET_GIGGLE && now <= app->tap_laugh_until_ms && app->tap_laugh_until_ms > 0;
+}
+
 static Sound_t HeldVoice(const App_t *app, int64_t now)
 {
+    if (TapLaughActive(app, now))
+        return SOUND_GIGGLE;
     if (!app->pet.tracking || app->pet.touch_expression != PET_TOUCH_HELD ||
         (uint32_t)now - app->touch_motion_ms >= 350)
         return SOUND_NONE;
@@ -57,6 +65,18 @@ void App_Contact(App_t *app, PetMood_t mood, Sound_t sound)
     }
     Pet_React(&app->pet, mood, App_Now(), true);
     Effect(app, sound);
+}
+
+void App_TapLaugh(App_t *app)
+{
+    int64_t now = App_Now();
+    if (!TapLaughActive(app, now))
+        App_Contact(app, PET_GIGGLE, SOUND_NONE);
+    if (app->pet.mood == PET_GIGGLE) {
+        app->pet.contact_ms = now;
+        app->pet.touch_expression = PET_TOUCH_BRIEF;
+        app->tap_laugh_until_ms = now + TAP_BURST_KEEP_MS;
+    }
 }
 
 /* Параметры с одинаковыми границами применяются одинаково для всех источников команд */
@@ -202,7 +222,9 @@ void App_Update(App_t *app)
     }
     else if (app->sensors.battery.mode != BAT_CONNECTED || app->sensors.battery.percent >= 8)
         battery_low = false;
-    Pet_Update(&app->pet, now, app->settings.values[SET_SLEEP], Night(app), !sleep_requested && app->pet.mood != PET_SLEEP && app->audio.mode == AUDIO_MUSIC);
+    if (!TapLaughActive(app, now))
+        Pet_Update(&app->pet, now, app->settings.values[SET_SLEEP], Night(app),
+            !sleep_requested && app->pet.mood != PET_SLEEP && app->audio.mode == AUDIO_MUSIC);
     if (previous_mood != PET_SLEEP && app->pet.mood == PET_SLEEP)
         Effect(app, SOUND_SLEEP);
     else if (previous_mood != PET_DROWSY && app->pet.mood == PET_DROWSY)

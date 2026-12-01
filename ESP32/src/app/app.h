@@ -10,6 +10,7 @@ typedef struct {
     AudioStatus_t audio;       // Снимок звукового тракта
     Pet_t pet;                 // Поведение персонажа
     uint32_t touch_motion_ms;  // Последнее движение пальца по лицу, мс
+    int64_t tap_laugh_until_ms; // Монотонный срок смеха от серии касаний, мс
     unsigned duration_min;     // Заданная длительность таймера, мин
     int64_t left_ms;           // Остаток таймера, мс
     int64_t deadline_ms;       // Монотонный срок окончания, мс
@@ -39,5 +40,7 @@ void App_TimerToggle(App_t *app);
 void App_TimerReset(App_t *app);
 /* Реагирует на контакт и выбирает звуковое сопровождение */
 void App_Contact(App_t *app, PetMood_t mood, Sound_t sound);
+/* Продлевает смех от серии коротких касаний */
+void App_TapLaugh(App_t *app);
 /* Раздельные команды диктофона и плеера используют общий аудиотракт */
 void App_Audio(App_t *app, AudioCommand_t command);

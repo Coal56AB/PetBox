@@ -288,12 +288,13 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
     }
     /* Серия объединяет отдельные короткие касания в разных местах лица, включая глаза */
     if (now_ms - gesture->start_ms < TAP_BURST_INTERVAL_MS) {
-        if (now_ms - gesture->burst_ms > TAP_BURST_INTERVAL_MS)
+        int gap_ms = gesture->burst_count == TAP_BURST_COUNT ? TAP_BURST_KEEP_MS : TAP_BURST_INTERVAL_MS;
+        if (now_ms - gesture->burst_ms > gap_ms)
             gesture->burst_count = 0;
         gesture->burst_ms = now_ms;
-        if (gesture->burst_count == TAP_BURST_COUNT)
-            return TOUCH_NONE;
-        if (++gesture->burst_count == TAP_BURST_COUNT) {
+        if (gesture->burst_count < TAP_BURST_COUNT)
+            ++gesture->burst_count;
+        if (gesture->burst_count == TAP_BURST_COUNT) {
             gesture->tap_ms = 0;
             return TOUCH_TAP_BURST;
         }
