@@ -62,6 +62,7 @@ static bool profile, setting_clock;
 enum { SETTINGS_PAGES = SET_COUNT };
 static unsigned setting_field;
 static lv_obj_t *setting_minus, *setting_plus, *measure_button, *pet_name_button, *night_button;
+static Label_t settings_title;
 static bool measuring, short_sample;
 static const char *const pace_names[PACE_COUNT] = {
     [PACE_FOLLOW] = "Веду пальцем", [PACE_STROKE] = "Глажу", [PACE_TICKLE] = "Смешу"
@@ -589,6 +590,8 @@ static void Build(Page_t id)
     }
     else if (id == SETTINGS) {
         UtilityArt_Attach(view->root, ART_SETTINGS);
+        settings_title.object = title;
+        lv_obj_set_style_text_color(title, lv_color_hex(CORAL), LV_STATE_USER_1);
         view->value.object = Ui_Label(view->root, 108, 252, "");
         view->detail.object = Ui_Label(view->root, 143, 166, "");
         lv_obj_set_style_text_color(view->detail.object, lv_color_hex(MINT), 0);
@@ -1074,6 +1077,11 @@ static void Refresh(View_t *view)
         Ui_Text(&view->action, "%s", app->audio.mode == AUDIO_RECORD ? "Стоп" : "Запись");
         break;
     case SETTINGS:
+        Ui_Text(&settings_title, "%s", app->sensors.storage_error ? "Не сохранено" : "Настройки");
+        if (app->sensors.storage_error)
+            lv_obj_add_state(settings_title.object, LV_STATE_USER_1);
+        else
+            lv_obj_clear_state(settings_title.object, LV_STATE_USER_1);
         Visible(pet_name_button, setting_field == SET_TEMPERAMENT);
         Visible(night_button, setting_field == SET_SLEEP);
         if (setting_field >= SET_COUNT) {
@@ -1089,10 +1097,7 @@ static void Refresh(View_t *view)
                 Ui_Text(&view->detail, "Нет замера");
             static const unsigned threshold[PACE_COUNT] = { [PACE_FOLLOW] = TRACK_PX_PER_S,
                 [PACE_STROKE] = STROKE_PX_PER_S, [PACE_TICKLE] = SCRATCH_PX_PER_S };
-            if (app->sensors.storage_error)
-                Ui_Text(&view->action, "Ошибка памяти NVS");
-            else
-                Ui_Text(&view->action, sample == PACE_FOLLOW ? "Ориентир %u пикс/с" : "Вход от %u пикс/с", threshold[sample]);
+            Ui_Text(&view->action, sample == PACE_FOLLOW ? "Ориентир %u пикс/с" : "Вход от %u пикс/с", threshold[sample]);
             break;
         }
         SettingsArt_Update(view->root, setting_field, Setting_Value(&app->settings, setting_field));
@@ -1116,9 +1121,7 @@ static void Refresh(View_t *view)
             Ui_Text(&view->detail, "%s", temperament[app->settings.temperament]);
         else
             Ui_Text(&view->detail, "%u %s", Setting_Value(&app->settings, setting_field), setting_field == SET_SLEEP ? "мин" : "%");
-        if (app->sensors.storage_error)
-            Ui_Text(&view->action, "Ошибка памяти NVS");
-        else if (setting_field == SET_SENSE && app->settings.values[SET_SENSE] && app->audio.ready) {
+        if (setting_field == SET_SENSE && app->settings.values[SET_SENSE] && app->audio.ready) {
             unsigned gate = app->audio.voice_gate;
             Ui_Text(&view->action, "Порог %u,%u%%", gate / 10, gate % 10);
         }

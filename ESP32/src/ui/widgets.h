@@ -8,7 +8,7 @@ typedef struct {
 } Label_t;
 
 enum { BACKGROUND = 0x142932, CARD = 0x254652, MINT = 0x9fe5cd, INK = 0x142d35,
-    WHITE = 0xf3f2db };
+    WHITE = 0xf3f2db, CORAL = 0xff997f };
 
 /* Общая палитра и текстовые элементы круглого экрана */
 void Ui_Text(Label_t *label, const char *format, ...);

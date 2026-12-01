@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-enum { GOLD = 0xffba70, CORAL = 0xff997f, LILAC = 0xd4b9f4, STEEL = 0x42616a, LEVEL_SAMPLES = 33 };
+enum { GOLD = 0xffba70, LILAC = 0xd4b9f4, STEEL = 0x42616a, LEVEL_SAMPLES = 33 };
 static unsigned timer_seconds, timer_degrees;
 static bool timer_has_duration;
 static bool timer_running;
