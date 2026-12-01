@@ -8,6 +8,7 @@
 #include "clock_face.h"
 #include "utility_art.h"
 #include "app/alarm_screen.h"
+#include "app/settings_backup_screen.h"
 #include "audio/recordings_screen.h"
 #include "audio/speech_screen.h"
 #include "audio/tracks_screen.h"
@@ -27,9 +28,10 @@ LV_FONT_DECLARE(petbox_font);
 /* Основные утилиты идут подряд в порядке вертикального листания */
 typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, WEATHER_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
-    SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, PAGE_COUNT } Page_t;
+    SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
-    GO_TRACKS, GO_SPEECH, GO_PET_NAME, GO_NIGHT, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
+    GO_TRACKS, GO_SPEECH, GO_PET_NAME, GO_NIGHT, GO_BACKUP, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
+    DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO, SEEK_BACK, SEEK_FORWARD } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
@@ -159,8 +161,8 @@ static void Click(lv_event_t *event)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
     static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE,
-        ARCHIVE_PAGE, TRACKS_PAGE, SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE };
-    if (action <= GO_NIGHT) {
+        ARCHIVE_PAGE, TRACKS_PAGE, SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE };
+    if (action <= GO_BACKUP) {
         target = destination[action];
         return;
     }
@@ -438,6 +440,26 @@ static void SaveNightSchedule(unsigned start, unsigned end)
     target = SETTINGS;
 }
 
+static bool BackupInputAllowed(void)
+{
+    return !screen_loading && !touch.skip_click && target == BACKUP_PAGE;
+}
+
+static void SaveBackup(void)
+{
+    App_BackupRequest(app, false);
+}
+
+static void LoadBackup(void)
+{
+    App_BackupRequest(app, true);
+}
+
+static void ApplyBackup(void)
+{
+    App_BackupApply(app);
+}
+
 static void RefreshTracks(void)
 {
     AudioTrackPage_t result;
@@ -509,6 +531,10 @@ static void Build(Page_t id)
     }
     if (id == NIGHT_PAGE) {
         NightScreen_Build(view->root, NightInputAllowed, SaveNightSchedule);
+        return;
+    }
+    if (id == BACKUP_PAGE) {
+        SettingsBackupScreen_Build(view->root, BackupInputAllowed, SaveBackup, LoadBackup, ApplyBackup);
         return;
     }
     if (id == PACE_METER) {
@@ -627,10 +653,11 @@ static void Build(Page_t id)
             lv_obj_set_x(free_memory[group].object, 87);
         }
         device_version.object = Ui_Label(view->root, 249, 235, "");
-        view->action.object = Button(view, 126, 296, 132, "Замеры", PERF);
+        view->action.object = Button(view, 89, 292, 88, "Замеры", PERF);
         lv_obj_set_style_bg_color(lv_obj_get_parent(view->action.object), lv_color_hex(0x416765), LV_STATE_CHECKED);
-        device_details = Button(view, 126, 296, 132, "Подробнее", DEVICE_DETAILS);
-        Button(view, 239, 296, 84, "Wi-Fi", GO_NETWORK);
+        device_details = Button(view, 89, 292, 88, "Детали", DEVICE_DETAILS);
+        Button(view, 180, 292, 76, "Wi-Fi", GO_NETWORK);
+        Button(view, 267, 292, 86, "Копия", GO_BACKUP);
     }
     else if (id == EDITOR) {
         view->value.object = Ui_Label(view->root, 94, 270, "");
@@ -679,12 +706,12 @@ static void ApplyUtilityStyle(Page_t id)
         Visible(device_version.object, show_details);
         Visible(lv_obj_get_parent(view->action.object), show_details);
         Visible(lv_obj_get_parent(device_details), !detailed);
-        lv_label_set_text_static(device_details, device_expanded ? "Кратко" : "Подробнее");
+        lv_label_set_text_static(device_details, device_expanded ? "Кратко" : "Детали");
         lv_obj_align(view->value.object, LV_ALIGN_TOP_MID, show_details ? 44 : 0, show_details ? 72 : 145);
         lv_obj_align(device_voltage.object, LV_ALIGN_TOP_MID, show_details ? 44 : 0, show_details ? 99 : 175);
         lv_obj_set_y(view->detail.object, show_details ? 125 : 217);
         lv_obj_set_y(device_version.object, detailed ? 236 : 47);
-        lv_obj_set_y(lv_obj_get_parent(view->action.object), detailed ? 275 : 231);
+        lv_obj_set_y(lv_obj_get_parent(view->action.object), detailed ? 271 : 231);
     }
     lv_obj_invalidate(view->root);
 }
@@ -888,6 +915,10 @@ void Ui_Touch(bool down, int x, int y)
     }
     if (action == TOUCH_SWIPE_RIGHT && page == TRACKS_PAGE) {
         target = PLAYER;
+        return;
+    }
+    if (action == TOUCH_SWIPE_RIGHT && page == BACKUP_PAGE) {
+        target = DIAGNOSTICS;
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == PALETTE || page == SOUND_LOCATOR || page == EDITOR || page == ALARMS ||
@@ -1246,6 +1277,8 @@ void Ui_Update(void)
             PetNameScreen_Open(app->settings.pet_name);
         if (page == NIGHT_PAGE)
             NightScreen_Open(app->settings.night_start, app->settings.night_end);
+        if (page == BACKUP_PAGE)
+            App_BackupOpen(app);
         if (page == TRACKS_PAGE) {
             unsigned index = app->audio.track_number ? app->audio.track_number - 1 : 0;
             track_first = index - index % AUDIO_TRACK_PAGE_SIZE + 1;
@@ -1278,6 +1311,8 @@ void Ui_Update(void)
         RecordingsScreen_Refresh();
     else if (page == TRACKS_PAGE)
         RefreshTracks();
+    else if (page == BACKUP_PAGE)
+        SettingsBackupScreen_Show(app->backup_status, app->audio.card);
     else if (page == SPEECH_PAGE)
         SpeechScreen_Show(App_SpeechStatus(app), app->audio.level, app->audio.speech_ms,
             app->audio.speech_playing, app->audio.speech_gateway && app->audio.speech_status == SPEECH_STATUS_READY &&

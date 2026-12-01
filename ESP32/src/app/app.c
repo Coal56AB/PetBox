@@ -437,6 +437,62 @@ void App_DeleteRecording(App_t *app, unsigned number)
         Audio_Command(AUDIO_ARCHIVE_DELETE, number);
 }
 
+static bool BackupBusy(const App_t *app)
+{
+    return app->backup_status == BACKUP_SAVING || app->backup_status == BACKUP_READING ||
+        app->backup_status == BACKUP_APPLYING;
+}
+
+void App_BackupOpen(App_t *app)
+{
+    if (!BackupBusy(app))
+        app->backup_status = BACKUP_IDLE;
+}
+
+void App_BackupRequest(App_t *app, bool load)
+{
+    if (BackupBusy(app))
+        return;
+    if (!app->audio.card)
+        app->backup_status = BACKUP_NO_CARD;
+    else if (!BackupIo_Request(load, &app->settings))
+        app->backup_status = BACKUP_BUSY;
+    else
+        app->backup_status = load ? BACKUP_READING : BACKUP_SAVING;
+}
+
+void App_BackupApply(App_t *app)
+{
+    if (app->backup_status != BACKUP_FOUND)
+        return;
+    if (app->audio.mode != AUDIO_QUIET || app->alarms.ringing) {
+        app->backup_status = BACKUP_BUSY;
+        return;
+    }
+    if (++app->backup_request == 0)
+        ++app->backup_request;
+    app->backup_status = Services_RestoreAndRestart(&app->backup_settings, app->backup_request) ?
+        BACKUP_APPLYING : BACKUP_ERROR;
+}
+
+/* Чтение предлагает копию, память меняется отдельной командой. */
+static void UpdateBackup(App_t *app)
+{
+    BackupIoResult_t result;
+    if (BackupIo_Result(&result)) {
+        static const SettingsBackupStatus_t status[] = { // Состояние экрана по BackupIoStatus_t
+            [BACKUP_IO_SAVED] = BACKUP_SAVED, [BACKUP_IO_LOADED] = BACKUP_FOUND, [BACKUP_IO_BUSY] = BACKUP_BUSY,
+            [BACKUP_IO_NO_CARD] = BACKUP_NO_CARD, [BACKUP_IO_MISSING] = BACKUP_MISSING,
+            [BACKUP_IO_INVALID] = BACKUP_INVALID, [BACKUP_IO_ERROR] = BACKUP_ERROR
+        };
+        app->backup_status = status[result.status];
+        if (result.status == BACKUP_IO_LOADED)
+            app->backup_settings = result.settings;
+    }
+    if (app->backup_status == BACKUP_APPLYING && app->sensors.restore_failed == app->backup_request)
+        app->backup_status = BACKUP_ERROR;
+}
+
 /* Одинаковая ориентация для взгляда и индикатора на экране */
 int App_SoundProjection(const App_t *app)
 {
@@ -459,6 +515,7 @@ void App_Update(App_t *app)
     Audio_Status(&app->audio);
     UpdateSpeech(app);
     Services_Read(&app->sensors);
+    UpdateBackup(app);
     SyncClock(app, now);
     if (!ready && app->audio.ready)
         Effect(app, SOUND_HELLO);

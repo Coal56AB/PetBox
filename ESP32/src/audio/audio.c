@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "app/settings_backup_io.h"
 #include "recordings.h"
 #include "id3.h"
 #include "mp3_source.h"
@@ -1279,6 +1280,11 @@ static void AudioTask(void *context)
     CopyTrackTitle(0, state.title);
     PublishAudio();
     if (!state.ready) {
+        /* Доступная карта обслуживает копии и при отказе кодека. */
+        while (state.card) {
+            BackupIo_Poll(true, true);
+            vTaskDelay(pdMS_TO_TICKS(40));
+        }
         vTaskDelete(NULL);
         return;
     }
@@ -1295,6 +1301,8 @@ static void AudioTask(void *context)
         if (atomic_exchange_explicit(&speech_cancel, false, memory_order_acquire))
             CancelSpeech();
         ReturnSpeech();
+        if (BackupIo_Poll(state.card, AudioIdle() && !cue_left && !alarm_left))
+            quiet_until = Now() + 350000;
         ApplyPetState();
         unsigned ring_level = atomic_load_explicit(&ring_volume, memory_order_relaxed);
         bool timer_signal = alarm_left || (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER);
@@ -1392,6 +1400,7 @@ bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity)
     requests = xQueueCreate(16, sizeof(Request_t));
     snapshots = xQueueCreate(1, sizeof(state));
     track_pages = xQueueCreate(1, sizeof(AudioTrackPage_t));
+    BackupIo_Init();
     return requests && snapshots && track_pages &&
         xTaskCreatePinnedToCore(AudioTask, "audio", 8192, NULL, 5, NULL, 0) == pdPASS;
 }

@@ -5,6 +5,7 @@
 #include "pet/pet.h"
 #include "stopwatch.h"
 #include "pomodoro.h"
+#include "settings_backup_io.h"
 
 typedef struct {
     Settings_t settings;       // Текущие параметры
@@ -13,6 +14,9 @@ typedef struct {
     SpeechStatus_t speech_report; // Состояние отправки и разбора фразы
     uint32_t speech_serial;    // Номер последнего запроса голосового шлюза
     bool speech_pending;       // Ответ еще может исполнить команду
+    SettingsBackupStatus_t backup_status; // Состояние работы с копией
+    Settings_t backup_settings; // Проверенный снимок до подтверждения
+    uint32_t backup_request;   // Номер последнего запроса записи копии в NVS
     AlarmState_t alarms;       // Текущие сигналы и отсрочки
     AlarmState_t reminders;    // Календарные отметки напоминаний
     int64_t reminder_until_ms; // Монотонный срок показа напоминания, мс
@@ -39,6 +43,12 @@ void App_Init(App_t *app);
 int App_SoundProjection(const App_t *app);
 /* Принимает события BOOT, звука, времени и питания */
 void App_Update(App_t *app);
+/* Открывает экран копии, сохраняя уже запущенную операцию. */
+void App_BackupOpen(App_t *app);
+/* Передает владельцу карты запись или чтение. */
+void App_BackupRequest(App_t *app, bool load);
+/* Подтверждает замену настроек проверенной копией. */
+void App_BackupApply(App_t *app);
 /* Применяет параметр к устройству и сохраняет изменение */
 void App_Adjust(App_t *app, Setting_t field, int delta);
 /* Сохраняет измеренную скорость выбранного движения, пиксели/с */

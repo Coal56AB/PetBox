@@ -5,6 +5,7 @@
 #include <stdatomic.h>
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -16,7 +17,11 @@ typedef struct {
     bool down; // Признак касания
     uint32_t contact; // Номер физического контакта
 } Touch_t;
-static QueueHandle_t buttons, changes, dates, readings, touches;
+typedef struct {
+    Settings_t settings; // Проверенный снимок настроек владельца
+    uint32_t request;    // Номер попытки восстановления
+} RestoreRequest_t;
+static QueueHandle_t buttons, changes, dates, readings, touches, restores;
 static ButtonState_t key;
 static atomic_uint touch_press_ms, boot_press_ms;
 static nvs_handle_t nvs;
@@ -76,6 +81,13 @@ static void PollTouch(Board_t *board)
     }
 }
 
+/* Настройки занимают один ключ независимо от источника снимка. */
+static bool StoreSettings(const Settings_t *settings)
+{
+    return storage_ready && nvs_set_blob(nvs, "settings", settings, sizeof(*settings)) == ESP_OK &&
+        nvs_commit(nvs) == ESP_OK;
+}
+
 /* RTC, АЦП и NVS публикуют результаты независимо от графического кадра */
 static void ServiceTask(void *context)
 {
@@ -89,8 +101,14 @@ static void ServiceTask(void *context)
         }
         PollTouch(board);
         if (xQueueReceive(changes, &board_settings, 0))
-            sensors.storage_error = !storage_ready || nvs_set_blob(nvs, "settings", &board_settings, sizeof(board_settings)) ||
-                nvs_commit(nvs);
+            sensors.storage_error = !StoreSettings(&board_settings);
+        RestoreRequest_t restore;
+        if (restores && xQueueReceive(restores, &restore, 0)) {
+            if (StoreSettings(&restore.settings))
+                esp_restart();
+            sensors.restore_failed = restore.request;
+            sensors.storage_error = true;
+        }
 
         struct tm date;
         if (xQueueReceive(dates, &date, 0)) {
@@ -135,6 +153,7 @@ bool Services_Init(Board_t *board)
     dates = xQueueCreate(1, sizeof(struct tm));
     readings = xQueueCreate(1, sizeof(Sensors_t));
     touches = xQueueCreate(1, sizeof(Touch_t));
+    restores = xQueueCreate(1, sizeof(RestoreRequest_t));
     if (!buttons || !changes || !dates || !readings || !touches)
         return false;
 
@@ -162,6 +181,14 @@ ButtonEvent_t Services_Button(void)
 void Services_Save(const Settings_t *settings)
 {
     xQueueOverwrite(changes, settings);
+}
+
+bool Services_RestoreAndRestart(const Settings_t *settings, uint32_t request)
+{
+    if (!restores || !storage_ready || !request)
+        return false;
+    RestoreRequest_t restore = { .settings = *settings, .request = request };
+    return xQueueSend(restores, &restore, 0) == pdTRUE;
 }
 
 /* Редактор передает целую дату */

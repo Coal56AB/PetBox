@@ -14,6 +14,7 @@ typedef struct {
     float chip_c;           // Температура кристалла, градусы C
     int clock_result;       // Результат записи RTC, 0 до первого запроса
     bool storage_error;     // Ошибка сохранения параметров
+    uint32_t restore_failed; // Номер последнего неудачного восстановления настроек
 } Sensors_t;
 
 /* Восстанавливает сохраненные настройки до старта рабочих задач */
@@ -24,6 +25,8 @@ bool Services_Init(Board_t *board);
 ButtonEvent_t Services_Button(void);
 /* Передает завершающее значение всей группы параметров в NVS */
 void Services_Save(const Settings_t *settings);
+/* Передает подтвержденную копию для записи и перезапуска после успеха. */
+bool Services_RestoreAndRestart(const Settings_t *settings, uint32_t request);
 /* Передает календарь задаче шины */
 bool Services_SetClock(struct tm date);
 /* Выдает снимок измерений без обращения к I2C */

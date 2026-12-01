@@ -1,0 +1,97 @@
+#include "settings_backup_screen.h"
+
+#include "ui/widgets.h"
+
+static Label_t caption, restore_label;
+static lv_obj_t *save_button, *restore_button;
+static SettingsBackupStatus_t shown;
+static bool (*allowed)(void);
+static void (*save_action)(void), (*load_action)(void), (*apply_action)(void);
+
+/* Карта обозначает место хранения копии. */
+static void DrawCard(lv_event_t *event)
+{
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
+    lv_draw_rect_dsc_t shape;
+    lv_draw_rect_dsc_init(&shape);
+    shape.radius = 9;
+    shape.bg_color = lv_color_hex(CARD);
+    lv_draw_rect(context, &shape, &box);
+    shape.radius = 2;
+    shape.bg_color = lv_color_hex(MINT);
+    for (unsigned index = 0; index < 3; ++index) {
+        int x = box.x1 + 11 + 12 * (int)index;
+        lv_area_t pin = {x, box.y1 + 12, x + 5, box.y1 + 30};
+        lv_draw_rect(context, &shape, &pin);
+    }
+}
+
+static void Save(lv_event_t *event)
+{
+    (void)event;
+    if (allowed())
+        save_action();
+}
+
+static void Restore(lv_event_t *event)
+{
+    (void)event;
+    if (!allowed())
+        return;
+    if (shown == BACKUP_FOUND)
+        apply_action();
+    else
+        load_action();
+}
+
+void SettingsBackupScreen_Build(lv_obj_t *root, bool (*input_allowed)(void),
+    void (*save)(void), void (*load)(void), void (*apply)(void))
+{
+    allowed = input_allowed;
+    save_action = save;
+    load_action = load;
+    apply_action = apply;
+
+    Ui_Label(root, 42, 225, "Копия настроек");
+    lv_obj_t *card = lv_obj_create(root);
+    lv_obj_remove_style_all(card);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(card, 52, 62);
+    lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 94);
+    lv_obj_add_event_cb(card, DrawCard, LV_EVENT_DRAW_MAIN, NULL);
+    caption.object = Ui_Label(root, 193, 230, "");
+    save_button = lv_obj_get_parent(Ui_Button(root, 180, 246, 170, "Сохранить"));
+    lv_obj_add_event_cb(save_button, Save, LV_EVENT_CLICKED, NULL);
+    restore_label.object = Ui_Button(root, 180, 298, 184, "");
+    restore_button = lv_obj_get_parent(restore_label.object);
+    lv_obj_add_event_cb(restore_button, Restore, LV_EVENT_CLICKED, NULL);
+    SettingsBackupScreen_Show(BACKUP_IDLE, false);
+}
+
+/* Готовая копия требует отдельного действия перед изменением памяти. */
+void SettingsBackupScreen_Show(SettingsBackupStatus_t status, bool card)
+{
+    shown = status == BACKUP_IDLE && !card ? BACKUP_NO_CARD : status;
+    static const char *const labels[] = { // Подпись по этапу операции
+        [BACKUP_IDLE] = "", [BACKUP_SAVING] = "Сохранение", [BACKUP_READING] = "Чтение",
+        [BACKUP_SAVED] = "Копия сохранена", [BACKUP_FOUND] = "С перезапуском",
+        [BACKUP_APPLYING] = "Восстановление", [BACKUP_BUSY] = "Устройство занято",
+        [BACKUP_NO_CARD] = "Нет microSD", [BACKUP_MISSING] = "Копия не найдена",
+        [BACKUP_INVALID] = "Копия повреждена", [BACKUP_ERROR] = "Ошибка копии"
+    };
+    Ui_Text(&caption, "%s", labels[shown]);
+    bool busy = status == BACKUP_SAVING || status == BACKUP_READING || status == BACKUP_APPLYING;
+    if (card && !busy && status != BACKUP_FOUND)
+        lv_obj_clear_flag(save_button, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(save_button, LV_OBJ_FLAG_HIDDEN);
+    if (!busy && (card || status == BACKUP_FOUND)) {
+        Ui_Text(&restore_label, "%s", status == BACKUP_FOUND ? "Применить" : "Восстановить");
+        lv_obj_set_y(restore_button, (status == BACKUP_FOUND ? 246 : 298) - 21);
+        lv_obj_clear_flag(restore_button, LV_OBJ_FLAG_HIDDEN);
+    }
+    else
+        lv_obj_add_flag(restore_button, LV_OBJ_FLAG_HIDDEN);
+}
