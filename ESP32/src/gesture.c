@@ -169,6 +169,7 @@ static TouchAction_t Figure(const TouchGesture_t *gesture, bool released)
 
 void Gesture_Reset(TouchGesture_t *gesture, bool finger_down)
 {
+    gesture->burst_count = 0;
     gesture->down = false;
     gesture->blocked = finger_down;
     gesture->skip_click = true;
@@ -245,6 +246,9 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
     gesture->down = down;
     bool held = now_ms - gesture->start_ms >= TOUCH_HOLD_MS;
     if (!down) {
+        if (!face || gesture->shifted || now_ms - gesture->start_ms >= TAP_BURST_INTERVAL_MS)
+            gesture->burst_count = 0;
+
         int forward = face ? dx : -dx;
         if (!gesture->expressed && gesture->count >= 3 && forward >= MENU_SWIPE_PX &&
             FastEnough(forward, (uint32_t)(now_ms - gesture->start_ms), NAV_PX_PER_S) &&
@@ -279,6 +283,19 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
         gesture->tap_ms = 0;
         return action;
     }
+    /* Серия объединяет отдельные короткие касания в разных местах лица, включая глаза */
+    if (now_ms - gesture->start_ms < TAP_BURST_INTERVAL_MS) {
+        if (now_ms - gesture->burst_ms > TAP_BURST_INTERVAL_MS)
+            gesture->burst_count = 0;
+        gesture->burst_ms = now_ms;
+        if (gesture->burst_count < TAP_BURST_COUNT)
+            ++gesture->burst_count;
+        if (gesture->burst_count == TAP_BURST_COUNT) {
+            gesture->tap_ms = 0;
+            return TOUCH_TAP_BURST;
+        }
+    }
+
     if (gesture->first_eye != EYE_OUTSIDE) {
         gesture->tap_ms = 0;
         return gesture->first_eye == EYE_LEFT ? TOUCH_WINK_LEFT : TOUCH_WINK_RIGHT;

@@ -56,7 +56,8 @@ static lv_obj_t *charge_icon, *charge_fill;
 static int visible_charge = -1;
 static Page_t page, target;
 static bool profile, setting_clock;
-enum { SETTINGS_PAGES = SET_COUNT + PACE_COUNT };
+/* Скрытые замеры остаются совместимыми с сохраненными данными версии 5 */
+enum { SETTINGS_PAGES = SET_COUNT };
 static unsigned setting_field;
 static lv_obj_t *setting_minus, *setting_plus, *measure_button;
 static bool measuring, short_sample;
@@ -792,6 +793,10 @@ void Ui_Touch(bool down, int x, int y)
         app->pet.contact_ms = now;
     }
     switch (action) {
+    case TOUCH_TAP_BURST:
+        if (app->pet.mood != PET_GIGGLE)
+            TouchExpression(PET_GIGGLE, SOUND_JOY, false);
+        break;
     case TOUCH_CIRCLE: TouchExpression(PET_DIZZY, SOUND_SURPRISE, down); break;
     case TOUCH_SCRATCH: TouchExpression(PET_GIGGLE, SOUND_JOY, down); break;
     case TOUCH_STROKE: TouchExpression(PET_LOVE, SOUND_STROKE, down); break;

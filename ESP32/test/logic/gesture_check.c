@@ -347,6 +347,35 @@ static void WideTickle(void)
     }
 }
 
+/* Серия с переходами между глазами, прерыванием движением и выходом с лица */
+static void TapBurst(void)
+{
+    TouchGesture_t contact = {0};
+    int ms = 100;
+    for (int group = 0; group < 5; ++group) {
+        for (int tap = 0; tap < 8; ++tap) {
+            EyeHit_t eye = tap % 2 ? EYE_OUTSIDE : EYE_LEFT;
+            int x = tap % 2 ? 200 : 120;
+            Gesture_Sample(&contact, true, true, x, 170, eye, ms);
+            TouchAction_t action = Gesture_Sample(&contact, true, false, x, 170, eye, ms + 30);
+            assert(action == (tap >= 3 ? TOUCH_TAP_BURST : eye == EYE_LEFT ? TOUCH_WINK_LEFT : TOUCH_TAP));
+            ms += 130;
+        }
+        if (group == 0)
+            ms += TAP_BURST_INTERVAL_MS;
+        else if (group == 1)
+            Gesture_Reset(&contact, false);
+        else {
+            bool face = group != 2;
+            Gesture_Sample(&contact, face, true, 180, 170, EYE_OUTSIDE, ms);
+            int dx = group == 3 ? 10 : 0;
+            ms += group == 4 ? TOUCH_HOLD_MS : 40;
+            Gesture_Sample(&contact, face, false, 180 + dx, 170, EYE_OUTSIDE, ms);
+            ms += 40;
+        }
+    }
+}
+
 int main(void)
 {
     Circle(27, 1, 16);
@@ -354,6 +383,7 @@ int main(void)
     RepeatedCircle();
     Screens();
     Face();
+    TapBurst();
     Navigation();
     Continuous();
     Pace();
