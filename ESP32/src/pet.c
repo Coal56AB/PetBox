@@ -1,0 +1,85 @@
+#include "pet.h"
+
+#include <math.h>
+
+/* Повторное событие продлевает контакт */
+void Pet_React(Pet_t *pet, PetMood_t mood, int64_t now_ms, bool contact)
+{
+    if (contact)
+        pet->contact_ms = now_ms;
+    pet->mood = mood;
+    pet->since_ms = now_ms;
+}
+
+/* Короткие реакции завершаются раньше фоновых состояний */
+void Pet_Update(Pet_t *pet, int64_t now_ms, unsigned sleep_minutes, bool night, bool music)
+{
+    int64_t age = now_ms - pet->since_ms;
+    int64_t idle = now_ms - pet->contact_ms;
+    int64_t delay = sleep_minutes * 60000LL;
+    if (night)
+        delay = delay / 2;
+
+    if (music) {
+        if (pet->mood != PET_DANCE)
+            Pet_React(pet, PET_DANCE, now_ms, true);
+        pet->contact_ms = now_ms;
+        return;
+    }
+    if (pet->mood == PET_SLEEP)
+        return;
+    if (pet->mood == PET_LISTEN && age > 1000)
+        Pet_React(pet, PET_TALK, now_ms, false);
+    else if (pet->mood == PET_DANCE || (pet->mood != PET_IDLE && pet->mood != PET_DROWSY && age > 1700))
+        Pet_React(pet, PET_IDLE, now_ms, false);
+
+    /* Тихие анимации оставляют время на взаимодействие */
+    if (idle >= delay)
+        Pet_React(pet, PET_SLEEP, now_ms, false);
+    else if (idle >= delay * 3 / 4 && pet->mood == PET_IDLE)
+        Pet_React(pet, PET_DROWSY, now_ms, false);
+    else if (pet->mood == PET_IDLE && now_ms >= pet->glance_ms && !pet->tracking) {
+        unsigned phase = (unsigned)(now_ms % 7013);
+        pet->gaze_x = (int)(phase % 25) - 12;
+        pet->gaze_y = (int)(phase % 13) - 6;
+        pet->glance_ms = now_ms + 4100 + phase;
+        if (phase % 4 == 0)
+            Pet_React(pet, PET_CURIOUS, now_ms, false);
+    }
+}
+
+/* Параметры позы сглаживаются одинаково при любой частоте вызовов */
+void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms, unsigned level)
+{
+    float t = (now_ms % 60000) * 0.001f;
+    float eye = 27, width = 24, mouth = 7, smile = 8, blush = 2, tilt = 0, lift = 0;
+    switch (pet->mood) {
+    case PET_HAPPY: eye = 13; smile = 19; blush = 12; break;
+    case PET_SURPRISED: eye = 35; mouth = 15; smile = 0; break;
+    case PET_CURIOUS: tilt = 9; width = 21; break;
+    case PET_SHY: eye = 17; blush = 15; tilt = -3; break;
+    case PET_DROWSY: eye = 9; mouth = 8 + 4 * sinf(t * 2); break;
+    case PET_SLEEP: eye = 2; mouth = 4; smile = 2; break;
+    case PET_WAKE: eye = 33; blush = 7; break;
+    case PET_LISTEN: eye = 30; tilt = 5; smile = 3; break;
+    case PET_TALK: mouth = 12 + 6 * sinf(t * 17); break;
+    case PET_LOUD: width = 17; eye = 33; tilt = -8; mouth = 14; break;
+    case PET_DANCE: lift = sinf(t * 9) * (4 + level * 0.2f); smile = 15; break;
+    default: break;
+    }
+    /* Короткий моргательный цикл не требует отдельного таймера */
+    int blink = now_ms % 3871;
+    if (blink < 150 && pet->mood != PET_SLEEP)
+        eye *= 0.08f + 0.92f * fabsf((float)blink - 75.0f) / 75;
+    float mix = 1 - expf(-(now_ms - face->last_ms) / 65.0f);
+    face->last_ms = now_ms;
+    face->eye += (eye - face->eye) * mix;
+    face->width += (width - face->width) * mix;
+    face->mouth += (mouth - face->mouth) * mix;
+    face->smile += (smile - face->smile) * mix;
+    face->tilt += (tilt - face->tilt) * mix;
+    face->blush += (blush - face->blush) * mix;
+    face->lift += (lift + 2.5f * sinf(t * 1.8f) - face->lift) * mix;
+    face->x += (pet->gaze_x - face->x) * mix;
+    face->y += (pet->gaze_y - face->y) * mix;
+}

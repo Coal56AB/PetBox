@@ -1,0 +1,32 @@
+#pragma once
+
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef enum { PET_IDLE, PET_HAPPY, PET_SURPRISED, PET_CURIOUS, PET_SHY, PET_DROWSY,
+    PET_SLEEP, PET_WAKE, PET_LISTEN, PET_TALK, PET_LOUD, PET_DANCE } PetMood_t;
+
+typedef struct {
+    PetMood_t mood;          // Текущее выражение
+    int64_t since_ms;        // Начало выражения, мс
+    int64_t contact_ms;      // Последнее взаимодействие, мс
+    int64_t glance_ms;       // Следующая самостоятельная реакция, мс
+    int gaze_x, gaze_y;      // Смещение взгляда, пиксели
+    bool tracking;           // Взгляд следует за пальцем
+} Pet_t;
+
+typedef struct {
+    float x, y;              // Смещение центра взгляда, пиксели
+    float eye, width;        // Полуоси глаза, пиксели
+    float mouth, smile;      // Размер и изгиб рта, пиксели
+    float blush, tilt;       // Выраженность румянца и наклон бровей
+    float lift;              // Вертикальное смещение лица, пиксели
+    int64_t last_ms;         // Время последнего расчета, мс
+} Face_t;
+
+/* Меняет выражение с сохранением времени его начала */
+void Pet_React(Pet_t *pet, PetMood_t mood, int64_t now_ms, bool contact);
+/* Выбирает поведение между событиями */
+void Pet_Update(Pet_t *pet, int64_t now_ms, unsigned sleep_minutes, bool night, bool music);
+/* Переводит настроение в плавную позу по физическому времени */
+void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms, unsigned level);
