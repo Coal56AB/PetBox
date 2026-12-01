@@ -69,7 +69,7 @@ static void Storage(void)
     assert(settings.values[SET_EMPTY_MV] == EMPTY_MV && settings.values[SET_FULL_MV] == FULL_MV);
     const uint16_t legacy_v2[] = {2, 70, 25, 1, 60, 9, 3190, 4090};
     Settings_Decode(&settings, legacy_v2, sizeof(legacy_v2));
-    assert(settings.version == 4 && settings.values[SET_VOLUME] == 25);
+    assert(settings.version == 5 && settings.values[SET_VOLUME] == 25);
     assert(settings.values[SET_EMPTY_MV] == 3190 && settings.values[SET_FULL_MV] == 4090);
     assert(settings.colors[COLOR_EYES] == 0xf3f2db && settings.colors[COLOR_CHEEKS] == 0xe7a49b);
     assert(settings.colors[COLOR_EXPRESSION] == 0x9fe5cd);
@@ -78,8 +78,17 @@ static void Storage(void)
         uint32_t colors[3];  // Цвет по индексу детали
     } legacy_v3 = {{3, 70, 25, 1, 60, 9, 3190, 4090}, {0x123456, 0x345678, 0x781234}};
     Settings_Decode(&settings, &legacy_v3, sizeof(legacy_v3));
-    assert(settings.version == 4 && !settings.values[SET_MIC_FLIP] && settings.values[SET_SENSE] == 60);
+    assert(settings.version == 5 && !settings.values[SET_MIC_FLIP] && settings.values[SET_SENSE] == 60);
     assert(settings.colors[COLOR_CHEEKS] == 0x781234 && settings.values[SET_FULL_MV] == 4090);
+    Settings_t old_layout = settings;
+    old_layout.version = 4;
+    old_layout.values[SET_MIC_FLIP] = 1;
+    Settings_Decode(&restored, &old_layout, offsetof(Settings_t, pace));
+    assert(restored.values[SET_MIC_FLIP] == 1 && restored.colors[COLOR_CHEEKS] == 0x781234);
+    assert(restored.pace[PACE_FOLLOW] == 0 && restored.pace[PACE_STROKE] == 0 && restored.pace[PACE_TICKLE] == 0);
+    settings.pace[PACE_FOLLOW] = 168;
+    settings.pace[PACE_STROKE] = 591;
+    settings.pace[PACE_TICKLE] = 812;
     settings.values[SET_MIC_FLIP] = 1;
     settings.colors[COLOR_EYES] = 0x071325;
     settings.colors[COLOR_CHEEKS] = 0x8f04ac;
@@ -88,6 +97,7 @@ static void Storage(void)
     Settings_Decode(&restored, &settings, sizeof(settings));
     assert(restored.values[SET_FULL_MV] == 4100 && restored.values[SET_EMPTY_MV] == 3200);
     assert(restored.values[SET_MIC_FLIP] == 1);
+    assert(restored.pace[PACE_FOLLOW] == 168 && restored.pace[PACE_STROKE] == 591 && restored.pace[PACE_TICKLE] == 812);
     assert(restored.colors[COLOR_EYES] == 0x071325 && restored.colors[COLOR_CHEEKS] == 0x8f04ac);
     settings.colors[COLOR_EYES] = 0xffffffff;
     settings.values[SET_FULL_MV] = 50;

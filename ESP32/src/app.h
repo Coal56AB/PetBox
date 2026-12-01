@@ -20,10 +20,14 @@ typedef struct {
 int64_t App_Now(void);
 /* Задает начальную длительность таймера и состояние питомца */
 void App_Init(App_t *app);
+/* Сторона последней оценки на экране: -1 слева, 0 по центру, 1 справа */
+int App_SoundSide(const App_t *app);
 /* Принимает события BOOT, звука, времени и питания */
 void App_Update(App_t *app);
 /* Применяет параметр к устройству и сохраняет изменение */
 void App_Adjust(App_t *app, Setting_t field, int delta);
+/* Сохраняет измеренную скорость выбранного движения, пиксели/с */
+void App_SetPace(App_t *app, PaceSample_t field, uint16_t speed);
 /* Сохраняет палитру после завершенного изменения */
 void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT]);
 /* Меняет длительность остановленного таймера */

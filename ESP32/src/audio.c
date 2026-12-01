@@ -279,20 +279,30 @@ static void Analyze(bool listen)
     int64_t now = Now();
     bool listening = listen && sensitivity > 0 && now >= quiet_until;
     Noise_t event = Acoustics_Update(&acoustics, block, sensitivity, listening, now / 1000);
-    if (listening && acoustics.warmup >= 25) {
+    state.locating = listening && acoustics.warmup >= 25;
+    if (state.locating) {
         /* В тишине корреляция не расходует время звуковой задачи */
         float gate = acoustics.background * 1.65f + 150 + (100 - sensitivity) * 4;
         SoundBearing_t bearing = BEARING_UNKNOWN;
-        if (block.mean > gate)
+        if (block.mean > gate) {
+            state.signal_ms = now / 1000;
             bearing = Acoustics_Bearing(input, BLOCK);
+        }
         bearing = Acoustics_Focus(&focus, bearing, event, now / 1000);
         if (bearing != BEARING_UNKNOWN) {
             state.bearing = bearing;
+            state.bearing_ms = now / 1000;
             ++state.look_serial;
         }
     }
-    else
+    else {
         focus = (AcousticFocus_t){0};
+        /* Собственный отклик не стирает отметку вызвавшего его хлопка */
+        if (!sensitivity || (state.mode != AUDIO_QUIET && state.mode != AUDIO_EFFECT)) {
+            state.signal_ms = 0;
+            state.bearing_ms = 0;
+        }
+    }
 
     if (event != NO_NOISE) {
         state.noise = event;
@@ -356,6 +366,10 @@ static void AudioTask(void *context)
         /* Вход задает такт работы даже при отключенном динамике */
         if (esp_codec_dev_read(codec.microphone, input, sizeof(input)) != ESP_OK) {
             state.error = true;
+            state.locating = false;
+            state.signal_ms = 0;
+            state.bearing_ms = 0;
+            focus = (AcousticFocus_t){0};
             Stop();
             xQueueOverwrite(snapshots, &state);
             vTaskDelay(pdMS_TO_TICKS(40));

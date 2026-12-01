@@ -25,6 +25,8 @@ typedef struct {
     TouchAction_t active;     // Последняя реакция текущего контакта
     int origin_x, origin_y;   // Начало всего контакта, пиксели
     int cross_travel;         // Наибольшее вертикальное отклонение от начала, пиксели
+    uint32_t travel_ms;       // Суммарная длительность хода без длительных неподвижных пауз, мс
+    unsigned steps;           // Число принятых шагов за контакт
     float travel;             // Полный путь пальца, пиксели
     uint32_t at_last_ms;      // Последний отсчет на месте последней принятой точки, мс
     EyeHit_t first_eye;       // Глаз под пальцем при первом отсчете
@@ -37,3 +39,6 @@ typedef struct {
 void Gesture_Reset(TouchGesture_t *gesture, bool finger_down);
 /* Кнопки страниц и лицо используют общий контакт с одним владельцем */
 TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int x, int y, EyeHit_t eye, int64_t now_ms);
+
+/* Средняя путевая скорость замера, пиксели/с. Короткий или неподвижный контакт дает 0 */
+uint16_t Gesture_MeasuredSpeed(const TouchGesture_t *gesture);

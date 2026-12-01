@@ -68,6 +68,15 @@ void App_Adjust(App_t *app, Setting_t field, int delta)
     Services_Save(&app->settings);
 }
 
+/* Отдельный образец владельца сохраняется при завершении замера */
+void App_SetPace(App_t *app, PaceSample_t field, uint16_t speed)
+{
+    if ((unsigned)field >= PACE_COUNT || !speed || app->settings.pace[field] == speed)
+        return;
+    app->settings.pace[field] = speed;
+    Services_Save(&app->settings);
+}
+
 void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT])
 {
     if (memcmp(app->settings.colors, colors, sizeof(app->settings.colors)) == 0)
@@ -116,6 +125,17 @@ void App_Audio(App_t *app, AudioCommand_t command)
         Audio_Command(command, 0);
 }
 
+/* Одинаковая ориентация для взгляда и индикатора на экране */
+int App_SoundSide(const App_t *app)
+{
+    int first = app->settings.values[SET_MIC_FLIP] ? 1 : -1;
+    if (app->audio.bearing == BEARING_FIRST)
+        return first;
+    if (app->audio.bearing == BEARING_SECOND)
+        return -first;
+    return 0;
+}
+
 /* Обслуживает все события без ожидания периферии */
 void App_Update(App_t *app)
 {
@@ -158,12 +178,7 @@ void App_Update(App_t *app)
     }
     /* Слабый боковой звук ведет взгляд, касание и сон сохраняют приоритет */
     if (previous_look != app->audio.look_serial && !app->pet.tracking && app->pet.mood != PET_SLEEP) {
-        int side = 0;
-        if (app->audio.bearing == BEARING_FIRST)
-            side = -1;
-        else if (app->audio.bearing == BEARING_SECOND)
-            side = 1;
-        app->pet.gaze_x = side * (app->settings.values[SET_MIC_FLIP] ? -22 : 22);
+        app->pet.gaze_x = App_SoundSide(app) * 22;
         app->pet.gaze_y = 0;
         app->pet.glance_ms = now + 1900;
     }

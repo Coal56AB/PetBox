@@ -12,9 +12,9 @@
 #include "performance.h"
 
 LV_FONT_DECLARE(petbox_font);
-typedef enum { FACE, MENU, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS, PALETTE, PAGE_COUNT } Page_t;
-typedef enum { GO_MENU, GO_FACE, GO_CLOCK, GO_TIMER, GO_REC, GO_PLAYER, GO_SETTINGS, GO_EDIT, GO_DIAG, GO_PALETTE,
-    LESS, MORE, ACTION, SECONDARY, NEXT, PERF, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PALETTE_RESET } Action_t;
+typedef enum { FACE, MENU, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS, PALETTE, SOUND_LOCATOR, PACE_METER, PAGE_COUNT } Page_t;
+typedef enum { GO_MENU, GO_FACE, GO_CLOCK, GO_TIMER, GO_REC, GO_PLAYER, GO_SETTINGS, GO_EDIT, GO_DIAG, GO_PALETTE, GO_LOCATOR, GO_MEASURE,
+    LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PALETTE_RESET } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *object;       // Объект строки
@@ -45,6 +45,9 @@ static uint32_t draft_colors[PET_COLOR_COUNT];   // RGB888 по детали л�
 static lv_obj_t *role_buttons[PET_COLOR_COUNT];  // Кнопка выбора детали по PetColor_t
 static lv_obj_t *channels[3];                    // Ползунки красного, зеленого и синего каналов
 static lv_obj_t *palette_preview;
+static lv_obj_t *sound_ring;
+typedef enum { RING_EMPTY, RING_LEFT, RING_RIGHT, RING_BOTH } RingSector_t;
+static RingSector_t ring_sector;
 
 static lv_obj_t *menu_hint;
 static int64_t hint_until_ms, startup_profile_until_ms;
@@ -53,7 +56,13 @@ static lv_obj_t *charge_icon, *charge_fill;
 static int visible_charge = -1;
 static Page_t page, target;
 static bool profile, setting_clock;
+enum { SETTINGS_PAGES = SET_COUNT + PACE_COUNT };
 static unsigned setting_field;
+static lv_obj_t *setting_minus, *setting_plus, *measure_button;
+static bool measuring, short_sample;
+static const char *const pace_names[PACE_COUNT] = {
+    [PACE_FOLLOW] = "Веду пальцем", [PACE_STROKE] = "Глажу", [PACE_TICKLE] = "Смешу"
+};
 static DateField_t date_field;
 static struct tm editor;
 static int64_t next_frame;
@@ -117,8 +126,8 @@ static void Click(lv_event_t *event)
     if (screen_loading || touch.skip_click || target != page)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
-    static const Page_t destination[] = { MENU, FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS, PALETTE };
-    if (action <= GO_PALETTE) {
+    static const Page_t destination[] = { MENU, FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS, PALETTE, SOUND_LOCATOR, PACE_METER };
+    if (action <= GO_MEASURE) {
         target = destination[action];
         return;
     }
@@ -146,9 +155,11 @@ static void Click(lv_event_t *event)
             App_Audio(app, app->audio.mode == AUDIO_REPLAY ? AUDIO_STOP : AUDIO_LAST);
     }
     else if (page == SETTINGS) {
-        if (action == NEXT)
-            setting_field = (setting_field + 1) % SET_COUNT;
-        else {
+        if (action == PREVIOUS)
+            setting_field = (setting_field + SETTINGS_PAGES - 1) % SETTINGS_PAGES;
+        else if (action == NEXT)
+            setting_field = (setting_field + 1) % SETTINGS_PAGES;
+        else if (setting_field < SET_COUNT && (action == LESS || action == MORE)) {
             int amount = setting_field == SET_SLEEP || setting_field == SET_SOUNDS || setting_field == SET_MIC_FLIP ? 1 : 5;
             if (setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV)
                 amount = 10;
@@ -214,6 +225,69 @@ static void ScreenLoaded(lv_event_t *event)
 
 static void BuildPalette(View_t *view);
 
+/* На круге видны возможные стороны. У равной оценки симметричные участки сверху и снизу */
+static void DrawSoundRing(lv_event_t *event)
+{
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_point_t center = {box.x1 + 180, box.y1 + 180};
+    lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(event);
+    lv_draw_arc_dsc_t pen;
+    lv_draw_arc_dsc_init(&pen);
+    pen.width = 8;
+    pen.color = lv_color_hex(CARD);
+    lv_draw_arc(ctx, &pen, &center, 172, 0, 360);
+    pen.color = lv_color_hex(MINT);
+    if (ring_sector == RING_LEFT)
+        lv_draw_arc(ctx, &pen, &center, 172, 90, 270);
+    else if (ring_sector == RING_RIGHT)
+        lv_draw_arc(ctx, &pen, &center, 172, 270, 90);
+    else if (ring_sector == RING_BOTH) {
+        lv_draw_arc(ctx, &pen, &center, 172, 60, 120);
+        lv_draw_arc(ctx, &pen, &center, 172, 240, 300);
+    }
+}
+
+/* Последняя отметка кратко видна после хлопка и затем гаснет */
+static void RefreshLocator(View_t *view)
+{
+    const AudioStatus_t *audio = &app->audio;
+    int64_t now = App_Now();
+    RingSector_t sector = RING_EMPTY;
+    const char *caption;
+    if (!audio->ready)
+        caption = "Микрофоны недоступны";
+    else if (!app->settings.values[SET_SENSE])
+        caption = "Чувствительность 0%";
+    else if (audio->mode == AUDIO_RECORD)
+        caption = "Идет запись";
+    else if (audio->mode == AUDIO_MUSIC || audio->mode == AUDIO_REPLAY)
+        caption = "Идет воспроизведение";
+    else if (audio->bearing_ms && now - audio->bearing_ms <= 500) {
+        int side = App_SoundSide(app);
+        sector = side < 0 ? RING_LEFT : side > 0 ? RING_RIGHT : RING_BOTH;
+        caption = side < 0 ? "Слева" : side > 0 ? "Справа" : "Спереди или сзади";
+    }
+    else if (!audio->locating)
+        caption = "Пауза измерения";
+    else if (audio->signal_ms && now - audio->signal_ms <= 500)
+        caption = "Сторона неясна";
+    else
+        caption = "Тише порога";
+
+    Text(&view->value, "%s", caption);
+    if (audio->ready && audio->mode == AUDIO_QUIET && (audio->locating || !app->settings.values[SET_SENSE]))
+        Text(&view->detail, "Уровень %u%%", audio->level);
+    else if (sector != RING_EMPTY)
+        Text(&view->detail, "Последний отклик");
+    else
+        Text(&view->detail, "");
+    if (sector != ring_sector) {
+        ring_sector = sector;
+        lv_obj_invalidate(sound_ring);
+    }
+}
+
 /* Статические страницы появляются при первом входе и затем используются повторно */
 static void Build(Page_t id)
 {
@@ -233,6 +307,24 @@ static void Build(Page_t id)
         BuildPalette(view);
         return;
     }
+    if (id == PACE_METER) {
+        view->value.object = Label(view->root, 74, 232, "");
+        view->detail.object = Label(view->root, 169, 280, "");
+        view->action.object = Button(view, 180, 298, 136, "Отмена", GO_SETTINGS);
+        return;
+    }
+    if (id == SOUND_LOCATOR) {
+        sound_ring = lv_obj_create(view->root);
+        lv_obj_remove_style_all(sound_ring);
+        lv_obj_set_size(sound_ring, 360, 360);
+        lv_obj_clear_flag(sound_ring, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(sound_ring, DrawSoundRing, LV_EVENT_DRAW_MAIN_END, NULL);
+        Label(view->root, 73, 230, "Источник звука");
+        view->value.object = Label(view->root, 161, 284, "");
+        view->detail.object = Label(view->root, 201, 202, "");
+        Button(view, 180, 277, 170, "К настройкам", GO_SETTINGS);
+        return;
+    }
     Label(view->root, 48, 210, titles[id]);
     Button(view, 180, 307, 132, "К питомцу", GO_FACE);
     if (id == MENU) {
@@ -246,6 +338,19 @@ static void Build(Page_t id)
         return;
     }
     view->value.object = Label(view->root, 94, 270, "");
+    if (id == SETTINGS) {
+        view->detail.object = Label(view->root, 135, 156, "");
+        setting_minus = lv_obj_get_parent(Button(view, 74, 135, 48, "-", LESS));
+        setting_plus = lv_obj_get_parent(Button(view, 286, 135, 48, "+", MORE));
+        measure_button = lv_obj_get_parent(Button(view, 285, 135, 86, "Замер", GO_MEASURE));
+        lv_obj_add_flag(measure_button, LV_OBJ_FLAG_HIDDEN);
+        view->action.object = Label(view->root, 169, 236, "");
+        Button(view, 113, 207, 114, "Пред.", PREVIOUS);
+        Button(view, 247, 207, 114, "Далее", NEXT);
+        Button(view, 91, 256, 108, "Палитра", GO_PALETTE);
+        Button(view, 237, 256, 164, "Откуда звук", GO_LOCATOR);
+        return;
+    }
     view->detail.object = Label(view->root, 137, 304, "");
     if (id == PLAYER)
         lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_SCROLL_CIRCULAR);
@@ -275,11 +380,6 @@ static void Build(Page_t id)
     else if (id == EDITOR) {
         Button(view, 180, 197, 124, "Поле", NEXT);
         Button(view, 180, 251, 175, "Готово", ACTION);
-    }
-    else {
-        Button(view, 180, 197, 124, "Далее", NEXT);
-        Button(view, 109, 251, 144, "Дата и время", GO_EDIT);
-        Button(view, 251, 251, 122, "Палитра", GO_PALETTE);
     }
 }
 
@@ -653,9 +753,29 @@ void Ui_Touch(bool down, int x, int y)
         return;
     bool face = page == FACE;
     int64_t now = App_Now();
+    bool started = !touch.down && !touch.blocked && down;
     bool released = touch.down && !down;
     EyeHit_t eye = face && down && !touch.down ? EyeAt(x, y) : EYE_OUTSIDE;
     TouchAction_t action = Gesture_Sample(&touch, face, down, x, y, eye, now);
+    if (page == PACE_METER) {
+        if (started) {
+            lv_area_t cancel;
+            lv_obj_get_coords(lv_obj_get_parent(pages[PACE_METER].action.object), &cancel);
+            measuring = x < cancel.x1 || x > cancel.x2 || y < cancel.y1 || y > cancel.y2;
+            short_sample = false;
+        }
+        if (released && measuring) {
+            measuring = false;
+            uint16_t speed = Gesture_MeasuredSpeed(&touch);
+            if (speed) {
+                App_SetPace(app, (PaceSample_t)(setting_field - SET_COUNT), speed);
+                target = SETTINGS;
+            }
+            else
+                short_sample = true;
+        }
+        return;
+    }
     if (face && (released || action == TOUCH_TRACK))
         Pet_Release(&app->pet, now, action == TOUCH_TRACK || now - touch.start_ms >= TOUCH_SETTLE_MS);
     if (action == TOUCH_SWIPE && page != PALETTE) {
@@ -710,6 +830,13 @@ static void Refresh(View_t *view)
     case MENU:
         Text(&view->detail, "%s", battery_text);
         break;
+    case PACE_METER:
+        Text(&view->value, "%s", pace_names[setting_field - SET_COUNT]);
+        Text(&view->detail, "%s", measuring ? "Идет замер" : short_sample ? "Слишком короткий след" : "Проведите пальцем");
+        break;
+    case SOUND_LOCATOR:
+        RefreshLocator(view);
+        break;
     case CLOCK:
         if (app->sensors.clock_valid) {
             Text(&view->value, "%02d:%02d:%02d", date->tm_hour, date->tm_min, date->tm_sec);
@@ -749,14 +876,32 @@ static void Refresh(View_t *view)
         Text(&view->action, "%s", app->audio.mode == AUDIO_RECORD ? "Стоп" : "Запись");
         break;
     case SETTINGS:
+        if (setting_field >= SET_COUNT) {
+            unsigned sample = setting_field - SET_COUNT;
+            unsigned speed = app->settings.pace[sample];
+            lv_obj_add_flag(setting_minus, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(setting_plus, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(measure_button, LV_OBJ_FLAG_HIDDEN);
+            Text(&view->value, "%s", pace_names[sample]);
+            if (speed)
+                Text(&view->detail, "%u пикс/с", speed);
+            else
+                Text(&view->detail, "Нет замера");
+            static const unsigned threshold[PACE_COUNT] = { [PACE_FOLLOW] = TRACK_PX_PER_S,
+                [PACE_STROKE] = STROKE_PX_PER_S, [PACE_TICKLE] = SCRATCH_PX_PER_S };
+            if (app->sensors.storage_error)
+                Text(&view->action, "Ошибка памяти NVS");
+            else
+                Text(&view->action, sample == PACE_FOLLOW ? "Ориентир %u пикс/с" : "Вход от %u пикс/с", threshold[sample]);
+            break;
+        }
+        lv_obj_clear_flag(setting_minus, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(setting_plus, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(measure_button, LV_OBJ_FLAG_HIDDEN);
         Text(&view->value, "%s", settings[setting_field]);
         if (setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV) {
             unsigned mv = app->settings.values[setting_field];
-            if (app->sensors.battery_mv >= 0)
-                Text(&view->detail, "%u,%02u В   BAT %.2f В", mv / 1000, mv % 1000 / 10,
-                    app->sensors.battery_mv / 1000.0);
-            else
-                Text(&view->detail, "%u,%02u В", mv / 1000, mv % 1000 / 10);
+            Text(&view->detail, "%u,%02u В", mv / 1000, mv % 1000 / 10);
         }
         else if (setting_field == SET_MIC_FLIP)
             Text(&view->detail, "%s", app->settings.values[SET_MIC_FLIP] ? "Зеркально" : "Обычно");
@@ -765,7 +910,11 @@ static void Refresh(View_t *view)
         else
             Text(&view->detail, "%u %s", app->settings.values[setting_field], setting_field == SET_SLEEP ? "мин" : "%");
         if (app->sensors.storage_error)
-            Text(&view->detail, "Ошибка памяти NVS");
+            Text(&view->action, "Ошибка памяти NVS");
+        else if ((setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV) && app->sensors.battery_mv >= 0)
+            Text(&view->action, "BAT %.2f В", app->sensors.battery_mv / 1000.0);
+        else
+            Text(&view->action, "");
         break;
     case DIAGNOSTICS: {
         char voltage[16] = "---", temperature[16] = "---";
@@ -818,6 +967,10 @@ void Ui_Update(void)
         if (page == PALETTE) {
             memcpy(draft_colors, app->settings.colors, sizeof(draft_colors));
             ShowPalette();
+        }
+        if (page == PACE_METER) {
+            measuring = false;
+            short_sample = false;
         }
         if (page == EDITOR) {
             editor = app->sensors.clock_valid ? app->sensors.date :

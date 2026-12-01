@@ -194,6 +194,8 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
         gesture->origin_y = y;
         gesture->cross_travel = 0;
         gesture->travel = 0;
+        gesture->travel_ms = 0;
+        gesture->steps = 0;
         gesture->pace_travel = 0;
         gesture->pace_ms = 0;
         gesture->shifted = false;
@@ -223,6 +225,8 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
             slowed = SlowMotion(gesture, step, elapsed_ms);
         gesture->at_last_ms = (uint32_t)now_ms;
         gesture->travel += step;
+        gesture->travel_ms += elapsed_ms;
+        ++gesture->steps;
         gesture->newest = (gesture->newest + 1) % TRACE_POINTS;
         gesture->points[gesture->newest] = (TracePoint_t){ .x = x, .y = y, .time_ms = (uint32_t)now_ms, .step = step };
         if (gesture->count < TRACE_POINTS)
@@ -288,4 +292,12 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
     gesture->tap_x = x;
     gesture->tap_y = y;
     return TOUCH_TAP;
+}
+
+uint16_t Gesture_MeasuredSpeed(const TouchGesture_t *gesture)
+{
+    if (gesture->steps < 3 || gesture->travel < 36 || gesture->travel_ms < 60)
+        return 0;
+    float speed = 1000.0f * gesture->travel / gesture->travel_ms;
+    return (uint16_t)fminf(speed + 0.5f, UINT16_MAX);
 }

@@ -27,7 +27,7 @@ unsigned Setting_Max(Setting_t setting)
 /* Версия 1 содержала байт версии и пять однобайтных параметров */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
 {
-    *settings = (Settings_t){ .version = 4, .values = {
+    *settings = (Settings_t){ .version = 5, .values = {
         [SET_LIGHT] = 65, [SET_VOLUME] = 45, [SET_SOUNDS] = 1, [SET_SENSE] = 50,
         [SET_SLEEP] = 5, [SET_EMPTY_MV] = 3310, [SET_FULL_MV] = 4070 } };
     memcpy(settings->colors, pet_default_colors, sizeof(settings->colors));
@@ -35,7 +35,14 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
     unsigned fields = 0;
     if (size == sizeof(stored) && blob) {
         memcpy(&stored, blob, size);
-        if (stored.version == settings->version)
+        if (stored.version == settings->version) {
+            fields = SET_COUNT;
+            memcpy(settings->pace, stored.pace, sizeof(settings->pace));
+        }
+    }
+    else if (size == offsetof(Settings_t, pace) && blob) {
+        memcpy(&stored, blob, size);
+        if (stored.version == 4)
             fields = SET_COUNT;
     }
     else if (blob) {
