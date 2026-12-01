@@ -136,6 +136,18 @@ void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT])
     Services_Save(&app->settings);
 }
 
+bool App_SetPetName(App_t *app, const char *name)
+{
+    if (!Settings_PetNameValid(name))
+        return false;
+    if (strcmp(app->settings.pet_name, name)) {
+        memset(app->settings.pet_name, 0, sizeof(app->settings.pet_name));
+        memcpy(app->settings.pet_name, name, strlen(name) + 1);
+        Services_Save(&app->settings);
+    }
+    return true;
+}
+
 void App_ClockZone(App_t *app, int quarters, bool automatic)
 {
     int slot = CLOCK_ZONE_ZERO + quarters;

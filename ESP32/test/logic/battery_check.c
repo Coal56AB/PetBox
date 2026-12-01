@@ -70,7 +70,7 @@ static void Storage(void)
     assert(settings.values[SET_EMPTY_MV] == EMPTY_MV && settings.values[SET_FULL_MV] == FULL_MV);
     const uint16_t legacy_v2[] = {2, 70, 25, 1, 60, 9, 3190, 4090};
     Settings_Decode(&settings, legacy_v2, sizeof(legacy_v2));
-    assert(settings.version == 11 && settings.values[SET_VOLUME] == 25);
+    assert(settings.version == 12 && settings.values[SET_VOLUME] == 25);
     assert(settings.values[SET_EMPTY_MV] == 3190 && settings.values[SET_FULL_MV] == 4090);
     assert(settings.colors[COLOR_EYES] == 0xf3f2db && settings.colors[COLOR_CHEEKS] == 0xe7a49b);
     assert(settings.colors[COLOR_EXPRESSION] == 0x9fe5cd);
@@ -79,7 +79,7 @@ static void Storage(void)
         uint32_t colors[3];  // Цвет по индексу детали
     } legacy_v3 = {{3, 70, 25, 1, 60, 9, 3190, 4090}, {0x123456, 0x345678, 0x781234}};
     Settings_Decode(&settings, &legacy_v3, sizeof(legacy_v3));
-    assert(settings.version == 11 && !settings.values[SET_MIC_FLIP] && settings.values[SET_SENSE] == 60);
+    assert(settings.version == 12 && !settings.values[SET_MIC_FLIP] && settings.values[SET_SENSE] == 60);
     assert(settings.colors[COLOR_CHEEKS] == 0x781234 && settings.values[SET_FULL_MV] == 4090);
     Settings_t old_layout = settings;
     old_layout.version = 4;
@@ -120,7 +120,7 @@ static void Storage(void)
     memcpy(legacy_v7, &settings, sizeof(legacy_v7));
     legacy_v7[55] = 0xff;
     Settings_Decode(&restored, legacy_v7, sizeof(legacy_v7));
-    assert(restored.version == 11 && restored.values[SET_DETAIL] == 1 && restored.pace[PACE_STROKE] == 591);
+    assert(restored.version == 12 && restored.values[SET_DETAIL] == 1 && restored.pace[PACE_STROKE] == 591);
     assert(memcmp(&restored.alarms[0], &settings.alarms[0], sizeof(AlarmConfig_t)) == 0);
     for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
         assert(!restored.reminders[slot].enabled && !restored.reminders[slot].days);
@@ -165,7 +165,7 @@ static void ClockStorage(void)
 {
     Settings_t settings, restored;
     Settings_Decode(&settings, NULL, 0);
-    assert(settings.version == 11 && sizeof(settings) == 76);
+    assert(settings.version == 12 && sizeof(settings) == 100);
     assert(!Setting_ClockZone(&settings) && !Setting_ClockAuto(&settings));
     settings.dnd = 1;
     for (unsigned encoded = 0; encoded <= UINT8_MAX; ++encoded) {
@@ -212,6 +212,51 @@ static void TemperamentStorage(void)
     assert(!Setting_Value(&restored, SET_DND) && !Setting_ClockAuto(&restored));
 }
 
+/* Имя живет отдельно от прежних полей и сохраняется только в версии 12. */
+static void PetNameStorage(void)
+{
+    Settings_t settings, restored;
+    Settings_Decode(&settings, NULL, 0);
+    assert(strcmp(settings.pet_name, "Петбокс") == 0);
+    assert(Settings_PetNameValid("А"));
+    assert(Settings_PetNameValid("x"));
+    assert(Settings_PetNameValid("Ёж Max 9"));
+    assert(Settings_PetNameValid("ЁёЯяннРсКвЮя"));
+    static const char *const invalid[] = { // Неверные имена по номеру примера
+        NULL, "", " ", "Лютик ", " Лютик", "Лютик  2", "А\tБ", "А\nБ", "А-Б",
+        "0123456789012", "ЁёЯяннРсКвЮяЁ", "Имя\xd0", "\xc0\xaf", "\xd1\x20", "🎵"
+    };
+    for (unsigned index = 0; index < sizeof(invalid) / sizeof(*invalid); ++index)
+        assert(!Settings_PetNameValid(invalid[index]));
+
+    settings.temperament = TEMPERAMENT_LIVELY;
+    settings.dnd = 1;
+    settings.alarms[0].hour = 12;
+    settings.values[SET_SLEEP] = 9;
+    strcpy(settings.pet_name, "ЁёЯяннРсКвЮя");
+    assert(strlen(settings.pet_name) == PET_NAME_BYTES - 1);
+    Settings_Decode(&restored, &settings, sizeof(settings));
+    assert(strcmp(restored.pet_name, settings.pet_name) == 0);
+    assert(restored.temperament == TEMPERAMENT_LIVELY && restored.dnd == 1);
+
+    settings.version = 11;
+    Settings_Decode(&restored, &settings, 76);
+    assert(strcmp(restored.pet_name, "Петбокс") == 0);
+    assert(restored.temperament == TEMPERAMENT_LIVELY && restored.dnd == 1 && restored.alarms[0].hour == 12);
+    Settings_Decode(&restored, &settings, sizeof(settings));
+    assert(restored.temperament == TEMPERAMENT_NORMAL && !restored.dnd && restored.alarms[0].hour == 7);
+
+    settings.version = 12;
+    Settings_Decode(&restored, &settings, 76);
+    assert(strcmp(restored.pet_name, "Петбокс") == 0 && !restored.dnd);
+    memset(settings.pet_name, 'A', sizeof(settings.pet_name));
+    assert(!Settings_PetNameValid(settings.pet_name));
+    Settings_Decode(&restored, &settings, sizeof(settings));
+    assert(strcmp(restored.pet_name, "Петбокс") == 0);
+    assert(restored.temperament == TEMPERAMENT_LIVELY && restored.dnd == 1 && restored.alarms[0].hour == 12);
+    assert(restored.values[SET_SLEEP] == 9);
+}
+
 int main(void)
 {
     Scale(EMPTY_MV, FULL_MV);
@@ -220,6 +265,7 @@ int main(void)
     Storage();
     ClockStorage();
     TemperamentStorage();
+    PetNameStorage();
     puts("battery, settings: OK");
     return 0;
 }

@@ -45,6 +45,8 @@ void App_Adjust(App_t *app, Setting_t field, int delta);
 void App_SetPace(App_t *app, PaceSample_t field, uint16_t speed);
 /* Сохраняет палитру после завершенного изменения */
 void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT]);
+/* Сохраняет подтвержденное имя питомца. */
+bool App_SetPetName(App_t *app, const char *name);
 /* Меняет длительность остановленного таймера */
 void App_Duration(App_t *app, int minutes);
 /* Переключает запуск и паузу */

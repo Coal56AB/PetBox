@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "main.c"
          "app/app.c" "app/settings.c" "app/alarm.c" "app/alarm_screen.c" "app/stopwatch.c" "app/pomodoro.c" "app/voice_command.c"
-         "pet/pet.c" "pet/face.c"
+         "pet/pet.c" "pet/face.c" "pet/name_screen.c"
          "games/games.c" "games/game_screen.c"
          "input/button.c" "input/gesture.c"
          "sensors/services.c" "sensors/battery.c" "board/board.c"

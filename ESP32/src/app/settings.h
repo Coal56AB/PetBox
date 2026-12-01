@@ -10,6 +10,7 @@ typedef enum { TEMPERAMENT_CALM, TEMPERAMENT_NORMAL, TEMPERAMENT_LIVELY, TEMPERA
 typedef enum { PACE_FOLLOW, PACE_STROKE, PACE_TICKLE, PACE_COUNT } PaceSample_t;
 typedef enum { COLOR_EYES, COLOR_EXPRESSION, COLOR_CHEEKS, PET_COLOR_COUNT } PetColor_t;
 enum { CLOCK_ZONE_ZERO = 48, CLOCK_ZONE_MAX = 104, CLOCK_ZONE_AUTO = 128, CLOCK_ZONE_STEP_MIN = 15 };
+enum { PET_NAME_BYTES = 25, PET_NAME_CHARS = 12 };
 extern const uint32_t pet_default_colors[PET_COLOR_COUNT]; // Исходный RGB888 по детали лица
 
 typedef struct {
@@ -23,10 +24,13 @@ typedef struct {
     uint8_t dnd;                 // Режим "Не беспокоить", 0 или 1
     uint8_t clock_zone;          // Смещение UTC со сдвигом на CLOCK_ZONE_ZERO в четвертях часа, старший бит автовремени
     uint8_t temperament;         // Характер питомца по Temperament_t
+    char pet_name[PET_NAME_BYTES]; // Имя питомца UTF-8 по индексу байта
 } Settings_t;
 
-/* Восстанавливает действующие поля версий 1-11 поверх начальных настроек */
+/* Восстанавливает действующие поля версий 1-12 поверх начальных настроек */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size);
+/* Проверяет алфавит и длину имени UTF-8 в знаках. */
+bool Settings_PetNameValid(const char *name);
 /* Возвращает значение по номеру настройки независимо от поля хранения */
 unsigned Setting_Value(const Settings_t *settings, Setting_t setting);
 /* Возвращает знаковое смещение UTC в четвертях часа */

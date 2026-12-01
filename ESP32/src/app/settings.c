@@ -44,10 +44,48 @@ unsigned Setting_Max(Setting_t setting)
     return maximum[setting];
 }
 
+/* Имя содержит русские и латинские буквы, цифры и одиночные пробелы между словами. */
+bool Settings_PetNameValid(const char *name)
+{
+    if (!name)
+        return false;
+
+    const unsigned char *bytes = (const unsigned char *)name;
+    unsigned chars = 0;
+    bool previous_space = true;
+    for (size_t index = 0; index < PET_NAME_BYTES; ++index) {
+        unsigned byte = bytes[index];
+        if (!byte)
+            return !previous_space;
+        if (++chars > PET_NAME_CHARS)
+            return false;
+        if (byte == ' ') {
+            if (previous_space)
+                return false;
+            previous_space = true;
+            continue;
+        }
+        previous_space = false;
+        if ((byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9'))
+            continue;
+
+        /* Следующий байт завершает только допустимую русскую букву. */
+        if ((byte != 0xd0 && byte != 0xd1) || index + 1 == PET_NAME_BYTES)
+            return false;
+        unsigned next = bytes[++index];
+        if ((next & 0xc0) != 0x80)
+            return false;
+        unsigned letter = ((byte & 0x1f) << 6) | (next & 0x3f);
+        if ((letter < 0x410 || letter > 0x44f) && letter != 0x401 && letter != 0x451)
+            return false;
+    }
+    return false;
+}
+
 /* Версия 1 содержала байт версии и пять однобайтных параметров */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
 {
-    *settings = (Settings_t){ .version = 11, .clock_zone = CLOCK_ZONE_ZERO,
+    *settings = (Settings_t){ .version = 12, .clock_zone = CLOCK_ZONE_ZERO, .pet_name = "Петбокс",
         .temperament = TEMPERAMENT_NORMAL, .values = {
         [SET_LIGHT] = 65, [SET_VOLUME] = 45, [SET_SOUNDS] = 1, [SET_SENSE] = 50,
         [SET_SLEEP] = 5, [SET_EMPTY_MV] = 3310, [SET_FULL_MV] = 4070 } };
@@ -57,16 +95,17 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
         settings->reminders[slot] = (AlarmConfig_t){ .hour = 12, .volume = 35 };
     }
     /* В версиях 4 и 5 два байта перед палитрой служили выравниванию, в версии 6 там хранится вид утилит */
-    enum { LEGACY_V7_SIZE = 56, LEGACY_V8_TO_V10_SIZE = 72 };
+    enum { LEGACY_V7_SIZE = 56, LEGACY_V8_TO_V10_SIZE = 72, LEGACY_V11_SIZE = 76 };
     _Static_assert(offsetof(Settings_t, colors) == 20 && offsetof(Settings_t, pace) == 32 &&
         offsetof(Settings_t, alarms) == 40 && offsetof(Settings_t, reminders) == 55 && offsetof(Settings_t, dnd) == 70 &&
         offsetof(Settings_t, clock_zone) == 71 && offsetof(Settings_t, temperament) == LEGACY_V8_TO_V10_SIZE &&
-        sizeof(AlarmConfig_t) == 5 && sizeof(Settings_t) == 76, "NVS layout");
+        offsetof(Settings_t, pet_name) == 73 && sizeof(AlarmConfig_t) == 5 && sizeof(Settings_t) == 100, "NVS layout");
     Settings_t stored = {0};
     unsigned fields = 0;
-    if (blob && (size == sizeof(stored) || size == LEGACY_V8_TO_V10_SIZE || size == LEGACY_V7_SIZE)) {
+    if (blob && (size == sizeof(stored) || size == LEGACY_V11_SIZE || size == LEGACY_V8_TO_V10_SIZE || size == LEGACY_V7_SIZE)) {
         memcpy(&stored, blob, size);
-        bool has_temperament = size == sizeof(stored) && stored.version == settings->version;
+        bool has_pet_name = size == sizeof(stored) && stored.version == settings->version;
+        bool has_temperament = has_pet_name || (size == LEGACY_V11_SIZE && stored.version == 11);
         bool legacy = size == LEGACY_V8_TO_V10_SIZE;
         bool has_clock_zone = has_temperament || (legacy && stored.version == 10);
         bool has_dnd = has_clock_zone || (legacy && stored.version == 9);
@@ -82,6 +121,10 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
                 settings->clock_zone = stored.clock_zone;
             if (has_temperament && stored.temperament <= Setting_Max(SET_TEMPERAMENT))
                 settings->temperament = stored.temperament;
+            if (has_pet_name && Settings_PetNameValid(stored.pet_name)) {
+                memset(settings->pet_name, 0, sizeof(settings->pet_name));
+                memcpy(settings->pet_name, stored.pet_name, strlen(stored.pet_name));
+            }
             for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
                 if (Alarm_Valid(stored.alarms[slot]))
                     settings->alarms[slot] = stored.alarms[slot];
