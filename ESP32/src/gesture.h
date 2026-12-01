@@ -11,7 +11,7 @@ typedef struct {
     float step;               // Путь от предыдущего отсчета, пиксели
 } TracePoint_t;
 
-typedef enum { TOUCH_NONE, TOUCH_SWIPE, TOUCH_TAP, TOUCH_DOUBLE, TOUCH_HOLD, TOUCH_STROKE,
+typedef enum { TOUCH_NONE, TOUCH_SWIPE_RIGHT, TOUCH_SWIPE_LEFT, TOUCH_TAP, TOUCH_DOUBLE, TOUCH_HOLD, TOUCH_STROKE,
     TOUCH_WINK_LEFT, TOUCH_WINK_RIGHT, TOUCH_CIRCLE, TOUCH_SCRATCH, TOUCH_TRACK, TOUCH_TAP_BURST } TouchAction_t;
 typedef enum { EYE_OUTSIDE, EYE_LEFT, EYE_RIGHT } EyeHit_t;
 typedef struct {

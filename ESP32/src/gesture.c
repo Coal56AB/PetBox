@@ -91,6 +91,9 @@ static TouchAction_t Figure(const TouchGesture_t *gesture, bool released)
     uint32_t first_turn_ms = 0;
     bool stroke = false;
     bool detailed = gesture->active == TOUCH_CIRCLE || gesture->active == TOUCH_SCRATCH;
+    int horizontal = abs(tip.x - gesture->origin_x);
+    bool navigation = !released && !gesture->expressed && gesture->cross_travel * 2 <= horizontal &&
+        gesture->travel <= horizontal * 1.16f + 6;
     ScratchAxis(gesture, &axis_x, &axis_y);
     for (unsigned offset = 1; offset < gesture->count; ++offset) {
         largest_step = fmaxf(largest_step, gesture->points[index].step);
@@ -118,7 +121,7 @@ static TouchAction_t Figure(const TouchGesture_t *gesture, bool released)
             return TOUCH_CIRCLE;
 
         /* Прямой ход после фигуры длиннее, пологая дуга круга сохраняет спираль */
-        bool menu_direction = !released && !gesture->expressed && x < 0 && height * 2 <= -x;
+        bool menu_direction = navigation && height * 2 <= abs(x);
         int distance_sq = x * x + y * y;
         int threshold = detailed ? 90 : STROKE_PX;
         if (!menu_direction && offset >= 2 && distance_sq >= threshold * threshold) {
@@ -249,11 +252,11 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
         if (!face || gesture->shifted || now_ms - gesture->start_ms >= TAP_BURST_INTERVAL_MS)
             gesture->burst_count = 0;
 
-        int forward = face ? dx : -dx;
+        int forward = abs(dx);
         if (!gesture->expressed && gesture->count >= 3 && forward >= MENU_SWIPE_PX &&
             FastEnough(forward, (uint32_t)(now_ms - gesture->start_ms), NAV_PX_PER_S) &&
             gesture->cross_travel * 4 <= forward && gesture->travel <= 1.16f * forward)
-            return TOUCH_SWIPE;
+            return dx > 0 ? TOUCH_SWIPE_RIGHT : TOUCH_SWIPE_LEFT;
         if (!face || gesture->expressed || now_ms - gesture->start_ms >= TOUCH_SETTLE_MS)
             return TOUCH_NONE;
         if (gesture->shifted)

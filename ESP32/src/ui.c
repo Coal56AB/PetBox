@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "gesture.h"
+#include "games.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -12,8 +13,8 @@
 #include "performance.h"
 
 LV_FONT_DECLARE(petbox_font);
-typedef enum { FACE, MENU, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS, PALETTE, SOUND_LOCATOR, PACE_METER, PAGE_COUNT } Page_t;
-typedef enum { GO_MENU, GO_FACE, GO_CLOCK, GO_TIMER, GO_REC, GO_PLAYER, GO_SETTINGS, GO_EDIT, GO_DIAG, GO_PALETTE, GO_LOCATOR, GO_MEASURE,
+typedef enum { FACE, MENU, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS, PALETTE, SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, PAGE_COUNT } Page_t;
+typedef enum { GO_MENU, GO_FACE, GO_CLOCK, GO_TIMER, GO_REC, GO_PLAYER, GO_SETTINGS, GO_EDIT, GO_DIAG, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_GAMES,
     LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PALETTE_RESET } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_FIELDS } DateField_t;
 typedef struct {
@@ -67,6 +68,16 @@ static const char *const pace_names[PACE_COUNT] = {
 static DateField_t date_field;
 static struct tm editor;
 static int64_t next_frame;
+static GameKind_t selected_game;
+static GameRound_t round_state;
+static lv_obj_t *game_strip, *game_cards[GAME_COUNT]; // Карточки по GameKind_t
+static lv_obj_t *game_keys[MEMORY_KEYS];              // Клавиши по номеру ответа
+static Label_t key_text[MEMORY_KEYS];                 // Подпись по номеру клавиши
+static int strip_origin_y;
+enum { CARD_HEIGHT = 72, CARD_STEP = 80, STRIP_CENTER = 62 };
+static const char *const game_titles[GAME_COUNT] = { "Огоньки", "Сигнал", "Эхо" };
+static const char *const game_hints[GAME_COUNT] = { "Поймай пять огоньков", "Дождись сигнала", "Повтори вспышки" };
+
 
 /* Одно и то же значение сохраняет текущую область экрана чистой */
 static void Text(Label_t *label, const char *format, ...)
@@ -127,8 +138,8 @@ static void Click(lv_event_t *event)
     if (screen_loading || touch.skip_click || target != page)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
-    static const Page_t destination[] = { MENU, FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS, PALETTE, SOUND_LOCATOR, PACE_METER };
-    if (action <= GO_MEASURE) {
+    static const Page_t destination[] = { MENU, FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS, PALETTE, SOUND_LOCATOR, PACE_METER, GAME_LIST };
+    if (action <= GO_GAMES) {
         target = destination[action];
         return;
     }
@@ -214,6 +225,197 @@ static lv_obj_t *Button(View_t *view, int x, int y, int width, const char *capti
     return label;
 }
 
+/* Геометрия игровой карточки или клавиши задает и видимую область, и область касания */
+static lv_obj_t *GameBox(lv_obj_t *parent, int x, int y, int width, int height, int radius, uint32_t color)
+{
+    lv_obj_t *box = lv_obj_create(parent);
+    lv_obj_remove_style_all(box);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_ADV_HITTEST);
+    lv_obj_set_size(box, width, height);
+    lv_obj_set_pos(box, x, y);
+    lv_obj_set_style_radius(box, radius, 0);
+    lv_obj_set_style_bg_color(box, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    return box;
+}
+
+static void StripPosition(void *strip, int32_t y)
+{
+    lv_obj_set_y(strip, y);
+}
+
+/* У границ списка остается пустое место со стороны отсутствующей карточки */
+static void SelectGame(int index, bool animate)
+{
+    if (index >= 0 && index < GAME_COUNT)
+        selected_game = (GameKind_t)index;
+    for (unsigned i = 0; i < GAME_COUNT; ++i)
+        lv_obj_set_style_bg_color(game_cards[i], lv_color_hex(i == (unsigned)selected_game ? 0x346661 : CARD), 0);
+
+    int y = STRIP_CENTER - (int)selected_game * CARD_STEP;
+    lv_anim_del(game_strip, StripPosition);
+    if (!animate) {
+        lv_obj_set_y(game_strip, y);
+        return;
+    }
+    lv_anim_t slide;
+    lv_anim_init(&slide);
+    lv_anim_set_var(&slide, game_strip);
+    lv_anim_set_exec_cb(&slide, StripPosition);
+    lv_anim_set_values(&slide, lv_obj_get_y(game_strip), y);
+    lv_anim_set_path_cb(&slide, lv_anim_path_ease_out);
+    lv_anim_set_time(&slide, 130);
+    lv_anim_start(&slide);
+}
+
+static void BuildGames(View_t *view)
+{
+    Label(view->root, 46, 180, "Игры");
+    lv_obj_t *window = GameBox(view->root, 45, 70, 270, 196, 0, BACKGROUND);
+    game_strip = GameBox(window, 0, 0, 270, GAME_COUNT * CARD_STEP, 0, BACKGROUND);
+    for (unsigned i = 0; i < GAME_COUNT; ++i) {
+        game_cards[i] = GameBox(game_strip, 5, i * CARD_STEP, 260, CARD_HEIGHT, 22, CARD);
+        Label(game_cards[i], 24, 242, game_titles[i]);
+        lv_obj_t *hint = Label(game_cards[i], 51, 246, game_hints[i]);
+        lv_obj_set_style_text_color(hint, lv_color_hex(MINT), 0);
+    }
+    SelectGame(selected_game, false);
+    Button(view, 180, 303, 145, "К питомцу", GO_FACE);
+}
+
+static bool GameHit(lv_obj_t *object, int x, int y)
+{
+    lv_point_t point = { .x = x, .y = y };
+    return !lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN) && lv_obj_hit_test(object, &point);
+}
+
+/* Покой до касания, вертикальный сдвиг за пальцем и один шаг после отпускания */
+static void ListTouch(bool started, bool released, int x, int y)
+{
+    if (started) {
+        lv_anim_del(game_strip, StripPosition);
+        strip_origin_y = lv_obj_get_y(game_strip);
+    }
+    int dy = y - touch.origin_y, dx = x - touch.origin_x;
+    if (touch.down && abs(dy) > 10 && abs(dy) > abs(dx)) {
+        int position = strip_origin_y + dy;
+        position = LV_CLAMP(STRIP_CENTER - (GAME_COUNT - 1) * CARD_STEP, position, STRIP_CENTER);
+        lv_obj_set_y(game_strip, position);
+    }
+    if (!released)
+        return;
+
+    int selected = selected_game;
+    if (abs(dy) >= 38 && abs(dy) > abs(dx))
+        selected += dy < 0 ? 1 : -1;
+    else if (!touch.skip_click && GameHit(lv_obj_get_parent(game_strip), x, y)) {
+        for (int i = 0; i < GAME_COUNT; ++i) {
+            if (GameHit(game_cards[i], x, y)) {
+                if (i == selected)
+                    target = GAME_PLAY;
+                selected = i;
+                break;
+            }
+        }
+    }
+    SelectGame(selected, true);
+}
+
+static void BuildRound(View_t *view)
+{
+    view->value.object = Label(view->root, 48, 188, "");
+    view->detail.object = Label(view->root, 94, 250, "");
+    for (unsigned i = 0; i < MEMORY_KEYS; ++i) {
+        game_keys[i] = GameBox(view->root, 0, 0, 66, 66, 33, CARD);
+        key_text[i].object = Label(game_keys[i], 33, 64, "");
+        key_text[i].text[0] = 0;
+    }
+    Button(view, 180, 300, 140, "К играм", GO_GAMES);
+}
+
+/* Содержимое площадки меняется на границах игровых состояний */
+static void PaintRound(void)
+{
+    View_t *view = &pages[GAME_PLAY];
+    GameRound_t *round = &round_state;
+    bool ended = round->phase == ROUND_LOST || round->phase == ROUND_WON;
+    Text(&view->value, "%s", game_titles[round->kind]);
+    if (ended) {
+        if (round->phase == ROUND_LOST)
+            Text(&view->detail, "%s", round->kind == GAME_SIGNAL ? "Рановато!" : "Другая клавиша");
+        else if (round->kind == GAME_LIGHTS)
+            Text(&view->detail, "Пять за %lld,%02lld с", (long long)(round->result_ms / 1000), (long long)(round->result_ms / 10 % 100));
+        else if (round->kind == GAME_SIGNAL)
+            Text(&view->detail, "Реакция %lld мс", (long long)round->result_ms);
+        else
+            Text(&view->detail, "Все пять верно!");
+    }
+    else if (round->kind == GAME_LIGHTS)
+        Text(&view->detail, "Огоньки %u / %u", round->hits, LIGHT_COUNT);
+    else if (round->kind == GAME_SIGNAL)
+        Text(&view->detail, "%s", round->phase == ROUND_WAIT ? "Жди зеленого" : "Жми сейчас!");
+    else
+        Text(&view->detail, round->phase == ROUND_INPUT ? "Твой ход %u / %u" : "Запомни %u / %u",
+            round->phase == ROUND_INPUT ? round->hits : round->shown + 1, round->length);
+
+    static const int centers[LIGHT_POSITIONS][2] = { // Позиция огонька, координаты x и y в пикселях
+        {90,144}, {150,142}, {215,142}, {270,154}, {264,222}, {205,238}, {144,224}, {88,210}
+    };
+    unsigned count = !ended && round->kind == GAME_MEMORY ? MEMORY_KEYS : 1;
+    for (unsigned i = 0; i < MEMORY_KEYS; ++i) {
+        lv_obj_t *key = game_keys[i];
+        if (i >= count) {
+            lv_obj_add_flag(key, LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        int x = 180, y = 181, size = 100;
+        uint32_t color = CARD;
+        if (ended)
+            Text(&key_text[i], "Еще раз");
+        else if (round->kind == GAME_LIGHTS) {
+            x = centers[round->light][0];
+            y = centers[round->light][1];
+            size = 54;
+            color = 0xffc566;
+            Text(&key_text[i], "");
+        }
+        else if (round->kind == GAME_SIGNAL) {
+            color = round->phase == ROUND_WAIT ? 0x80504e : 0x3e8468;
+            Text(&key_text[i], "%s", round->phase == ROUND_WAIT ? "Жди" : "Жми!");
+        }
+        else {
+            x = 98 + 82 * (int)i;
+            size = 68;
+            if (round->phase == ROUND_FLASH && round->sequence[round->shown] == i)
+                color = 0x598d76;
+            Text(&key_text[i], "%u", i + 1);
+        }
+        lv_obj_clear_flag(key, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_size(key, size, size);
+        lv_obj_set_pos(key, x - size / 2, y - size / 2);
+        lv_obj_set_style_radius(key, size / 2, 0);
+        lv_obj_set_style_bg_color(key, lv_color_hex(color), 0);
+        lv_obj_set_width(key_text[i].object, size);
+        lv_obj_center(key_text[i].object);
+    }
+}
+
+/* Одна игровая команда на начало контакта, включая фальстарт до сигнала */
+static void RoundTouch(int x, int y, int64_t now)
+{
+    for (unsigned i = 0; i < MEMORY_KEYS; ++i) {
+        if (!GameHit(game_keys[i], x, y))
+            continue;
+        if (round_state.phase == ROUND_WON || round_state.phase == ROUND_LOST)
+            Game_Start(&round_state, selected_game, now);
+        else
+            Game_Press(&round_state, i, now);
+        PaintRound();
+        return;
+    }
+}
+
 /* LVGL пропускает опрос при анимации. Снимок сенсора учитывает палец на стыке экранов */
 static void ScreenLoaded(lv_event_t *event)
 {
@@ -221,6 +423,8 @@ static void ScreenLoaded(lv_event_t *event)
         return;
     int x, y;
     Gesture_Reset(&touch, Services_Touch(&x, &y));
+    if (page == GAME_PLAY && round_state.kind == GAME_LIGHTS)
+        round_state.start_ms = App_Now();
     screen_loading = false;
 }
 
@@ -304,6 +508,14 @@ static void Build(Page_t id)
         return;
     static const char *const titles[] = { "", "Помощник", "Часы", "Таймер", "Диктофон", "Музыка",
         "Настройки", "Дата и время", "Устройство", "Палитра" };
+    if (id == GAME_LIST) {
+        BuildGames(view);
+        return;
+    }
+    if (id == GAME_PLAY) {
+        BuildRound(view);
+        return;
+    }
     if (id == PALETTE) {
         BuildPalette(view);
         return;
@@ -713,7 +925,7 @@ void Ui_Init(App_t *device)
     lv_obj_add_flag(charge_icon, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(face_charge.object, LV_OBJ_FLAG_HIDDEN);
 
-    menu_hint = Label(pages[FACE].root, 284, 252, "Длинный свайп вправо\nоткроет меню");
+    menu_hint = Label(pages[FACE].root, 284, 252, "Влево - игры\nВправо - меню");
     hint_until_ms = App_Now() + 4000;
     startup_profile_until_ms = hint_until_ms;
     profile = true;
@@ -779,9 +991,25 @@ void Ui_Touch(bool down, int x, int y)
     }
     if (face && (released || action == TOUCH_TRACK))
         Pet_Release(&app->pet, now, action == TOUCH_TRACK || now - touch.start_ms >= TOUCH_SETTLE_MS);
-    if (action == TOUCH_SWIPE && page != PALETTE) {
-        target = face ? MENU : FACE;
+    if (page == GAME_PLAY) {
+        if (started)
+            RoundTouch(x, y, now);
+        return;
+    }
+    if (page == GAME_LIST) {
+        if (action == TOUCH_SWIPE_RIGHT)
+            target = FACE;
+        else
+            ListTouch(started, released, x, y);
+        return;
+    }
+    if (face && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
+        target = action == TOUCH_SWIPE_LEFT ? GAME_LIST : MENU;
         app->pet.tracking = false;
+        return;
+    }
+    if (!face && page != PALETTE && action == TOUCH_SWIPE_LEFT) {
+        target = FACE;
         return;
     }
     if (!face)
@@ -962,16 +1190,25 @@ void Ui_Update(void)
         Gesture_Reset(&touch, true);
         Pet_Release(&app->pet, now, true);
         lv_scr_load_anim_t transition = LV_SCR_LOAD_ANIM_FADE_ON;
-        if (page == FACE && target == MENU)
+        if ((page == FACE && target == MENU) || (page == GAME_LIST && target == FACE))
             transition = LV_SCR_LOAD_ANIM_MOVE_RIGHT;
-        else if (target == FACE)
+        else if (target == FACE || (page == FACE && target == GAME_LIST))
             transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
+        bool discard = page == GAME_LIST || page == GAME_PLAY;
+        if (discard)
+            pages[page].root = NULL;
         page = target;
-        if (!pages[page].root)
+        if (!pages[page].root) {
+            pages[page] = (View_t){0};
             Build(page);
+        }
         if (page == PALETTE) {
             memcpy(draft_colors, app->settings.colors, sizeof(draft_colors));
             ShowPalette();
+        }
+        if (page == GAME_PLAY) {
+            Game_Start(&round_state, selected_game, now);
+            PaintRound();
         }
         if (page == PACE_METER) {
             measuring = false;
@@ -982,9 +1219,11 @@ void Ui_Update(void)
                 (struct tm){ .tm_year = 126, .tm_mon = 0, .tm_mday = 1 };
             date_field = DATE_YEAR;
         }
-        lv_scr_load_anim(pages[page].root, transition, 170, 0, false);
+        lv_scr_load_anim(pages[page].root, transition, 170, 0, discard);
         next_frame = 0;
     }
+    if (page == GAME_PLAY && !screen_loading && Game_Tick(&round_state, now))
+        PaintRound();
     if (now < next_frame)
         return;
     if (page == FACE)

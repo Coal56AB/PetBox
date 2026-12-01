@@ -140,7 +140,7 @@ static void Navigation(void)
                     EYE_OUTSIDE, 100 + x * 2) == TOUCH_NONE);
             TouchAction_t release = Gesture_Sample(&contact, face != 0, false, start + sign * length,
                 170 + length / 10, EYE_OUTSIDE, 470);
-            assert((release == TOUCH_SWIPE) == (length == MENU_SWIPE_PX));
+            assert((release == (sign > 0 ? TOUCH_SWIPE_RIGHT : TOUCH_SWIPE_LEFT)) == (length == MENU_SWIPE_PX));
             assert(contact.skip_click);
         }
         for (int direction = -1; direction <= 1; direction += 2) {
@@ -158,6 +158,15 @@ static void Navigation(void)
         }
     }
 
+    /* Сильный свайп влево открывает игры, короткий ход остается поглаживанием */
+    for (int length = MENU_SWIPE_PX - 1; length <= MENU_SWIPE_PX; ++length) {
+        TouchGesture_t contact = {0};
+        for (int i = 0; i <= length; ++i)
+            assert(Gesture_Sample(&contact, true, true, 280 - i, 160, EYE_OUTSIDE, 100 + i) == TOUCH_NONE);
+        assert(Gesture_Sample(&contact, true, false, 280 - length, 160, EYE_OUTSIDE, 101 + length) ==
+            (length == MENU_SWIPE_PX ? TOUCH_SWIPE_LEFT : TOUCH_STROKE));
+    }
+
     /* Обратный, диагональный и ломаный ход с большим итоговым смещением */
     for (int variant = 0; variant < 3; ++variant) {
         TouchGesture_t contact = {0};
@@ -169,7 +178,7 @@ static void Navigation(void)
             Gesture_Sample(&contact, true, true, 105, 160, EYE_OUTSIDE, 1060);
         }
         assert(Gesture_Sample(&contact, true, false, end, variant == 1 ? 250 : 160,
-            EYE_OUTSIDE, 1150) != TOUCH_SWIPE);
+            EYE_OUTSIDE, 1150) != TOUCH_SWIPE_RIGHT);
     }
 }
 
