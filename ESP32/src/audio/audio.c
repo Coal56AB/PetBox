@@ -49,6 +49,7 @@ static char (*tracks)[PATH_BYTES];
 static char record_path[48];
 static int16_t *memory;
 static bool last_in_ram;
+static unsigned last_recorded_ms;
 static unsigned alarm_left;
 static unsigned preview_left;
 static atomic_uint ring_volume;
@@ -85,6 +86,20 @@ static int64_t Now(void)
     return esp_timer_get_time();
 }
 
+/* Имя штатной записи содержит ровно пять цифр */
+static unsigned RecordingNumber(const char *name)
+{
+    if (strlen(name) != 11 || strncasecmp(name, "PB", 2) || strcasecmp(name + 7, ".WAV"))
+        return 0;
+    unsigned number = 0;
+    for (unsigned index = 2; index < 7; ++index) {
+        if (name[index] < '0' || name[index] > '9')
+            return 0;
+        number = number * 10 + (unsigned)(name[index] - '0');
+    }
+    return number;
+}
+
 /* Читает действительные WAV и находит последнюю запись прошлых сеансов */
 static void ScanCard(void)
 {
@@ -109,13 +124,11 @@ static void ScanCard(void)
         if (!valid)
             continue;
 
-        unsigned number;
-        int consumed = 0;
-        if (sscanf(entry->d_name, "PB%5u.WAV%n", &number, &consumed) == 1 &&
-            consumed == strlen(entry->d_name) && number > last_number) {
+        unsigned number = RecordingNumber(entry->d_name);
+        if (number > last_number) {
             last_number = number;
             state.saved = true;
-            state.recorded_ms = samples / (RATE / 1000);
+            last_recorded_ms = state.recorded_ms = samples / (RATE / 1000);
         }
         if (tracks && track_count < MAX_TRACKS)
             strlcpy(tracks[track_count++], path, PATH_BYTES);
@@ -136,6 +149,7 @@ static void Stop(void)
         snprintf(final_path, sizeof(final_path), "/sd/PB%05u.WAV", record_number);
         if (ok && rename(record_path, final_path) == 0) {
             last_number = record_number;
+            last_recorded_ms = state.recorded_ms;
             last_in_ram = false;
             state.saved = true;
             if (tracks && track_count < MAX_TRACKS)
@@ -146,15 +160,20 @@ static void Stop(void)
             state.error = true;
         }
     }
-    else if (state.mode == AUDIO_RECORD) {
+    else if (state.mode == AUDIO_RECORD && position) {
         memory_length = position;
         last_in_ram = true;
-        state.saved = position > 0;
+        state.saved = true;
+        last_recorded_ms = state.recorded_ms;
     }
     if (stream) {
         fclose(stream);
         stream = NULL;
     }
+
+    /* Ошибка карты или пустая попытка оставляет длительность предыдущей записи */
+    if (state.mode == AUDIO_RECORD)
+        state.recorded_ms = last_recorded_ms;
 
     /* Шлейф собственного звука не вызывает повторную реакцию */
     if (state.mode != AUDIO_QUIET && state.mode != AUDIO_RECORD)
@@ -293,8 +312,11 @@ static void Command(Request_t request)
             return;
         }
     }
+    bool finish_record = request.command == AUDIO_STOP && state.mode == AUDIO_RECORD;
     Stop();
     pending_held = SOUND_NONE;
+    if (finish_record)
+        return;
     state.error = false;
     switch (request.command) {
     case AUDIO_NEXT:
