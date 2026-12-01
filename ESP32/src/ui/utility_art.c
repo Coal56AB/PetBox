@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-enum { GOLD = 0xffba70, LILAC = 0xd4b9f4, STEEL = 0x42616a, LEVEL_SAMPLES = 33 };
+enum { GOLD = 0xffba70, LILAC = 0xd4b9f4, STEEL = 0x42616a, LEVEL_SAMPLES = 33, NOISE_BAR_WIDTH = 106 };
 static unsigned timer_seconds, timer_degrees;
 static bool timer_has_duration;
 static bool timer_running;
@@ -13,6 +13,8 @@ static int64_t last_sample_ms;
 static unsigned disc_phase, disc_volume;
 static bool spinning;
 static unsigned scale_degrees, scale_field;
+static unsigned noise_width; // Заполненная часть шкалы микрофона, пиксели
+static bool noise_visible;
 static unsigned memory_percent[MEMORY_COUNT]; // Свободная память по MemoryKind_t, проценты
 static int battery_charge = -1;
 
@@ -194,6 +196,13 @@ static void DrawSettings(lv_event_t *event)
         return;
     Arc(s, 180, 154, 94, 6, 235, 70, CARD);
     Arc(s, 180, 154, 94, 6, 235, scale_degrees, MINT);
+    if (noise_visible) {
+        int x = 180 - NOISE_BAR_WIDTH / 2;
+        Panel(s, x, 193, NOISE_BAR_WIDTH, 5, 2, CARD);
+        if (noise_width)
+            Panel(s, x, 193, noise_width, 5, 2, noise_width > NOISE_BAR_WIDTH / 2 ? CORAL : MINT);
+        Panel(s, 179, 193, 2, 5, 0, WHITE);
+    }
     for (unsigned i = 0; i < SET_COUNT; ++i) {
         int x = 180 + (2 * (int)i - (SET_COUNT - 1)) * 7;
         int width = i == scale_field ? 13 : 5;
@@ -201,7 +210,7 @@ static void DrawSettings(lv_event_t *event)
     }
 }
 
-void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value)
+void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value, unsigned noise, unsigned gate)
 {
     unsigned low = Setting_Min(field), high = Setting_Max(field);
     unsigned degrees = (LV_CLAMP(low, value, high) - low) * 70 / (high - low);
@@ -211,6 +220,13 @@ void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value)
         int half_width = (SET_COUNT - 1) * 7 + 7;
         RefreshArea(screen, 180 - half_width, 300, 180 + half_width, 306);
     }
+    /* Середина соответствует порогу, край шкалы удвоенной амплитуде. */
+    bool visible = field == SET_SENSE && value && gate;
+    unsigned width = visible ? LV_MIN(NOISE_BAR_WIDTH, noise * (NOISE_BAR_WIDTH / 2) / gate) : 0;
+    if (noise_visible != visible || noise_width != width)
+        RefreshArea(screen, 127, 193, 232, 197);
+    noise_width = width;
+    noise_visible = visible;
     scale_degrees = degrees;
     scale_field = field;
 }

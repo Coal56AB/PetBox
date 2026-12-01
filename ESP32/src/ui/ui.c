@@ -1101,7 +1101,8 @@ static void Refresh(View_t *view)
             Ui_Text(&view->action, sample == PACE_FOLLOW ? "Ориентир %u пикс/с" : "Вход от %u пикс/с", threshold[sample]);
             break;
         }
-        SettingsArt_Update(view->root, setting_field, Setting_Value(&app->settings, setting_field));
+        unsigned gate = app->audio.ready && app->audio.mode == AUDIO_QUIET && !app->alarms.ringing ? app->audio.voice_gate : 0;
+        SettingsArt_Update(view->root, setting_field, Setting_Value(&app->settings, setting_field), app->audio.voice_level, gate);
         lv_obj_clear_flag(setting_minus, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(setting_plus, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(measure_button, LV_OBJ_FLAG_HIDDEN);
@@ -1123,8 +1124,8 @@ static void Refresh(View_t *view)
         else
             Ui_Text(&view->detail, "%u %s", Setting_Value(&app->settings, setting_field), setting_field == SET_SLEEP ? "мин" : "%");
         if (setting_field == SET_SENSE && app->settings.values[SET_SENSE] && app->audio.ready) {
-            unsigned gate = app->audio.voice_gate;
-            Ui_Text(&view->action, "Порог %u,%u%%", gate / 10, gate % 10);
+            unsigned threshold = app->audio.voice_gate;
+            Ui_Text(&view->action, "Порог %u,%u%%", threshold / 10, threshold % 10);
         }
         else if ((setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV) && app->sensors.battery_mv >= 0)
             Ui_Text(&view->action, "BAT %.2f В", app->sensors.battery_mv / 1000.0);

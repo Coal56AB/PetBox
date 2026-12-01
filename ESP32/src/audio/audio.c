@@ -287,6 +287,7 @@ static void Stop(void)
     voice = (PetVoice_t){0};
     replay_peak = 0;
     state.mode = AUDIO_QUIET;
+    state.voice_level = 0;
     state.music_buffering = false;
     state.archive_playing = false;
     state.speech_playing = false;
@@ -994,10 +995,18 @@ static bool WritePlayback(const int16_t *samples)
     return Codec_Write(&codec, output);
 }
 
+/* Порог и замер микрофона используют одну шкалу амплитуды PCM16. */
+static unsigned LevelTenths(float amplitude)
+{
+    float level = amplitude * (1000.0f / 32768);
+    return level >= 1000 ? 1000 : (unsigned)(level + 0.5f);
+}
+
 /* Уровень и пересечения нуля различают импульс и продолжительную активность */
 static void Analyze(AcousticBlock_t block, bool listen)
 {
     state.level = block.peak * 100 / 32768;
+    state.voice_level = listen ? LevelTenths(block.mean) : 0;
     int64_t now_us = Now();
     int64_t now_ms = now_us / 1000;
     if (!listen || !sensitivity || now_us < quiet_until) {
@@ -1353,8 +1362,7 @@ static void AudioTask(void *context)
             quiet_until = Now() + 350000;
         }
         /* Настройка показывает тот же порог амплитуды, что использует детектор */
-        float gate_level = Acoustics_VoiceGate(acoustics.background, sensitivity) * (1000.0f / 32768);
-        state.voice_gate = gate_level >= 1000 ? 1000 : (unsigned)(gate_level + 0.5f);
+        state.voice_gate = LevelTenths(Acoustics_VoiceGate(acoustics.background, sensitivity));
         PublishAudio();
     }
 }

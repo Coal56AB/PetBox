@@ -12,5 +12,5 @@ void UtilityArt_Attach(lv_obj_t *screen, UtilityArt_t kind);
 void TimerArt_Update(lv_obj_t *screen, unsigned seconds, unsigned duration_min, bool running);
 void RecorderArt_Update(lv_obj_t *screen, unsigned level, bool active, bool recording, int64_t now_ms);
 void PlayerArt_Update(lv_obj_t *screen, bool playing, unsigned volume, int64_t now_ms);
-void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value);
+void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value, unsigned noise, unsigned gate);
 void DeviceArt_Update(lv_obj_t *screen, int charge, const unsigned free_percent[MEMORY_COUNT]);

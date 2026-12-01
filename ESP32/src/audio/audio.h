@@ -28,6 +28,7 @@ typedef struct {
     uint32_t noise_serial;    // Номер последнего события
     unsigned level;           // Амплитуда микрофона или музыки, 0-100
     unsigned voice_gate;      // Порог амплитуды речи, десятые доли процента PCM16
+    unsigned voice_level;     // Средний модуль отсчетов микрофона, десятые доли процента PCM16
     unsigned recorded_ms;     // Длительность записи, мс
     SpeechStatus_t speech_status; // Состояние ручной сессии речи
     unsigned speech_ms;       // Длительность выделенной фразы, мс
