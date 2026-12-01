@@ -7,6 +7,7 @@
 #include "utility_art.h"
 #include "app/alarm_screen.h"
 #include "audio/recordings_screen.h"
+#include "audio/tracks_screen.h"
 #include "network/network_screen.h"
 #include "network/weather_screen.h"
 
@@ -22,9 +23,9 @@
 LV_FONT_DECLARE(petbox_font);
 /* Основные утилиты идут подряд в порядке вертикального листания */
 typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
-    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, WEATHER_PAGE, ARCHIVE_PAGE, PAGE_COUNT } Page_t;
+    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, WEATHER_PAGE, ARCHIVE_PAGE, TRACKS_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
-    LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
+    GO_TRACKS, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
@@ -75,8 +76,11 @@ static lv_obj_t *timer_minus, *timer_plus;
 static enum { TIMER_COUNTDOWN, TIMER_STOPWATCH, TIMER_POMODORO, TIMER_MODE_COUNT } timer_view;
 static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по MemoryKind_t
 static lv_obj_t *device_details, *volume_minus, *volume_plus;
-static lv_obj_t *player_previous, *player_next;
+static lv_obj_t *player_previous, *player_next, *player_list;
 static Label_t player_index;
+static unsigned track_first; // Первый номер страницы от 1
+static unsigned track_shown; // Первый номер страницы, видимой на экране
+static bool track_page_requested; // Запрос принят аудиозадачей
 static Label_t free_memory[MEMORY_COUNT]; // Свободные КБ по MemoryKind_t
 
 static bool IsUtility(Page_t id)
@@ -148,8 +152,8 @@ static void Click(lv_event_t *event)
     if (screen_loading || touch.skip_click || target != page)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
-    static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE, ARCHIVE_PAGE };
-    if (action <= GO_RECORDINGS) {
+    static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE, ARCHIVE_PAGE, TRACKS_PAGE };
+    if (action <= GO_TRACKS) {
         target = destination[action];
         return;
     }
@@ -357,6 +361,36 @@ static void RefreshLocator(View_t *view)
     }
 }
 
+/* Запрос страницы идет в очередь, экран обновляется по готовому снимку. */
+static void TurnTrackPage(int step)
+{
+    if (screen_loading || touch.skip_click || target != TRACKS_PAGE || track_shown != track_first)
+        return;
+    int first = (int)track_first + step * AUDIO_TRACK_PAGE_SIZE;
+    if (first < 1 || (unsigned)first > app->audio.track_total)
+        return;
+    track_first = (unsigned)first;
+    track_page_requested = Audio_Command(AUDIO_TRACK_PAGE, first);
+}
+
+static void ChooseTrack(unsigned number)
+{
+    if (!screen_loading && !touch.skip_click && target == TRACKS_PAGE && track_shown == track_first &&
+        App_SelectTrack(app, number))
+        target = PLAYER;
+}
+
+static void RefreshTracks(void)
+{
+    AudioTrackPage_t result;
+    if (!track_page_requested && app->audio.ready)
+        track_page_requested = Audio_Command(AUDIO_TRACK_PAGE, track_first);
+    if (Audio_TrackPage(&result) && result.first == track_first) {
+        TracksScreen_Show(result.first, result.total, app->audio.track_number, result.titles);
+        track_shown = result.first;
+    }
+}
+
 /* Статические страницы появляются при первом входе и затем используются повторно */
 static void Build(Page_t id)
 {
@@ -398,6 +432,10 @@ static void Build(Page_t id)
     }
     if (id == ARCHIVE_PAGE) {
         RecordingsScreen_Build(view->root, app);
+        return;
+    }
+    if (id == TRACKS_PAGE) {
+        TracksScreen_Build(view->root, TurnTrackPage, ChooseTrack);
         return;
     }
     if (id == PACE_METER) {
@@ -464,9 +502,10 @@ static void Build(Page_t id)
         Ui_TransportAttach(&player_control, view->action.object, TRANSPORT_PLAY);
         lv_obj_t *stop = Button(view, 216, 261, 64, "", SECONDARY);
         Ui_TransportAttach(&player_stop, stop, TRANSPORT_STOP);
-        player_previous = lv_obj_get_parent(Button(view, 112, 307, 64, "<", PREVIOUS));
-        player_next = lv_obj_get_parent(Button(view, 248, 307, 64, ">", NEXT));
-        player_index.object = Ui_Label(view->root, 307, 70, "");
+        player_previous = lv_obj_get_parent(Button(view, 106, 307, 54, "<", PREVIOUS));
+        player_next = lv_obj_get_parent(Button(view, 254, 307, 54, ">", NEXT));
+        player_list = lv_obj_get_parent(Button(view, 180, 307, 84, "Список", GO_TRACKS));
+        player_index.object = Ui_Label(view->root, 342, 70, "");
     }
     else if (id == SETTINGS) {
         UtilityArt_Attach(view->root, ART_SETTINGS);
@@ -758,6 +797,10 @@ void Ui_Touch(bool down, int x, int y)
         target = RECORDER;
         return;
     }
+    if (action == TOUCH_SWIPE_RIGHT && page == TRACKS_PAGE) {
+        target = PLAYER;
+        return;
+    }
     if (action == TOUCH_SWIPE_RIGHT && (page == PALETTE || page == SOUND_LOCATOR || page == EDITOR || page == ALARMS)) {
         target = page == EDITOR || page == ALARMS ? CLOCK : SETTINGS;
         return;
@@ -907,6 +950,7 @@ static void Refresh(View_t *view)
         bool several = app->audio.track_total > 1;
         Visible(player_previous, several);
         Visible(player_next, several);
+        Visible(player_list, app->audio.ready);
         if (several)
             Ui_Text(&player_index, "%u/%u", app->audio.track_number, app->audio.track_total);
         else
@@ -1093,6 +1137,13 @@ void Ui_Update(void)
         }
         if (page == ALARMS)
             AlarmScreen_Open();
+        if (page == TRACKS_PAGE) {
+            unsigned index = app->audio.track_number ? app->audio.track_number - 1 : 0;
+            track_first = index - index % AUDIO_TRACK_PAGE_SIZE + 1;
+            track_shown = 0;
+            track_page_requested = false;
+            TracksScreen_Show(0, 0, 0, NULL);
+        }
         if (page == EDITOR) {
             editor = app->sensors.clock_valid ? app->sensors.date :
                 (struct tm){ .tm_year = 126, .tm_mon = 0, .tm_mday = 1 };
@@ -1116,6 +1167,8 @@ void Ui_Update(void)
         WeatherScreen_Refresh();
     else if (page == ARCHIVE_PAGE)
         RecordingsScreen_Refresh();
+    else if (page == TRACKS_PAGE)
+        RefreshTracks();
     else
         Refresh(&pages[page]);
     next_frame = now + (page == FACE ? 16 : page == DIAGNOSTICS ? 500 : 80);

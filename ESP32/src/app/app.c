@@ -305,6 +305,13 @@ void App_Audio(App_t *app, AudioCommand_t command)
         Audio_Command(command, 0);
 }
 
+/* Интерфейс возвращается к плееру после приема действительного запроса. */
+bool App_SelectTrack(const App_t *app, unsigned number)
+{
+    return app->audio.ready && number && number <= app->audio.track_total &&
+        Audio_Command(AUDIO_TRACK_SELECT, number);
+}
+
 void App_DeleteRecording(App_t *app, unsigned number)
 {
     if (app->audio.ready && number == app->audio.archive_number)

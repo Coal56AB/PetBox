@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "board/board.h"
 #include "acoustics.h"
+#include "track_page.h"
 
 typedef enum { SOUND_NONE, SOUND_HELLO, SOUND_WAKE, SOUND_JOY, SOUND_SURPRISE, SOUND_PURR,
     SOUND_SLEEP, SOUND_STARTLE, SOUND_WINK, SOUND_CURIOSITY, SOUND_SHY, SOUND_GIGGLE,
@@ -10,7 +11,9 @@ typedef enum { SOUND_NONE, SOUND_HELLO, SOUND_WAKE, SOUND_JOY, SOUND_SURPRISE, S
 typedef enum { AUDIO_QUIET, AUDIO_EFFECT, AUDIO_MUSIC, AUDIO_RECORD, AUDIO_REPLAY } AudioMode_t;
 typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUDIO_PREVIOUS, AUDIO_CAPTURE, AUDIO_LAST, AUDIO_CHIME,
     AUDIO_VOLUME, AUDIO_SENSITIVITY, AUDIO_NOTICE,
-    AUDIO_ARCHIVE_PREVIOUS, AUDIO_ARCHIVE_NEXT, AUDIO_ARCHIVE_PLAY, AUDIO_ARCHIVE_DELETE } AudioCommand_t;
+    AUDIO_ARCHIVE_PREVIOUS, AUDIO_ARCHIVE_NEXT, AUDIO_ARCHIVE_PLAY, AUDIO_ARCHIVE_DELETE,
+    AUDIO_TRACK_PAGE, AUDIO_TRACK_SELECT } AudioCommand_t;
+
 
 typedef struct {
     AudioMode_t mode;         // Текущая операция тракта
@@ -35,7 +38,7 @@ typedef struct {
     unsigned track_number;    // Порядковый номер композиции вместе со встроенной
     unsigned track_total;     // Число композиций вместе со встроенной
     bool error;               // Последняя операция завершилась ошибкой
-    char title[96];           // Байт UTF-8 по позиции в имени композиции
+    char title[AUDIO_TRACK_TITLE_BYTES]; // Байт UTF-8 по позиции в имени композиции
 } AudioStatus_t;
 
 /* Открывает очередь и запускает рабочего владельца кодеков */
@@ -48,3 +51,5 @@ void Audio_PetState(Sound_t held, bool enabled);
 void Audio_Alarm(unsigned volume);
 /* Копирует согласованный снимок состояния */
 void Audio_Status(AudioStatus_t *status);
+/* Копирует последнюю страницу списка по запросу AUDIO_TRACK_PAGE. */
+bool Audio_TrackPage(AudioTrackPage_t *page);

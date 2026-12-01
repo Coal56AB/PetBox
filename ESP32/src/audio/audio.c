@@ -49,7 +49,7 @@ typedef struct {
     uint32_t total;     // Длина композиции, кадры
 } MusicPause_t;
 
-static QueueHandle_t requests, snapshots;
+static QueueHandle_t requests, snapshots, track_pages;
 static Codec_t codec;
 static AudioStatus_t state;
 static int volume, sensitivity;
@@ -441,24 +441,36 @@ static void StopMusic(void)
 }
 
 /* Название сохраняет целую строку UTF-8 по границе буфера */
-static void TrackTitle(void)
+static void CopyTrackTitle(unsigned index, char title[AUDIO_TRACK_TITLE_BYTES])
 {
-    const char *name = selected ? tracks[selected - 1] + 4 : "Утренний мотив";
-    size_t length = strnlen(name, sizeof(state.title) - 1);
+    const char *name = index ? tracks[index - 1] + 4 : "Утренний мотив";
+    size_t length = strnlen(name, AUDIO_TRACK_TITLE_BYTES - 1);
     while (length && ((unsigned char)name[length] & 0xc0) == 0x80)
         --length;
-    memcpy(state.title, name, length);
-    state.title[length] = 0;
+    memcpy(title, name, length);
+    title[length] = 0;
 }
 
-static void SelectMusic(bool forward)
+/* Смена трека сбрасывает позицию. Повторный выбор сохраняет текущее воспроизведение. */
+static void SelectMusic(unsigned index)
 {
+    if (index > track_count || index == selected)
+        return;
     StopMusic();
-    if (forward)
-        selected = (selected + 1) % (track_count + 1);
-    else
-        selected = selected ? selected - 1 : track_count;
-    TrackTitle();
+    selected = index;
+    CopyTrackTitle(selected, state.title);
+}
+
+/* UI получает только запрошенную страницу. Пути остаются у аудиозадачи. */
+static void PublishTrackPage(unsigned first)
+{
+    unsigned total_tracks = track_count + 1;
+    if (!first || first > total_tracks)
+        return;
+    AudioTrackPage_t page = { .first = first, .total = total_tracks };
+    for (unsigned row = 0; row < AUDIO_TRACK_PAGE_SIZE && first + row <= total_tracks; ++row)
+        CopyTrackTitle(first + row - 1, page.titles[row]);
+    xQueueOverwrite(track_pages, &page);
 }
 
 static void ArchivePlay(void)
@@ -518,7 +530,7 @@ static void ArchiveDelete(unsigned number)
             selected = 0;
         else if (selected > track)
             --selected;
-        TrackTitle();
+        CopyTrackTitle(selected, state.title);
     }
 }
 
@@ -536,6 +548,13 @@ static void Command(Request_t request)
     case AUDIO_ARCHIVE_DELETE:
         ArchiveDelete(request.value);
         return;
+    case AUDIO_TRACK_PAGE:
+        PublishTrackPage(request.value);
+        return;
+    case AUDIO_TRACK_SELECT:
+        if (request.value > 0)
+            SelectMusic((unsigned)request.value - 1);
+        return;
     default:
         break;
     }
@@ -548,7 +567,9 @@ static void Command(Request_t request)
         return;
     }
     if (request.command == AUDIO_NEXT || request.command == AUDIO_PREVIOUS) {
-        SelectMusic(request.command == AUDIO_NEXT);
+        unsigned adjacent = request.command == AUDIO_NEXT ? (selected + 1) % (track_count + 1) :
+            (selected ? selected - 1 : track_count);
+        SelectMusic(adjacent);
         return;
     }
     if (request.command == AUDIO_VOLUME || request.command == AUDIO_NOTICE) {
@@ -868,7 +889,7 @@ static void AudioTask(void *context)
     }
     else
         memory = heap_caps_malloc(RAM_SECONDS * RATE * sizeof(*memory), MALLOC_CAP_SPIRAM);
-    strlcpy(state.title, "Утренний мотив", sizeof(state.title));
+    CopyTrackTitle(0, state.title);
     PublishAudio();
     if (!state.ready) {
         vTaskDelete(NULL);
@@ -974,7 +995,9 @@ bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity)
     state.ready = board->bus && Codec_Init(&codec, board->bus) == ESP_OK;
     requests = xQueueCreate(16, sizeof(Request_t));
     snapshots = xQueueCreate(1, sizeof(state));
-    return requests && snapshots && xTaskCreatePinnedToCore(AudioTask, "audio", 8192, NULL, 5, NULL, 0) == pdPASS;
+    track_pages = xQueueCreate(1, sizeof(AudioTrackPage_t));
+    return requests && snapshots && track_pages &&
+        xTaskCreatePinnedToCore(AudioTask, "audio", 8192, NULL, 5, NULL, 0) == pdPASS;
 }
 
 /* Команда ограничена емкостью очереди, вызывающая задача не ждет */
@@ -1001,4 +1024,10 @@ void Audio_Status(AudioStatus_t *status)
 {
     if (snapshots)
         xQueuePeek(snapshots, status, 0);
+}
+
+/* Выдача страницы не блокирует обработчик LVGL. */
+bool Audio_TrackPage(AudioTrackPage_t *page)
+{
+    return track_pages && xQueueReceive(track_pages, page, 0) == pdTRUE;
 }
