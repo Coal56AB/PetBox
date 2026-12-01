@@ -36,10 +36,11 @@ static unsigned alarm_left;
 static FILE *stream;
 static uint32_t position, total, memory_length;
 static Sound_t sound;
-static int16_t mono[BLOCK], input[BLOCK * 4];
+static int16_t mono[BLOCK], input[BLOCK * MIC_FRAME_WORDS];
 static int32_t output[BLOCK * 2];
 static int64_t quiet_until;
 static AcousticState_t acoustics;
+static AcousticFocus_t focus;
 
 /* Время поступает с монотонного таймера в микросекундах */
 static int64_t Now(void)
@@ -276,8 +277,23 @@ static void Analyze(bool listen)
     AcousticBlock_t block = Acoustics_Measure(mono, BLOCK);
     state.level = block.peak * 100 / 32768;
     int64_t now = Now();
-    Noise_t event = Acoustics_Update(&acoustics, block, sensitivity,
-        listen && now >= quiet_until, now / 1000);
+    bool listening = listen && sensitivity > 0 && now >= quiet_until;
+    Noise_t event = Acoustics_Update(&acoustics, block, sensitivity, listening, now / 1000);
+    if (listening && acoustics.warmup >= 25) {
+        /* В тишине корреляция не расходует время звуковой задачи */
+        float gate = acoustics.background * 1.65f + 150 + (100 - sensitivity) * 4;
+        SoundBearing_t bearing = BEARING_UNKNOWN;
+        if (block.mean > gate)
+            bearing = Acoustics_Bearing(input, BLOCK);
+        bearing = Acoustics_Focus(&focus, bearing, event, now / 1000);
+        if (bearing != BEARING_UNKNOWN) {
+            state.bearing = bearing;
+            ++state.look_serial;
+        }
+    }
+    else
+        focus = (AcousticFocus_t){0};
+
     if (event != NO_NOISE) {
         state.noise = event;
         ++state.noise_serial;
@@ -347,7 +363,8 @@ static void AudioTask(void *context)
         }
         if (state.mode == AUDIO_QUIET || state.mode == AUDIO_RECORD) {
             for (unsigned index = 0; index < BLOCK; ++index)
-                mono[index] = ((int)input[index * 4 + 1] + input[index * 4 + 3]) / 2;
+                mono[index] = ((int)input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] +
+                    input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT]) / 2;
             Analyze(state.mode == AUDIO_QUIET);
             if (state.mode == AUDIO_RECORD) {
                 if (stream)

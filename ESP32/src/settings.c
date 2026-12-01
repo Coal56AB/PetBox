@@ -19,7 +19,7 @@ unsigned Setting_Max(Setting_t setting)
 {
     static const unsigned maximum[SET_COUNT] = {
         [SET_LIGHT] = 100, [SET_VOLUME] = 100, [SET_SOUNDS] = 1, [SET_SENSE] = 100,
-        [SET_SLEEP] = 30, [SET_EMPTY_MV] = 3700, [SET_FULL_MV] = 4300
+        [SET_SLEEP] = 30, [SET_EMPTY_MV] = 3700, [SET_FULL_MV] = 4300, [SET_MIC_FLIP] = 1
     };
     return maximum[setting];
 }
@@ -27,7 +27,7 @@ unsigned Setting_Max(Setting_t setting)
 /* Версия 1 содержала байт версии и пять однобайтных параметров */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
 {
-    *settings = (Settings_t){ .version = 3, .values = {
+    *settings = (Settings_t){ .version = 4, .values = {
         [SET_LIGHT] = 65, [SET_VOLUME] = 45, [SET_SOUNDS] = 1, [SET_SENSE] = 50,
         [SET_SLEEP] = 5, [SET_EMPTY_MV] = 3310, [SET_FULL_MV] = 4070 } };
     memcpy(settings->colors, pet_default_colors, sizeof(settings->colors));
@@ -35,20 +35,22 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
     unsigned fields = 0;
     if (size == sizeof(stored) && blob) {
         memcpy(&stored, blob, size);
-        if (stored.version == settings->version) {
+        if (stored.version == settings->version)
             fields = SET_COUNT;
-            for (unsigned role = 0; role < PET_COLOR_COUNT; ++role) {
-                if (stored.colors[role] <= 0xffffff)
-                    settings->colors[role] = stored.colors[role];
-            }
+    }
+    else if (blob) {
+        /* В версиях 2 и 3 перед палитрой находились семь 16-битных параметров */
+        const size_t old_header = sizeof(uint16_t) * (1 + SET_MIC_FLIP);
+        if (size == old_header || size == old_header + sizeof(settings->colors)) {
+            memcpy(&stored, blob, old_header);
+            if ((size == old_header && stored.version == 2) ||
+                (size > old_header && stored.version == 3))
+                fields = SET_MIC_FLIP;
+            if (stored.version == 3 && size > old_header)
+                memcpy(stored.colors, (const uint8_t *)blob + old_header, sizeof(stored.colors));
         }
     }
-    else if (size == offsetof(Settings_t, colors) && blob) {
-        memcpy(&stored, blob, size);
-        if (stored.version == 2)
-            fields = SET_COUNT;
-    }
-    else if (size == 1 + SET_EMPTY_MV && blob) {
+    if (size == 1 + SET_EMPTY_MV && blob) {
         const uint8_t *legacy = blob;
         if (legacy[0] == 1) {
             fields = SET_EMPTY_MV;
@@ -57,6 +59,12 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
         }
     }
 
+    if (fields && stored.version >= 3) {
+        for (unsigned role = 0; role < PET_COLOR_COUNT; ++role) {
+            if (stored.colors[role] <= 0xffffff)
+                settings->colors[role] = stored.colors[role];
+        }
+    }
     for (unsigned field = 0; field < fields; ++field) {
         uint16_t value = stored.values[field];
         if (value >= Setting_Min(field) && value <= Setting_Max(field))

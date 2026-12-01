@@ -121,6 +121,7 @@ void App_Update(App_t *app)
 {
     int64_t now = App_Now();
     bool ready = app->audio.ready;
+    uint32_t previous_look = app->audio.look_serial;
     uint32_t previous_noise = app->audio.noise_serial;
     PetMood_t previous_mood = app->pet.mood;
     static bool battery_low;
@@ -155,6 +156,18 @@ void App_Update(App_t *app)
         else
             App_Contact(app, app->audio.noise == NOISE_CLAP ? PET_SURPRISED : PET_LOUD, SOUND_SURPRISE);
     }
+    /* Слабый боковой звук ведет взгляд, касание и сон сохраняют приоритет */
+    if (previous_look != app->audio.look_serial && !app->pet.tracking && app->pet.mood != PET_SLEEP) {
+        int side = 0;
+        if (app->audio.bearing == BEARING_FIRST)
+            side = -1;
+        else if (app->audio.bearing == BEARING_SECOND)
+            side = 1;
+        app->pet.gaze_x = side * (app->settings.values[SET_MIC_FLIP] ? -22 : 22);
+        app->pet.gaze_y = 0;
+        app->pet.glance_ms = now + 1900;
+    }
+
     if (!battery_low && app->sensors.battery.mode == BAT_CONNECTED && app->sensors.battery.percent <= 5) {
         battery_low = true;
         if (app->pet.mood == PET_IDLE)

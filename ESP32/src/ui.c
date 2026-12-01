@@ -149,7 +149,7 @@ static void Click(lv_event_t *event)
         if (action == NEXT)
             setting_field = (setting_field + 1) % SET_COUNT;
         else {
-            int amount = setting_field == SET_SLEEP || setting_field == SET_SOUNDS ? 1 : 5;
+            int amount = setting_field == SET_SLEEP || setting_field == SET_SOUNDS || setting_field == SET_MIC_FLIP ? 1 : 5;
             if (setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV)
                 amount = 10;
             App_Adjust(app, setting_field, step * amount);
@@ -695,7 +695,7 @@ static void Refresh(View_t *view)
     static const char *const fields[] = { "Год", "Месяц", "День", "Часы", "Минуты" };
     static const char *const settings[SET_COUNT] = { [SET_LIGHT] = "Яркость", [SET_VOLUME] = "Громкость",
         [SET_SOUNDS] = "Звуки питомца", [SET_SENSE] = "Чувствительность", [SET_SLEEP] = "Сон через",
-        [SET_EMPTY_MV] = "Батарея 0%", [SET_FULL_MV] = "Батарея 100%" };
+        [SET_EMPTY_MV] = "Батарея 0%", [SET_FULL_MV] = "Батарея 100%", [SET_MIC_FLIP] = "Стороны звука" };
     struct tm *date = &app->sensors.date;
     unsigned seconds = (app->left_ms + 999) / 1000;
     char battery_text[48];
@@ -758,6 +758,8 @@ static void Refresh(View_t *view)
             else
                 Text(&view->detail, "%u,%02u В", mv / 1000, mv % 1000 / 10);
         }
+        else if (setting_field == SET_MIC_FLIP)
+            Text(&view->detail, "%s", app->settings.values[SET_MIC_FLIP] ? "Зеркально" : "Обычно");
         else if (setting_field == SET_SOUNDS)
             Text(&view->detail, "%s", app->settings.values[SET_SOUNDS] ? "Включены" : "Выключены");
         else

@@ -33,6 +33,51 @@ static void QuietRoom(void)
         assert(Acoustics_Update(&state, burst, 0, true, ms) == NO_NOISE);
 }
 
+/* Два микрофонных входа с известной задержкой. Эхо-опора и пустой слот содержат помеху */
+static void Bearings(void)
+{
+    enum { FRAMES = 160 };
+    int16_t input[FRAMES * MIC_FRAME_WORDS] = {0}, source[FRAMES + 8], other[FRAMES];
+    uint32_t random = 23;
+    for (unsigned index = 0; index < FRAMES + 8; ++index) {
+        random = random * 1664525u + 1013904223u;
+        source[index] = (int16_t)((int)(random >> 17) - 16384);
+        if (index < FRAMES) {
+            random = random * 1664525u + 1013904223u;
+            other[index] = (int16_t)((int)(random >> 17) - 16384);
+            input[index * MIC_FRAME_WORDS] = other[index];
+            input[index * MIC_FRAME_WORDS + 2] = other[index];
+        }
+    }
+    assert(Acoustics_Bearing(input, FRAMES) == BEARING_UNKNOWN);
+    for (int lag = -3; lag <= 3; ++lag) {
+        for (int index = 0; index < FRAMES; ++index) {
+            input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] = source[index + 4];
+            input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT] = source[index + 4 - lag];
+        }
+        assert(Acoustics_Bearing(input, FRAMES) == (lag > 0 ? BEARING_FIRST : lag < 0 ? BEARING_SECOND : BEARING_CENTER));
+    }
+    for (unsigned index = 0; index < FRAMES; ++index)
+        input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT] = source[index + 4] / 2;
+    assert(Acoustics_Bearing(input, FRAMES) == BEARING_FIRST);
+    for (unsigned index = 0; index < FRAMES; ++index)
+        input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT] = other[index];
+    assert(Acoustics_Bearing(input, FRAMES) == BEARING_UNKNOWN);
+    for (unsigned index = 0; index < FRAMES; ++index)
+        input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT] = 0;
+    assert(Acoustics_Bearing(input, FRAMES) == BEARING_UNKNOWN);
+
+    AcousticFocus_t focus = {0};
+    assert(Acoustics_Focus(&focus, BEARING_FIRST, NO_NOISE, 100) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, BEARING_UNKNOWN, NOISE_CLAP, 110) == BEARING_FIRST);
+    assert(Acoustics_Focus(&focus, BEARING_UNKNOWN, NOISE_CLAP, 700) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, BEARING_FIRST, NO_NOISE, 1300) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, BEARING_SECOND, NO_NOISE, 1310) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, BEARING_SECOND, NO_NOISE, 1320) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, BEARING_SECOND, NO_NOISE, 1330) == BEARING_SECOND);
+    assert(Acoustics_Focus(&focus, BEARING_SECOND, NO_NOISE, 1340) == BEARING_UNKNOWN);
+}
+
 /* Проверяет устойчивый фон, импульс, удержание уровня, речь и собственный звук */
 int main(void)
 {
@@ -56,6 +101,7 @@ int main(void)
     for (int block = 0; block < 50; ++block)
         assert(Acoustics_Update(&state, (AcousticBlock_t){5000, 19000, 5000, 11}, 50, false, 5000 + block * 10) == NO_NOISE);
     QuietRoom();
+    Bearings();
     puts("acoustics: OK");
     return 0;
 }

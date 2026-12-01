@@ -13,6 +13,8 @@ typedef enum { AUDIO_STOP, AUDIO_PLAY, AUDIO_NEXT, AUDIO_CAPTURE, AUDIO_LAST, AU
 typedef struct {
     AudioMode_t mode;         // Текущая операция тракта
     Noise_t noise;            // Тип последнего акустического события
+    SoundBearing_t bearing;   // Направление относительно микрофонов платы
+    uint32_t look_serial;     // Номер последнего перевода взгляда
     uint32_t noise_serial;    // Номер последнего события
     unsigned level;           // Амплитуда микрофона или музыки, 0-100
     unsigned recorded_ms;     // Длительность записи, мс
