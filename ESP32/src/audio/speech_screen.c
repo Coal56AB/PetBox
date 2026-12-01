@@ -8,14 +8,15 @@ enum {
 };
 
 static Label_t caption, capture_label;
-static lv_obj_t *meter, *send_button;
+static lv_obj_t *meter, *send_button, *icon;
+static int reply_mouth = -1; // Высота раскрытия рта, пиксели, -1 для микрофона
 static TransportButton_t replay;
 static void (*capture_action)(void);
 static void (*replay_action)(void);
 static void (*send_action)(void);
 
 /* Значок расположен в собственной области для локальной перерисовки. */
-static void DrawMicrophone(lv_event_t *event)
+static void DrawSpeech(lv_event_t *event)
 {
     lv_area_t box;
     lv_obj_get_coords(lv_event_get_target(event), &box);
@@ -27,6 +28,16 @@ static void DrawMicrophone(lv_event_t *event)
     lv_draw_rect_dsc_init(&capsule);
     capsule.bg_color = lv_color_hex(MINT);
     capsule.radius = LV_RADIUS_CIRCLE;
+    if (reply_mouth >= 0) {
+        y += 12;
+        lv_area_t left = {x - 23, y + 11, x - 13, y + 23};
+        lv_area_t right = {x + 13, y + 11, x + 23, y + 23};
+        lv_area_t mouth = {x - 9, y + 37 - reply_mouth / 2, x + 9, y + 37 + reply_mouth / 2};
+        lv_draw_rect(context, &capsule, &left);
+        lv_draw_rect(context, &capsule, &right);
+        lv_draw_rect(context, &capsule, &mouth);
+        return;
+    }
     lv_area_t grille = {x - 11, y, x + 11, y + 38};
     lv_draw_rect(context, &capsule, &grille);
 
@@ -79,12 +90,12 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     send_action = send_clip;
     Ui_Label(root, 40, 190, "Речь");
 
-    lv_obj_t *icon = lv_obj_create(root);
+    icon = lv_obj_create(root);
     lv_obj_remove_style_all(icon);
     lv_obj_clear_flag(icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(icon, 64, 72);
     lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 92);
-    lv_obj_add_event_cb(icon, DrawMicrophone, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(icon, DrawSpeech, LV_EVENT_DRAW_MAIN, NULL);
 
     meter = lv_bar_create(root);
     lv_obj_remove_style_all(meter);
@@ -105,10 +116,11 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     lv_obj_add_event_cb(replay.button, Replay, LV_EVENT_CLICKED, NULL);
     send_button = lv_obj_get_parent(Ui_Button(root, 180, 321, 128, "Отправить"));
     lv_obj_add_event_cb(send_button, Send, LV_EVENT_CLICKED, NULL);
-    SpeechScreen_Show(SPEECH_STATUS_IDLE, 0, 0, false, false);
+    SpeechScreen_Show(SPEECH_STATUS_IDLE, 0, 0, false, false, false);
 }
 
-void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseconds, bool playing, bool can_send)
+void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseconds, bool playing, bool can_send,
+    bool replying)
 {
     if (!meter)
         return;
@@ -129,6 +141,17 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseco
     };
     bool listening = status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE;
     bool ready = status == SPEECH_STATUS_READY;
+    int mouth = replying ? 4 + (int)(level > 50 ? 50 : level) / 3 : -1;
+    if (mouth != reply_mouth) {
+        if (replying != (reply_mouth >= 0)) {
+            if (replying)
+                lv_obj_add_flag(meter, LV_OBJ_FLAG_HIDDEN);
+            else
+                lv_obj_clear_flag(meter, LV_OBJ_FLAG_HIDDEN);
+        }
+        reply_mouth = mouth;
+        lv_obj_invalidate(icon);
+    }
     lv_bar_set_value(meter, listening ? (level > 100 ? 100 : level) : 0, LV_ANIM_OFF);
     unsigned index = (unsigned)status;
     const char *title = index < sizeof(labels) / sizeof(*labels) ? labels[index] : "";

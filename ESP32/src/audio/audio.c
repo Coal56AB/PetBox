@@ -288,6 +288,7 @@ static void Stop(void)
     state.music_buffering = false;
     state.archive_playing = false;
     state.speech_playing = false;
+    state.speech_reply = false;
     replay_samples = NULL;
     position = 0;
 }
@@ -521,7 +522,7 @@ static bool PlaybackBlocked(void)
 /* Касание открывает одну ограниченную сессию в тихом тракте. */
 static void StartSpeech(void)
 {
-    if (state.speech_playing)
+    if (state.speech_playing || state.speech_reply)
         Stop();
     if (state.mode == AUDIO_SPEECH)
         return;
@@ -552,7 +553,7 @@ static void CancelSpeech(void)
 {
     if (state.speech_sent)
         SpeechGateway_Cancel(state.speech_request);
-    if (state.mode == AUDIO_SPEECH || state.speech_playing)
+    if (state.mode == AUDIO_SPEECH || state.speech_playing || state.speech_reply)
         Stop();
     heap_caps_free(speech_pcm);
     speech_pcm = NULL;
@@ -590,6 +591,36 @@ static void ReplaySpeech(void)
     state.error = false;
     state.speech_playing = true;
     state.mode = AUDIO_REPLAY;
+}
+
+/* Короткие ответы владельца используют свободный тракт диктофона. */
+static void StartSpeechReply(SpeechStatus_t status)
+{
+    const char *path;
+    switch (status) {
+    case SPEECH_STATUS_APPLIED: path = "/sd/VOICE/OK.WAV"; break;
+    case SPEECH_STATUS_UNKNOWN: path = "/sd/VOICE/REPEAT.WAV"; break;
+    case SPEECH_STATUS_GATEWAY_ERROR: path = "/sd/VOICE/OFFLINE.WAV"; break;
+    default: return;
+    }
+    if (!state.card || !volume || !AudioIdle() ||
+        atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED)
+        return;
+    FILE *reply = fopen(path, "rb");
+    uint32_t samples;
+    if (!reply)
+        return;
+    if (!Wav_Open(reply, &samples) || samples > RATE * 3u) {
+        fclose(reply);
+        return;
+    }
+    stream = reply;
+    total = samples;
+    sound = SOUND_NONE;
+    cue_left = 0;
+    state.error = false;
+    state.speech_reply = true;
+    state.mode = AUDIO_EFFECT;
 }
 
 static void CopyTrackTitle(unsigned index, char title[AUDIO_TRACK_TITLE_BYTES]);
@@ -841,6 +872,9 @@ static void Command(Request_t request)
     case AUDIO_SPEECH_SEND:
         if (request.value > 0)
             SendSpeech((uint32_t)request.value);
+        return;
+    case AUDIO_SPEECH_REPLY:
+        StartSpeechReply(request.value);
         return;
     default:
         break;
@@ -1240,7 +1274,9 @@ static void AudioTask(void *context)
         unsigned ring_level = atomic_load_explicit(&ring_volume, memory_order_relaxed);
         bool timer_signal = alarm_left || (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER);
         bool ringing = ring_level && !timer_signal;
-        if (state.mode == AUDIO_SPEECH && (ringing || timer_signal))
+        if ((state.mode == AUDIO_SPEECH || state.speech_reply) && (ringing || timer_signal))
+            Stop();
+        if (state.speech_reply && (!volume || observed_pet_state == PET_MUTED))
             Stop();
         if (ringing || timer_signal || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH)
             cue_left = 0;

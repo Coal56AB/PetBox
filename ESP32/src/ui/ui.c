@@ -1252,7 +1252,7 @@ void Ui_Update(void)
         RefreshTracks();
     else if (page == SPEECH_PAGE)
         SpeechScreen_Show(App_SpeechStatus(app), app->audio.level, app->audio.speech_ms,
-            app->audio.speech_playing, app->audio.speech_gateway && !app->audio.speech_playing);
+            app->audio.speech_playing, app->audio.speech_gateway && !app->audio.speech_playing, app->audio.speech_reply);
     else
         Refresh(&pages[page]);
     next_frame = now + (page == FACE ? 16 : page == DIAGNOSTICS ? 500 : 80);

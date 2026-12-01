@@ -406,10 +406,14 @@ static void UpdateSpeech(App_t *app)
             app->speech_report = SPEECH_STATUS_GATEWAY_ERROR;
         else
             app->speech_report = ApplyVoiceCommand(app, VoiceCommand_Parse(response.text));
+        if (PetSounds(app))
+            Audio_Command(AUDIO_SPEECH_REPLY, app->speech_report);
     }
     if (app->speech_pending && app->audio.speech_request == app->speech_serial && !app->audio.speech_sent) {
         app->speech_pending = false;
         app->speech_report = SPEECH_STATUS_GATEWAY_ERROR;
+        if (PetSounds(app))
+            Audio_Command(AUDIO_SPEECH_REPLY, app->speech_report);
     }
 }
 
