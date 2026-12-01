@@ -70,7 +70,7 @@ static void Storage(void)
     assert(settings.values[SET_EMPTY_MV] == EMPTY_MV && settings.values[SET_FULL_MV] == FULL_MV);
     const uint16_t legacy_v2[] = {2, 70, 25, 1, 60, 9, 3190, 4090};
     Settings_Decode(&settings, legacy_v2, sizeof(legacy_v2));
-    assert(settings.version == 12 && settings.values[SET_VOLUME] == 25);
+    assert(settings.version == 13 && settings.values[SET_VOLUME] == 25);
     assert(settings.values[SET_EMPTY_MV] == 3190 && settings.values[SET_FULL_MV] == 4090);
     assert(settings.colors[COLOR_EYES] == 0xf3f2db && settings.colors[COLOR_CHEEKS] == 0xe7a49b);
     assert(settings.colors[COLOR_EXPRESSION] == 0x9fe5cd);
@@ -79,7 +79,7 @@ static void Storage(void)
         uint32_t colors[3];  // Цвет по индексу детали
     } legacy_v3 = {{3, 70, 25, 1, 60, 9, 3190, 4090}, {0x123456, 0x345678, 0x781234}};
     Settings_Decode(&settings, &legacy_v3, sizeof(legacy_v3));
-    assert(settings.version == 12 && !settings.values[SET_MIC_FLIP] && settings.values[SET_SENSE] == 60);
+    assert(settings.version == 13 && !settings.values[SET_MIC_FLIP] && settings.values[SET_SENSE] == 60);
     assert(settings.colors[COLOR_CHEEKS] == 0x781234 && settings.values[SET_FULL_MV] == 4090);
     Settings_t old_layout = settings;
     old_layout.version = 4;
@@ -120,7 +120,7 @@ static void Storage(void)
     memcpy(legacy_v7, &settings, sizeof(legacy_v7));
     legacy_v7[55] = 0xff;
     Settings_Decode(&restored, legacy_v7, sizeof(legacy_v7));
-    assert(restored.version == 12 && restored.values[SET_DETAIL] == 1 && restored.pace[PACE_STROKE] == 591);
+    assert(restored.version == 13 && restored.values[SET_DETAIL] == 1 && restored.pace[PACE_STROKE] == 591);
     assert(memcmp(&restored.alarms[0], &settings.alarms[0], sizeof(AlarmConfig_t)) == 0);
     for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
         assert(!restored.reminders[slot].enabled && !restored.reminders[slot].days);
@@ -165,7 +165,7 @@ static void ClockStorage(void)
 {
     Settings_t settings, restored;
     Settings_Decode(&settings, NULL, 0);
-    assert(settings.version == 12 && sizeof(settings) == 100);
+    assert(settings.version == 13 && sizeof(settings) == 104);
     assert(!Setting_ClockZone(&settings) && !Setting_ClockAuto(&settings));
     settings.dnd = 1;
     for (unsigned encoded = 0; encoded <= UINT8_MAX; ++encoded) {
@@ -251,10 +251,66 @@ static void PetNameStorage(void)
     assert(strcmp(restored.pet_name, "Петбокс") == 0 && !restored.dnd);
     memset(settings.pet_name, 'A', sizeof(settings.pet_name));
     assert(!Settings_PetNameValid(settings.pet_name));
-    Settings_Decode(&restored, &settings, sizeof(settings));
+    Settings_Decode(&restored, &settings, 100);
     assert(strcmp(restored.pet_name, "Петбокс") == 0);
     assert(restored.temperament == TEMPERAMENT_LIVELY && restored.dnd == 1 && restored.alarms[0].hour == 12);
     assert(restored.values[SET_SLEEP] == 9);
+}
+
+/* Версия 12 сохраняет имя и будильники, а хвост старого выравнивания не задает начало ночи. */
+static void NightStorage(void)
+{
+    Settings_t stored, restored;
+    Settings_Decode(&stored, NULL, 0);
+    assert(stored.night_start == 22 * 60 && stored.night_end == 7 * 60);
+    strcpy(stored.pet_name, "Лютик");
+    stored.dnd = 1;
+    stored.alarms[0].hour = 12;
+    stored.night_start = 999;
+    stored.night_end = 333;
+
+    uint8_t legacy[100];
+    memcpy(legacy, &stored, sizeof(legacy));
+    uint16_t version = 12;
+    memcpy(legacy, &version, sizeof(version));
+    Settings_Decode(&restored, legacy, sizeof(legacy));
+    assert(restored.version == 13 && restored.dnd == 1 && restored.alarms[0].hour == 12);
+    assert(strcmp(restored.pet_name, "Лютик") == 0);
+    assert(restored.night_start == NIGHT_DEFAULT_START && restored.night_end == NIGHT_DEFAULT_END);
+
+    Settings_Decode(&restored, &stored, sizeof(stored));
+    assert(restored.night_start == 999 && restored.night_end == 333);
+    stored.night_end = NIGHT_DAY_MINUTES;
+    Settings_Decode(&restored, &stored, sizeof(stored));
+    assert(restored.night_start == NIGHT_DEFAULT_START && restored.night_end == NIGHT_DEFAULT_END);
+    assert(restored.dnd == 1 && strcmp(restored.pet_name, "Лютик") == 0);
+    stored.night_start = NIGHT_DAY_MINUTES;
+    stored.night_end = 333;
+    Settings_Decode(&restored, &stored, sizeof(stored));
+    assert(restored.night_start == NIGHT_DEFAULT_START && restored.night_end == NIGHT_DEFAULT_END);
+    stored.night_start = stored.night_end = 0;
+    Settings_Decode(&restored, &stored, sizeof(stored));
+    assert(restored.night_start == 0 && restored.night_end == 0);
+}
+
+/* Полусутки, полночь и одинаковые границы проверяются на всех минутах суток. */
+static void NightBounds(void)
+{
+    Settings_t settings;
+    Settings_Decode(&settings, NULL, 0);
+    for (unsigned minute = 0; minute < NIGHT_DAY_MINUTES; ++minute)
+        assert(Settings_NightAt(&settings, minute / 60, minute % 60) ==
+            (minute >= 22 * 60 || minute < 7 * 60));
+    settings.night_start = 6 * 60 + 15;
+    settings.night_end = 11 * 60 + 35;
+    for (unsigned minute = 0; minute < NIGHT_DAY_MINUTES; ++minute)
+        assert(Settings_NightAt(&settings, minute / 60, minute % 60) ==
+            (minute >= 6 * 60 + 15 && minute < 11 * 60 + 35));
+    assert(!Settings_NightAt(&settings, -1, 0) && !Settings_NightAt(&settings, 24, 0));
+    assert(!Settings_NightAt(&settings, 7, -1) && !Settings_NightAt(&settings, 7, 60));
+    settings.night_end = settings.night_start;
+    for (unsigned minute = 0; minute < NIGHT_DAY_MINUTES; ++minute)
+        assert(!Settings_NightAt(&settings, minute / 60, minute % 60));
 }
 
 int main(void)
@@ -266,6 +322,8 @@ int main(void)
     ClockStorage();
     TemperamentStorage();
     PetNameStorage();
+    NightStorage();
+    NightBounds();
     puts("battery, settings: OK");
     return 0;
 }

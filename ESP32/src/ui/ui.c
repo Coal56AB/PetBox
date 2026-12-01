@@ -3,6 +3,7 @@
 #include "games/game_screen.h"
 #include "pet/face.h"
 #include "pet/name_screen.h"
+#include "pet/night_screen.h"
 #include "widgets.h"
 #include "clock_face.h"
 #include "utility_art.h"
@@ -26,9 +27,9 @@ LV_FONT_DECLARE(petbox_font);
 /* Основные утилиты идут подряд в порядке вертикального листания */
 typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, WEATHER_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
-    SPEECH_PAGE, PET_NAME_PAGE, PAGE_COUNT } Page_t;
+    SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
-    GO_TRACKS, GO_SPEECH, GO_PET_NAME, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
+    GO_TRACKS, GO_SPEECH, GO_PET_NAME, GO_NIGHT, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO, SEEK_BACK, SEEK_FORWARD } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
@@ -60,7 +61,7 @@ static bool profile, setting_clock;
 /* Скрытые замеры остаются совместимыми с сохраненными данными версии 5 */
 enum { SETTINGS_PAGES = SET_COUNT };
 static unsigned setting_field;
-static lv_obj_t *setting_minus, *setting_plus, *measure_button, *pet_name_button;
+static lv_obj_t *setting_minus, *setting_plus, *measure_button, *pet_name_button, *night_button;
 static bool measuring, short_sample;
 static const char *const pace_names[PACE_COUNT] = {
     [PACE_FOLLOW] = "Веду пальцем", [PACE_STROKE] = "Глажу", [PACE_TICKLE] = "Смешу"
@@ -157,8 +158,8 @@ static void Click(lv_event_t *event)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
     static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE,
-        ARCHIVE_PAGE, TRACKS_PAGE, SPEECH_PAGE, PET_NAME_PAGE };
-    if (action <= GO_PET_NAME) {
+        ARCHIVE_PAGE, TRACKS_PAGE, SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE };
+    if (action <= GO_NIGHT) {
         target = destination[action];
         return;
     }
@@ -424,6 +425,18 @@ static bool SavePetName(const char *name)
     return true;
 }
 
+static bool NightInputAllowed(void)
+{
+    return !screen_loading && !touch.skip_click && !touch.blocked && target == NIGHT_PAGE;
+}
+
+/* Выход через «Готово» сохраняет обе границы одновременно. */
+static void SaveNightSchedule(unsigned start, unsigned end)
+{
+    App_SetNightSchedule(app, start, end);
+    target = SETTINGS;
+}
+
 static void RefreshTracks(void)
 {
     AudioTrackPage_t result;
@@ -491,6 +504,10 @@ static void Build(Page_t id)
     }
     if (id == PET_NAME_PAGE) {
         PetNameScreen_Build(view->root, NameInputAllowed, SavePetName);
+        return;
+    }
+    if (id == NIGHT_PAGE) {
+        NightScreen_Build(view->root, NightInputAllowed, SaveNightSchedule);
         return;
     }
     if (id == PACE_METER) {
@@ -583,6 +600,9 @@ static void Build(Page_t id)
         pet_name_button = lv_obj_get_parent(Button(view, 180, 179, 104, "Имя", GO_PET_NAME));
         lv_obj_set_height(pet_name_button, 35);
         lv_obj_add_flag(pet_name_button, LV_OBJ_FLAG_HIDDEN);
+        night_button = lv_obj_get_parent(Button(view, 180, 179, 104, "Ночь", GO_NIGHT));
+        lv_obj_set_height(night_button, 35);
+        lv_obj_add_flag(night_button, LV_OBJ_FLAG_HIDDEN);
         Button(view, 113, 221, 110, "Пред.", PREVIOUS);
         Button(view, 247, 221, 110, "Далее", NEXT);
         Button(view, 99, 269, 108, "Палитра", GO_PALETTE);
@@ -868,7 +888,7 @@ void Ui_Touch(bool down, int x, int y)
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == PALETTE || page == SOUND_LOCATOR || page == EDITOR || page == ALARMS ||
-        page == PET_NAME_PAGE)) {
+        page == PET_NAME_PAGE || page == NIGHT_PAGE)) {
         target = page == EDITOR || page == ALARMS ? CLOCK : SETTINGS;
         return;
     }
@@ -1055,6 +1075,7 @@ static void Refresh(View_t *view)
         break;
     case SETTINGS:
         Visible(pet_name_button, setting_field == SET_TEMPERAMENT);
+        Visible(night_button, setting_field == SET_SLEEP);
         if (setting_field >= SET_COUNT) {
             unsigned sample = setting_field - SET_COUNT;
             unsigned speed = app->settings.pace[sample];
@@ -1218,6 +1239,8 @@ void Ui_Update(void)
             AlarmScreen_Open();
         if (page == PET_NAME_PAGE)
             PetNameScreen_Open(app->settings.pet_name);
+        if (page == NIGHT_PAGE)
+            NightScreen_Open(app->settings.night_start, app->settings.night_end);
         if (page == TRACKS_PAGE) {
             unsigned index = app->audio.track_number ? app->audio.track_number - 1 : 0;
             track_first = index - index % AUDIO_TRACK_PAGE_SIZE + 1;

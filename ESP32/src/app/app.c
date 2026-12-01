@@ -17,7 +17,8 @@ int64_t App_Now(void)
 /* Тихий ночной режим подавляет короткие звуки персонажа */
 static bool Night(const App_t *app)
 {
-    return app->sensors.clock_valid && (app->sensors.date.tm_hour < 7 || app->sensors.date.tm_hour >= 22);
+    return app->sensors.clock_valid &&
+        Settings_NightAt(&app->settings, app->sensors.date.tm_hour, app->sensors.date.tm_min);
 }
 
 static bool PetSounds(const App_t *app)
@@ -146,6 +147,17 @@ bool App_SetPetName(App_t *app, const char *name)
         Services_Save(&app->settings);
     }
     return true;
+}
+
+/* Обе границы ночи сохраняются одним снимком настроек. */
+void App_SetNightSchedule(App_t *app, unsigned start, unsigned end)
+{
+    if (start >= NIGHT_DAY_MINUTES || end >= NIGHT_DAY_MINUTES ||
+        (app->settings.night_start == start && app->settings.night_end == end))
+        return;
+    app->settings.night_start = start;
+    app->settings.night_end = end;
+    Services_Save(&app->settings);
 }
 
 void App_ClockZone(App_t *app, int quarters, bool automatic)
