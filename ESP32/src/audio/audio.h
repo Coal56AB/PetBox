@@ -45,6 +45,7 @@ typedef struct {
     bool music_paused;        // Позиция выбранной композиции сохранена
     bool music_buffering;     // Сетевой поток временно без звуковых данных
     bool music_seekable;      // Источник плеера поддерживает смещение позиции
+    bool music_seeking;       // Идет поиск и прогрев MP3 перед выдачей
     PlayOrder_t play_order;   // Порядок автоматического воспроизведения
     unsigned track_number;    // Порядковый номер композиции вместе со встроенной
     unsigned track_total;     // Число композиций вместе со встроенной

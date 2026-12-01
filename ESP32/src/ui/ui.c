@@ -1025,13 +1025,15 @@ static void Refresh(View_t *view)
             Ui_Text(&player_index, "%u/%u", app->audio.track_number, app->audio.track_total);
         else
             Ui_Text(&player_index, "");
-        PlayerArt_Update(view->root, app->audio.mode == AUDIO_MUSIC && !app->audio.music_buffering,
+        PlayerArt_Update(view->root, app->audio.mode == AUDIO_MUSIC && !app->audio.music_buffering && !app->audio.music_seeking,
             app->settings.values[SET_VOLUME], App_Now());
         Ui_Text(&view->value, "%s", app->audio.title);
         if (app->audio.error)
             Ui_Text(&view->detail, "Ошибка");
         else if (!app->audio.ready)
             Ui_Text(&view->detail, "Нет звука");
+        else if (app->audio.music_seeking && !app->audio.music_paused)
+            Ui_Text(&view->detail, "Перемотка");
         else
             Ui_Text(&view->detail, "%s%u%%", app->audio.music_paused ? "Пауза  " :
                 app->audio.music_buffering ? "Ожидание  " : "", app->settings.values[SET_VOLUME]);

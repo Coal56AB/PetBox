@@ -664,7 +664,10 @@ static void SeekMusic(int seconds)
             StopMusic();
             state.error = true;
         }
-    } else if (!source->mp3) {
+    } else if (source->mp3) {
+        if (Mp3Source_CanSeek(source->mp3))
+            state.error = !Mp3Source_Seek(source->mp3, seconds);
+    } else {
         uint32_t *frame = paused ? &paused_music.position : &position;
         uint32_t end = paused ? paused_music.total : total;
         int64_t next = (int64_t)*frame + (int64_t)seconds * RATE;
@@ -1191,7 +1194,9 @@ static void RunProbe(void)
 static void PublishAudio(void)
 {
     const MusicSource_t *source = state.music_paused ? &paused_music.source : &music;
-    state.music_seekable = (state.music_paused || state.mode == AUDIO_MUSIC) && !source->mp3;
+    state.music_seekable = (state.music_paused || state.mode == AUDIO_MUSIC) &&
+        (!source->mp3 || Mp3Source_CanSeek(source->mp3));
+    state.music_seeking = Mp3Source_Seeking(source->mp3);
     state.track_number = selected + 1;
     state.track_total = track_count + 1;
     xQueueOverwrite(snapshots, &state);

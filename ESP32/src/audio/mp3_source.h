@@ -15,5 +15,10 @@ Mp3Source_t *Mp3Source_Open(FILE *file);
 Mp3Source_t *Mp3Source_OpenInput(Mp3InputRead_t read, void *context);
 /* Освобождает состояние источника. Файл принадлежит вызывающей стороне. */
 void Mp3Source_Close(Mp3Source_t *source);
+/* Доступность перемотки зависит от подтвержденного индекса локального файла. */
+bool Mp3Source_CanSeek(const Mp3Source_t *source);
+/* Ставит смещение в секундах, работу выполняют очередные чтения PCM. */
+bool Mp3Source_Seek(Mp3Source_t *source, int seconds);
+bool Mp3Source_Seeking(const Mp3Source_t *source);
 /* Возвращает отсчеты моно PCM16 16 кГц. Ноль без признаков конца или ошибки означает продолжение разбора. */
 unsigned Mp3Source_Read(Mp3Source_t *source, int16_t *mono, unsigned capacity, bool *ended, bool *error);
