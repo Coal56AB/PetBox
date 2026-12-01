@@ -136,20 +136,34 @@ void App_TimerReset(App_t *app)
     app->left_ms = app->duration_min * 60000LL;
 }
 
+/* Срок обрабатывается одинаково в фоновом цикле и при нажатии паузы */
+static void UpdateTimer(App_t *app, int64_t now)
+{
+    if (!app->running)
+        return;
+    app->left_ms = app->deadline_ms - now;
+    if (app->left_ms > 0)
+        return;
+    app->running = false;
+    app->finished = true;
+    app->left_ms = 0;
+    Pet_React(&app->pet, PET_SURPRISED, now, true);
+    Effect(app, SOUND_TIMER);
+}
+
 /* Пауза хранит точный остаток, продолжение назначает новый срок */
 void App_TimerToggle(App_t *app)
 {
+    int64_t now = App_Now();
     if (app->running) {
-        app->left_ms = app->deadline_ms - App_Now();
-        if (app->left_ms < 0)
-            app->left_ms = 0;
+        UpdateTimer(app, now);
+        app->running = false;
+        return;
     }
-    else {
-        if (!app->left_ms)
-            App_TimerReset(app);
-        app->deadline_ms = App_Now() + app->left_ms;
-    }
-    app->running = !app->running;
+    if (!app->left_ms)
+        App_TimerReset(app);
+    app->deadline_ms = now + app->left_ms;
+    app->running = true;
 }
 
 bool App_AlarmSave(App_t *app, unsigned slot, AlarmConfig_t config)
@@ -277,16 +291,7 @@ void App_Update(App_t *app)
         Effect(app, SOUND_DROWSY);
 
     /* Однократный сигнал не зависит от открытого экрана */
-    if (app->running) {
-        app->left_ms = app->deadline_ms - now;
-        if (app->left_ms <= 0) {
-            app->running = false;
-            app->finished = true;
-            app->left_ms = 0;
-            Pet_React(&app->pet, PET_SURPRISED, now, true);
-            Effect(app, SOUND_TIMER);
-        }
-    }
+    UpdateTimer(app, now);
     UpdateAlarms(app, now);
     Audio_PetState(HeldVoice(app, now), app->settings.values[SET_SOUNDS] && !Night(app));
 }
