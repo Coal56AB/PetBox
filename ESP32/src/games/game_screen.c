@@ -10,10 +10,12 @@ static GameRound_t round_state;
 static lv_obj_t *game_strip, *game_cards[GAME_COUNT]; // Карточки по GameKind_t
 static lv_obj_t *game_keys[MEMORY_KEYS];              // Клавиши по номеру ответа
 static Label_t key_text[MEMORY_KEYS];                 // Подпись по номеру клавиши
+static lv_obj_t *lights_progress;
 static int strip_origin_y;
 /* Размеры в пикселях. По вертикали у края экрана видны 20 пикселей соседнего круга */
 enum { LIST_SIZE = 360, CARD_DIAMETER = 308, CARD_STEP = CARD_DIAMETER + 6,
-    STRIP_CENTER = (LIST_SIZE - CARD_DIAMETER) / 2 };
+    STRIP_CENTER = (LIST_SIZE - CARD_DIAMETER) / 2, LIGHT_COLOR = 0xffc566,
+    LIGHT_DOT_SIZE = 8, LIGHT_DOT_STEP = 18 };
 static const char *const game_titles[GAME_COUNT] = { "Огоньки", "Сигнал", "Эхо" };
 static const char *const game_hints[GAME_COUNT] = { "Поймай пять огоньков", "Дождись сигнала", "Повтори вспышки" };
 
@@ -117,12 +119,34 @@ bool GameList_Touch(const TouchGesture_t *touch, bool started, bool released, in
     return false;
 }
 
+/* Заполненные точки показывают число собранных огоньков. */
+static void DrawLightsProgress(lv_event_t *event)
+{
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_draw_rect_dsc_t dot;
+    lv_draw_rect_dsc_init(&dot);
+    dot.radius = LV_RADIUS_CIRCLE;
+    for (unsigned index = 0; index < LIGHT_COUNT; ++index) {
+        int x = box.x1 + (int)index * LIGHT_DOT_STEP;
+        lv_area_t area = {x, box.y1, x + LIGHT_DOT_SIZE - 1, box.y2};
+        dot.bg_color = lv_color_hex(index < round_state.hits ? LIGHT_COLOR : CARD);
+        lv_draw_rect(lv_event_get_draw_ctx(event), &dot, &area);
+    }
+}
+
 void GameScreen_Build(lv_obj_t *root)
 {
     round_title.text[0] = 0;
     round_detail.text[0] = 0;
     round_title.object = Ui_Label(root, 48, 188, "");
     round_detail.object = Ui_Label(root, 94, 250, "");
+    lights_progress = lv_obj_create(root);
+    lv_obj_remove_style_all(lights_progress);
+    lv_obj_clear_flag(lights_progress, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(lights_progress, (LIGHT_COUNT - 1) * LIGHT_DOT_STEP + LIGHT_DOT_SIZE, LIGHT_DOT_SIZE);
+    lv_obj_align(lights_progress, LV_ALIGN_TOP_MID, 0, 90);
+    lv_obj_add_event_cb(lights_progress, DrawLightsProgress, LV_EVENT_DRAW_MAIN, NULL);
     for (unsigned i = 0; i < MEMORY_KEYS; ++i) {
         game_keys[i] = GameBox(root, 0, 0, 66, 66, 33, CARD);
         key_text[i].object = Ui_Label(game_keys[i], 33, 64, "");
@@ -135,6 +159,12 @@ static void PaintRound(void)
 {
     GameRound_t *round = &round_state;
     bool ended = round->phase == ROUND_LOST || round->phase == ROUND_WON;
+    if (!ended && round->kind == GAME_LIGHTS) {
+        lv_obj_clear_flag(lights_progress, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_invalidate(lights_progress);
+    }
+    else
+        lv_obj_add_flag(lights_progress, LV_OBJ_FLAG_HIDDEN);
     Ui_Text(&round_title, "%s", game_titles[round->kind]);
     if (ended) {
         if (round->phase == ROUND_LOST)
@@ -146,10 +176,8 @@ static void PaintRound(void)
         else
             Ui_Text(&round_detail, "Все пять верно!");
     }
-    else if (round->kind == GAME_LIGHTS)
-        Ui_Text(&round_detail, "Огоньки %u / %u", round->hits, LIGHT_COUNT);
-    else if (round->kind == GAME_SIGNAL)
-        Ui_Text(&round_detail, "%s", round->phase == ROUND_WAIT ? "Жди зеленого" : "Жми сейчас!");
+    else if (round->kind != GAME_MEMORY)
+        Ui_Text(&round_detail, "");
     else
         Ui_Text(&round_detail, round->phase == ROUND_INPUT ? "Твой ход %u / %u" : "Запомни %u / %u",
             round->phase == ROUND_INPUT ? round->hits : round->shown + 1, round->length);
@@ -172,7 +200,7 @@ static void PaintRound(void)
             x = centers[round->light][0];
             y = centers[round->light][1];
             size = 54;
-            color = 0xffc566;
+            color = LIGHT_COLOR;
             Ui_Text(&key_text[i], "");
         }
         else if (round->kind == GAME_SIGNAL) {
