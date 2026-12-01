@@ -1,6 +1,6 @@
 idf_component_register(
     SRCS "main.c"
-         "app/app.c" "app/settings.c" "app/alarm.c" "app/alarm_screen.c" "app/stopwatch.c" "app/pomodoro.c"
+         "app/app.c" "app/settings.c" "app/alarm.c" "app/alarm_screen.c" "app/stopwatch.c" "app/pomodoro.c" "app/voice_command.c"
          "pet/pet.c" "pet/face.c"
          "games/games.c" "games/game_screen.c"
          "input/button.c" "input/gesture.c"
@@ -12,7 +12,7 @@ idf_component_register(
          "ui/ui.c" "ui/widgets.c" "ui/clock_face.c" "ui/utility_art.c" "diagnostics/performance.c"
          "network/network.c" "network/network_clock.c" "network/network_screen.c" "network/network_https.c"
          "network/weather_data.c" "network/weather_service.c" "network/weather_screen.c"
-         "network/radio_stream.c"
+         "network/radio_stream.c" "network/speech_gateway.c"
          "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c"
          "diagnostics/audio_probe.c"
     INCLUDE_DIRS "."

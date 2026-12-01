@@ -1,13 +1,28 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 
 typedef enum {
     NETWORK_HTTPS_OK, NETWORK_HTTPS_INVALID_ARGUMENT, NETWORK_HTTPS_OFFLINE,
     NETWORK_HTTPS_CLOCK_UNAVAILABLE, NETWORK_HTTPS_TIMEOUT, NETWORK_HTTPS_BODY_TOO_LARGE,
-    NETWORK_HTTPS_HTTP_ERROR, NETWORK_HTTPS_TRANSPORT_ERROR
+    NETWORK_HTTPS_HTTP_ERROR, NETWORK_HTTPS_TRANSPORT_ERROR, NETWORK_HTTPS_CANCELED
 } NetworkHttpsResult_t;
+
+typedef struct {
+    const char *content_type; // Content-Type запроса, строка ASCII
+    const void *prefix;       // Первый участок тела, доступный до возврата функции
+    size_t prefix_size;       // Размер первого участка, байты
+    const void *data;         // Второй участок тела, доступный до возврата функции
+    size_t data_size;         // Размер второго участка, байты
+    bool (*canceled)(void *context); // Неблокирующая проверка отмены либо NULL
+    void *context;                   // Аргумент проверки отмены до возврата функции
+} NetworkHttpsPayload_t;
 
 /* Фоновый владелец читает один ответ HTTPS. Емкость в байтах учитывает завершающий нуль */
 NetworkHttpsResult_t NetworkHttps_Get(const char *url, char *body, size_t capacity,
     size_t *received, int *http_status);
+
+/* Фоновый владелец отправляет участки тела одним HTTPS POST. Емкость ответа учитывает завершающий нуль */
+NetworkHttpsResult_t NetworkHttps_Post(const char *url, const NetworkHttpsPayload_t *payload,
+    char *response, size_t capacity, size_t *received, int *http_status);

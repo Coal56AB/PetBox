@@ -10,6 +10,9 @@ typedef struct {
     Settings_t settings;       // Текущие параметры
     Sensors_t sensors;         // Снимок RTC и измерений
     AudioStatus_t audio;       // Снимок звукового тракта
+    SpeechStatus_t speech_report; // Состояние отправки и разбора фразы
+    uint32_t speech_serial;    // Номер последнего запроса голосового шлюза
+    bool speech_pending;       // Ответ еще может исполнить команду
     AlarmState_t alarms;       // Текущие сигналы и отсрочки
     AlarmState_t reminders;    // Календарные отметки напоминаний
     int64_t reminder_until_ms; // Монотонный срок показа напоминания, мс
@@ -64,5 +67,10 @@ void App_TapLaugh(App_t *app);
 void App_Audio(App_t *app, AudioCommand_t command);
 bool App_SelectTrack(const App_t *app, unsigned number);
 void App_SeekMusic(const App_t *app, int seconds);
+/* Явные действия на экране ручного голосового ввода. */
+void App_ToggleSpeech(App_t *app);
+void App_SendSpeech(App_t *app);
+void App_CancelSpeech(App_t *app);
+SpeechStatus_t App_SpeechStatus(const App_t *app);
 /* Удаляет запись с подтвержденным номером, ноль означает запись в RAM */
 void App_DeleteRecording(App_t *app, unsigned number);

@@ -8,10 +8,11 @@ enum {
 };
 
 static Label_t caption, capture_label;
-static lv_obj_t *meter;
+static lv_obj_t *meter, *send_button;
 static TransportButton_t replay;
 static void (*capture_action)(void);
 static void (*replay_action)(void);
+static void (*send_action)(void);
 
 /* Значок расположен в собственной области для локальной перерисовки. */
 static void DrawMicrophone(lv_event_t *event)
@@ -63,10 +64,19 @@ static void Replay(lv_event_t *event)
         replay_action();
 }
 
-void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*replay_or_stop)(void))
+static void Send(lv_event_t *event)
+{
+    (void)event;
+    if (!lv_obj_has_flag(send_button, LV_OBJ_FLAG_HIDDEN) && send_action)
+        send_action();
+}
+
+void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*replay_or_stop)(void),
+    void (*send_clip)(void))
 {
     capture_action = capture_or_cancel;
     replay_action = replay_or_stop;
+    send_action = send_clip;
     Ui_Label(root, 40, 190, "Речь");
 
     lv_obj_t *icon = lv_obj_create(root);
@@ -93,10 +103,12 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     lv_obj_t *play_label = Ui_Button(root, 245, 271, 58, "");
     Ui_TransportAttach(&replay, play_label, TRANSPORT_PLAY);
     lv_obj_add_event_cb(replay.button, Replay, LV_EVENT_CLICKED, NULL);
-    SpeechScreen_Show(SPEECH_STATUS_IDLE, 0, 0, false);
+    send_button = lv_obj_get_parent(Ui_Button(root, 180, 321, 128, "Отправить"));
+    lv_obj_add_event_cb(send_button, Send, LV_EVENT_CLICKED, NULL);
+    SpeechScreen_Show(SPEECH_STATUS_IDLE, 0, 0, false, false);
 }
 
-void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseconds, bool playing)
+void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseconds, bool playing, bool can_send)
 {
     if (!meter)
         return;
@@ -109,7 +121,11 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseco
         [SPEECH_STATUS_EMPTY] = "Тишина",
         [SPEECH_STATUS_BUSY] = "Занято",
         [SPEECH_STATUS_INTERRUPTED] = "Прервано",
-        [SPEECH_STATUS_ERROR] = "Ошибка"
+        [SPEECH_STATUS_ERROR] = "Ошибка",
+        [SPEECH_STATUS_SENDING] = "Отправляю",
+        [SPEECH_STATUS_APPLIED] = "Принято",
+        [SPEECH_STATUS_UNKNOWN] = "Не распознано",
+        [SPEECH_STATUS_GATEWAY_ERROR] = "Ошибка шлюза"
     };
     bool listening = status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE;
     bool ready = status == SPEECH_STATUS_READY;
@@ -120,12 +136,16 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseco
         Ui_Text(&caption, "%s  %u,%u с", title, milliseconds / 1000, milliseconds / 100 % 10);
     else
         Ui_Text(&caption, "%s", title);
-    Ui_Text(&capture_label, "%s", listening ? "Отмена" : "Запись");
+    Ui_Text(&capture_label, "%s", listening || status == SPEECH_STATUS_SENDING ? "Отмена" : "Запись");
 
     lv_obj_set_x(lv_obj_get_parent(capture_label.object), (ready ? CAPTURE_X : 180) - CAPTURE_WIDTH / 2);
     if (ready)
         lv_obj_clear_flag(replay.button, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(replay.button, LV_OBJ_FLAG_HIDDEN);
+    if (ready && can_send)
+        lv_obj_clear_flag(send_button, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(send_button, LV_OBJ_FLAG_HIDDEN);
     Ui_TransportUpdate(&replay, playing ? TRANSPORT_STOP : TRANSPORT_PLAY);
 }

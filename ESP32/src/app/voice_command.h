@@ -1,0 +1,14 @@
+#pragma once
+
+typedef enum {
+    VOICE_COMMAND_NONE,
+    VOICE_COMMAND_VOLUME_UP,
+    VOICE_COMMAND_VOLUME_DOWN,
+    VOICE_COMMAND_MUSIC_PLAY,
+    VOICE_COMMAND_MUSIC_PAUSE,
+    VOICE_COMMAND_TIMER_START,
+    VOICE_COMMAND_TIMER_PAUSE
+} VoiceCommand_t;
+
+/* Сопоставляет целую строку UTF-8 длиной до 96 байт с одной известной командой. */
+VoiceCommand_t VoiceCommand_Parse(const char *text);

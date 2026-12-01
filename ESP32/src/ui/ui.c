@@ -394,17 +394,20 @@ static void CycleTrackOrder(void)
 
 static void ToggleSpeechCapture(void)
 {
-    if (screen_loading || touch.skip_click || target != SPEECH_PAGE)
-        return;
-    SpeechStatus_t status = app->audio.speech_status;
-    App_Audio(app, status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE ?
-        AUDIO_SPEECH_CANCEL : AUDIO_SPEECH_START);
+    if (!screen_loading && !touch.skip_click && target == SPEECH_PAGE)
+        App_ToggleSpeech(app);
 }
 
 static void ToggleSpeechReplay(void)
 {
     if (!screen_loading && !touch.skip_click && target == SPEECH_PAGE)
         App_Audio(app, AUDIO_SPEECH_REPLAY);
+}
+
+static void SendSpeechClip(void)
+{
+    if (!screen_loading && !touch.skip_click && target == SPEECH_PAGE)
+        App_SendSpeech(app);
 }
 
 static void RefreshTracks(void)
@@ -469,7 +472,7 @@ static void Build(Page_t id)
         return;
     }
     if (id == SPEECH_PAGE) {
-        SpeechScreen_Build(view->root, ToggleSpeechCapture, ToggleSpeechReplay);
+        SpeechScreen_Build(view->root, ToggleSpeechCapture, ToggleSpeechReplay, SendSpeechClip);
         return;
     }
     if (id == PACE_METER) {
@@ -1153,7 +1156,7 @@ void Ui_Update(void)
         if (page == ARCHIVE_PAGE)
             RecordingsScreen_Leave();
         if (page == SPEECH_PAGE)
-            App_Audio(app, AUDIO_SPEECH_CANCEL);
+            App_CancelSpeech(app);
         screen_loading = true;
         Gesture_Reset(&touch, true);
         Pet_Release(&app->pet, now, true);
@@ -1221,8 +1224,8 @@ void Ui_Update(void)
     else if (page == TRACKS_PAGE)
         RefreshTracks();
     else if (page == SPEECH_PAGE)
-        SpeechScreen_Show(app->audio.speech_status, app->audio.level, app->audio.speech_ms,
-            app->audio.speech_playing);
+        SpeechScreen_Show(App_SpeechStatus(app), app->audio.level, app->audio.speech_ms,
+            app->audio.speech_playing, app->audio.speech_gateway && !app->audio.speech_playing);
     else
         Refresh(&pages[page]);
     next_frame = now + (page == FACE ? 16 : page == DIAGNOSTICS ? 500 : 80);

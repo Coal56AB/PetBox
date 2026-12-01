@@ -82,17 +82,25 @@ bool Wav_Open(FILE *file, uint32_t *samples)
     return true;
 }
 
-/* Пишет два счетчика длины в стандартном 44-байтовом заголовке */
-bool Wav_Header(FILE *file, uint32_t samples)
+/* Заполняет два счетчика длины в стандартном заголовке. */
+bool Wav_MakeHeader(uint8_t header[WAV_HEADER_BYTES], uint32_t samples)
 {
-    uint8_t header[44] = { 'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ',
+    static const uint8_t base[WAV_HEADER_BYTES] = { 'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ',
         16,0,0,0, 1,0, 1,0, 0x80,0x3e,0,0, 0,0x7d,0,0, 2,0,16,0, 'd','a','t','a',0,0,0,0 };
-    if (!file || samples > (UINT32_MAX - 36) / 2)
+    if (!header || samples > (UINT32_MAX - 36) / 2)
         return false;
+    memcpy(header, base, sizeof(base));
     uint32_t bytes = samples * 2;
     for (unsigned index = 0; index < 4; ++index) {
         header[4 + index] = (uint8_t)((bytes + 36) >> (8 * index));
         header[40 + index] = (uint8_t)(bytes >> (8 * index));
     }
-    return !fseek(file, 0, SEEK_SET) && fwrite(header, 1, sizeof(header), file) == sizeof(header);
+    return true;
+}
+
+bool Wav_Header(FILE *file, uint32_t samples)
+{
+    uint8_t header[WAV_HEADER_BYTES];
+    return file && Wav_MakeHeader(header, samples) &&
+        !fseek(file, 0, SEEK_SET) && fwrite(header, 1, sizeof(header), file) == sizeof(header);
 }

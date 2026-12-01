@@ -4,6 +4,8 @@
 #include <string.h>
 #include "input/gesture.h"
 #include "network/network_clock.h"
+#include "network/speech_gateway.h"
+#include "voice_command.h"
 #include "esp_timer.h"
 
 /* Таймер устройства не зависит от перевода часов RTC */
@@ -320,6 +322,85 @@ void App_SeekMusic(const App_t *app, int seconds)
         Audio_Command(AUDIO_MUSIC_SEEK, seconds);
 }
 
+SpeechStatus_t App_SpeechStatus(const App_t *app)
+{
+    return app->speech_report == SPEECH_STATUS_IDLE ? app->audio.speech_status : app->speech_report;
+}
+
+/* Выход отменяет обмен и лишает запоздалый ответ права исполнить команду. */
+void App_CancelSpeech(App_t *app)
+{
+    if (app->speech_pending)
+        SpeechGateway_Cancel(app->speech_serial);
+    app->speech_pending = false;
+    app->speech_report = SPEECH_STATUS_IDLE;
+    App_Audio(app, AUDIO_SPEECH_CANCEL);
+}
+
+void App_ToggleSpeech(App_t *app)
+{
+    SpeechStatus_t status = App_SpeechStatus(app);
+    if (status == SPEECH_STATUS_SENDING || status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE)
+        App_CancelSpeech(app);
+    else {
+        app->speech_report = SPEECH_STATUS_IDLE;
+        App_Audio(app, AUDIO_SPEECH_START);
+    }
+}
+
+void App_SendSpeech(App_t *app)
+{
+    if (!app->audio.speech_gateway || App_SpeechStatus(app) != SPEECH_STATUS_READY || app->audio.speech_playing)
+        return;
+    app->speech_serial = app->speech_serial == INT32_MAX ? 1 : app->speech_serial + 1;
+    app->speech_pending = Audio_Command(AUDIO_SPEECH_SEND, (int)app->speech_serial);
+    app->speech_report = app->speech_pending ? SPEECH_STATUS_SENDING : SPEECH_STATUS_GATEWAY_ERROR;
+}
+
+/* Подтвержденный текст выбирает действие через обычные прикладные команды. */
+static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command)
+{
+    switch (command) {
+    case VOICE_COMMAND_VOLUME_UP:
+    case VOICE_COMMAND_VOLUME_DOWN:
+        App_Adjust(app, SET_VOLUME, command == VOICE_COMMAND_VOLUME_UP ? 5 : -5);
+        return SPEECH_STATUS_APPLIED;
+    case VOICE_COMMAND_MUSIC_PLAY:
+    case VOICE_COMMAND_MUSIC_PAUSE: {
+        bool play = command == VOICE_COMMAND_MUSIC_PLAY;
+        if ((app->audio.mode == AUDIO_MUSIC) == play)
+            return SPEECH_STATUS_APPLIED;
+        if (!app->audio.ready || (play && (app->alarms.ringing || app->audio.mode == AUDIO_RECORD ||
+            app->audio.mode == AUDIO_REPLAY || app->audio.mode == AUDIO_SPEECH)))
+            return SPEECH_STATUS_BUSY;
+        return Audio_Command(AUDIO_MUSIC_TOGGLE, 0) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
+    }
+    case VOICE_COMMAND_TIMER_START:
+    case VOICE_COMMAND_TIMER_PAUSE:
+        if (app->running != (command == VOICE_COMMAND_TIMER_START))
+            App_TimerToggle(app);
+        return SPEECH_STATUS_APPLIED;
+    default:
+        return SPEECH_STATUS_UNKNOWN;
+    }
+}
+
+static void UpdateSpeech(App_t *app)
+{
+    SpeechGatewayResponse_t response;
+    if (SpeechGateway_Response(&response) && app->speech_pending && response.request == app->speech_serial) {
+        app->speech_pending = false;
+        if (!response.ok)
+            app->speech_report = SPEECH_STATUS_GATEWAY_ERROR;
+        else
+            app->speech_report = ApplyVoiceCommand(app, VoiceCommand_Parse(response.text));
+    }
+    if (app->speech_pending && app->audio.speech_request == app->speech_serial && !app->audio.speech_sent) {
+        app->speech_pending = false;
+        app->speech_report = SPEECH_STATUS_GATEWAY_ERROR;
+    }
+}
+
 void App_DeleteRecording(App_t *app, unsigned number)
 {
     if (app->audio.ready && number == app->audio.archive_number)
@@ -346,6 +427,7 @@ void App_Update(App_t *app)
     static bool battery_low;
     bool sleep_requested = false;
     Audio_Status(&app->audio);
+    UpdateSpeech(app);
     Services_Read(&app->sensors);
     SyncClock(app, now);
     if (!ready && app->audio.ready)

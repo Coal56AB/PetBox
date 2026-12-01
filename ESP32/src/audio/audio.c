@@ -5,6 +5,7 @@
 #include "speech_segment.h"
 #include "wav_source.h"
 #include "network/radio_stream.h"
+#include "network/speech_gateway.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -76,6 +77,7 @@ static SpeechSegment_t speech;
 static int64_t speech_after_us; // Начало приема после касания и остаточного звука, мкс
 static uint32_t speech_overruns; // Счетчик потерь DMA на момент начала сессии
 static atomic_bool speech_cancel; // Отмена сессии обходит заполненную очередь
+static char speech_url[RADIO_URL_BYTES]; // Адрес из VOICE.URL, байты UTF-8
 static bool last_in_ram;
 static unsigned last_recorded_ms;
 static unsigned alarm_left;
@@ -345,8 +347,8 @@ static bool StartWavReplay(const char *path)
     return true;
 }
 
-/* Первый действительный адрес в M3U задает станцию. Сканирование ограничено. */
-static bool ReadStationUrl(FILE *file, char url[RADIO_URL_BYTES])
+/* Читает первый действительный адрес из ограниченного начала файла. */
+static bool ReadMediaUrl(FILE *file, char url[RADIO_URL_BYTES])
 {
     char line[RADIO_URL_BYTES + 4];
     unsigned length = 0;
@@ -389,7 +391,7 @@ static size_t ReadStation(void *context, uint8_t *dst, size_t capacity, bool *en
 static void StartStation(FILE *playlist)
 {
     char url[RADIO_URL_BYTES];
-    bool valid = ReadStationUrl(playlist, url);
+    bool valid = ReadMediaUrl(playlist, url);
     fclose(playlist);
     stream = NULL;
     if (!valid || !RadioStream_Start(url))
@@ -548,12 +550,30 @@ static void StartSpeech(void)
 /* Выход со страницы освобождает временную фразу. */
 static void CancelSpeech(void)
 {
+    if (state.speech_sent)
+        SpeechGateway_Cancel(state.speech_request);
     if (state.mode == AUDIO_SPEECH || state.speech_playing)
         Stop();
     heap_caps_free(speech_pcm);
     speech_pcm = NULL;
     state.speech_status = SPEECH_STATUS_IDLE;
     state.speech_ms = 0;
+}
+
+/* Ручная отправка передает буфер работнику только после приема его запроса. */
+static void SendSpeech(uint32_t request)
+{
+    state.speech_request = request;
+    state.speech_sent = false;
+    if (!state.speech_gateway || state.speech_status != SPEECH_STATUS_READY ||
+        state.speech_playing || !speech_pcm)
+        return;
+    state.speech_sent = SpeechGateway_Start(speech_url, request, speech_pcm,
+        speech.begin * BLOCK, (speech.end - speech.begin) * BLOCK);
+    if (state.speech_sent) {
+        speech_pcm = NULL;
+        state.speech_status = SPEECH_STATUS_SENDING;
+    }
 }
 
 /* Прослушивание ограничено границами выделенной фразы. */
@@ -814,6 +834,10 @@ static void Command(Request_t request)
         return;
     case AUDIO_SPEECH_REPLAY:
         ReplaySpeech();
+        return;
+    case AUDIO_SPEECH_SEND:
+        if (request.value > 0)
+            SendSpeech((uint32_t)request.value);
         return;
     default:
         break;
@@ -1181,6 +1205,11 @@ static void AudioTask(void *context)
         tracks = heap_caps_calloc(MAX_TRACKS, PATH_BYTES, MALLOC_CAP_SPIRAM);
         recordings = heap_caps_calloc(1, sizeof(*recordings), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         ScanCard();
+        FILE *config = fopen("/sd/VOICE.URL", "rb");
+        if (config) {
+            state.speech_gateway = ReadMediaUrl(config, speech_url) && !strncmp(speech_url, "https://", 8);
+            fclose(config);
+        }
     }
     else
         memory = heap_caps_malloc(RAM_SECONDS * RATE * sizeof(*memory), MALLOC_CAP_SPIRAM);

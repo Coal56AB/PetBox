@@ -1,0 +1,77 @@
+#include "voice_command.h"
+
+#include <stdbool.h>
+#include <string.h>
+
+enum { VOICE_TEXT_BYTES = 96 }; // Предел входной строки без завершающего нуля, байты
+
+VoiceCommand_t VoiceCommand_Parse(const char *text)
+{
+    static const char *const phrases[] = { // Фраза в нижнем регистре по номеру команды
+        [VOICE_COMMAND_VOLUME_UP] = "громче",
+        [VOICE_COMMAND_VOLUME_DOWN] = "тише",
+        [VOICE_COMMAND_MUSIC_PLAY] = "включи музыку",
+        [VOICE_COMMAND_MUSIC_PAUSE] = "пауза музыки",
+        [VOICE_COMMAND_TIMER_START] = "запусти таймер",
+        [VOICE_COMMAND_TIMER_PAUSE] = "пауза таймера"
+    };
+    if (!text)
+        return VOICE_COMMAND_NONE;
+
+    size_t length = 0;
+    while (length <= VOICE_TEXT_BYTES && text[length])
+        ++length;
+    if (length > VOICE_TEXT_BYTES)
+        return VOICE_COMMAND_NONE;
+
+    char normalized[VOICE_TEXT_BYTES + 1]; // UTF-8 после приведения регистра, по индексу байта
+    size_t written = 0;
+    bool space = false;
+    const unsigned char *input = (const unsigned char *)text;
+    for (size_t index = 0; index < length; ++index) {
+        unsigned byte = input[index];
+        if (byte == ' ') {
+            space = written != 0;
+            continue;
+        }
+        /* Единственный знак допустим после последнего слова. */
+        if (byte == '.' || byte == '!' || byte == '?') {
+            while (index + 1 < length && input[index + 1] == ' ')
+                ++index;
+            if (index + 1 != length)
+                return VOICE_COMMAND_NONE;
+            break;
+        }
+
+        if (space) {
+            normalized[written++] = ' ';
+            space = false;
+        }
+        if ((byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z')) {
+            normalized[written++] = byte <= 'Z' ? byte + ('a' - 'A') : byte;
+            continue;
+        }
+        /* Русские буквы и Ё занимают два байта; остальные последовательности отклоняются. */
+        if ((byte != 0xd0 && byte != 0xd1) || index + 1 == length)
+            return VOICE_COMMAND_NONE;
+        unsigned next = input[++index];
+        if ((next & 0xc0) != 0x80)
+            return VOICE_COMMAND_NONE;
+        unsigned letter = ((byte & 0x1f) << 6) | (next & 0x3f);
+        if (letter >= 0x410 && letter <= 0x42f)
+            letter += 0x20;
+        if (letter == 0x401)
+            letter = 0x451;
+        if ((letter < 0x430 || letter > 0x44f) && letter != 0x451)
+            return VOICE_COMMAND_NONE;
+        normalized[written++] = 0xc0 | (letter >> 6);
+        normalized[written++] = 0x80 | (letter & 0x3f);
+    }
+
+    normalized[written] = '\0';
+    for (unsigned command = 1; command < sizeof(phrases) / sizeof(*phrases); ++command) {
+        if (!strcmp(normalized, phrases[command]))
+            return command;
+    }
+    return VOICE_COMMAND_NONE;
+}

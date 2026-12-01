@@ -1,5 +1,6 @@
 #include "network_https.h"
 
+#include <limits.h>
 #include <string.h>
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
@@ -8,7 +9,8 @@
 #include "network.h"
 #include "network_clock.h"
 
-enum { IO_TIMEOUT_MS = 2000, REQUEST_TIMEOUT_MS = 10000, READ_BYTES = 512 };
+enum { IO_TIMEOUT_MS = 2000, GET_TIMEOUT_MS = 10000, POST_TIMEOUT_MS = 20000,
+    READ_BYTES = 512, WRITE_BYTES = 1024, TYPE_BYTES = 128 };
 
 /* Адрес задает HTTPS и не включает учетные данные */
 static bool ValidUrl(const char *url)
@@ -19,6 +21,24 @@ static bool ValidUrl(const char *url)
     const char *authority = url + sizeof(scheme) - 1;
     size_t length = strcspn(authority, "/?#");
     return length && !memchr(authority, '@', length);
+}
+
+/* SDK принимает суммарную длину как int, а тип тела попадает в один заголовок. */
+static bool ValidPayload(const NetworkHttpsPayload_t *payload)
+{
+    if (!payload || !payload->content_type || !payload->content_type[0] ||
+        (payload->prefix_size && !payload->prefix) || (payload->data_size && !payload->data) ||
+        payload->prefix_size > INT_MAX || payload->data_size > INT_MAX - payload->prefix_size)
+        return false;
+    size_t length = strnlen(payload->content_type, TYPE_BYTES);
+    if (length == TYPE_BYTES)
+        return false;
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char ch = payload->content_type[i];
+        if (ch < 32 || ch >= 127)
+            return false;
+    }
+    return true;
 }
 
 static int64_t Now(void)
@@ -33,9 +53,17 @@ static bool Online(void)
     return state.phase == NETWORK_ONLINE;
 }
 
-/* Общий срок отсчитывается монотонно, отключение сети прерывает обмен между вызовами SDK */
-static NetworkHttpsResult_t CheckWindow(int64_t deadline, int *timeout)
+/* Сетевой владелец сверяет отмену между блокирующими вызовами SDK. */
+static bool Canceled(const NetworkHttpsPayload_t *payload)
 {
+    return payload && payload->canceled && payload->canceled(payload->context);
+}
+
+/* Общий срок отсчитывается монотонно, отключение сети прерывает обмен между вызовами SDK */
+static NetworkHttpsResult_t CheckWindow(int64_t deadline, int *timeout, const NetworkHttpsPayload_t *payload)
+{
+    if (Canceled(payload))
+        return NETWORK_HTTPS_CANCELED;
     if (!Online())
         return NETWORK_HTTPS_OFFLINE;
     int64_t left = deadline - Now();
@@ -46,10 +74,10 @@ static NetworkHttpsResult_t CheckWindow(int64_t deadline, int *timeout)
     return NETWORK_HTTPS_OK;
 }
 
-static NetworkHttpsResult_t PrepareIo(esp_http_client_handle_t client, int64_t deadline)
+static NetworkHttpsResult_t PrepareIo(esp_http_client_handle_t client, int64_t deadline, const NetworkHttpsPayload_t *payload)
 {
     int timeout;
-    NetworkHttpsResult_t result = CheckWindow(deadline, &timeout);
+    NetworkHttpsResult_t result = CheckWindow(deadline, &timeout, payload);
     if (result == NETWORK_HTTPS_OK && esp_http_client_set_timeout_ms(client, timeout) != ESP_OK)
         return NETWORK_HTTPS_TRANSPORT_ERROR;
     return result;
@@ -57,17 +85,17 @@ static NetworkHttpsResult_t PrepareIo(esp_http_client_handle_t client, int64_t d
 
 /* После заполнения буфера отдельный байт отличает точный размер от превышения */
 static NetworkHttpsResult_t ReadBody(esp_http_client_handle_t client, char *body,
-    size_t capacity, size_t *received, int64_t deadline)
+    size_t capacity, size_t *received, int64_t deadline, const NetworkHttpsPayload_t *payload)
 {
     for (;;) {
-        NetworkHttpsResult_t result = PrepareIo(client, deadline);
+        NetworkHttpsResult_t result = PrepareIo(client, deadline, payload);
         if (result != NETWORK_HTTPS_OK)
             return result;
         size_t remaining = capacity - 1 - *received;
         char extra;
         int length = remaining > READ_BYTES ? READ_BYTES : remaining ? (int)remaining : 1;
         int read = esp_http_client_read(client, remaining ? body + *received : &extra, length);
-        result = CheckWindow(deadline, NULL);
+        result = CheckWindow(deadline, NULL, payload);
         if (result != NETWORK_HTTPS_OK)
             return result;
         if (read == -ESP_ERR_HTTP_EAGAIN)
@@ -83,15 +111,49 @@ static NetworkHttpsResult_t ReadBody(esp_http_client_handle_t client, char *body
     }
 }
 
-/* Открытие в потоковом режиме выполняет единственный GET без авторизации и перенаправлений */
-static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, char *body, size_t capacity,
-    size_t *received, int *http_status, int64_t deadline)
+/* Положительная короткая запись продвигает только проверенную часть участка. */
+static NetworkHttpsResult_t WritePart(esp_http_client_handle_t client, const void *bytes,
+    size_t size, int64_t deadline, const NetworkHttpsPayload_t *payload)
 {
-    NetworkHttpsResult_t result = PrepareIo(client, deadline);
+    const char *data = bytes;
+    while (size) {
+        NetworkHttpsResult_t result = PrepareIo(client, deadline, payload);
+        if (result != NETWORK_HTTPS_OK)
+            return result;
+        int length = size > WRITE_BYTES ? WRITE_BYTES : (int)size;
+        int sent = esp_http_client_write(client, data, length);
+        result = CheckWindow(deadline, NULL, payload);
+        if (result != NETWORK_HTTPS_OK)
+            return result;
+        // Ноль в SSL transport соответствует истекшему ожиданию готовности сокета.
+        if (!sent || sent == -ESP_ERR_HTTP_EAGAIN)
+            return NETWORK_HTTPS_TIMEOUT;
+        if (sent < 0 || sent > length)
+            return NETWORK_HTTPS_TRANSPORT_ERROR;
+        data += sent;
+        size -= (size_t)sent;
+    }
+    return NETWORK_HTTPS_OK;
+}
+
+/* Открытие объявляет Content-Length для обоих участков тела одним запросом. */
+static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const NetworkHttpsPayload_t *payload,
+    char *body, size_t capacity, size_t *received, int *http_status, int64_t deadline)
+{
+    NetworkHttpsResult_t result = PrepareIo(client, deadline, payload);
     if (result != NETWORK_HTTPS_OK)
         return result;
-    esp_err_t opened = esp_http_client_open(client, 0);
-    result = PrepareIo(client, deadline);
+    if (payload) {
+        esp_err_t header = esp_http_client_set_header(client, "Content-Type", payload->content_type);
+        result = PrepareIo(client, deadline, payload);
+        if (result != NETWORK_HTTPS_OK)
+            return result;
+        if (header != ESP_OK)
+            return NETWORK_HTTPS_TRANSPORT_ERROR;
+    }
+    int request_size = payload ? (int)(payload->prefix_size + payload->data_size) : 0;
+    esp_err_t opened = esp_http_client_open(client, request_size);
+    result = PrepareIo(client, deadline, payload);
     if (result != NETWORK_HTTPS_OK)
         return result;
     if (opened != ESP_OK) {
@@ -99,11 +161,21 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, char *body
         return opened == ESP_ERR_TIMEOUT || cause == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT ?
             NETWORK_HTTPS_TIMEOUT : NETWORK_HTTPS_TRANSPORT_ERROR;
     }
+    if (payload) {
+        result = WritePart(client, payload->prefix, payload->prefix_size, deadline, payload);
+        if (result == NETWORK_HTTPS_OK)
+            result = WritePart(client, payload->data, payload->data_size, deadline, payload);
+        if (result != NETWORK_HTTPS_OK)
+            return result;
+        result = PrepareIo(client, deadline, payload);
+        if (result != NETWORK_HTTPS_OK)
+            return result;
+    }
 
     int64_t length = esp_http_client_fetch_headers(client);
     if (length >= 0)
         *http_status = esp_http_client_get_status_code(client);
-    result = CheckWindow(deadline, NULL);
+    result = CheckWindow(deadline, NULL, payload);
     if (result != NETWORK_HTTPS_OK)
         return result;
     if (length == -ESP_ERR_HTTP_EAGAIN)
@@ -114,11 +186,12 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, char *body
         return NETWORK_HTTPS_HTTP_ERROR;
     if ((uint64_t)length >= capacity)
         return NETWORK_HTTPS_BODY_TOO_LARGE;
-    return ReadBody(client, body, capacity, received, deadline);
+    return ReadBody(client, body, capacity, received, deadline, payload);
 }
 
-NetworkHttpsResult_t NetworkHttps_Get(const char *url, char *body, size_t capacity,
-    size_t *received, int *http_status)
+/* GET и POST используют одинаковые проверки TLS, чтение и освобождение клиента. */
+static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t method,
+    const NetworkHttpsPayload_t *payload, char *body, size_t capacity, size_t *received, int *http_status)
 {
     if (received)
         *received = 0;
@@ -127,8 +200,11 @@ NetworkHttpsResult_t NetworkHttps_Get(const char *url, char *body, size_t capaci
     if (!body || !capacity)
         return NETWORK_HTTPS_INVALID_ARGUMENT;
     body[0] = '\0';
-    if (!received || !http_status || !ValidUrl(url))
+    if (!received || !http_status || !ValidUrl(url) ||
+        (method == HTTP_METHOD_POST && !ValidPayload(payload)))
         return NETWORK_HTTPS_INVALID_ARGUMENT;
+    if (Canceled(payload))
+        return NETWORK_HTTPS_CANCELED;
     if (!Online())
         return NETWORK_HTTPS_OFFLINE;
     time_t utc;
@@ -136,10 +212,10 @@ NetworkHttpsResult_t NetworkHttps_Get(const char *url, char *body, size_t capaci
     if (!NetworkClock_Now(&utc, &serial))
         return NETWORK_HTTPS_CLOCK_UNAVAILABLE;
 
-    int64_t deadline = Now() + REQUEST_TIMEOUT_MS;
+    int64_t deadline = Now() + (payload ? POST_TIMEOUT_MS : GET_TIMEOUT_MS);
     esp_http_client_config_t config = {
         .url = url,
-        .method = HTTP_METHOD_GET,
+        .method = method,
         .transport_type = HTTP_TRANSPORT_OVER_SSL,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .skip_cert_common_name_check = false,
@@ -150,15 +226,29 @@ NetworkHttpsResult_t NetworkHttps_Get(const char *url, char *body, size_t capaci
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client)
-        return NETWORK_HTTPS_TRANSPORT_ERROR;
+        return Canceled(payload) ? NETWORK_HTTPS_CANCELED : NETWORK_HTTPS_TRANSPORT_ERROR;
 
-    NetworkHttpsResult_t result = Exchange(client, body, capacity, received, http_status, deadline);
+    NetworkHttpsResult_t result = Exchange(client, payload, body, capacity, received, http_status, deadline);
     /* Очистка клиента закрывает транспорт и освобождает его при любом результате */
     esp_http_client_cleanup(client);
-    if (result == NETWORK_HTTPS_OK)
-        result = CheckWindow(deadline, NULL);
+    if (Canceled(payload))
+        result = NETWORK_HTTPS_CANCELED;
+    else if (result == NETWORK_HTTPS_OK)
+        result = CheckWindow(deadline, NULL, payload);
     if (result != NETWORK_HTTPS_OK)
         *received = 0;
     body[*received] = '\0';
     return result;
+}
+
+NetworkHttpsResult_t NetworkHttps_Get(const char *url, char *body, size_t capacity,
+    size_t *received, int *http_status)
+{
+    return Request(url, HTTP_METHOD_GET, NULL, body, capacity, received, http_status);
+}
+
+NetworkHttpsResult_t NetworkHttps_Post(const char *url, const NetworkHttpsPayload_t *payload,
+    char *response, size_t capacity, size_t *received, int *http_status)
+{
+    return Request(url, HTTP_METHOD_POST, payload, response, capacity, received, http_status);
 }
