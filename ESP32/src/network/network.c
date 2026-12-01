@@ -1,4 +1,5 @@
 #include "network.h"
+#include "network_clock.h"
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -366,6 +367,7 @@ static void NetworkTask(void *unused)
     if (status.enabled)
         StartStation();
     for (;;) {
+        NetworkClock_Update(status.phase == NETWORK_ONLINE && !manager_ready);
         xQueueOverwrite(snapshots, &status);
         int64_t deadline = setup_until ? setup_until : connect_at;
         int64_t remaining = deadline - Now();

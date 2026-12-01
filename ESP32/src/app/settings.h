@@ -8,6 +8,7 @@ typedef enum { SET_LIGHT, SET_VOLUME, SET_SOUNDS, SET_SENSE, SET_SLEEP,
     SET_EMPTY_MV, SET_FULL_MV, SET_MIC_FLIP, SET_DETAIL, SET_DND, SET_COUNT } Setting_t;
 typedef enum { PACE_FOLLOW, PACE_STROKE, PACE_TICKLE, PACE_COUNT } PaceSample_t;
 typedef enum { COLOR_EYES, COLOR_EXPRESSION, COLOR_CHEEKS, PET_COLOR_COUNT } PetColor_t;
+enum { CLOCK_ZONE_ZERO = 48, CLOCK_ZONE_MAX = 104, CLOCK_ZONE_AUTO = 128, CLOCK_ZONE_STEP_MIN = 15 };
 extern const uint32_t pet_default_colors[PET_COLOR_COUNT]; // Исходный RGB888 по детали лица
 
 typedef struct {
@@ -19,11 +20,16 @@ typedef struct {
     AlarmConfig_t alarms[ALARM_COUNT]; // Расписания по номеру будильника
     AlarmConfig_t reminders[ALARM_COUNT]; // Расписания по номеру напоминания
     uint8_t dnd;                 // Режим "Не беспокоить", 0 или 1
+    uint8_t clock_zone;          // Смещение UTC со сдвигом на CLOCK_ZONE_ZERO в четвертях часа, старший бит автовремени
 } Settings_t;
 
-/* Восстанавливает действующие поля версий 1-9 поверх начальных настроек */
+/* Восстанавливает действующие поля версий 1-10 поверх начальных настроек */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size);
 /* Возвращает значение по номеру настройки независимо от поля хранения */
 unsigned Setting_Value(const Settings_t *settings, Setting_t setting);
+/* Возвращает знаковое смещение UTC в четвертях часа */
+int Setting_ClockZone(const Settings_t *settings);
+/* Возвращает разрешение сетевой синхронизации часов */
+bool Setting_ClockAuto(const Settings_t *settings);
 unsigned Setting_Min(Setting_t setting);
 unsigned Setting_Max(Setting_t setting);

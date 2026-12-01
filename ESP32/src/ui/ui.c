@@ -23,8 +23,8 @@ typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDIT
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK,
     LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
-    PALETTE_RESET, TIMER_MODE } Action_t;
-typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_FIELDS } DateField_t;
+    PALETTE_RESET, TIMER_MODE, CLOCK_AUTO } Action_t;
+typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *root;         // Постоянный экран
     Label_t value, detail;  // Значение и пояснение
@@ -61,6 +61,9 @@ static const char *const pace_names[PACE_COUNT] = {
 };
 static DateField_t date_field;
 static struct tm editor;
+static int editor_zone;        // Смещение UTC в четвертях часа
+static bool editor_auto, editor_time_changed;
+static lv_obj_t *clock_auto_button;
 static int64_t next_frame;
 static Label_t clock_power, replay_action, device_voltage, device_version;
 static bool device_expanded;
@@ -87,6 +90,12 @@ static Page_t NextUtility(Page_t id, int step)
 /* Календарное поле остается в допустимом диапазоне после изменения месяца */
 static void EditDate(int step)
 {
+    if (date_field == DATE_ZONE) {
+        editor_zone = LV_CLAMP(-CLOCK_ZONE_ZERO, editor_zone + step, CLOCK_ZONE_MAX - CLOCK_ZONE_ZERO);
+        return;
+    }
+
+    editor_time_changed = true;
     int year = editor.tm_year + 1900, month = editor.tm_mon + 1;
     switch (date_field) {
     case DATE_YEAR: editor.tm_year = 100 + (editor.tm_year - 100 + step + 100) % 100; break;
@@ -210,10 +219,14 @@ static void Click(lv_event_t *event)
     else if (page == EDITOR) {
         if (action == NEXT)
             date_field = (date_field + 1) % DATE_FIELDS;
+        else if (action == CLOCK_AUTO)
+            editor_auto = !editor_auto;
         else if (action == ACTION) {
-            if (Services_SetClock(editor)) {
+            bool write_date = editor_time_changed || (!app->sensors.clock_valid && !editor_auto);
+            if (!write_date || Services_SetClock(editor)) {
+                App_ClockZone(app, editor_zone, editor_auto);
                 CloseClockEditor();
-                setting_clock = true;
+                setting_clock = write_date;
             }
         }
     }
@@ -477,6 +490,8 @@ static void Build(Page_t id)
         Button(view, 279, 197, 58, "+", MORE);
         Button(view, 180, 197, 124, "Поле", NEXT);
         Button(view, 180, 251, 175, "Готово", ACTION);
+        clock_auto_button = lv_obj_get_parent(Button(view, 180, 300, 150, "Автовремя", CLOCK_AUTO));
+        lv_obj_set_style_bg_color(clock_auto_button, lv_color_hex(0x416765), LV_STATE_CHECKED);
     }
 }
 
@@ -760,7 +775,7 @@ static void Refresh(View_t *view)
 {
     static const char *const weekdays[] = { "Воскресенье", "Понедельник", "Вторник", "Среда",
         "Четверг", "Пятница", "Суббота" };
-    static const char *const fields[] = { "Год", "Месяц", "День", "Часы", "Минуты" };
+    static const char *const fields[] = { "Год", "Месяц", "День", "Часы", "Минуты", "Пояс" };
     static const char *const settings[SET_COUNT] = { [SET_LIGHT] = "Яркость", [SET_VOLUME] = "Громкость",
         [SET_SOUNDS] = "Звуки питомца", [SET_SENSE] = "Чувствительность", [SET_SLEEP] = "Сон через",
         [SET_EMPTY_MV] = "Батарея 0%", [SET_FULL_MV] = "Батарея 100%", [SET_MIC_FLIP] = "Стороны звука",
@@ -791,14 +806,24 @@ static void Refresh(View_t *view)
             Ui_Text(&view->action, "%02d.%02d.%04d", date->tm_mday, date->tm_mon + 1, date->tm_year + 1900);
         else
             Ui_Text(&view->action, "Дата и время");
-        if (setting_clock && app->sensors.clock_result < 0)
+        if ((setting_clock || Setting_ClockAuto(&app->settings)) && app->sensors.clock_result < 0)
             Ui_Text(&view->detail, "Ошибка записи RTC");
         else
             Ui_Text(&view->detail, "%s", app->sensors.clock_valid ? weekdays[date->tm_wday] : "");
         break;
     case EDITOR:
-        Ui_Text(&view->value, "%02d.%02d.%04d  %02d:%02d", editor.tm_mday, editor.tm_mon + 1,
-            editor.tm_year + 1900, editor.tm_hour, editor.tm_min);
+        Visible(clock_auto_button, date_field == DATE_ZONE);
+        if (date_field == DATE_ZONE) {
+            int minutes = abs(editor_zone) * CLOCK_ZONE_STEP_MIN;
+            Ui_Text(&view->value, "UTC%c%02d:%02d", editor_zone < 0 ? '-' : '+', minutes / 60, minutes % 60);
+            if (editor_auto)
+                lv_obj_add_state(clock_auto_button, LV_STATE_CHECKED);
+            else
+                lv_obj_clear_state(clock_auto_button, LV_STATE_CHECKED);
+        }
+        else
+            Ui_Text(&view->value, "%02d.%02d.%04d  %02d:%02d", editor.tm_mday, editor.tm_mon + 1,
+                editor.tm_year + 1900, editor.tm_hour, editor.tm_min);
         Ui_Text(&view->detail, "%s", fields[date_field]);
         break;
     case TIMER: {
@@ -1030,6 +1055,9 @@ void Ui_Update(void)
         if (page == EDITOR) {
             editor = app->sensors.clock_valid ? app->sensors.date :
                 (struct tm){ .tm_year = 126, .tm_mon = 0, .tm_mday = 1 };
+            editor_zone = Setting_ClockZone(&app->settings);
+            editor_auto = Setting_ClockAuto(&app->settings);
+            editor_time_changed = false;
             date_field = DATE_YEAR;
         }
         lv_scr_load_anim(pages[page].root, transition, 170, 0, discard);

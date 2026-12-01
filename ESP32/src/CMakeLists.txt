@@ -7,7 +7,7 @@ idf_component_register(
          "sensors/services.c" "sensors/battery.c" "board/board.c"
          "audio/audio.c" "audio/acoustics.c" "audio/codec.c" "audio/wav.c" "audio/pet_voice.c"
          "ui/ui.c" "ui/widgets.c" "ui/clock_face.c" "ui/utility_art.c" "diagnostics/performance.c"
-         "network/network.c" "network/network_screen.c"
+         "network/network.c" "network/network_clock.c" "network/network_screen.c"
          "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c"
          "diagnostics/audio_probe.c"
     INCLUDE_DIRS "."

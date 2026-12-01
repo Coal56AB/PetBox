@@ -11,6 +11,16 @@ unsigned Setting_Value(const Settings_t *settings, Setting_t setting)
     return setting == SET_DND ? settings->dnd : settings->values[setting];
 }
 
+int Setting_ClockZone(const Settings_t *settings)
+{
+    return (settings->clock_zone & (CLOCK_ZONE_AUTO - 1)) - CLOCK_ZONE_ZERO;
+}
+
+bool Setting_ClockAuto(const Settings_t *settings)
+{
+    return (settings->clock_zone & CLOCK_ZONE_AUTO) != 0;
+}
+
 /* Непересекающиеся диапазоны сохраняют положительную ширину шкалы */
 unsigned Setting_Min(Setting_t setting)
 {
@@ -33,7 +43,7 @@ unsigned Setting_Max(Setting_t setting)
 /* Версия 1 содержала байт версии и пять однобайтных параметров */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
 {
-    *settings = (Settings_t){ .version = 9, .values = {
+    *settings = (Settings_t){ .version = 10, .clock_zone = CLOCK_ZONE_ZERO, .values = {
         [SET_LIGHT] = 65, [SET_VOLUME] = 45, [SET_SOUNDS] = 1, [SET_SENSE] = 50,
         [SET_SLEEP] = 5, [SET_EMPTY_MV] = 3310, [SET_FULL_MV] = 4070 } };
     memcpy(settings->colors, pet_default_colors, sizeof(settings->colors));
@@ -44,13 +54,14 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
     /* В версиях 4 и 5 два байта перед палитрой служили выравниванию, в версии 6 там хранится вид утилит */
     _Static_assert(offsetof(Settings_t, colors) == 20 && offsetof(Settings_t, pace) == 32 &&
         offsetof(Settings_t, alarms) == 40 && offsetof(Settings_t, reminders) == 55 && offsetof(Settings_t, dnd) == 70 &&
-        sizeof(AlarmConfig_t) == 5 && sizeof(Settings_t) == 72, "NVS layout");
+        offsetof(Settings_t, clock_zone) == 71 && sizeof(AlarmConfig_t) == 5 && sizeof(Settings_t) == 72, "NVS layout");
     enum { LEGACY_V7_SIZE = 56 };
     Settings_t stored = {0};
     unsigned fields = 0;
     if (blob && (size == sizeof(stored) || size == LEGACY_V7_SIZE)) {
         memcpy(&stored, blob, size);
-        bool has_dnd = size == sizeof(stored) && stored.version == settings->version;
+        bool has_clock_zone = size == sizeof(stored) && stored.version == settings->version;
+        bool has_dnd = has_clock_zone || (size == sizeof(stored) && stored.version == 9);
         bool has_reminders = has_dnd || (size == sizeof(stored) && stored.version == 8);
         if (has_reminders || (size == LEGACY_V7_SIZE && stored.version == 7)) {
             fields = SET_DND;
@@ -58,6 +69,9 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
             /* Хвост выравнивания версии 8 не задает режим тишины */
             if (has_dnd && stored.dnd <= Setting_Max(SET_DND))
                 settings->dnd = stored.dnd;
+            /* Хвост выравнивания версии 9 не содержит смещения часов */
+            if (has_clock_zone && (stored.clock_zone & (CLOCK_ZONE_AUTO - 1)) <= CLOCK_ZONE_MAX)
+                settings->clock_zone = stored.clock_zone;
             for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
                 if (Alarm_Valid(stored.alarms[slot]))
                     settings->alarms[slot] = stored.alarms[slot];

@@ -3,6 +3,7 @@
 #include <math.h>
 #include <string.h>
 #include "input/gesture.h"
+#include "network/network_clock.h"
 #include "esp_timer.h"
 
 /* Таймер устройства не зависит от перевода часов RTC */
@@ -129,6 +130,41 @@ void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT])
         return;
     memcpy(app->settings.colors, colors, sizeof(app->settings.colors));
     Services_Save(&app->settings);
+}
+
+void App_ClockZone(App_t *app, int quarters, bool automatic)
+{
+    int slot = CLOCK_ZONE_ZERO + quarters;
+    if (slot < 0 || slot > CLOCK_ZONE_MAX)
+        return;
+    uint8_t zone = (uint8_t)(slot | (automatic ? CLOCK_ZONE_AUTO : 0));
+    if (app->settings.clock_zone == zone)
+        return;
+    app->settings.clock_zone = zone;
+    app->clock_sync_used = 0;
+    app->clock_check_ms = 0;
+    Services_Save(&app->settings);
+}
+
+/* Только выбранное автовремя переносит подтвержденный UTC в календарь RTC */
+static void SyncClock(App_t *app, int64_t now)
+{
+    if (!Setting_ClockAuto(&app->settings) || now < app->clock_check_ms)
+        return;
+    app->clock_check_ms = now + 1000;
+
+    time_t utc;
+    uint32_t serial;
+    if (!NetworkClock_Now(&utc, &serial) || serial == app->clock_sync_used)
+        return;
+    time_t local = utc + Setting_ClockZone(&app->settings) * CLOCK_ZONE_STEP_MIN * 60;
+    struct tm date;
+    if (!gmtime_r(&local, &date) || date.tm_year < 100 || date.tm_year > 199) {
+        app->clock_sync_used = serial;
+        return;
+    }
+    if (Services_SetClock(date))
+        app->clock_sync_used = serial;
 }
 
 /* Остановленный таймер принимает длительность от минуты до трех часов */
@@ -290,6 +326,7 @@ void App_Update(App_t *app)
     bool sleep_requested = false;
     Audio_Status(&app->audio);
     Services_Read(&app->sensors);
+    SyncClock(app, now);
     if (!ready && app->audio.ready)
         Effect(app, SOUND_HELLO);
 
