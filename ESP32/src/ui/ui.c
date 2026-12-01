@@ -629,6 +629,7 @@ void Ui_Init(App_t *device)
     Build(FACE);
     Face_Build(pages[FACE].root, device);
     AlarmScreen_BuildNotice(pages[FACE].root, device);
+    AlarmScreen_BuildReminder(lv_layer_top());
     startup_profile_until_ms = App_Now() + 4000;
     profile = true;
     Performance_Enable(profile);
@@ -949,6 +950,7 @@ static void Refresh(View_t *view)
 void Ui_Update(void)
 {
     int64_t now = App_Now();
+    AlarmScreen_Reminder(now < app->reminder_until_ms ? app->reminder_notice : 0);
     if (startup_profile_until_ms && now >= startup_profile_until_ms) {
         startup_profile_until_ms = 0;
         profile = false;

@@ -187,13 +187,15 @@ void App_PomodoroToggle(App_t *app)
         PomodoroNotice(app, now);
 }
 
-bool App_AlarmSave(App_t *app, unsigned slot, AlarmConfig_t config)
+bool App_ScheduleSave(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config)
 {
     if (slot >= ALARM_COUNT || !Alarm_Valid(config))
         return false;
-    if (memcmp(&app->settings.alarms[slot], &config, sizeof(config)) != 0) {
-        app->settings.alarms[slot] = config;
-        app->alarms.snooze_ms[slot] = 0;
+    AlarmConfig_t *slots = reminder ? app->settings.reminders : app->settings.alarms;
+    AlarmState_t *state = reminder ? &app->reminders : &app->alarms;
+    if (memcmp(&slots[slot], &config, sizeof(config)) != 0) {
+        slots[slot] = config;
+        state->snooze_ms[slot] = 0;
         Services_Save(&app->settings);
     }
     return true;
@@ -205,30 +207,50 @@ void App_AlarmAcknowledge(App_t *app, bool snooze)
     Audio_Alarm(0);
 }
 
-/* Выбирает громкость среди совпавших сигналов и сохраняет отключенные разовые будильники */
-static void UpdateAlarms(App_t *app, int64_t now)
+/* Одновременные сигналы используют наибольшую громкость */
+static unsigned ScheduleVolume(const AlarmConfig_t slots[ALARM_COUNT], uint8_t mask)
 {
-    uint8_t due = Alarm_Update(&app->alarms, app->settings.alarms,
-        app->sensors.clock_valid ? &app->sensors.date : NULL, now);
     unsigned volume = 0;
+    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot)
+        if ((mask & (1u << slot)) && slots[slot].volume > volume)
+            volume = slots[slot].volume;
+    return volume;
+}
+
+/* Пустая маска дней означает один сигнал с последующим отключением */
+static bool DisableOnce(AlarmConfig_t slots[ALARM_COUNT], uint8_t due)
+{
     bool changed = false;
     for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
-        AlarmConfig_t *alarm = &app->settings.alarms[slot];
-        unsigned bit = 1u << slot;
-        if ((app->alarms.ringing & bit) && alarm->volume > volume)
-            volume = alarm->volume;
-        if ((due & bit) && alarm->enabled && !alarm->days) {
-            alarm->enabled = 0;
+        if ((due & (1u << slot)) && slots[slot].enabled && !slots[slot].days) {
+            slots[slot].enabled = 0;
             changed = true;
         }
     }
+    return changed;
+}
+
+/* Будильник и короткое напоминание используют общий календарь */
+static void UpdateAlarms(App_t *app, int64_t now)
+{
+    const struct tm *date = app->sensors.clock_valid ? &app->sensors.date : NULL;
+    uint8_t due = Alarm_Update(&app->alarms, app->settings.alarms, date, now);
+    uint8_t reminders = Alarm_Update(&app->reminders, app->settings.reminders, date, now);
+    bool changed = DisableOnce(app->settings.alarms, due);
+    changed |= DisableOnce(app->settings.reminders, reminders);
     if (changed)
         Services_Save(&app->settings);
     if (due) {
         app->pet.tracking = false;
         Pet_React(&app->pet, PET_SURPRISED, now, true);
     }
-    Audio_Alarm(volume);
+    Audio_Alarm(ScheduleVolume(app->settings.alarms, app->alarms.ringing));
+    if (reminders) {
+        Alarm_Acknowledge(&app->reminders, now, false);
+        app->reminder_notice = reminders;
+        app->reminder_until_ms = now + 3000;
+        Audio_Command(AUDIO_NOTICE, ScheduleVolume(app->settings.reminders, reminders));
+    }
 }
 
 /* Воспроизведение и запись доступны любому источнику команд */

@@ -27,25 +27,34 @@ unsigned Setting_Max(Setting_t setting)
 /* Версия 1 содержала байт версии и пять однобайтных параметров */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
 {
-    *settings = (Settings_t){ .version = 7, .values = {
+    *settings = (Settings_t){ .version = 8, .values = {
         [SET_LIGHT] = 65, [SET_VOLUME] = 45, [SET_SOUNDS] = 1, [SET_SENSE] = 50,
         [SET_SLEEP] = 5, [SET_EMPTY_MV] = 3310, [SET_FULL_MV] = 4070 } };
     memcpy(settings->colors, pet_default_colors, sizeof(settings->colors));
-    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot)
+    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
         settings->alarms[slot] = (AlarmConfig_t){ .hour = 7, .volume = 65 };
+        settings->reminders[slot] = (AlarmConfig_t){ .hour = 12, .volume = 35 };
+    }
     /* В версиях 4 и 5 два байта перед палитрой служили выравниванию, в версии 6 там хранится вид утилит */
     _Static_assert(offsetof(Settings_t, colors) == 20 && offsetof(Settings_t, pace) == 32 &&
-        offsetof(Settings_t, alarms) == 40 && sizeof(AlarmConfig_t) == 5 && sizeof(Settings_t) == 56, "NVS layout");
+        offsetof(Settings_t, alarms) == 40 && offsetof(Settings_t, reminders) == 55 &&
+        sizeof(AlarmConfig_t) == 5 && sizeof(Settings_t) == 72, "NVS layout");
+    enum { LEGACY_V7_SIZE = 56 };
     Settings_t stored = {0};
     unsigned fields = 0;
-    if (blob && size == sizeof(stored)) {
+    if (blob && (size == sizeof(stored) || size == LEGACY_V7_SIZE)) {
         memcpy(&stored, blob, size);
-        if (stored.version == settings->version) {
+        bool has_reminders = size == sizeof(stored) && stored.version == settings->version;
+        if (has_reminders || (size == LEGACY_V7_SIZE && stored.version == 7)) {
             fields = SET_COUNT;
             memcpy(settings->pace, stored.pace, sizeof(settings->pace));
-            for (unsigned slot = 0; slot < ALARM_COUNT; ++slot)
+            for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
                 if (Alarm_Valid(stored.alarms[slot]))
                     settings->alarms[slot] = stored.alarms[slot];
+                /* Хвост выравнивания версии 7 не содержит полей напоминания */
+                if (has_reminders && Alarm_Valid(stored.reminders[slot]))
+                    settings->reminders[slot] = stored.reminders[slot];
+            }
         }
     }
     else if (blob && size == offsetof(Settings_t, alarms)) {

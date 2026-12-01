@@ -11,6 +11,9 @@ typedef struct {
     Sensors_t sensors;         // Снимок RTC и измерений
     AudioStatus_t audio;       // Снимок звукового тракта
     AlarmState_t alarms;       // Текущие сигналы и отсрочки
+    AlarmState_t reminders;    // Календарные отметки напоминаний
+    int64_t reminder_until_ms; // Монотонный срок показа напоминания, мс
+    uint8_t reminder_notice;   // Биты показанных напоминаний по номеру
     Stopwatch_t stopwatch;     // Независимый отсчет секундомера
     Pomodoro_t pomodoro;       // Рабочие интервалы и перерывы
     Pet_t pet;                 // Поведение персонажа
@@ -45,8 +48,8 @@ void App_TimerToggle(App_t *app);
 void App_TimerReset(App_t *app);
 /* Запускает, приостанавливает или продолжает текущий интервал */
 void App_PomodoroToggle(App_t *app);
-/* Сохраняет расписание выбранного будильника */
-bool App_AlarmSave(App_t *app, unsigned slot, AlarmConfig_t config);
+/* Сохраняет расписание выбранного будильника или напоминания */
+bool App_ScheduleSave(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config);
 /* Останавливает активные будильники или переносит их на пять минут */
 void App_AlarmAcknowledge(App_t *app, bool snooze);
 /* Реагирует на контакт и выбирает звуковое сопровождение */

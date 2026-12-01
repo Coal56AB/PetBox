@@ -17,9 +17,10 @@ typedef struct {
     uint16_t pace[PACE_COUNT];    // Последний замер по типу движения, пиксели/с, 0 до первого замера
     uint16_t reserved;           // Выравнивание прежнего формата, 0
     AlarmConfig_t alarms[ALARM_COUNT]; // Расписания по номеру будильника
+    AlarmConfig_t reminders[ALARM_COUNT]; // Расписания по номеру напоминания
 } Settings_t;
 
-/* Восстанавливает действующие поля версий 1-7 поверх начальных настроек */
+/* Восстанавливает действующие поля версий 1-8 поверх начальных настроек */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size);
 unsigned Setting_Min(Setting_t setting);
 unsigned Setting_Max(Setting_t setting);

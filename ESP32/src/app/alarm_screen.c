@@ -3,26 +3,32 @@
 #include <string.h>
 #include "ui/widgets.h"
 
-typedef enum { ALARM_PREVIOUS, ALARM_NEXT, ALARM_ENABLE, ALARM_FIELD,
+LV_FONT_DECLARE(petbox_font);
+
+typedef enum { ALARM_BANK, ALARM_PREVIOUS, ALARM_NEXT, ALARM_ENABLE, ALARM_FIELD,
     ALARM_MINUS, ALARM_PLUS, ALARM_SAVE, ALARM_FIRST_DAY } AlarmAction_t;
 typedef enum { ALARM_HOUR, ALARM_MINUTE, ALARM_VOLUME, ALARM_FIELDS } AlarmField_t;
+typedef enum { SCHEDULE_ALARMS, SCHEDULE_REMINDERS, SCHEDULE_BANK_COUNT } ScheduleBank_t;
 
 static App_t *device;
 static void (*close_editor)(void);
-static AlarmConfig_t drafts[ALARM_COUNT];     // Черновик по номеру будильника
-static AlarmConfig_t original[ALARM_COUNT];   // Состояние при входе по номеру будильника
+static AlarmConfig_t drafts[SCHEDULE_BANK_COUNT][ALARM_COUNT];   // Черновики по банку и номеру
+static AlarmConfig_t original[SCHEDULE_BANK_COUNT][ALARM_COUNT]; // Исходные записи по банку и номеру
 static lv_obj_t *day_buttons[ALARM_DAYS];     // Кнопка по номеру tm_wday
-static Label_t slot_label, enabled_label, field_label, volume_label, time_label;
-static Label_t repeat_label, notice_label;
-static lv_obj_t *notice;
+static Label_t bank_label, slot_label, enabled_label, field_label, volume_label, time_label;
+static Label_t repeat_label, notice_label, reminder_label;
+static lv_obj_t *notice, *reminder_notice;
 static AlarmField_t field;
-static unsigned slot;
+static ScheduleBank_t bank;
+static unsigned slots[SCHEDULE_BANK_COUNT]; // Выбранный номер в каждом банке
 
 /* Признак повторения и показания принадлежат выбранному расписанию */
 static void Refresh(void)
 {
-    const AlarmConfig_t *alarm = &drafts[slot];
+    unsigned slot = slots[bank];
+    const AlarmConfig_t *alarm = &drafts[bank][slot];
     static const char *const fields[ALARM_FIELDS] = {"Часы", "Минуты", "Громкость"};
+    Ui_Text(&bank_label, "%s", bank == SCHEDULE_ALARMS ? "Будильники >" : "Напоминания >");
     Ui_Text(&slot_label, "%u / %u", slot + 1, (unsigned)ALARM_COUNT);
     Ui_Text(&enabled_label, "%s", alarm->enabled ? "Вкл." : "Выкл.");
     Ui_Text(&time_label, "%02u:%02u", (unsigned)alarm->hour, (unsigned)alarm->minute);
@@ -58,18 +64,23 @@ static void Adjust(AlarmConfig_t *alarm, int step)
 static void Edit(lv_event_t *event)
 {
     AlarmAction_t action = (AlarmAction_t)(uintptr_t)lv_event_get_user_data(event);
-    AlarmConfig_t *alarm = &drafts[slot];
+    unsigned *slot = &slots[bank];
+    AlarmConfig_t *alarm = &drafts[bank][*slot];
     switch (action) {
-    case ALARM_PREVIOUS: slot = (slot + ALARM_COUNT - 1) % ALARM_COUNT; break;
-    case ALARM_NEXT: slot = (slot + 1) % ALARM_COUNT; break;
+    case ALARM_BANK: bank = bank == SCHEDULE_ALARMS ? SCHEDULE_REMINDERS : SCHEDULE_ALARMS; break;
+    case ALARM_PREVIOUS: *slot = (*slot + ALARM_COUNT - 1) % ALARM_COUNT; break;
+    case ALARM_NEXT: *slot = (*slot + 1) % ALARM_COUNT; break;
     case ALARM_ENABLE: alarm->enabled = !alarm->enabled; break;
     case ALARM_FIELD: field = (field + 1) % ALARM_FIELDS; break;
     case ALARM_MINUS: Adjust(alarm, -1); break;
     case ALARM_PLUS: Adjust(alarm, 1); break;
     case ALARM_SAVE:
-        for (unsigned index = 0; index < ALARM_COUNT; ++index)
-            if (memcmp(&drafts[index], &original[index], sizeof(drafts[index])) != 0)
-                App_AlarmSave(device, index, drafts[index]);
+        for (unsigned group = 0; group < SCHEDULE_BANK_COUNT; ++group) {
+            for (unsigned index = 0; index < ALARM_COUNT; ++index) {
+                if (memcmp(&drafts[group][index], &original[group][index], sizeof(AlarmConfig_t)) != 0)
+                    App_ScheduleSave(device, group == SCHEDULE_REMINDERS, index, drafts[group][index]);
+            }
+        }
         close_editor();
         return;
     default: alarm->days ^= 1u << (action - ALARM_FIRST_DAY); break;
@@ -96,7 +107,7 @@ void AlarmScreen_Build(lv_obj_t *screen, App_t *app, void (*close)(void))
 {
     device = app;
     close_editor = close;
-    Ui_Label(screen, 43, 180, "Будильники");
+    bank_label.object = EditorButton(screen, 180, 42, 176, "", ALARM_BANK);
     slot_label.object = Ui_Label(screen, 87, 100, "");
     EditorButton(screen, 96, 86, 62, "<", ALARM_PREVIOUS);
     EditorButton(screen, 264, 86, 62, ">", ALARM_NEXT);
@@ -123,8 +134,10 @@ void AlarmScreen_Build(lv_obj_t *screen, App_t *app, void (*close)(void))
 
 void AlarmScreen_Open(void)
 {
-    memcpy(original, device->settings.alarms, sizeof(original));
+    memcpy(original[SCHEDULE_ALARMS], device->settings.alarms, sizeof(original[SCHEDULE_ALARMS]));
+    memcpy(original[SCHEDULE_REMINDERS], device->settings.reminders, sizeof(original[SCHEDULE_REMINDERS]));
     memcpy(drafts, original, sizeof(drafts));
+    bank = SCHEDULE_ALARMS;
     field = ALARM_HOUR;
     Refresh();
 }
@@ -162,4 +175,40 @@ void AlarmScreen_Notice(void)
     }
     else
         lv_obj_add_flag(notice, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* Плашка на верхнем слое оставляет сенсорный ввод открытому экрану */
+void AlarmScreen_BuildReminder(lv_obj_t *layer)
+{
+    reminder_notice = lv_obj_create(layer);
+    lv_obj_remove_style_all(reminder_notice);
+    lv_obj_set_size(reminder_notice, 186, 43);
+    lv_obj_align(reminder_notice, LV_ALIGN_TOP_MID, 0, 21);
+    lv_obj_set_style_radius(reminder_notice, 17, 0);
+    lv_obj_set_style_bg_color(reminder_notice, lv_color_hex(CARD), 0);
+    lv_obj_set_style_bg_opa(reminder_notice, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_font(reminder_notice, &petbox_font, 0);
+    lv_obj_clear_flag(reminder_notice, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(reminder_notice, LV_OBJ_FLAG_HIDDEN);
+    reminder_label.object = Ui_Label(reminder_notice, 21, 176, "");
+}
+
+void AlarmScreen_Reminder(unsigned mask)
+{
+    if (!mask) {
+        lv_obj_add_flag(reminder_notice, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
+    /* Один совпавший слот получает номер, несколько получают общую подпись */
+    unsigned number = 0;
+    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
+        if (mask == (1u << slot))
+            number = slot + 1;
+    }
+    if (number)
+        Ui_Text(&reminder_label, "Напоминание %u", number);
+    else
+        Ui_Text(&reminder_label, "Напоминания");
+    lv_obj_clear_flag(reminder_notice, LV_OBJ_FLAG_HIDDEN);
 }

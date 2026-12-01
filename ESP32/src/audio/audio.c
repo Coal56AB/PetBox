@@ -26,7 +26,7 @@ enum { RATE = MIC_RATE_HZ, BLOCK = CODEC_BLOCK_FRAMES, RAM_SECONDS = 30, MAX_TRA
 enum { PET_MUTED = -1, PET_EVENT_MAX_US = 180000, PET_GAP_US = 220000 };
 enum { PRESS_LOOKAHEAD_BLOCKS = 3 };
 enum { REPLAY_UNITY = 256, REPLAY_LIMIT = 8, REPLAY_TARGET = 15000 };
-enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3, PREVIEW_FRAMES = RATE / 10 };
+enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3, CUE_FRAMES = RATE / 10 };
 typedef struct {
     AudioCommand_t command; // Операция рабочего потока
     int value;              // Громкость, чувствительность или номер звука
@@ -57,7 +57,8 @@ static int16_t *memory;
 static bool last_in_ram;
 static unsigned last_recorded_ms;
 static unsigned alarm_left;
-static unsigned preview_left;
+static unsigned cue_left;
+static int cue_volume;
 static atomic_uint ring_volume;
 static FILE *stream;
 static MusicPause_t paused_music;
@@ -366,9 +367,11 @@ static void Command(Request_t request)
         NextMusic();
         return;
     }
-    if (request.command == AUDIO_VOLUME) {
-        volume = request.value;
-        preview_left = volume && state.mode != AUDIO_RECORD ? PREVIEW_FRAMES : 0;
+    if (request.command == AUDIO_VOLUME || request.command == AUDIO_NOTICE) {
+        if (request.command == AUDIO_VOLUME)
+            volume = request.value;
+        cue_volume = request.value;
+        cue_left = cue_volume && state.mode != AUDIO_RECORD ? CUE_FRAMES : 0;
         return;
     }
     if (request.command == AUDIO_SENSITIVITY) {
@@ -455,14 +458,13 @@ static bool WriteSignal(unsigned frame, unsigned level)
     return Codec_Write(&codec, output);
 }
 
-/* Проба громкости подмешивается в текущий вывод и не меняет позицию источника */
+/* Короткий сигнал подмешивается в текущий вывод и не меняет позицию источника */
 static bool WritePlayback(const int16_t *samples)
 {
     for (unsigned index = 0; index < BLOCK; ++index) {
-        int32_t sample = samples ? samples[index] : 0;
-        if (preview_left)
-            sample += Tone(SOUND_TIMER, PREVIEW_FRAMES - preview_left + index, PREVIEW_FRAMES * 3);
-        sample = sample * volume / 100;
+        int32_t sample = samples ? (int32_t)samples[index] * volume / 100 : 0;
+        if (cue_left)
+            sample += (int32_t)Tone(SOUND_TIMER, CUE_FRAMES - cue_left + index, CUE_FRAMES * 3) * cue_volume / 100;
         if (sample > INT16_MAX)
             sample = INT16_MAX;
         if (sample < INT16_MIN)
@@ -470,8 +472,8 @@ static bool WritePlayback(const int16_t *samples)
         output[2 * index] = sample * 65536;
         output[2 * index + 1] = output[2 * index];
     }
-    if (preview_left)
-        preview_left -= BLOCK;
+    if (cue_left)
+        cue_left -= BLOCK;
     return Codec_Write(&codec, output);
 }
 
@@ -690,7 +692,7 @@ static void AudioTask(void *context)
         bool timer_signal = alarm_left || (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER);
         bool ringing = ring_level && !timer_signal;
         if (ringing || timer_signal || state.mode == AUDIO_RECORD)
-            preview_left = 0;
+            cue_left = 0;
         if (!ring_level)
             ring_frame = 0;
         /* Вход задает такт работы даже при отключенном динамике */
@@ -710,9 +712,9 @@ static void AudioTask(void *context)
             for (unsigned index = 0; index < BLOCK; ++index)
                 mono[index] = ((int)input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] +
                     input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT]) / 2;
-            bool preview = preview_left != 0;
-            Analyze(state.mode == AUDIO_QUIET && !ringing && !preview);
-            if (preview) {
+            bool cue = cue_left != 0;
+            Analyze(state.mode == AUDIO_QUIET && !ringing && !cue);
+            if (cue) {
                 state.error = !WritePlayback(NULL);
                 quiet_until = Now() + 350000;
             }
