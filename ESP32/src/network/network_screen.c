@@ -11,6 +11,8 @@ typedef enum { WIFI_ON, WIFI_OFF, WIFI_SETUP, WIFI_CANCEL, WIFI_FORGET } WifiAct
 
 static NetworkStatus_t network_state;
 static lv_obj_t *symbol, *primary_button, *secondary_button;
+static lv_obj_t *weather_button;
+static void (*open_weather)(void);
 static Label_t state_label, ssid_label, key_label, proof_label, primary_label, secondary_label;
 static WifiAction_t primary_action, secondary_action;
 static uint32_t forget_started_ms;
@@ -112,8 +114,14 @@ static void ClickWifi(lv_event_t *event)
     NetworkScreen_Refresh();
 }
 
-void NetworkScreen_Build(lv_obj_t *screen)
+static void ClickWeather(lv_event_t *event)
 {
+    open_weather();
+}
+
+void NetworkScreen_Build(lv_obj_t *screen, void (*weather)(void))
+{
+    open_weather = weather;
     Ui_Label(screen, 39, 170, "Wi-Fi");
     symbol = lv_obj_create(screen);
     lv_obj_remove_style_all(symbol);
@@ -133,6 +141,8 @@ void NetworkScreen_Build(lv_obj_t *screen)
     secondary_label.object = Ui_Button(screen, 180, 274, 180, "");
     secondary_button = lv_obj_get_parent(secondary_label.object);
     lv_obj_add_event_cb(secondary_button, ClickWifi, LV_EVENT_CLICKED, (void *)1);
+    weather_button = lv_obj_get_parent(Ui_Button(screen, 180, 321, 128, "Погода"));
+    lv_obj_add_event_cb(weather_button, ClickWeather, LV_EVENT_CLICKED, NULL);
 }
 
 void NetworkScreen_Refresh(void)
@@ -157,6 +167,7 @@ void NetworkScreen_Refresh(void)
         Ui_Text(&primary_label, "Отмена");
         primary_action = WIFI_CANCEL;
         lv_obj_add_flag(secondary_button, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(weather_button, LV_OBJ_FLAG_HIDDEN);
         NetworkSetupInfo_t info;
         if (setup_owned && network_state.phase == NETWORK_SETUP && Network_SetupInfo(&info)) {
             Ui_Text(&ssid_label, "%s", info.ssid);
@@ -169,6 +180,7 @@ void NetworkScreen_Refresh(void)
     }
 
     ClearSetup();
+    lv_obj_clear_flag(weather_button, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(symbol, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_y(state_label.object, 164 - 13);
     lv_obj_set_y(primary_button, 218 - 21);

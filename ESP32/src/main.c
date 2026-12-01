@@ -3,6 +3,7 @@
 #include "diagnostics/performance.h"
 #include "diagnostics/audio_probe.h"
 #include "network/network.h"
+#include "network/weather_service.h"
 #include "ui/ui.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -87,5 +88,7 @@ void app_main(void)
         ESP_LOGE("ui", "UI task unavailable");
     if (!Network_Init())
         ESP_LOGW("net", "Wi-Fi task unavailable");
+    if (!Weather_Init())
+        ESP_LOGW("net", "Weather task unavailable");
     AudioProbe_Init();
 }

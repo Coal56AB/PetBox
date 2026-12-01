@@ -7,6 +7,7 @@
 #include "utility_art.h"
 #include "app/alarm_screen.h"
 #include "network/network_screen.h"
+#include "network/weather_screen.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -20,7 +21,7 @@
 LV_FONT_DECLARE(petbox_font);
 /* Основные утилиты идут подряд в порядке вертикального листания */
 typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
-    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, PAGE_COUNT } Page_t;
+    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, WEATHER_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK,
     LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO } Action_t;
@@ -122,6 +123,11 @@ static void SavePalette(void);
 static void CloseClockEditor(void)
 {
     target = CLOCK;
+}
+
+static void OpenWeather(void)
+{
+    target = WEATHER_PAGE;
 }
 
 /* Редактор меняет поле при нажатии и каждом такте удержания */
@@ -380,7 +386,11 @@ static void Build(Page_t id)
         return;
     }
     if (id == NETWORK_PAGE) {
-        NetworkScreen_Build(view->root);
+        NetworkScreen_Build(view->root, OpenWeather);
+        return;
+    }
+    if (id == WEATHER_PAGE) {
+        WeatherScreen_Build(view->root);
         return;
     }
     if (id == PACE_METER) {
@@ -729,6 +739,11 @@ void Ui_Touch(bool down, int x, int y)
         target = DIAGNOSTICS;
         return;
     }
+    if (action == TOUCH_SWIPE_RIGHT && page == WEATHER_PAGE) {
+        if (!WeatherScreen_Back())
+            target = NETWORK_PAGE;
+        return;
+    }
     if (action == TOUCH_SWIPE_RIGHT && (page == PALETTE || page == SOUND_LOCATOR || page == EDITOR || page == ALARMS)) {
         target = page == EDITOR || page == ALARMS ? CLOCK : SETTINGS;
         return;
@@ -1019,6 +1034,8 @@ void Ui_Update(void)
             SavePalette();
         if (page == NETWORK_PAGE)
             NetworkScreen_Leave();
+        if (page == WEATHER_PAGE)
+            WeatherScreen_Leave();
         screen_loading = true;
         Gesture_Reset(&touch, true);
         Pet_Release(&app->pet, now, true);
@@ -1072,6 +1089,8 @@ void Ui_Update(void)
         Face_Draw();
     else if (page == NETWORK_PAGE)
         NetworkScreen_Refresh();
+    else if (page == WEATHER_PAGE)
+        WeatherScreen_Refresh();
     else
         Refresh(&pages[page]);
     next_frame = now + (page == FACE ? 16 : page == DIAGNOSTICS ? 500 : 80);

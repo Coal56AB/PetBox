@@ -1,0 +1,28 @@
+#pragma once
+
+#include "weather_data.h"
+
+typedef enum {
+    WEATHER_READY, WEATHER_OFFLINE, WEATHER_WAIT_CLOCK, WEATHER_FETCHING, WEATHER_ERROR
+} WeatherPhase_t;
+
+typedef struct {
+    WeatherData_t forecast;    // Последний успешный прогноз
+    int64_t received_utc;      // Момент получения, секунды UTC
+    int latitude_cdeg;         // Широта, сотые доли градуса
+    int longitude_cdeg;        // Долгота, сотые доли градуса
+    uint32_t location_serial;  // Последняя обработанная команда изменения места
+    WeatherPhase_t phase;      // Состояние фонового запроса
+    bool configured;          // Место выбрано владельцем
+    bool available;           // Для выбранного места есть прогноз
+    bool location_saved;      // Последняя команда места сохранена
+} WeatherStatus_t;
+
+/* Восстанавливает выбранное место и последний прогноз */
+bool Weather_Init(void);
+/* Передает новое место без ожидания сети или NVS */
+bool Weather_SetLocation(int latitude_cdeg, int longitude_cdeg, uint32_t *serial);
+/* Передает запрос ближайшего обновления */
+bool Weather_Refresh(void);
+/* Копирует снимок прогноза и состояния без вызова сети */
+void Weather_Status(WeatherStatus_t *snapshot);

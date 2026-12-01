@@ -1,0 +1,333 @@
+#include "weather_screen.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+#include "ui/widgets.h"
+#include "weather_service.h"
+
+LV_FONT_DECLARE(petbox_font);
+
+enum { TAP_CDEG = 10, HOLD_CDEG = 100, REQUEST_ERROR_MS = 3000,
+    WEATHER_SUNLIGHT = 0xffba70, WEATHER_CLOUD_COLOR = 0xb9cdd0 };
+typedef enum { SKY_HIDDEN, SKY_SUN, SKY_PARTLY, SKY_CLOUD, SKY_FOG, SKY_RAIN, SKY_SNOW, SKY_THUNDER } Sky_t;
+typedef enum { WEATHER_UPDATE, WEATHER_LOCATION, WEATHER_SAVE_LOCATION } WeatherAction_t;
+typedef enum { LATITUDE, LONGITUDE, COORDINATE_COUNT } Coordinate_t;
+
+static lv_obj_t *forecast_panel, *editor_panel, *icon, *refresh_button, *place_button;
+static Label_t temperature, daily_range, summary, editor_message;
+static Label_t location_values[COORDINATE_COUNT]; // Текст по типу координаты
+static lv_font_t weather_font;
+static Sky_t sky;
+static bool editing;
+static const char *request_error;
+static uint32_t request_error_at;    // Момент ошибки, отсчет LVGL, мс
+static uint32_t pending_serial;      // Номер ожидаемой команды места
+static int draft[COORDINATE_COUNT];   // Черновик по типу координаты, сотые доли градуса
+static int pending[COORDINATE_COUNT]; // Сохраненный запрос по типу координаты, сотые доли градуса
+
+/* Погодные коды объединяют близкие по виду условия */
+static Sky_t WeatherIcon(unsigned code)
+{
+    if (code <= 1)
+        return SKY_SUN;
+    if (code == 2)
+        return SKY_PARTLY;
+    if (code == 3)
+        return SKY_CLOUD;
+    if (code == 45 || code == 48)
+        return SKY_FOG;
+    if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82))
+        return SKY_RAIN;
+    if ((code >= 71 && code <= 77) || code == 85 || code == 86)
+        return SKY_SNOW;
+    if (code >= 95 && code <= 99)
+        return SKY_THUNDER;
+    return SKY_HIDDEN;
+}
+
+static void Shape(lv_draw_ctx_t *context, int x, int y, int width, int height, int radius, uint32_t color)
+{
+    lv_draw_rect_dsc_t fill;
+    lv_draw_rect_dsc_init(&fill);
+    fill.bg_color = lv_color_hex(color);
+    fill.bg_opa = LV_OPA_COVER;
+    fill.radius = radius;
+    lv_area_t box = {x, y, x + width - 1, y + height - 1};
+    lv_draw_rect(context, &fill, &box);
+}
+
+static void Stroke(lv_draw_ctx_t *context, int x, int y, int to_x, int to_y, uint32_t color)
+{
+    lv_draw_line_dsc_t pen;
+    lv_draw_line_dsc_init(&pen);
+    pen.color = lv_color_hex(color);
+    pen.width = 3;
+    pen.round_start = pen.round_end = 1;
+    lv_point_t from = {x, y}, to = {to_x, to_y};
+    lv_draw_line(context, &pen, &from, &to);
+}
+
+/* Значок лежит в небольшом прямоугольнике над показаниями температуры */
+static void DrawWeather(lv_event_t *event)
+{
+    if (sky == SKY_HIDDEN)
+        return;
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
+    int x = box.x1 + 60, y = box.y1 + 31;
+    if (sky == SKY_SUN || sky == SKY_PARTLY) {
+        int sun_x = sky == SKY_PARTLY ? x - 18 : x;
+        int sun_y = sky == SKY_PARTLY ? y - 7 : y;
+        Shape(context, sun_x - 14, sun_y - 14, 29, 29, LV_RADIUS_CIRCLE, WEATHER_SUNLIGHT);
+        for (int angle = 0; angle < 360; angle += 45) {
+            int cos = lv_trigo_cos(angle), sin = lv_trigo_sin(angle);
+            Stroke(context, sun_x + cos * 20 / 32767, sun_y + sin * 20 / 32767,
+                sun_x + cos * 25 / 32767, sun_y + sin * 25 / 32767, WEATHER_SUNLIGHT);
+        }
+        if (sky == SKY_SUN)
+            return;
+    }
+
+    uint32_t cloud_color = sky == SKY_FOG ? 0x7d969c : WEATHER_CLOUD_COLOR;
+    Shape(context, x - 28, y - 2, 58, 21, 10, cloud_color);
+    Shape(context, x - 17, y - 13, 23, 23, LV_RADIUS_CIRCLE, cloud_color);
+    Shape(context, x - 3, y - 20, 32, 32, LV_RADIUS_CIRCLE, cloud_color);
+
+    if (sky == SKY_FOG) {
+        Stroke(context, x - 25, y + 25, x + 24, y + 25, WEATHER_CLOUD_COLOR);
+        Stroke(context, x - 18, y + 32, x + 17, y + 32, WEATHER_CLOUD_COLOR);
+    }
+    else if (sky == SKY_RAIN || sky == SKY_SNOW) {
+        for (int shift = -16; shift <= 16; shift += 16) {
+            if (sky == SKY_RAIN)
+                Stroke(context, x + shift + 2, y + 24, x + shift - 3, y + 33, MINT);
+            else {
+                Stroke(context, x + shift - 3, y + 27, x + shift + 3, y + 27, WHITE);
+                Stroke(context, x + shift, y + 24, x + shift, y + 30, WHITE);
+            }
+        }
+    }
+    else if (sky == SKY_THUNDER) {
+        Stroke(context, x + 1, y + 20, x - 6, y + 29, WEATHER_SUNLIGHT);
+        Stroke(context, x - 6, y + 29, x + 5, y + 29, WEATHER_SUNLIGHT);
+        Stroke(context, x + 5, y + 29, x - 1, y + 36, WEATHER_SUNLIGHT);
+    }
+}
+
+static void SetEditing(bool open)
+{
+    editing = open;
+    if (open) {
+        lv_obj_add_flag(forecast_panel, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(editor_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+    else {
+        lv_obj_add_flag(editor_panel, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(forecast_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+    Ui_Text(&editor_message, "");
+}
+
+bool WeatherScreen_Back(void)
+{
+    if (!editing)
+        return false;
+    SetEditing(false);
+    WeatherScreen_Refresh();
+    return true;
+}
+
+void WeatherScreen_Leave(void)
+{
+    if (editing)
+        SetEditing(false);
+    request_error = NULL;
+}
+
+/* Долгое нажатие ускоряет настройку в десять раз */
+static void ChangeCoordinate(lv_event_t *event)
+{
+    int argument = (int)(intptr_t)lv_event_get_user_data(event);
+    Coordinate_t axis = abs(argument) - 1;
+    int step = lv_event_get_code(event) == LV_EVENT_PRESSED ? TAP_CDEG : HOLD_CDEG;
+    int limit = axis == LATITUDE ? WEATHER_LAT_LIMIT : WEATHER_LON_LIMIT;
+    draft[axis] += argument > 0 ? step : -step;
+    draft[axis] = LV_CLAMP(-limit, draft[axis], limit);
+    Ui_Text(&editor_message, "");
+    WeatherScreen_Refresh();
+}
+
+static void ClickWeather(lv_event_t *event)
+{
+    WeatherAction_t action = (WeatherAction_t)(uintptr_t)lv_event_get_user_data(event);
+    switch (action) {
+    case WEATHER_UPDATE:
+        request_error = Weather_Refresh() ? NULL : "Очередь занята";
+        request_error_at = lv_tick_get();
+        break;
+    case WEATHER_LOCATION: {
+        WeatherStatus_t status;
+        Weather_Status(&status);
+        draft[LATITUDE] = pending_serial ? pending[LATITUDE] : status.latitude_cdeg;
+        draft[LONGITUDE] = pending_serial ? pending[LONGITUDE] : status.longitude_cdeg;
+        SetEditing(true);
+        break;
+    }
+    case WEATHER_SAVE_LOCATION:
+        if (!Weather_SetLocation(draft[LATITUDE], draft[LONGITUDE], &pending_serial)) {
+            Ui_Text(&editor_message, "Место не сохранено");
+            return;
+        }
+        pending[LATITUDE] = draft[LATITUDE];
+        pending[LONGITUDE] = draft[LONGITUDE];
+        request_error = NULL;
+        SetEditing(false);
+        break;
+    }
+    WeatherScreen_Refresh();
+}
+
+static lv_obj_t *Panel(lv_obj_t *screen)
+{
+    lv_obj_t *panel = lv_obj_create(screen);
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_size(panel, 360, 360);
+    lv_obj_clear_flag(panel, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    return panel;
+}
+
+static lv_obj_t *WeatherButton(lv_obj_t *panel, int x, int y, int width, const char *caption, WeatherAction_t action)
+{
+    lv_obj_t *button = lv_obj_get_parent(Ui_Button(panel, x, y, width, caption));
+    lv_obj_add_event_cb(button, ClickWeather, LV_EVENT_CLICKED, (void *)(uintptr_t)action);
+    return button;
+}
+
+/* Знак кнопки кодирует направление, модуль задает номер координаты */
+static void CoordinateButton(int x, int y, const char *caption, int argument)
+{
+    lv_obj_t *button = lv_obj_get_parent(Ui_Button(editor_panel, x, y, 52, caption));
+    void *data = (void *)(intptr_t)argument;
+    lv_obj_add_event_cb(button, ChangeCoordinate, LV_EVENT_PRESSED, data);
+    lv_obj_add_event_cb(button, ChangeCoordinate, LV_EVENT_LONG_PRESSED, data);
+    lv_obj_add_event_cb(button, ChangeCoordinate, LV_EVENT_LONG_PRESSED_REPEAT, data);
+}
+
+void WeatherScreen_Build(lv_obj_t *screen)
+{
+    /* Резервный шрифт дает знак градуса, сохраняя проектный вид цифр */
+    weather_font = petbox_font;
+    weather_font.fallback = &lv_font_montserrat_14;
+
+    forecast_panel = Panel(screen);
+    Ui_Label(forecast_panel, 40, 190, "Погода");
+    icon = lv_obj_create(forecast_panel);
+    lv_obj_remove_style_all(icon);
+    lv_obj_set_size(icon, 120, 71);
+    lv_obj_set_pos(icon, 120, 73);
+    lv_obj_clear_flag(icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(icon, DrawWeather, LV_EVENT_DRAW_MAIN_END, NULL);
+    temperature.object = Ui_Label(forecast_panel, 154, 200, "");
+    lv_obj_set_style_text_font(temperature.object, &weather_font, 0);
+    lv_obj_set_style_text_color(temperature.object, lv_color_hex(MINT), 0);
+    daily_range.object = Ui_Label(forecast_panel, 184, 310, "");
+    summary.object = Ui_Label(forecast_panel, 217, 320, "");
+    refresh_button = WeatherButton(forecast_panel, 110, 266, 136, "Обновить", WEATHER_UPDATE);
+    place_button = WeatherButton(forecast_panel, 248, 266, 112, "Место", WEATHER_LOCATION);
+    lv_obj_t *source = Ui_Label(forecast_panel, 310, 184, "Open-Meteo");
+    lv_obj_set_style_text_color(source, lv_color_hex(0x9ab4b7), 0);
+
+    editor_panel = Panel(screen);
+    Ui_Label(editor_panel, 40, 190, "Место");
+    static const char *const names[COORDINATE_COUNT] = {"Широта", "Долгота"};
+    for (unsigned axis = 0; axis < COORDINATE_COUNT; ++axis) {
+        int y = 124 + 82 * (int)axis;
+        Ui_Label(editor_panel, y - 32, 180, names[axis]);
+        location_values[axis].object = Ui_Label(editor_panel, y, 162, "");
+        lv_obj_set_style_text_font(location_values[axis].object, &weather_font, 0);
+        lv_obj_set_style_text_color(location_values[axis].object, lv_color_hex(MINT), 0);
+        CoordinateButton(77, y, "-", -(int)(axis + 1));
+        CoordinateButton(283, y, "+", (int)(axis + 1));
+    }
+    editor_message.object = Ui_Label(editor_panel, 244, 270, "");
+    WeatherButton(editor_panel, 180, 285, 142, "Готово", WEATHER_SAVE_LOCATION);
+    SetEditing(false);
+}
+
+/* Целочисленная запись сохраняет знак у координат и температур между нулем и единицей */
+static void Decimal(char *text, size_t capacity, int value, unsigned digits)
+{
+    unsigned magnitude = (unsigned)abs(value);
+    unsigned scale = digits == 1 ? 10 : 100;
+    snprintf(text, capacity, "%s%u,%0*u", value < 0 ? "-" : "", magnitude / scale, (int)digits, magnitude % scale);
+}
+
+void WeatherScreen_Refresh(void)
+{
+    if (editing) {
+        for (unsigned axis = 0; axis < COORDINATE_COUNT; ++axis) {
+            char text[16];
+            Decimal(text, sizeof(text), draft[axis], 2);
+            Ui_Text(&location_values[axis], "%s\xc2\xb0", text);
+        }
+        return;
+    }
+
+    WeatherStatus_t status;
+    Weather_Status(&status);
+    if (pending_serial && status.location_serial == pending_serial) {
+        pending_serial = 0;
+        if (!status.location_saved) {
+            request_error = "Ошибка памяти";
+            request_error_at = lv_tick_get();
+        }
+    }
+    bool available = status.available && !pending_serial;
+    lv_obj_set_y(summary.object, (available ? 217 : 167) - 13);
+    Sky_t next = available ? WeatherIcon(status.forecast.code) : SKY_HIDDEN;
+    if (next != sky) {
+        sky = next;
+        lv_obj_invalidate(icon);
+    }
+    bool can_refresh = status.configured && !pending_serial;
+    if (can_refresh)
+        lv_obj_clear_flag(refresh_button, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(refresh_button, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_x(place_button, (can_refresh ? 248 : 180) - 56);
+
+    if (available) {
+        char current[16], low[16], high[16];
+        Decimal(current, sizeof(current), status.forecast.current_deci_c, 1);
+        Decimal(low, sizeof(low), status.forecast.min_deci_c, 1);
+        Decimal(high, sizeof(high), status.forecast.max_deci_c, 1);
+        Ui_Text(&temperature, "%s \xc2\xb0" "C", current);
+        Ui_Text(&daily_range, "Мин %s   Макс %s", low, high);
+    }
+    else {
+        Ui_Text(&temperature, "");
+        Ui_Text(&daily_range, "");
+    }
+
+    static const char *const phases[] = {
+        [WEATHER_READY] = "", [WEATHER_OFFLINE] = "Нет сети", [WEATHER_WAIT_CLOCK] = "Нет времени",
+        [WEATHER_FETCHING] = "Обновление", [WEATHER_ERROR] = "Ошибка запроса"
+    };
+    if (request_error && lv_tick_elaps(request_error_at) >= REQUEST_ERROR_MS)
+        request_error = NULL;
+    const char *message = pending_serial ? "Сохраняется место" :
+        request_error ? request_error : !status.configured ? "Выберите место" : phases[status.phase];
+    if (available && status.received_utc > 0 && status.received_utc <= INT64_C(253402300799)) {
+        time_t local = status.received_utc + status.forecast.utc_offset_seconds;
+        struct tm date;
+        if (gmtime_r(&local, &date)) {
+            Ui_Text(&summary, "%02d.%02d %02d:%02d%s%s", date.tm_mday, date.tm_mon + 1,
+                date.tm_hour, date.tm_min, *message ? "  " : "", message);
+            return;
+        }
+    }
+    Ui_Text(&summary, "%s", *message || available ? message : "Нет прогноза");
+}
