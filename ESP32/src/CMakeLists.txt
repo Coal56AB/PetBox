@@ -7,7 +7,7 @@ idf_component_register(
          "sensors/services.c" "sensors/battery.c" "board/board.c"
          "audio/audio.c" "audio/acoustics.c" "audio/codec.c" "audio/wav.c" "audio/pet_voice.c"
          "audio/recordings.c" "audio/recordings_screen.c"
-         "audio/mp3_source.c" "audio/src16.c" "audio/tracks_screen.c"
+         "audio/mp3_source.c" "audio/wav_source.c" "audio/src16.c" "audio/tracks_screen.c"
          "ui/ui.c" "ui/widgets.c" "ui/clock_face.c" "ui/utility_art.c" "diagnostics/performance.c"
          "network/network.c" "network/network_clock.c" "network/network_screen.c" "network/network_https.c"
          "network/weather_data.c" "network/weather_service.c" "network/weather_screen.c"

@@ -1,6 +1,5 @@
 #include "wav.h"
 
-#include <limits.h>
 #include <string.h>
 
 /* Собирает значение little endian без невыровненного доступа */
@@ -9,11 +8,28 @@ static uint32_t Little(const uint8_t *bytes)
     return bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24;
 }
 
+/* Проверяет базовый формат PCM и размеры кадра и потока */
+static bool PcmFormat(const uint8_t *header, WavPcmInfo_t *format)
+{
+    uint32_t type = Little(header);
+    uint32_t channels = type >> 16;
+    uint32_t rate = Little(header + 4);
+    uint32_t frameBytes = channels * 2;
+    if ((type & UINT16_MAX) != 1 || (channels != 1 && channels != 2) ||
+        (rate != 16000 && rate != 32000 && rate != 44100 && rate != 48000) ||
+        Little(header + 8) != rate * frameBytes ||
+        Little(header + 12) != (UINT32_C(16) << 16 | frameBytes))
+        return false;
+    format->rate = rate;
+    format->channels = channels;
+    return true;
+}
+
 /* Пропускает служебные секции RIFF с учетом четного выравнивания */
-bool Wav_Open(FILE *file, uint32_t *samples)
+bool Wav_OpenMusic(FILE *file, WavPcmInfo_t *info)
 {
     uint8_t header[16];
-    if (!file || fseek(file, 0, SEEK_END) != 0)
+    if (!file || !info || fseek(file, 0, SEEK_END) != 0)
         return false;
     long length = ftell(file);
     if (length < 44 || fseek(file, 0, SEEK_SET) || fread(header, 1, 12, file) != 12 ||
@@ -24,6 +40,7 @@ bool Wav_Open(FILE *file, uint32_t *samples)
     if (remaining < 4 || remaining > (unsigned long)length - 8)
         return false;
     remaining -= 4;
+    WavPcmInfo_t format = {0};
     bool pcm = false;
 
     while (remaining >= 8 && fread(header, 1, 8, file) == 8) {
@@ -36,20 +53,33 @@ bool Wav_Open(FILE *file, uint32_t *samples)
         if (!memcmp(header, "fmt ", 4)) {
             if (size < 16 || fread(header, 1, 16, file) != 16)
                 return false;
-            pcm = Little(header) == 0x00010001 && Little(header + 4) == 16000 &&
-                Little(header + 8) == 32000 && Little(header + 12) == 0x00100002;
+            pcm = PcmFormat(header, &format);
         }
         else if (!memcmp(header, "data", 4)) {
-            *samples = size / 2;
-            return pcm && size > 0 && !(size & 1);
+            if (!pcm || !size || size % (format.channels * 2))
+                return false;
+            format.frames = size / (format.channels * 2);
+            *info = format;
+            return true;
         }
 
         uint32_t padded = size + (size & 1);
-        if (payload < 0 || fseek(file, payload + (long)padded, SEEK_SET))
+        if (payload < 0 || payload > length || padded > (unsigned long)(length - payload) ||
+            fseek(file, payload + (long)padded, SEEK_SET))
             return false;
         remaining -= padded;
     }
     return false;
+}
+
+/* Диктофон принимает только свой формат PCM16 с одним каналом и частотой 16 кГц */
+bool Wav_Open(FILE *file, uint32_t *samples)
+{
+    WavPcmInfo_t info;
+    if (!samples || !Wav_OpenMusic(file, &info) || info.rate != 16000 || info.channels != 1)
+        return false;
+    *samples = info.frames;
+    return true;
 }
 
 /* Пишет два счетчика длины в стандартном 44-байтовом заголовке */

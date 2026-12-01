@@ -6,6 +6,12 @@
 
 enum { RATE_BYPASS = 160, RATE_DOUBLE = 320, RATE_FRACTIONAL = 441, RATE_TRIPLE = 480 };
 
+void Src16_MixStereo(int16_t *interleaved, size_t frames)
+{
+    for (size_t frame = 0; frame < frames; ++frame)
+        interleaved[frame] = ((int32_t)interleaved[2 * frame] + interleaved[2 * frame + 1]) / 2;
+}
+
 bool Src16_Init(Src16_t *state, unsigned rate)
 {
     *state = (Src16_t){0};

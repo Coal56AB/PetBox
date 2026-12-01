@@ -105,11 +105,8 @@ static bool PreparePcm(Mp3Source_t *source, unsigned bytes)
 
     source->pcmPos = 0;
     source->pcmCount = bytes / (info.channel * sizeof(int16_t));
-    if (info.channel == 2) {
-        int16_t *pcm = source->buffers->pcm;
-        for (unsigned i = 0; i < source->pcmCount; ++i)
-            pcm[i] = ((int32_t)pcm[2 * i] + pcm[2 * i + 1]) / 2;
-    }
+    if (info.channel == 2)
+        Src16_MixStereo(source->buffers->pcm, source->pcmCount);
     return true;
 }
 
