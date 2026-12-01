@@ -1,5 +1,6 @@
 #include "wav_source.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -7,12 +8,17 @@
 #include "wav.h"
 
 /* Кадры входного буфера укладываются в один блок вывода при 48 кГц */
-enum { PCM_BLOCK_FRAMES = 480 };
+enum { PCM_BLOCK_FRAMES = 480, OUTPUT_RATE = 16000 };
 
 struct WavSource {
     int16_t pcm[2 * PCM_BLOCK_FRAMES]; // Вход по отсчету и каналу, затем моно и выходной хвост
     FILE *file;                      // Прежний файл аудиозадачи
     Src16_t resampler;                // Фаза и фильтры преобразования
+    long data_start;                  // Начало секции данных, байты от начала файла
+    uint64_t output_count;            // Длительность в выходных отсчетах на 16 кГц
+    uint64_t output_pos;              // Позиция после последнего выдаваемого отсчета на 16 кГц
+    uint32_t frames;                  // Общая длина секции данных, входные кадры
+    unsigned rate;                   // Частота PCM файла, Гц
     unsigned channels;               // Число каналов в кадре
     uint32_t remaining;               // Еще не прочитанные кадры секции данных
     unsigned pcm_pos;                // Позиция в отложенном буфере, отсчеты
@@ -26,6 +32,9 @@ WavSource_t *WavSource_Open(FILE *file)
     WavPcmInfo_t info;
     if (!Wav_OpenMusic(file, &info))
         return NULL;
+    long data_start = ftell(file);
+    if (data_start < 0)
+        return NULL;
     WavSource_t *source = calloc(1, sizeof(*source));
     if (!source)
         return NULL;
@@ -34,6 +43,10 @@ WavSource_t *WavSource_Open(FILE *file)
         return NULL;
     }
     source->file = file;
+    source->data_start = data_start;
+    source->output_count = ((uint64_t)info.frames * OUTPUT_RATE + info.rate - 1) / info.rate;
+    source->frames = info.frames;
+    source->rate = info.rate;
     source->channels = info.channels;
     source->remaining = info.frames;
     return source;
@@ -42,6 +55,38 @@ WavSource_t *WavSource_Open(FILE *file)
 void WavSource_Close(WavSource_t *source)
 {
     free(source);
+}
+
+bool WavSource_Seek(WavSource_t *source, int seconds)
+{
+    int64_t requested = (int64_t)source->output_pos + (int64_t)seconds * OUTPUT_RATE;
+    uint64_t target = requested < 0 ? 0 : (uint64_t)requested;
+    if (target > source->output_count)
+        target = source->output_count;
+    if (target == source->output_pos && !source->failed)
+        return true;
+
+    uint64_t scaled = target * source->rate;
+    bool at_end = target == source->output_count;
+    uint32_t frame = at_end ? source->frames : (uint32_t)(scaled / OUTPUT_RATE);
+    uint64_t offset = (uint64_t)source->data_start + (uint64_t)frame * source->channels * sizeof(*source->pcm);
+    if (offset > LONG_MAX)
+        return false;
+
+    Src16_t reset;
+    if (!Src16_Init(&reset, source->rate) || fseek(source->file, (long)offset, SEEK_SET) != 0)
+        return false;
+    /* Дробная часть кадра возвращает выход на исходную сетку 16 кГц */
+    reset.phase += (scaled % OUTPUT_RATE) * SRC16_SOURCE_STEP / OUTPUT_RATE;
+    clearerr(source->file);
+    source->resampler = reset;
+    source->output_pos = target;
+    source->remaining = source->frames - frame;
+    source->pcm_pos = 0;
+    source->pcm_count = 0;
+    source->finished = at_end;
+    source->failed = false;
+    return true;
 }
 
 /* Штатный little endian PCM16 помещается в выровненный буфер кадров */
@@ -99,6 +144,7 @@ unsigned WavSource_Read(WavSource_t *source, int16_t *mono, unsigned capacity, b
             source->failed = !consumed && !produced;
         }
     }
+    source->output_pos += written;
     *error = source->failed;
     *ended = source->finished && source->pcm_pos == source->pcm_count;
     return written;

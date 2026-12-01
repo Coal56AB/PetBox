@@ -34,7 +34,7 @@ enum { REPLAY_UNITY = 256, REPLAY_LIMIT = 8, REPLAY_TARGET = 15000 };
 enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3, CUE_FRAMES = RATE / 10 };
 typedef struct {
     AudioCommand_t command; // Операция рабочего потока
-    int value;              // Громкость, чувствительность или номер звука
+    int value;              // Параметр операции, для перемотки в секундах
     int64_t queued_us;      // Монотонное время команды, мкс
 } Request_t;
 
@@ -524,6 +524,26 @@ static void StopMusic(void)
         state.error = false;
 }
 
+/* Курсор на паузе меняется без возобновления звука. */
+static void SeekMusic(int seconds)
+{
+    bool paused = state.music_paused;
+    if ((!paused && state.mode != AUDIO_MUSIC) || !seconds)
+        return;
+    MusicSource_t *source = paused ? &paused_music.source : &music;
+    if (source->wav) {
+        if (!WavSource_Seek(source->wav, seconds)) {
+            StopMusic();
+            state.error = true;
+        }
+    } else if (!source->mp3) {
+        uint32_t *frame = paused ? &paused_music.position : &position;
+        uint32_t end = paused ? paused_music.total : total;
+        int64_t next = (int64_t)*frame + (int64_t)seconds * RATE;
+        *frame = next < 0 ? 0 : next > end ? end : (uint32_t)next;
+    }
+}
+
 /* Название сохраняет целую строку UTF-8 по границе буфера */
 static void CopyTrackTitle(unsigned index, char title[AUDIO_TRACK_TITLE_BYTES])
 {
@@ -682,6 +702,9 @@ static void Command(Request_t request)
         state.play_order = (state.play_order + 1) % PLAY_ORDER_COUNT;
         shuffled_tracks = state.play_order == PLAY_ORDER_SHUFFLE && state.mode == AUDIO_MUSIC && !music.radio ?
             UINT64_C(1) << selected : 0;
+        return;
+    case AUDIO_MUSIC_SEEK:
+        SeekMusic(request.value);
         return;
     default:
         break;
@@ -1003,6 +1026,8 @@ static void RunProbe(void)
 /* Номер композиции публикуется вместе с ее названием и состоянием */
 static void PublishAudio(void)
 {
+    const MusicSource_t *source = state.music_paused ? &paused_music.source : &music;
+    state.music_seekable = (state.music_paused || state.mode == AUDIO_MUSIC) && !source->mp3;
     state.track_number = selected + 1;
     state.track_total = track_count + 1;
     xQueueOverwrite(snapshots, &state);

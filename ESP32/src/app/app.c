@@ -312,6 +312,12 @@ bool App_SelectTrack(const App_t *app, unsigned number)
         Audio_Command(AUDIO_TRACK_SELECT, number);
 }
 
+void App_SeekMusic(const App_t *app, int seconds)
+{
+    if (app->audio.music_seekable)
+        Audio_Command(AUDIO_MUSIC_SEEK, seconds);
+}
+
 void App_DeleteRecording(App_t *app, unsigned number)
 {
     if (app->audio.ready && number == app->audio.archive_number)

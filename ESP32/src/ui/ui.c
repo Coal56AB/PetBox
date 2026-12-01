@@ -26,7 +26,7 @@ typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDIT
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, WEATHER_PAGE, ARCHIVE_PAGE, TRACKS_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
     GO_TRACKS, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
-    PALETTE_RESET, TIMER_MODE, CLOCK_AUTO } Action_t;
+    PALETTE_RESET, TIMER_MODE, CLOCK_AUTO, SEEK_BACK, SEEK_FORWARD } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *root;         // Постоянный экран
@@ -77,6 +77,7 @@ static enum { TIMER_COUNTDOWN, TIMER_STOPWATCH, TIMER_POMODORO, TIMER_MODE_COUNT
 static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по MemoryKind_t
 static lv_obj_t *device_details, *volume_minus, *volume_plus;
 static lv_obj_t *player_previous, *player_next, *player_list;
+static lv_obj_t *player_seek_back, *player_seek_forward;
 static Label_t player_index;
 static unsigned track_first; // Первый номер страницы от 1
 static unsigned track_shown; // Первый номер страницы, видимой на экране
@@ -192,6 +193,8 @@ static void Click(lv_event_t *event)
             App_Audio(app, AUDIO_MUSIC_STOP);
         else if (action == NEXT || action == PREVIOUS)
             App_Audio(app, action == NEXT ? AUDIO_NEXT : AUDIO_PREVIOUS);
+        else if (action == SEEK_BACK || action == SEEK_FORWARD)
+            App_SeekMusic(app, action == SEEK_BACK ? -10 : 10);
         else
             App_Adjust(app, SET_VOLUME, step * 5);
     }
@@ -487,7 +490,7 @@ static void Build(Page_t id)
         timer_mode.object = Button(view, 234, 282, 136, "Секундомер", TIMER_MODE);
         return;
     }
-    Ui_Label(view->root, 40, 210, titles[id]);
+    Ui_Label(view->root, id == PLAYER ? 50 : 40, 210, titles[id]);
     if (id == RECORDER) {
         UtilityArt_Attach(view->root, ART_RECORDER);
         view->value.object = Ui_Label(view->root, 190, 270, "");
@@ -515,6 +518,10 @@ static void Build(Page_t id)
         player_next = lv_obj_get_parent(Button(view, 254, 307, 54, ">", NEXT));
         player_list = lv_obj_get_parent(Button(view, 180, 307, 84, "Список", GO_TRACKS));
         player_index.object = Ui_Label(view->root, 342, 70, "");
+        player_seek_back = lv_obj_get_parent(Button(view, 105, 53, 64, "-10с", SEEK_BACK));
+        player_seek_forward = lv_obj_get_parent(Button(view, 255, 53, 64, "+10с", SEEK_FORWARD));
+        lv_obj_set_height(player_seek_back, 36);
+        lv_obj_set_height(player_seek_forward, 36);
     }
     else if (id == SETTINGS) {
         UtilityArt_Attach(view->root, ART_SETTINGS);
@@ -960,6 +967,8 @@ static void Refresh(View_t *view)
         Visible(player_previous, several);
         Visible(player_next, several);
         Visible(player_list, app->audio.ready);
+        Visible(player_seek_back, app->audio.music_seekable);
+        Visible(player_seek_forward, app->audio.music_seekable);
         if (several)
             Ui_Text(&player_index, "%u/%u", app->audio.track_number, app->audio.track_total);
         else

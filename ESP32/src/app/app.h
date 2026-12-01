@@ -63,5 +63,6 @@ void App_TapLaugh(App_t *app);
 /* Раздельные команды диктофона и плеера используют общий аудиотракт */
 void App_Audio(App_t *app, AudioCommand_t command);
 bool App_SelectTrack(const App_t *app, unsigned number);
+void App_SeekMusic(const App_t *app, int seconds);
 /* Удаляет запись с подтвержденным номером, ноль означает запись в RAM */
 void App_DeleteRecording(App_t *app, unsigned number);
