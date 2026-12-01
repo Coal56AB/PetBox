@@ -148,7 +148,7 @@ static void Navigation(void)
             unsigned strokes = 0;
             for (int travel = 0; travel <= 440; ++travel) {
                 int y = 180 + direction * (110 - abs(travel % 220 - 110));
-                TouchAction_t action = Gesture_Sample(&contact, face != 0, true, 180, y, EYE_OUTSIDE, 1200 + travel);
+                TouchAction_t action = Gesture_Sample(&contact, face != 0, true, 180, y, EYE_OUTSIDE, 1200 + travel * 9 / 5);
                 assert(action == TOUCH_NONE || action == TOUCH_STROKE);
                 if (action == TOUCH_STROKE)
                     ++strokes;
@@ -255,6 +255,98 @@ static void StrokeToTickle(void)
     assert(Gesture_Sample(&contact, true, false, 180, 130, EYE_OUTSIDE, 2000) == TOUCH_NONE);
 }
 
+/* Обе диагонали и оба направления первого хода при одинаковом боковом разбросе */
+static void Diagonals(void)
+{
+    for (int slope = -1; slope <= 1; slope += 2) {
+        for (int start = -1; start <= 1; start += 2) {
+            for (int slow = 0; slow <= 1; ++slow) {
+                TouchGesture_t contact = {0};
+                for (int step = 0; step < 15; ++step) {
+                    int offset = start * step * 7;
+                    Gesture_Sample(&contact, true, true, 180 + offset, 180 + slope * offset,
+                        EYE_OUTSIDE, 100 + step * (slow ? 50 : 12));
+                }
+                assert(contact.active == (slow ? TOUCH_TRACK : TOUCH_STROKE));
+            }
+            for (unsigned seed = 1; seed <= 64; ++seed) {
+                TouchGesture_t contact = {0};
+                uint32_t random = seed;
+                for (int step = 0; step < 42; ++step) {
+                    int travel = abs(step * 8 % 144 - 72);
+                    random = random * 1664525u + 1013904223u;
+                    double jitter = ((int)(random % 201) - 100) * 0.06;
+                    int x = (int)lround((travel + jitter) * 0.7071);
+                    int y = (int)lround((travel - jitter) * 0.7071);
+                    Gesture_Sample(&contact, true, true, 180 + start * x, 180 + slope * start * y,
+                        EYE_OUTSIDE, 100 + step * 16);
+                }
+                assert(contact.active == TOUCH_SCRATCH);
+            }
+        }
+    }
+}
+
+/* После уверенного начала умеренный ход и короткие замедления сохраняют эмоцию */
+static void Hysteresis(void)
+{
+    TouchAction_t moods[] = { TOUCH_STROKE, TOUCH_CIRCLE, TOUCH_SCRATCH };
+    for (unsigned index = 0; index < sizeof(moods) / sizeof(*moods); ++index) {
+        TouchGesture_t contact = {0};
+        int ms = 100, x = 170, y = 110;
+        for (int step = 0; step <= 60; ++step) {
+            if (moods[index] == TOUCH_STROKE)
+                y = 110 + step * 2;
+            else if (moods[index] == TOUCH_CIRCLE) {
+                double angle = step * 6.2831853 / 60;
+                x = 145 + (int)(26 * cos(angle));
+                y = 180 + (int)(26 * sin(angle));
+            }
+            else
+                y = 145 + abs(step * 4 % 80 - 40);
+            Gesture_Sample(&contact, true, true, x, y, EYE_OUTSIDE, ms);
+            ms += 3;
+        }
+        assert(contact.active == moods[index]);
+        for (int step = 0; step < 13; ++step) {
+            x += 8;
+            ms += step % 4 == 0 ? 50 : 23;
+            Gesture_Sample(&contact, true, true, x, y, EYE_OUTSIDE, ms);
+            assert(contact.active == moods[index]);
+        }
+        ms += 600;
+        Gesture_Sample(&contact, true, true, x, y, EYE_OUTSIDE, ms);
+        assert(contact.active == moods[index]);
+        for (int step = 0; step < 12; ++step) {
+            x -= 6;
+            ms += 75;
+            Gesture_Sample(&contact, true, true, x, y, EYE_OUTSIDE, ms);
+        }
+        assert(contact.active == TOUCH_TRACK);
+        assert(Gesture_Sample(&contact, true, false, x, y, EYE_OUTSIDE, ms + 20) == TOUCH_NONE);
+    }
+}
+
+/* Размашистые быстрые возвраты рук владельца на обеих диагоналях сохраняют смех */
+static void WideTickle(void)
+{
+    for (int slope = -1; slope <= 1; slope += 2) {
+        TouchGesture_t contact = {0};
+        unsigned laughs = 0;
+        for (int step = 0; step < 100; ++step) {
+            int offset = abs(step % 20 - 10) * 11;
+            int x = 120 + offset;
+            int y = 180 + slope * (offset * 2 / 3);
+            TouchAction_t action = Gesture_Sample(&contact, true, true, x, y, EYE_OUTSIDE, 100 + step * 12);
+            if (action == TOUCH_SCRATCH)
+                ++laughs;
+            if (laughs)
+                assert(contact.active == TOUCH_SCRATCH);
+        }
+        assert(laughs == 1);
+    }
+}
+
 int main(void)
 {
     Circle(27, 1, 16);
@@ -266,6 +358,9 @@ int main(void)
     Continuous();
     Pace();
     StrokeToTickle();
+    Diagonals();
+    Hysteresis();
+    WideTickle();
     puts("screen input and gestures: OK");
     return 0;
 }

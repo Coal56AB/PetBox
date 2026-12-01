@@ -17,6 +17,68 @@ static bool FastEnough(float distance, uint32_t elapsed_ms, unsigned pixels_per_
     return distance * 1000 >= elapsed_ms * (float)pixels_per_second;
 }
 
+/* Для активной эмоции порог возврата вдвое ниже входного. Разворот сам по себе ее не гасит */
+static bool SlowMotion(TouchGesture_t *gesture, float step, uint32_t elapsed_ms)
+{
+    unsigned onset = 0;
+    if (gesture->active == TOUCH_STROKE)
+        onset = STROKE_PX_PER_S;
+    else if (gesture->active == TOUCH_SCRATCH)
+        onset = SCRATCH_PX_PER_S;
+    else if (gesture->active == TOUCH_CIRCLE)
+        onset = CIRCLE_PX_PER_S;
+
+    if (!onset) {
+        if (FastEnough(step, elapsed_ms, TRACK_PX_PER_S))
+            gesture->pace_travel = 0;
+        else
+            gesture->pace_travel += step;
+        return gesture->pace_travel >= 24;
+    }
+
+    gesture->pace_travel += step;
+    gesture->pace_ms += elapsed_ms;
+    if (gesture->pace_ms < 320 || gesture->pace_travel < 30)
+        return false;
+
+    bool slow = !FastEnough(gesture->pace_travel, gesture->pace_ms, onset / 2);
+    gesture->pace_travel = 0;
+    gesture->pace_ms = 0;
+    return slow;
+}
+
+/* Главная ось недавних точек сглаживает боковой разброс пальца на развороте */
+static void ScratchAxis(const TouchGesture_t *gesture, float *axis_x, float *axis_y)
+{
+    unsigned index = gesture->newest;
+    TracePoint_t tip = gesture->points[index];
+    int sum_x = 0, sum_y = 0, sum_xx = 0, sum_xy = 0, sum_yy = 0;
+    int count = 1;
+    float length = 0;
+    while ((unsigned)count < gesture->count && length < 120) {
+        length += gesture->points[index].step;
+        index = index ? index - 1 : TRACE_POINTS - 1;
+        int x = gesture->points[index].x - tip.x;
+        int y = gesture->points[index].y - tip.y;
+        sum_x += x;
+        sum_y += y;
+        sum_xx += x * x;
+        sum_xy += x * y;
+        sum_yy += y * y;
+        ++count;
+    }
+
+    /* Собственный вектор матрицы разброса задает продольную ось в любых координатах */
+    float difference = count * (sum_xx - sum_yy) - sum_x * sum_x + sum_y * sum_y;
+    float cross = 2 * (count * sum_xy - sum_x * sum_y);
+    float radius = sqrtf(difference * difference + cross * cross);
+    float x = difference >= 0 ? radius + difference : cross;
+    float y = difference >= 0 ? cross : radius - difference;
+    float norm = sqrtf(x * x + y * y);
+    *axis_x = norm > 0 ? x / norm : 0;
+    *axis_y = norm > 0 ? y / norm : 0;
+}
+
 /* Каждый суффикс заканчивается под пальцем. Предыдущий жест не входит в новую фигуру */
 static TouchAction_t Figure(const TouchGesture_t *gesture, bool released)
 {
@@ -25,9 +87,11 @@ static TouchAction_t Figure(const TouchGesture_t *gesture, bool released)
     int min_x = 0, max_x = 0, min_y = 0, max_y = 0, twice_area = 0;
     int x = 0, y = 0, reversals = 0, direction = 0;
     float length = 0, axis_x = 0, axis_y = 0, extreme = 0, min_cross = 0, max_cross = 0;
-    float largest_step = 0;
+    float largest_step = 0, min_position = 0, max_position = 0;
+    uint32_t first_turn_ms = 0;
     bool stroke = false;
     bool detailed = gesture->active == TOUCH_CIRCLE || gesture->active == TOUCH_SCRATCH;
+    ScratchAxis(gesture, &axis_x, &axis_y);
     for (unsigned offset = 1; offset < gesture->count; ++offset) {
         largest_step = fmaxf(largest_step, gesture->points[index].step);
         length += gesture->points[index].step;
@@ -54,46 +118,51 @@ static TouchAction_t Figure(const TouchGesture_t *gesture, bool released)
             return TOUCH_CIRCLE;
 
         /* Прямой ход после фигуры длиннее, пологая дуга круга сохраняет спираль */
-        int span = abs(y);
-        bool vertical = width <= span / 2;
-        if (!vertical) {
-            span = abs(x);
-            bool menu_direction = x < 0 && !gesture->expressed && !released;
-            if (height > span / 2 || menu_direction)
-                span = 0;
+        bool menu_direction = !released && !gesture->expressed && x < 0 && height * 2 <= -x;
+        int distance_sq = x * x + y * y;
+        int threshold = detailed ? 90 : STROKE_PX;
+        if (!menu_direction && offset >= 2 && distance_sq >= threshold * threshold) {
+            float span = sqrtf((float)distance_sq);
+            bool left_tickle = gesture->active != TOUCH_SCRATCH || elapsed_ms >= 180 || span >= 185;
+            if (left_tickle && largest_step <= span * 0.8f && length <= span * 1.2f &&
+                FastEnough(span, elapsed_ms, STROKE_PX_PER_S) && (!detailed || abs(twice_area) <= 4 * span))
+                stroke = true;
         }
-        if (offset >= 2 && span >= (detailed ? 90 : STROKE_PX) && largest_step <= span * 0.8f &&
-            length <= span * 1.2f &&
-            FastEnough(span, elapsed_ms, STROKE_PX_PER_S) && (!detailed || abs(twice_area) <= 4 * span))
-            stroke = true;
 
         /* Щекотке соответствуют короткие ходы в узкой полосе под любым углом */
-        if (width > 86 || height > 86)
-            continue;
-        if (!direction) {
-            int distance_sq = x * x + y * y;
-            if (distance_sq < 14 * 14)
-                continue;
-            extreme = sqrtf((float)distance_sq);
-            axis_x = x / extreme;
-            axis_y = y / extreme;
-            direction = 1;
-        }
         float cross = y * axis_x - x * axis_y;
         min_cross = fminf(min_cross, cross);
         max_cross = fmaxf(max_cross, cross);
         float position = x * axis_x + y * axis_y;
+        min_position = fminf(min_position, position);
+        max_position = fmaxf(max_position, position);
+        float excursion = max_position - min_position;
+        if (excursion > 180)
+            continue;
+        if (!direction) {
+            if (fabsf(position) < 14)
+                continue;
+            direction = position > 0 ? 1 : -1;
+            extreme = position;
+        }
         float delta = (position - extreme) * direction;
         if (delta > 0)
             extreme = position;
         else if (delta <= -14) {
+            if (!reversals)
+                first_turn_ms = gesture->points[index].time_ms;
             ++reversals;
             direction = -direction;
             extreme = position;
         }
-        if (length >= 78 && reversals >= 3 && max_cross - min_cross <= 18 &&
-            FastEnough(length, elapsed_ms, SCRATCH_PX_PER_S))
-            return TOUCH_SCRATCH;
+        if (length >= 78 && reversals >= 3 && FastEnough(length, elapsed_ms, SCRATCH_PX_PER_S)) {
+            float drift = max_cross - min_cross;
+            bool compact = excursion <= 92 && drift <= 18;
+            /* При размашистой щекотке решает ритм трех соседних разворотов */
+            bool rhythmic = first_turn_ms - gesture->points[index].time_ms <= 270 && drift <= 32;
+            if (compact || rhythmic)
+                return TOUCH_SCRATCH;
+        }
     }
     return stroke ? TOUCH_STROKE : TOUCH_NONE;
 }
@@ -125,7 +194,8 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
         gesture->origin_y = y;
         gesture->cross_travel = 0;
         gesture->travel = 0;
-        gesture->slow_travel = 0;
+        gesture->pace_travel = 0;
+        gesture->pace_ms = 0;
         gesture->shifted = false;
         gesture->expressed = false;
         BeginFigure(gesture, x, y, (uint32_t)now_ms);
@@ -137,6 +207,7 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
     int step_x = x - last.x, step_y = y - last.y;
     int step_sq = step_x * step_x + step_y * step_y;
     bool advanced = step_sq >= 36;
+    bool slowed = false;
     if (step_sq <= 1)
         gesture->at_last_ms = (uint32_t)now_ms;
     if (advanced) {
@@ -148,10 +219,8 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
         }
         float step = sqrtf((float)step_sq);
         uint32_t elapsed_ms = (uint32_t)now_ms - departure_ms;
-        if (FastEnough(step, elapsed_ms, TRACK_PX_PER_S))
-            gesture->slow_travel = 0;
-        else
-            gesture->slow_travel += step;
+        if (face && down)
+            slowed = SlowMotion(gesture, step, elapsed_ms);
         gesture->at_last_ms = (uint32_t)now_ms;
         gesture->travel += step;
         gesture->newest = (gesture->newest + 1) % TRACE_POINTS;
@@ -192,7 +261,7 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
         if (held && !gesture->shifted && !gesture->expressed)
             action = TOUCH_HOLD;
         /* Спокойный ход после явного жеста возвращает слежение за тем же пальцем */
-        if (advanced && gesture->slow_travel >= 24 && gesture->active != TOUCH_TRACK && action == TOUCH_NONE) {
+        if (slowed && gesture->active != TOUCH_TRACK && action == TOUCH_NONE) {
             gesture->active = TOUCH_TRACK;
             BeginFigure(gesture, x, y, (uint32_t)now_ms);
             return TOUCH_TRACK;
@@ -201,6 +270,8 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
             return TOUCH_NONE;
         gesture->expressed = true;
         gesture->active = action;
+        gesture->pace_travel = 0;
+        gesture->pace_ms = 0;
         gesture->tap_ms = 0;
         return action;
     }
