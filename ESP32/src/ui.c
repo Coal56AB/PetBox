@@ -506,7 +506,7 @@ static void DrawEye(lv_event_t *event)
     }
 }
 
-/* Зрачки видны внутри открытых глаз */
+/* Сплошная заливка нужна только открытому глазу со зрачком */
 static void StyleFace(PetMood_t mood)
 {
     static int last_mood = -1;
@@ -517,6 +517,7 @@ static void StyleFace(PetMood_t mood)
     last_wink_side = wink_side;
     for (unsigned side = 0; side < 2; ++side) {
         bool open = EyeKind(mood, side) == OPEN_EYE;
+        lv_obj_set_style_bg_opa(eyes[side].object, open ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_MAIN);
         if (open) {
             lv_obj_clear_flag(pupils[side].object, LV_OBJ_FLAG_HIDDEN);
             lv_obj_clear_flag(glints[side].object, LV_OBJ_FLAG_HIDDEN);
