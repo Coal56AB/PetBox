@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio/audio.h"
+#include "network/speech_gateway.h"
 #include "sensors/services.h"
 #include "pet/pet.h"
 #include "stopwatch.h"
@@ -12,6 +13,7 @@ typedef struct {
     Sensors_t sensors;         // Снимок RTC и измерений
     AudioStatus_t audio;       // Снимок звукового тракта
     SpeechStatus_t speech_report; // Состояние отправки и разбора фразы
+    char speech_answer[SPEECH_GATEWAY_TEXT_BYTES]; // Короткий ответ шлюза, UTF-8 по позиции байта
     uint32_t speech_serial;    // Номер последнего запроса голосового шлюза
     bool speech_pending;       // Ответ еще может исполнить команду
     SettingsBackupStatus_t backup_status; // Состояние работы с копией

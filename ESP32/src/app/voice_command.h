@@ -12,3 +12,6 @@ typedef enum {
 
 /* Сопоставляет целую строку UTF-8 длиной до 96 байт с одной известной командой. */
 VoiceCommand_t VoiceCommand_Parse(const char *text);
+
+/* Возвращает начало видимого ответа после точного ASCII-префикса ANSWER и пробела. */
+const char *VoiceCommand_Answer(const char *text);

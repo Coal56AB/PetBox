@@ -75,3 +75,27 @@ VoiceCommand_t VoiceCommand_Parse(const char *text)
     }
     return VOICE_COMMAND_NONE;
 }
+
+const char *VoiceCommand_Answer(const char *text)
+{
+    static const char prefix[] = "ANSWER ";
+    if (!text || strncmp(text, prefix, sizeof(prefix) - 1) != 0)
+        return NULL;
+
+    const char *answer = text + sizeof(prefix) - 1;
+    const unsigned char *next = (const unsigned char *)answer;
+    bool visible = false;
+    while (*next) {
+        unsigned lead = *next++;
+        if (lead >= 0x20 && lead <= 0x7e) {
+            visible |= lead != ' ';
+            continue;
+        }
+        /* Диапазон шрифта U+0400–045F занимает D0 80–BF и D1 80–9F. */
+        if ((lead != 0xd0 && lead != 0xd1) || *next < 0x80 || *next > (lead == 0xd0 ? 0xbf : 0x9f))
+            return NULL;
+        ++next;
+        visible = true;
+    }
+    return visible ? answer : NULL;
+}

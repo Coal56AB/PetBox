@@ -358,6 +358,7 @@ void App_CancelSpeech(App_t *app)
         SpeechGateway_Cancel(app->speech_serial);
     app->speech_pending = false;
     app->speech_report = SPEECH_STATUS_IDLE;
+    app->speech_answer[0] = 0;
     App_Audio(app, AUDIO_SPEECH_CANCEL);
 }
 
@@ -368,6 +369,7 @@ void App_ToggleSpeech(App_t *app)
         App_CancelSpeech(app);
     else {
         app->speech_report = SPEECH_STATUS_IDLE;
+        app->speech_answer[0] = 0;
         App_Audio(app, AUDIO_SPEECH_START);
     }
 }
@@ -418,9 +420,16 @@ static void UpdateSpeech(App_t *app)
         app->speech_pending = false;
         if (!response.ok)
             app->speech_report = SPEECH_STATUS_GATEWAY_ERROR;
-        else
-            app->speech_report = ApplyVoiceCommand(app, VoiceCommand_Parse(response.text));
-        if (PetSounds(app))
+        else {
+            const char *answer = VoiceCommand_Answer(response.text);
+            if (answer) {
+                strlcpy(app->speech_answer, answer, sizeof(app->speech_answer));
+                app->speech_report = SPEECH_STATUS_ANSWER;
+            }
+            else
+                app->speech_report = ApplyVoiceCommand(app, VoiceCommand_Parse(response.text));
+        }
+        if (app->speech_report != SPEECH_STATUS_ANSWER && PetSounds(app))
             Audio_Command(AUDIO_SPEECH_REPLY, app->speech_report);
     }
     if (app->speech_pending && app->audio.speech_request == app->speech_serial && !app->audio.speech_sent) {

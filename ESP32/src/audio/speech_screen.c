@@ -1,14 +1,16 @@
 #include "speech_screen.h"
 
+#include <string.h>
 #include "ui/widgets.h"
 
 enum {
     CAPTURE_WIDTH = 124, // Ширина основной кнопки, пиксели
-    CAPTURE_X = 142      // Центр основной кнопки рядом с воспроизведением, пиксели
+    CAPTURE_X = 142,     // Центр основной кнопки рядом с воспроизведением, пиксели
+    ANSWER_HEIGHT = 154 // Максимальная высота карточки ответа, пиксели
 };
 
-static Label_t caption, capture_label, send_label;
-static lv_obj_t *meter, *send_button, *icon;
+static Label_t caption, capture_label, send_label, answer_label;
+static lv_obj_t *meter, *send_button, *icon, *answer_panel;
 static int reply_mouth = -1; // Высота раскрытия рта, пиксели, -1 для микрофона
 static TransportButton_t replay;
 static void (*capture_action)(void);
@@ -108,6 +110,19 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     lv_obj_set_style_bg_opa(meter, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(meter, LV_OPA_COVER, LV_PART_INDICATOR);
 
+    answer_panel = lv_obj_create(root);
+    lv_obj_remove_style_all(answer_panel);
+    lv_obj_set_size(answer_panel, 254, ANSWER_HEIGHT);
+    lv_obj_align(answer_panel, LV_ALIGN_CENTER, 0, -25);
+    lv_obj_set_style_radius(answer_panel, 18, 0);
+    lv_obj_set_style_bg_color(answer_panel, lv_color_hex(CARD), 0);
+    lv_obj_set_style_bg_opa(answer_panel, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_bottom(answer_panel, 12, 0);
+    lv_obj_set_scroll_dir(answer_panel, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(answer_panel, LV_SCROLLBAR_MODE_ACTIVE);
+    answer_label.object = Ui_Label(answer_panel, 24, 226, "");
+    lv_label_set_long_mode(answer_label.object, LV_LABEL_LONG_WRAP);
+
     caption = (Label_t){.object = Ui_Label(root, 213, 230, "")};
     capture_label = (Label_t){.object = Ui_Button(root, 180, 271, CAPTURE_WIDTH, "")};
     lv_obj_add_event_cb(lv_obj_get_parent(capture_label.object), Capture, LV_EVENT_CLICKED, NULL);
@@ -117,11 +132,11 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     send_label.object = Ui_Button(root, 180, 321, 128, "");
     send_button = lv_obj_get_parent(send_label.object);
     lv_obj_add_event_cb(send_button, Send, LV_EVENT_CLICKED, NULL);
-    SpeechScreen_Show(SPEECH_STATUS_IDLE, 0, 0, false, false, false);
+    SpeechScreen_Show(SPEECH_STATUS_IDLE, 0, 0, false, false, false, NULL);
 }
 
 void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseconds, bool playing, bool can_send,
-    bool replying)
+    bool replying, const char *answer)
 {
     if (!meter)
         return;
@@ -143,14 +158,28 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseco
     bool listening = status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE;
     bool ready = status == SPEECH_STATUS_READY;
     bool retry = status == SPEECH_STATUS_GATEWAY_ERROR;
+    bool answering = status == SPEECH_STATUS_ANSWER && answer && *answer;
+    if (answering) {
+        lv_obj_add_flag(icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(answer_panel, LV_OBJ_FLAG_HIDDEN);
+        if (strcmp(answer_label.text, answer)) {
+            Ui_Text(&answer_label, "%s", answer);
+            lv_obj_update_layout(answer_panel);
+            lv_obj_set_height(answer_panel, LV_MIN(ANSWER_HEIGHT, lv_obj_get_height(answer_label.object) + 24));
+            lv_obj_scroll_to_y(answer_panel, 0, LV_ANIM_OFF);
+        }
+    }
+    else {
+        lv_obj_clear_flag(icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(answer_panel, LV_OBJ_FLAG_HIDDEN);
+        Ui_Text(&answer_label, "");
+    }
+    if (answering || replying)
+        lv_obj_add_flag(meter, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_clear_flag(meter, LV_OBJ_FLAG_HIDDEN);
     int mouth = replying ? 4 + (int)(level > 50 ? 50 : level) / 3 : -1;
     if (mouth != reply_mouth) {
-        if (replying != (reply_mouth >= 0)) {
-            if (replying)
-                lv_obj_add_flag(meter, LV_OBJ_FLAG_HIDDEN);
-            else
-                lv_obj_clear_flag(meter, LV_OBJ_FLAG_HIDDEN);
-        }
         reply_mouth = mouth;
         lv_obj_invalidate(icon);
     }
