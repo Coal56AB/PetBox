@@ -17,27 +17,8 @@ static QueueHandle_t buttons, changes, dates, readings, touches;
 static ButtonState_t key;
 static nvs_handle_t nvs;
 static bool storage_ready;
+static Settings_t board_settings;
 static const gpio_num_t boot_pin = GPIO_NUM_0;
-
-/* Минимальная подсветка оставляет настройки доступными */
-unsigned Setting_Min(Setting_t setting)
-{
-    if (setting == SET_LIGHT)
-        return 5;
-    if (setting == SET_SLEEP)
-        return 1;
-    return 0;
-}
-
-/* Срок сна задан в минутах, остальные численные регуляторы в процентах */
-unsigned Setting_Max(Setting_t setting)
-{
-    if (setting == SET_SOUNDS)
-        return 1;
-    if (setting == SET_SLEEP)
-        return 30;
-    return 100;
-}
 
 /* События BOOT идут прикладной задаче независимо от LVGL */
 static void PollButton(void *unused)
@@ -80,9 +61,8 @@ static void ServiceTask(void *context)
     int64_t next_read = 0;
     for (;;) {
         PollTouch(board);
-        Settings_t settings;
-        if (xQueueReceive(changes, &settings, 0))
-            sensors.storage_error = !storage_ready || nvs_set_blob(nvs, "settings", &settings, sizeof(settings)) ||
+        if (xQueueReceive(changes, &board_settings, 0))
+            sensors.storage_error = !storage_ready || nvs_set_blob(nvs, "settings", &board_settings, sizeof(board_settings)) ||
                 nvs_commit(nvs);
 
         struct tm date;
@@ -94,7 +74,8 @@ static void ServiceTask(void *context)
             sensors.clock_valid = Board_ReadClock(board, &sensors.date);
             sensors.battery_mv = Board_BatteryMv();
             BatteryMode_t previous_mode = sensors.battery.mode;
-            Battery_Update(&sensors.battery, sensors.battery_mv);
+            Battery_Update(&sensors.battery, sensors.battery_mv,
+                board_settings.values[SET_EMPTY_MV], board_settings.values[SET_FULL_MV]);
             if (previous_mode != sensors.battery.mode)
                 ESP_LOGI("power", "BAT_OUT=%d mV, mode=%s, estimate=%d%%", sensors.battery_mv,
                     sensors.battery.mode == BAT_CONNECTED ? "battery" :
@@ -110,19 +91,13 @@ static void ServiceTask(void *context)
 /* Старые или поврежденные настройки уступают заводским значениям приложения */
 void Services_LoadSettings(Settings_t *settings)
 {
-    *settings = (Settings_t){ .version = 1, .values = { [SET_LIGHT] = 65, [SET_VOLUME] = 45,
-        [SET_SOUNDS] = 1, [SET_SENSE] = 50, [SET_SLEEP] = 5 } };
+    uint8_t blob[sizeof(Settings_t)];
+    size_t size = sizeof(blob);
     storage_ready = nvs_flash_init() == ESP_OK && nvs_open("petbox", NVS_READWRITE, &nvs) == ESP_OK;
-    Settings_t stored;
-    size_t size = sizeof(stored);
-    if (storage_ready && nvs_get_blob(nvs, "settings", &stored, &size) == ESP_OK &&
-        size == sizeof(stored) && stored.version == settings->version) {
-        for (Setting_t field = 0; field < SET_COUNT; ++field) {
-            if (stored.values[field] >= Setting_Min(field) && stored.values[field] <= Setting_Max(field))
-                settings->values[field] = stored.values[field];
-        }
-    }
-
+    if (!storage_ready || nvs_get_blob(nvs, "settings", blob, &size) != ESP_OK)
+        size = 0;
+    Settings_Decode(settings, blob, size);
+    board_settings = *settings;
 }
 
 /* Опрос I2C начинается после настройки кодеков на той же шине */

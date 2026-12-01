@@ -4,11 +4,7 @@
 #include "button.h"
 #include "battery.h"
 
-typedef enum { SET_LIGHT, SET_VOLUME, SET_SOUNDS, SET_SENSE, SET_SLEEP, SET_COUNT } Setting_t;
-typedef struct {
-    uint8_t version;            // Версия формата NVS
-    uint8_t values[SET_COUNT];  // Значение параметра по номеру Setting_t
-} Settings_t;
+#include "settings.h"
 
 typedef struct {
     struct tm date;         // Последняя достоверная дата RTC
@@ -34,7 +30,3 @@ bool Services_SetClock(struct tm date);
 void Services_Read(Sensors_t *sensors);
 /* Готовит последний отсчет сенсора для задачи графики */
 bool Services_Touch(int *x, int *y);
-/* Возвращает верхнюю границу параметра */
-unsigned Setting_Max(Setting_t setting);
-/* Возвращает нижнюю границу параметра */
-unsigned Setting_Min(Setting_t setting);

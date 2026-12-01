@@ -57,7 +57,7 @@ void App_Adjust(App_t *app, Setting_t field, int delta)
         value = Setting_Max(field);
     if (value == old)
         return;
-    app->settings.values[field] = value;
+    app->settings.values[field] = (uint16_t)value;
     if (field == SET_LIGHT)
         Display_Brightness(value);
     else if (field == SET_VOLUME)
@@ -146,12 +146,12 @@ void App_Update(App_t *app)
         else
             App_Contact(app, app->audio.noise == NOISE_CLAP ? PET_SURPRISED : PET_LOUD, SOUND_SURPRISE);
     }
-    if (!battery_low && app->sensors.battery_mv >= 2900 && app->sensors.battery_mv < 3450) {
+    if (!battery_low && app->sensors.battery.mode == BAT_CONNECTED && app->sensors.battery.percent <= 5) {
         battery_low = true;
         if (app->pet.mood == PET_IDLE)
             Pet_React(&app->pet, PET_DROWSY, now, false);
     }
-    else if (app->sensors.battery_mv > 3550)
+    else if (app->sensors.battery.mode != BAT_CONNECTED || app->sensors.battery.percent >= 8)
         battery_low = false;
     Pet_Update(&app->pet, now, app->settings.values[SET_SLEEP], Night(app), !sleep_requested && app->pet.mood != PET_SLEEP && app->audio.mode == AUDIO_MUSIC);
     if (previous_mood != PET_SLEEP && app->pet.mood == PET_SLEEP)

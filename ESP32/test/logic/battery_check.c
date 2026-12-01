@@ -1,42 +1,87 @@
 #include "battery.h"
+#include "settings.h"
 #include <assert.h>
 #include <stdio.h>
 
-/* Проверяет питание от USB, переключение под питанием и недостоверный АЦП */
-int main(void)
+enum { EMPTY_MV = 3310, FULL_MV = 4070 };
+
+/* Первый устойчивый отсчет подключенной батареи */
+static Battery_t Start(int mv, int empty_mv, int full_mv)
 {
     Battery_t battery = { .percent = -1 };
-    Battery_Update(&battery, 24);
-    Battery_Update(&battery, 18);
-    assert(battery.mode == BAT_USB_ONLY && battery.percent == -1);
-    Battery_Update(&battery, 3821);
-    assert(battery.mode == BAT_USB_ONLY);
-    Battery_Update(&battery, 3821);
-    assert(battery.mode == BAT_CONNECTED && battery.percent == 50);
+    Battery_Update(&battery, mv, empty_mv, full_mv);
+    Battery_Update(&battery, mv, empty_mv, full_mv);
+    return battery;
+}
 
-    Battery_Update(&battery, 0);
-    Battery_Update(&battery, 3820);
-    assert(battery.mode == BAT_CONNECTED && battery.percent == 50);
-    Battery_Update(&battery, -1);
-    assert(battery.mode == BAT_UNKNOWN && battery.percent == -1);
-    Battery_Update(&battery, 900);
-    assert(battery.mode == BAT_UNKNOWN);
-
-    Battery_Update(&battery, 4116);
-    Battery_Update(&battery, 4116);
-    assert(battery.mode == BAT_CONNECTED && battery.percent == 100);
-    Battery_Update(&battery, 4200);
-    assert(battery.percent == 100);
-
+/* Калибровка сохраняет порядок шкалы и доступность каждого процента */
+static void Scale(int empty_mv, int full_mv)
+{
     int previous = 0;
-    for (int mv = 2500; mv <= 4350; mv += 2) {
-        battery = (Battery_t){0};
-        Battery_Update(&battery, mv);
-        Battery_Update(&battery, mv);
-        assert(battery.percent >= previous && battery.percent <= 100 && battery.percent % 5 == 0);
+    for (int mv = empty_mv; mv <= full_mv; ++mv) {
+        Battery_t battery = Start(mv, empty_mv, full_mv);
+        assert(battery.mode == BAT_CONNECTED);
+        assert(battery.percent >= previous && battery.percent <= previous + 1);
         previous = battery.percent;
     }
     assert(previous == 100);
-    puts("battery: OK");
+}
+
+/* Шум у границы, выброс, разряд и переключатель проверяются подряд */
+static void Filter(void)
+{
+    Battery_t battery = Start(4090, EMPTY_MV, FULL_MV);
+    for (int sample = 0; sample < 90; ++sample) {
+        Battery_Update(&battery, sample % 2 ? 4065 : 4075, EMPTY_MV, FULL_MV);
+        assert(battery.percent == 100);
+    }
+    Battery_Update(&battery, 3400, EMPTY_MV, FULL_MV);
+    assert(battery.percent == 100);
+    for (int sample = 0; sample < 180; ++sample)
+        Battery_Update(&battery, 3810, EMPTY_MV, FULL_MV);
+    int steady = battery.percent;
+    for (int sample = 0; sample < 120; ++sample) {
+        Battery_Update(&battery, sample % 2 ? 3804 : 3816, EMPTY_MV, FULL_MV);
+        assert(battery.percent == steady);
+    }
+
+    Battery_Update(&battery, 3810, EMPTY_MV, 3800);
+    assert(battery.percent == 100);
+    Battery_Update(&battery, 0, EMPTY_MV, FULL_MV);
+    assert(battery.mode == BAT_CONNECTED);
+    Battery_Update(&battery, 0, EMPTY_MV, FULL_MV);
+    assert(battery.mode == BAT_USB_ONLY && battery.percent == -1);
+    Battery_Update(&battery, 3300, EMPTY_MV, FULL_MV);
+    Battery_Update(&battery, 3300, EMPTY_MV, FULL_MV);
+    assert(battery.mode == BAT_CONNECTED && battery.percent == 0);
+    Battery_Update(&battery, -1, EMPTY_MV, FULL_MV);
+    assert(battery.mode == BAT_UNKNOWN);
+}
+
+/* Миграция сохраняет настройки владельца, обе новые точки переживают загрузку */
+static void Storage(void)
+{
+    Settings_t settings, restored;
+    const uint8_t legacy[] = {1, 25, 30, 0, 75, 12};
+    Settings_Decode(&settings, legacy, sizeof(legacy));
+    assert(settings.values[SET_LIGHT] == 25 && settings.values[SET_VOLUME] == 30);
+    assert(settings.values[SET_SOUNDS] == 0 && settings.values[SET_SENSE] == 75 && settings.values[SET_SLEEP] == 12);
+    assert(settings.values[SET_EMPTY_MV] == EMPTY_MV && settings.values[SET_FULL_MV] == FULL_MV);
+    settings.values[SET_FULL_MV] = 4100;
+    settings.values[SET_EMPTY_MV] = 3200;
+    Settings_Decode(&restored, &settings, sizeof(settings));
+    assert(restored.values[SET_FULL_MV] == 4100 && restored.values[SET_EMPTY_MV] == 3200);
+    settings.values[SET_FULL_MV] = 50;
+    Settings_Decode(&restored, &settings, sizeof(settings));
+    assert(restored.values[SET_FULL_MV] == FULL_MV && restored.values[SET_EMPTY_MV] == 3200);
+}
+
+int main(void)
+{
+    Scale(EMPTY_MV, FULL_MV);
+    Scale(3000, 4200);
+    Filter();
+    Storage();
+    puts("battery, settings: OK");
     return 0;
 }
