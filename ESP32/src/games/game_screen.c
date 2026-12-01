@@ -11,7 +11,9 @@ static lv_obj_t *game_strip, *game_cards[GAME_COUNT]; // Карточки по G
 static lv_obj_t *game_keys[MEMORY_KEYS];              // Клавиши по номеру ответа
 static Label_t key_text[MEMORY_KEYS];                 // Подпись по номеру клавиши
 static int strip_origin_y;
-enum { CARD_HEIGHT = 72, CARD_STEP = 80, STRIP_CENTER = 62 };
+/* Размеры в пикселях. По вертикали у края экрана видны 20 пикселей соседнего круга */
+enum { LIST_SIZE = 360, CARD_DIAMETER = 308, CARD_STEP = CARD_DIAMETER + 6,
+    STRIP_CENTER = (LIST_SIZE - CARD_DIAMETER) / 2 };
 static const char *const game_titles[GAME_COUNT] = { "Огоньки", "Сигнал", "Эхо" };
 static const char *const game_hints[GAME_COUNT] = { "Поймай пять огоньков", "Дождись сигнала", "Повтори вспышки" };
 
@@ -61,13 +63,12 @@ static void SelectGame(int index, bool animate)
 
 void GameList_Build(lv_obj_t *root)
 {
-    Ui_Label(root, 46, 180, "Игры");
-    lv_obj_t *window = GameBox(root, 45, 70, 270, 196, 0, BACKGROUND);
-    game_strip = GameBox(window, 0, 0, 270, GAME_COUNT * CARD_STEP, 0, BACKGROUND);
+    game_strip = GameBox(root, STRIP_CENTER, 0, CARD_DIAMETER,
+        (GAME_COUNT - 1) * CARD_STEP + CARD_DIAMETER, 0, BACKGROUND);
     for (unsigned i = 0; i < GAME_COUNT; ++i) {
-        game_cards[i] = GameBox(game_strip, 5, i * CARD_STEP, 260, CARD_HEIGHT, 22, CARD);
-        Ui_Label(game_cards[i], 24, 242, game_titles[i]);
-        lv_obj_t *hint = Ui_Label(game_cards[i], 51, 246, game_hints[i]);
+        game_cards[i] = GameBox(game_strip, 0, i * CARD_STEP, CARD_DIAMETER, CARD_DIAMETER, LV_RADIUS_CIRCLE, CARD);
+        Ui_Label(game_cards[i], CARD_DIAMETER / 2 - 18, 268, game_titles[i]);
+        lv_obj_t *hint = Ui_Label(game_cards[i], CARD_DIAMETER / 2 + 18, 268, game_hints[i]);
         lv_obj_set_style_text_color(hint, lv_color_hex(MINT), 0);
     }
     SelectGame(selected_game, false);
@@ -98,9 +99,13 @@ bool GameList_Touch(const TouchGesture_t *touch, bool started, bool released, in
     int selected = selected_game;
     if (abs(dy) >= 38 && abs(dy) > abs(dx))
         selected += dy < 0 ? 1 : -1;
-    else if (!touch->skip_click && GameHit(lv_obj_get_parent(game_strip), x, y)) {
+    else if (!touch->skip_click) {
         for (int i = 0; i < GAME_COUNT; ++i) {
-            if (GameHit(game_cards[i], x, y)) {
+            lv_area_t bounds;
+            lv_obj_get_coords(game_cards[i], &bounds);
+            int radius = CARD_DIAMETER / 2;
+            int dx_card = x - (bounds.x1 + radius), dy_card = y - (bounds.y1 + radius);
+            if (dx_card * dx_card + dy_card * dy_card < radius * radius) {
                 if (i == selected)
                     return true;
                 selected = i;

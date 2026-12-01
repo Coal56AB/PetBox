@@ -261,7 +261,6 @@ static void Build(Page_t id)
         "Настройки", "Дата и время", "Устройство", "Палитра" };
     if (id == GAME_LIST) {
         GameList_Build(view->root);
-        Button(view, 180, 303, 145, "К питомцу", GO_FACE);
         return;
     }
     if (id == GAME_PLAY) {
