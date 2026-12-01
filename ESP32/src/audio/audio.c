@@ -2,6 +2,7 @@
 #include "recordings.h"
 #include "id3.h"
 #include "mp3_source.h"
+#include "speech_segment.h"
 #include "wav_source.h"
 #include "network/radio_stream.h"
 
@@ -69,6 +70,12 @@ static char (*tracks)[PATH_BYTES];
 static RecordingIndex_t *recordings;
 static char record_path[48];
 static int16_t *memory;
+static const int16_t *replay_samples; // Текущий источник воспроизведения из RAM
+static int16_t *speech_pcm; // Блоки ручной сессии, моно PCM16 в PSRAM
+static SpeechSegment_t speech;
+static int64_t speech_after_us; // Начало приема после касания и остаточного звука, мкс
+static uint32_t speech_overruns; // Счетчик потерь DMA на момент начала сессии
+static atomic_bool speech_cancel; // Отмена сессии обходит заполненную очередь
 static bool last_in_ram;
 static unsigned last_recorded_ms;
 static unsigned alarm_left;
@@ -138,14 +145,14 @@ static void ArchiveNewest(void)
     state.archive_ms = state.archive_count ? last_recorded_ms : 0;
 }
 
-static bool ArchiveIdle(void)
+static bool AudioIdle(void)
 {
     return state.mode == AUDIO_QUIET && !atomic_load_explicit(&ring_volume, memory_order_relaxed);
 }
 
 static void ArchiveMove(bool newer)
 {
-    if (!recordings || !state.archive_count || !ArchiveIdle())
+    if (!recordings || !state.archive_count || !AudioIdle())
         return;
     state.archive_number = newer ? RecordingIndex_Next(recordings, state.archive_number) :
         RecordingIndex_Previous(recordings, state.archive_number);
@@ -222,6 +229,13 @@ static void ReleaseMusicSource(MusicSource_t *source)
 static void Stop(void)
 {
     ReleaseMusicSource(&music);
+    if (state.mode == AUDIO_SPEECH && state.speech_status != SPEECH_STATUS_READY) {
+        heap_caps_free(speech_pcm);
+        speech_pcm = NULL;
+        if (state.speech_status == SPEECH_STATUS_ACTIVE || state.speech_status == SPEECH_STATUS_WAITING)
+            state.speech_status = SPEECH_STATUS_INTERRUPTED;
+        state.speech_ms = 0;
+    }
     if (state.mode == AUDIO_RECORD && stream) {
         bool ok = !state.error && position && Wav_Header(stream, position);
         if (fclose(stream))
@@ -263,7 +277,7 @@ static void Stop(void)
         state.recorded_ms = last_recorded_ms;
 
     /* Шлейф собственного звука не вызывает повторную реакцию */
-    if (state.mode != AUDIO_QUIET && state.mode != AUDIO_RECORD)
+    if (state.mode != AUDIO_QUIET && state.mode != AUDIO_RECORD && state.mode != AUDIO_SPEECH)
         quiet_until = Now() + 350000;
     alarm_left = 0;
     voice = (PetVoice_t){0};
@@ -271,6 +285,8 @@ static void Stop(void)
     state.mode = AUDIO_QUIET;
     state.music_buffering = false;
     state.archive_playing = false;
+    state.speech_playing = false;
+    replay_samples = NULL;
     position = 0;
 }
 
@@ -444,6 +460,7 @@ static bool StartReplay(unsigned number)
     if (!last_in_ram || !memory_length)
         return false;
     total = memory_length;
+    replay_samples = memory;
     state.mode = AUDIO_REPLAY;
     return true;
 }
@@ -494,9 +511,65 @@ static void ApplyPetState(void)
 /* Активное оповещение, запись и прослушка имеют приоритет */
 static bool PlaybackBlocked(void)
 {
-    return state.mode == AUDIO_RECORD || state.mode == AUDIO_REPLAY ||
+    return state.mode == AUDIO_RECORD || state.mode == AUDIO_REPLAY || state.mode == AUDIO_SPEECH ||
         (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER) ||
         atomic_load_explicit(&ring_volume, memory_order_relaxed);
+}
+
+/* Касание открывает одну ограниченную сессию в тихом тракте. */
+static void StartSpeech(void)
+{
+    if (state.speech_playing)
+        Stop();
+    if (state.mode == AUDIO_SPEECH)
+        return;
+    state.speech_ms = 0;
+    if (!AudioIdle()) {
+        state.speech_status = SPEECH_STATUS_BUSY;
+        return;
+    }
+    if (!speech_pcm)
+        speech_pcm = heap_caps_malloc(SPEECH_SESSION_BLOCKS * BLOCK * sizeof(*speech_pcm), MALLOC_CAP_SPIRAM);
+    if (!speech_pcm) {
+        state.speech_status = SPEECH_STATUS_ERROR;
+        return;
+    }
+    SpeechSegment_Reset(&speech);
+    speech_after_us = Now() + 120000;
+    if (speech_after_us < quiet_until)
+        speech_after_us = quiet_until;
+    speech_overruns = codec.rx_overruns;
+    cue_left = 0;
+    state.error = false;
+    state.speech_status = SPEECH_STATUS_WAITING;
+    state.mode = AUDIO_SPEECH;
+}
+
+/* Выход со страницы освобождает временную фразу. */
+static void CancelSpeech(void)
+{
+    if (state.mode == AUDIO_SPEECH || state.speech_playing)
+        Stop();
+    heap_caps_free(speech_pcm);
+    speech_pcm = NULL;
+    state.speech_status = SPEECH_STATUS_IDLE;
+    state.speech_ms = 0;
+}
+
+/* Прослушивание ограничено границами выделенной фразы. */
+static void ReplaySpeech(void)
+{
+    if (state.speech_playing) {
+        Stop();
+        return;
+    }
+    if (!AudioIdle() || !speech_pcm || state.speech_status != SPEECH_STATUS_READY)
+        return;
+    replay_samples = speech_pcm + speech.begin * BLOCK;
+    total = (speech.end - speech.begin) * BLOCK;
+    state.error = false;
+    state.speech_playing = true;
+    state.mode = AUDIO_REPLAY;
 }
 
 static void CopyTrackTitle(unsigned index, char title[AUDIO_TRACK_TITLE_BYTES]);
@@ -647,7 +720,7 @@ static void PublishTrackPage(unsigned first)
 
 static void ArchivePlay(void)
 {
-    if (!state.archive_count || !ArchiveIdle())
+    if (!state.archive_count || !AudioIdle())
         return;
     pending_held = SOUND_NONE;
     state.archive_playing = StartReplay(state.archive_number);
@@ -657,7 +730,7 @@ static void ArchivePlay(void)
 /* Удаление подтвержденного номера не затрагивает другой выбранный файл */
 static void ArchiveDelete(unsigned number)
 {
-    if (!ArchiveIdle() || !state.archive_count || number != state.archive_number)
+    if (!AudioIdle() || !state.archive_count || number != state.archive_number)
         return;
     if (!state.card) {
         memory_length = 0;
@@ -736,6 +809,12 @@ static void Command(Request_t request)
     case AUDIO_MUSIC_SEEK:
         SeekMusic(request.value);
         return;
+    case AUDIO_SPEECH_START:
+        StartSpeech();
+        return;
+    case AUDIO_SPEECH_REPLAY:
+        ReplaySpeech();
+        return;
     default:
         break;
     }
@@ -757,7 +836,7 @@ static void Command(Request_t request)
         if (request.command == AUDIO_VOLUME)
             volume = request.value;
         cue_volume = request.value;
-        cue_left = cue_volume && state.mode != AUDIO_RECORD ? CUE_FRAMES : 0;
+        cue_left = cue_volume && state.mode != AUDIO_RECORD && state.mode != AUDIO_SPEECH ? CUE_FRAMES : 0;
         return;
     }
     if (request.command == AUDIO_SENSITIVITY) {
@@ -857,9 +936,8 @@ static bool WritePlayback(const int16_t *samples)
 }
 
 /* Уровень и пересечения нуля различают импульс и продолжительную активность */
-static void Analyze(bool listen)
+static void Analyze(AcousticBlock_t block, bool listen)
 {
-    AcousticBlock_t block = Acoustics_Measure(mono, BLOCK);
     state.level = block.peak * 100 / 32768;
     int64_t now_us = Now();
     int64_t now_ms = now_us / 1000;
@@ -930,6 +1008,38 @@ static void LevelReplay(unsigned count)
         mono[index] = (int32_t)mono[index] * gain / REPLAY_UNITY;
 }
 
+/* Кадры фразы остаются в RAM только до выхода со страницы или новой сессии. */
+static void CaptureSpeech(AcousticBlock_t block)
+{
+    if (codec.rx_overruns != speech_overruns || speech.blocks >= SPEECH_SESSION_BLOCKS) {
+        state.speech_status = SPEECH_STATUS_ERROR;
+        Stop();
+        return;
+    }
+    if (Now() < speech_after_us)
+        return;
+    memcpy(speech_pcm + speech.blocks * BLOCK, mono, sizeof(mono));
+    float gate = Acoustics_VoiceGate(acoustics.background, sensitivity);
+    bool above = block.mean > gate && block.crossings && block.crossings < BLOCK / 2;
+    switch (SpeechSegment_Push(&speech, above)) {
+    case SPEECH_WAIT:
+        break;
+    case SPEECH_ACTIVE:
+        state.speech_status = SPEECH_STATUS_ACTIVE;
+        state.speech_ms = (speech.blocks - speech.speech_begin) * BLOCK / (RATE / 1000);
+        break;
+    case SPEECH_READY:
+        state.speech_status = SPEECH_STATUS_READY;
+        state.speech_ms = (speech.end - speech.begin) * BLOCK / (RATE / 1000);
+        Stop();
+        break;
+    case SPEECH_NO_SPEECH:
+        state.speech_status = SPEECH_STATUS_EMPTY;
+        Stop();
+        break;
+    }
+}
+
 /* Обслуживает источник блоками по 10 мс */
 static void PlayBlock(void)
 {
@@ -963,7 +1073,7 @@ static void PlayBlock(void)
             }
         }
         else if (state.mode == AUDIO_REPLAY)
-            memcpy(mono, memory + position, count * sizeof(*mono));
+            memcpy(mono, replay_samples + position, count * sizeof(*mono));
         else {
             for (unsigned index = 0; index < count; ++index)
                 mono[index] = Tone(sound, position + index, total);
@@ -980,7 +1090,7 @@ static void PlayBlock(void)
         LevelReplay(count);
     /* Неполный хвост дополняется тишиной перед анализом уровня */
     memset(mono + count, 0, (BLOCK - count) * sizeof(*mono));
-    Analyze(false);
+    Analyze(Acoustics_Measure(mono, BLOCK), false);
     state.error = !WritePlayback(mono) || failed;
     if (ended || state.error)
         FinishPlayback(state.error);
@@ -1090,11 +1200,15 @@ static void AudioTask(void *context)
         Request_t request;
         while (xQueueReceive(requests, &request, 0))
             Command(request);
+        if (atomic_exchange_explicit(&speech_cancel, false, memory_order_acquire))
+            CancelSpeech();
         ApplyPetState();
         unsigned ring_level = atomic_load_explicit(&ring_volume, memory_order_relaxed);
         bool timer_signal = alarm_left || (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER);
         bool ringing = ring_level && !timer_signal;
-        if (ringing || timer_signal || state.mode == AUDIO_RECORD)
+        if (state.mode == AUDIO_SPEECH && (ringing || timer_signal))
+            Stop();
+        if (ringing || timer_signal || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH)
             cue_left = 0;
         if (!ring_level)
             ring_frame = 0;
@@ -1111,12 +1225,15 @@ static void AudioTask(void *context)
             vTaskDelay(pdMS_TO_TICKS(40));
             continue;
         }
-        if (state.mode == AUDIO_QUIET || state.mode == AUDIO_RECORD) {
+        if (state.mode == AUDIO_QUIET || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH) {
             for (unsigned index = 0; index < BLOCK; ++index)
                 mono[index] = ((int)input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] +
                     input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT]) / 2;
             bool cue = cue_left != 0;
-            Analyze(state.mode == AUDIO_QUIET && !ringing && !cue);
+            AcousticBlock_t block = Acoustics_Measure(mono, BLOCK);
+            Analyze(block, state.mode == AUDIO_QUIET && !ringing && !cue);
+            if (state.mode == AUDIO_SPEECH)
+                CaptureSpeech(block);
             if (cue) {
                 state.error = !WritePlayback(NULL);
                 quiet_until = Now() + 350000;
@@ -1188,6 +1305,10 @@ bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity)
 /* Команда ограничена емкостью очереди, вызывающая задача не ждет */
 bool Audio_Command(AudioCommand_t command, int value)
 {
+    if (command == AUDIO_SPEECH_CANCEL && requests) {
+        atomic_store_explicit(&speech_cancel, true, memory_order_release);
+        return true;
+    }
     Request_t request = { command, value, Now() };
     return requests && xQueueSend(requests, &request, 0) == pdTRUE;
 }

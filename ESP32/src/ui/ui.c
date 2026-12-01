@@ -7,6 +7,7 @@
 #include "utility_art.h"
 #include "app/alarm_screen.h"
 #include "audio/recordings_screen.h"
+#include "audio/speech_screen.h"
 #include "audio/tracks_screen.h"
 #include "network/network_screen.h"
 #include "network/weather_screen.h"
@@ -23,9 +24,10 @@
 LV_FONT_DECLARE(petbox_font);
 /* Основные утилиты идут подряд в порядке вертикального листания */
 typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
-    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, WEATHER_PAGE, ARCHIVE_PAGE, TRACKS_PAGE, PAGE_COUNT } Page_t;
+    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, WEATHER_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
+    SPEECH_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
-    GO_TRACKS, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
+    GO_TRACKS, GO_SPEECH, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO, SEEK_BACK, SEEK_FORWARD } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
@@ -153,8 +155,9 @@ static void Click(lv_event_t *event)
     if (screen_loading || touch.skip_click || target != page)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
-    static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE, ARCHIVE_PAGE, TRACKS_PAGE };
-    if (action <= GO_TRACKS) {
+    static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE,
+        ARCHIVE_PAGE, TRACKS_PAGE, SPEECH_PAGE };
+    if (action <= GO_SPEECH) {
         target = destination[action];
         return;
     }
@@ -389,6 +392,21 @@ static void CycleTrackOrder(void)
         App_Audio(app, AUDIO_MUSIC_ORDER_NEXT);
 }
 
+static void ToggleSpeechCapture(void)
+{
+    if (screen_loading || touch.skip_click || target != SPEECH_PAGE)
+        return;
+    SpeechStatus_t status = app->audio.speech_status;
+    App_Audio(app, status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE ?
+        AUDIO_SPEECH_CANCEL : AUDIO_SPEECH_START);
+}
+
+static void ToggleSpeechReplay(void)
+{
+    if (!screen_loading && !touch.skip_click && target == SPEECH_PAGE)
+        App_Audio(app, AUDIO_SPEECH_REPLAY);
+}
+
 static void RefreshTracks(void)
 {
     AudioTrackPage_t result;
@@ -450,6 +468,10 @@ static void Build(Page_t id)
         TracksScreen_Build(view->root, TurnTrackPage, ChooseTrack, CycleTrackOrder);
         return;
     }
+    if (id == SPEECH_PAGE) {
+        SpeechScreen_Build(view->root, ToggleSpeechCapture, ToggleSpeechReplay);
+        return;
+    }
     if (id == PACE_METER) {
         view->value.object = Ui_Label(view->root, 74, 232, "");
         view->detail.object = Ui_Label(view->root, 169, 280, "");
@@ -490,8 +512,12 @@ static void Build(Page_t id)
         timer_mode.object = Button(view, 234, 282, 136, "Секундомер", TIMER_MODE);
         return;
     }
-    Ui_Label(view->root, id == PLAYER ? 50 : 40, 210, titles[id]);
+    lv_obj_t *title = Ui_Label(view->root, id == PLAYER || id == RECORDER ? 50 : 40,
+        id == RECORDER ? 150 : 210, titles[id]);
     if (id == RECORDER) {
+        lv_obj_set_x(title, -55);
+        lv_obj_t *speech = lv_obj_get_parent(Button(view, 245, 53, 78, "Речь", GO_SPEECH));
+        lv_obj_set_height(speech, 36);
         UtilityArt_Attach(view->root, ART_RECORDER);
         view->value.object = Ui_Label(view->root, 190, 270, "");
         view->detail.object = Ui_Label(view->root, 217, 300, "");
@@ -809,7 +835,7 @@ void Ui_Touch(bool down, int x, int y)
             target = NETWORK_PAGE;
         return;
     }
-    if (action == TOUCH_SWIPE_RIGHT && page == ARCHIVE_PAGE) {
+    if (action == TOUCH_SWIPE_RIGHT && (page == ARCHIVE_PAGE || page == SPEECH_PAGE)) {
         target = RECORDER;
         return;
     }
@@ -1123,6 +1149,8 @@ void Ui_Update(void)
             WeatherScreen_Leave();
         if (page == ARCHIVE_PAGE)
             RecordingsScreen_Leave();
+        if (page == SPEECH_PAGE)
+            App_Audio(app, AUDIO_SPEECH_CANCEL);
         screen_loading = true;
         Gesture_Reset(&touch, true);
         Pet_Release(&app->pet, now, true);
@@ -1189,6 +1217,9 @@ void Ui_Update(void)
         RecordingsScreen_Refresh();
     else if (page == TRACKS_PAGE)
         RefreshTracks();
+    else if (page == SPEECH_PAGE)
+        SpeechScreen_Show(app->audio.speech_status, app->audio.level, app->audio.speech_ms,
+            app->audio.speech_playing);
     else
         Refresh(&pages[page]);
     next_frame = now + (page == FACE ? 16 : page == DIAGNOSTICS ? 500 : 80);

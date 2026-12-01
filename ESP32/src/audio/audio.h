@@ -3,16 +3,18 @@
 #include <stdint.h>
 #include "board/board.h"
 #include "acoustics.h"
+#include "speech_status.h"
 #include "track_page.h"
 
 typedef enum { SOUND_NONE, SOUND_HELLO, SOUND_WAKE, SOUND_JOY, SOUND_SURPRISE, SOUND_PURR,
     SOUND_SLEEP, SOUND_STARTLE, SOUND_WINK, SOUND_CURIOSITY, SOUND_SHY, SOUND_GIGGLE,
     SOUND_DIZZY, SOUND_DROWSY, SOUND_TIMER, SOUND_MELODY } Sound_t;
-typedef enum { AUDIO_QUIET, AUDIO_EFFECT, AUDIO_MUSIC, AUDIO_RECORD, AUDIO_REPLAY } AudioMode_t;
+typedef enum { AUDIO_QUIET, AUDIO_EFFECT, AUDIO_MUSIC, AUDIO_RECORD, AUDIO_REPLAY, AUDIO_SPEECH } AudioMode_t;
 typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUDIO_PREVIOUS, AUDIO_CAPTURE, AUDIO_LAST, AUDIO_CHIME,
     AUDIO_VOLUME, AUDIO_SENSITIVITY, AUDIO_NOTICE,
     AUDIO_ARCHIVE_PREVIOUS, AUDIO_ARCHIVE_NEXT, AUDIO_ARCHIVE_PLAY, AUDIO_ARCHIVE_DELETE,
-    AUDIO_TRACK_PAGE, AUDIO_TRACK_SELECT, AUDIO_MUSIC_ORDER_NEXT, AUDIO_MUSIC_SEEK } AudioCommand_t;
+    AUDIO_TRACK_PAGE, AUDIO_TRACK_SELECT, AUDIO_MUSIC_ORDER_NEXT, AUDIO_MUSIC_SEEK,
+    AUDIO_SPEECH_START, AUDIO_SPEECH_CANCEL, AUDIO_SPEECH_REPLAY } AudioCommand_t;
 
 
 typedef struct {
@@ -27,6 +29,9 @@ typedef struct {
     unsigned level;           // Амплитуда микрофона или музыки, 0-100
     unsigned voice_gate;      // Порог амплитуды речи, десятые доли процента PCM16
     unsigned recorded_ms;     // Длительность записи, мс
+    SpeechStatus_t speech_status; // Состояние ручной сессии речи
+    unsigned speech_ms;       // Длительность выделенной фразы, мс
+    bool speech_playing;       // Идет прослушивание фразы
     unsigned archive_number;  // Выбранный номер файла, 0 для записи в RAM
     unsigned archive_ms;      // Длительность выбранной записи, мс
     unsigned archive_count;   // Число доступных записей

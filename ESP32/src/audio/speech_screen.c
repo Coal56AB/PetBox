@@ -1,0 +1,131 @@
+#include "speech_screen.h"
+
+#include "ui/widgets.h"
+
+enum {
+    CAPTURE_WIDTH = 124, // Ширина основной кнопки, пиксели
+    CAPTURE_X = 142      // Центр основной кнопки рядом с воспроизведением, пиксели
+};
+
+static Label_t caption, capture_label;
+static lv_obj_t *meter;
+static TransportButton_t replay;
+static void (*capture_action)(void);
+static void (*replay_action)(void);
+
+/* Значок расположен в собственной области для локальной перерисовки. */
+static void DrawMicrophone(lv_event_t *event)
+{
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
+    int x = (box.x1 + box.x2 + 1) / 2;
+    int y = box.y1 + 8;
+
+    lv_draw_rect_dsc_t capsule;
+    lv_draw_rect_dsc_init(&capsule);
+    capsule.bg_color = lv_color_hex(MINT);
+    capsule.radius = LV_RADIUS_CIRCLE;
+    lv_area_t grille = {x - 11, y, x + 11, y + 38};
+    lv_draw_rect(context, &capsule, &grille);
+
+    lv_draw_arc_dsc_t holder;
+    lv_draw_arc_dsc_init(&holder);
+    holder.color = capsule.bg_color;
+    holder.width = 3;
+    holder.rounded = 1;
+    lv_point_t center = {x, y + 25};
+    lv_draw_arc(context, &holder, &center, 20, 0, 180);
+
+    lv_draw_line_dsc_t stand;
+    lv_draw_line_dsc_init(&stand);
+    stand.color = capsule.bg_color;
+    stand.width = 3;
+    stand.round_start = stand.round_end = 1;
+    lv_point_t top = {x, y + 43}, foot = {x, y + 53};
+    lv_point_t left = {x - 10, foot.y}, right = {x + 10, foot.y};
+    lv_draw_line(context, &stand, &top, &foot);
+    lv_draw_line(context, &stand, &left, &right);
+}
+
+/* Внешние команды срабатывают только при доступном действии. */
+static void Capture(lv_event_t *event)
+{
+    (void)event;
+    if (capture_action)
+        capture_action();
+}
+
+static void Replay(lv_event_t *event)
+{
+    (void)event;
+    if (!lv_obj_has_flag(replay.button, LV_OBJ_FLAG_HIDDEN) && replay_action)
+        replay_action();
+}
+
+void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*replay_or_stop)(void))
+{
+    capture_action = capture_or_cancel;
+    replay_action = replay_or_stop;
+    Ui_Label(root, 40, 190, "Речь");
+
+    lv_obj_t *icon = lv_obj_create(root);
+    lv_obj_remove_style_all(icon);
+    lv_obj_clear_flag(icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(icon, 64, 72);
+    lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 92);
+    lv_obj_add_event_cb(icon, DrawMicrophone, LV_EVENT_DRAW_MAIN, NULL);
+
+    meter = lv_bar_create(root);
+    lv_obj_remove_style_all(meter);
+    lv_obj_set_size(meter, 104, 7);
+    lv_obj_align(meter, LV_ALIGN_TOP_MID, 0, 176);
+    lv_obj_set_style_radius(meter, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_radius(meter, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(meter, lv_color_hex(CARD), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(meter, lv_color_hex(MINT), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(meter, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(meter, LV_OPA_COVER, LV_PART_INDICATOR);
+
+    caption = (Label_t){.object = Ui_Label(root, 213, 230, "")};
+    capture_label = (Label_t){.object = Ui_Button(root, 180, 271, CAPTURE_WIDTH, "")};
+    lv_obj_add_event_cb(lv_obj_get_parent(capture_label.object), Capture, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *play_label = Ui_Button(root, 245, 271, 58, "");
+    Ui_TransportAttach(&replay, play_label, TRANSPORT_PLAY);
+    lv_obj_add_event_cb(replay.button, Replay, LV_EVENT_CLICKED, NULL);
+    SpeechScreen_Show(SPEECH_STATUS_IDLE, 0, 0, false);
+}
+
+void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseconds, bool playing)
+{
+    if (!meter)
+        return;
+
+    static const char *const labels[] = { // Подпись по состоянию сессии
+        [SPEECH_STATUS_IDLE] = "",
+        [SPEECH_STATUS_WAITING] = "Говорите",
+        [SPEECH_STATUS_ACTIVE] = "Слушаю",
+        [SPEECH_STATUS_READY] = "Фраза",
+        [SPEECH_STATUS_EMPTY] = "Тишина",
+        [SPEECH_STATUS_BUSY] = "Занято",
+        [SPEECH_STATUS_INTERRUPTED] = "Прервано",
+        [SPEECH_STATUS_ERROR] = "Ошибка"
+    };
+    bool listening = status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE;
+    bool ready = status == SPEECH_STATUS_READY;
+    lv_bar_set_value(meter, listening ? (level > 100 ? 100 : level) : 0, LV_ANIM_OFF);
+    unsigned index = (unsigned)status;
+    const char *title = index < sizeof(labels) / sizeof(*labels) ? labels[index] : "";
+    if (ready)
+        Ui_Text(&caption, "%s  %u,%u с", title, milliseconds / 1000, milliseconds / 100 % 10);
+    else
+        Ui_Text(&caption, "%s", title);
+    Ui_Text(&capture_label, "%s", listening ? "Отмена" : "Запись");
+
+    lv_obj_set_x(lv_obj_get_parent(capture_label.object), (ready ? CAPTURE_X : 180) - CAPTURE_WIDTH / 2);
+    if (ready)
+        lv_obj_clear_flag(replay.button, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(replay.button, LV_OBJ_FLAG_HIDDEN);
+    Ui_TransportUpdate(&replay, playing ? TRANSPORT_STOP : TRANSPORT_PLAY);
+}
