@@ -9,11 +9,37 @@
 
 static Board_t board;
 static App_t app;
+static int64_t reveal_until_ms;
+enum { SLEEP_VISIBLE_MS = 5000 };
+
+/* Касание открывает лицо и передается распознавателю без смены жеста */
+static void TouchSample(bool down, int x, int y)
+{
+    if (down)
+        reveal_until_ms = App_Now() + SLEEP_VISIBLE_MS;
+    Ui_Touch(down, x, y);
+}
+
+/* Сон приглушает подсветку лишь на открытом лице питомца */
+static unsigned BacklightLevel(int64_t now_ms)
+{
+    unsigned normal = app.settings.values[SET_LIGHT];
+    if (!Ui_FaceVisible() || app.alarms.ringing || now_ms < reveal_until_ms)
+        return normal;
+    if (app.pet.mood != PET_DROWSY && app.pet.mood != PET_SLEEP)
+        return normal;
+    if (app.pet.mood == PET_SLEEP && now_ms - app.pet.since_ms >= SLEEP_VISIBLE_MS)
+        return 0;
+
+    unsigned dimmed = (normal + 1) / 2;
+    unsigned minimum = Setting_Min(SET_LIGHT);
+    return dimmed > minimum ? dimmed : minimum;
+}
 
 /* Ядро 1 владеет LVGL и прикладными состояниями */
 static void UiTask(void *unused)
 {
-    bool screen = Display_Init(Ui_Touch) == ESP_OK;
+    bool screen = Display_Init(TouchSample) == ESP_OK;
     if (screen) {
         Ui_Init(&app);
         Display_Brightness(app.settings.values[SET_LIGHT]);
@@ -34,6 +60,7 @@ static void UiTask(void *unused)
             lv_tick_inc((uint32_t)(now - previous_ms));
             Ui_Update();
             lv_timer_handler();
+            Display_Brightness(BacklightLevel(now));
             Performance_Report();
         }
         previous_ms = now;

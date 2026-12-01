@@ -155,8 +155,11 @@ esp_err_t Display_Init(TouchSample_t sample)
 /* Уровень в процентах ограничен физическим диапазоном ШИМ */
 void Display_Brightness(unsigned percent)
 {
+    static unsigned previous = 101;
     if (percent > 100)
         percent = 100;
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, percent * 4095 / 100);
-    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    if (percent != previous &&
+        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, percent * 4095 / 100) == ESP_OK &&
+        ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0) == ESP_OK)
+        previous = percent;
 }

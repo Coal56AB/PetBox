@@ -44,6 +44,11 @@ static SoundBearing_t ring_projection = BEARING_UNKNOWN;
 static int64_t startup_profile_until_ms;
 static Page_t page, target;
 static Page_t last_utility = CLOCK;
+
+bool Ui_FaceVisible(void)
+{
+    return page == FACE && target == FACE && !screen_loading;
+}
 static bool profile, setting_clock;
 /* Скрытые замеры остаются совместимыми с сохраненными данными версии 5 */
 enum { SETTINGS_PAGES = SET_COUNT };

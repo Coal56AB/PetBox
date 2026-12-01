@@ -2,7 +2,6 @@
 
 #include <math.h>
 #include <string.h>
-#include "display/display_port.h"
 #include "input/gesture.h"
 #include "esp_timer.h"
 
@@ -100,9 +99,7 @@ void App_Adjust(App_t *app, Setting_t field, int delta)
     if (value == old)
         return;
     app->settings.values[field] = (uint16_t)value;
-    if (field == SET_LIGHT)
-        Display_Brightness(value);
-    else if (field == SET_VOLUME)
+    if (field == SET_VOLUME)
         Audio_Command(AUDIO_VOLUME, value);
     else if (field == SET_SENSE)
         Audio_Command(AUDIO_SENSITIVITY, value);
