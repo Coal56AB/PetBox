@@ -24,6 +24,8 @@ void App_Init(App_t *app);
 void App_Update(App_t *app);
 /* Применяет параметр к устройству и сохраняет изменение */
 void App_Adjust(App_t *app, Setting_t field, int delta);
+/* Сохраняет палитру после завершенного изменения */
+void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT]);
 /* Меняет длительность остановленного таймера */
 void App_Duration(App_t *app, int minutes);
 /* Переключает запуск и паузу */

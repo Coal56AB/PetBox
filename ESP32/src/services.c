@@ -33,21 +33,22 @@ static void PollButton(void *unused)
 static void PollTouch(Board_t *board)
 {
     static Touch_t touch;
+    static unsigned missing_samples;
     uint8_t reg = 2, sample[5];
-    if (board->touch && i2c_master_transmit_receive(board->touch, &reg, 1, sample, sizeof(sample), 25) == ESP_OK) {
-        touch.down = sample[0] == 1;
-        if (touch.down) {
-            int x = ((sample[1] & 15) << 8) | sample[2];
-            int y = ((sample[3] & 15) << 8) | sample[4];
-            touch.down = x < 360 && y < 360;
-            if (touch.down) {
-                touch.x = x;
-                touch.y = y;
-            }
+    if (board->touch && i2c_master_transmit_receive(board->touch, &reg, 1, sample, sizeof(sample), 25) == ESP_OK &&
+        sample[0] == 1) {
+        int x = ((sample[1] & 15) << 8) | sample[2];
+        int y = ((sample[3] & 15) << 8) | sample[4];
+        if (x < 360 && y < 360) {
+            missing_samples = 0;
+            touch = (Touch_t){ .x = x, .y = y, .down = true };
+            xQueueOverwrite(touches, &touch);
+            return;
         }
-        xQueueOverwrite(touches, &touch);
     }
-    else if (touch.down) {
+
+    /* Два пустых опроса подтверждают отпускание без разрыва на единичном сбое */
+    if (touch.down && ++missing_samples >= 2) {
         touch.down = false;
         xQueueOverwrite(touches, &touch);
     }

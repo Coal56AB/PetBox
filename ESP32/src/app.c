@@ -1,6 +1,7 @@
 #include "app.h"
 
 #include <math.h>
+#include <string.h>
 #include "display_port.h"
 #include "esp_timer.h"
 
@@ -64,6 +65,14 @@ void App_Adjust(App_t *app, Setting_t field, int delta)
         Audio_Command(AUDIO_VOLUME, value);
     else if (field == SET_SENSE)
         Audio_Command(AUDIO_SENSITIVITY, value);
+    Services_Save(&app->settings);
+}
+
+void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT])
+{
+    if (memcmp(app->settings.colors, colors, sizeof(app->settings.colors)) == 0)
+        return;
+    memcpy(app->settings.colors, colors, sizeof(app->settings.colors));
     Services_Save(&app->settings);
 }
 

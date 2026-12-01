@@ -78,7 +78,7 @@ void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms, unsigned level)
     }
     /* Короткий моргательный цикл не требует отдельного таймера */
     int blink = now_ms % 3871;
-    if (blink < 150 && pet->mood != PET_SLEEP)
+    if (blink < 150 && pet->mood != PET_SLEEP && pet->mood != PET_WINK)
         eye *= 0.08f + 0.92f * fabsf((float)blink - 75.0f) / 75;
     float mix = 1 - expf(-(now_ms - face->last_ms) / 65.0f);
     face->last_ms = now_ms;

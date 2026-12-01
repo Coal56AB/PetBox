@@ -12,9 +12,9 @@
 #include "performance.h"
 
 LV_FONT_DECLARE(petbox_font);
-typedef enum { FACE, MENU, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS, PAGE_COUNT } Page_t;
-typedef enum { GO_MENU, GO_FACE, GO_CLOCK, GO_TIMER, GO_REC, GO_PLAYER, GO_SETTINGS, GO_EDIT, GO_DIAG,
-    LESS, MORE, ACTION, SECONDARY, NEXT, PERF } Action_t;
+typedef enum { FACE, MENU, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS, PALETTE, PAGE_COUNT } Page_t;
+typedef enum { GO_MENU, GO_FACE, GO_CLOCK, GO_TIMER, GO_REC, GO_PLAYER, GO_SETTINGS, GO_EDIT, GO_DIAG, GO_PALETTE,
+    LESS, MORE, ACTION, SECONDARY, NEXT, PERF, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PALETTE_RESET } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *object;       // Объект строки
@@ -30,25 +30,32 @@ typedef struct {
     int x, y, w, h;         // Последняя геометрия, пиксели
 } Shape_t;
 enum { BACKGROUND = 0x142932, CARD = 0x254652, MINT = 0x9fe5cd, INK = 0x142d35,
-    WHITE = 0xf3f2db, PINK = 0xe7a49b };
+    WHITE = 0xf3f2db };
 static View_t pages[PAGE_COUNT];
 static Shape_t tongue;
 static Shape_t eyes[2], pupils[2], glints[2], cheeks[2], brows[2], mouth, mouth_cover;
 static App_t *app;
 static Face_t pose;
-static Trace_t trace;
+static TouchGesture_t touch;
+static bool screen_loading;
+static unsigned wink_side;
 static Label_t face_charge;
+static PetColor_t color_role;
+static uint32_t draft_colors[PET_COLOR_COUNT];   // RGB888 по детали лица
+static lv_obj_t *role_buttons[PET_COLOR_COUNT];  // Кнопка выбора детали по PetColor_t
+static lv_obj_t *channels[3];                    // Ползунки красного, зеленого и синего каналов
+static lv_obj_t *palette_preview;
+
 static lv_obj_t *menu_hint;
 static int64_t hint_until_ms, startup_profile_until_ms;
 static lv_obj_t *charge_icon, *charge_fill;
 static int visible_charge = -1;
 static Page_t page, target;
-static bool pressed, skip_click, profile, setting_clock;
+static bool profile, setting_clock;
 static unsigned setting_field;
 static DateField_t date_field;
 static struct tm editor;
-static int start_x, start_y, previous_x, previous_y, travel;
-static int64_t press_ms, tap_ms, next_frame;
+static int64_t next_frame;
 
 /* Одно и то же значение сохраняет текущую область экрана чистой */
 static void Text(Label_t *label, const char *format, ...)
@@ -100,14 +107,17 @@ static void EditDate(int step)
         editor.tm_mday = days;
 }
 
+static void ShowPalette(void);
+static void SavePalette(void);
+
 /* Навигация откладывается до выхода из обработчика LVGL */
 static void Click(lv_event_t *event)
 {
-    if (skip_click)
+    if (screen_loading || touch.skip_click || target != page)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
-    static const Page_t destination[] = { MENU, FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS };
-    if (action <= GO_DIAG) {
+    static const Page_t destination[] = { MENU, FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS, PALETTE };
+    if (action <= GO_PALETTE) {
         target = destination[action];
         return;
     }
@@ -143,6 +153,15 @@ static void Click(lv_event_t *event)
                 amount = 10;
             App_Adjust(app, setting_field, step * amount);
         }
+    }
+    else if (page == PALETTE) {
+        if (action == PALETTE_RESET) {
+            memcpy(draft_colors, pet_default_colors, sizeof(draft_colors));
+            SavePalette();
+        }
+        else
+            color_role = (PetColor_t)(action - PICK_EYES);
+        ShowPalette();
     }
     else if (page == EDITOR) {
         if (action == NEXT)
@@ -182,11 +201,24 @@ static lv_obj_t *Button(View_t *view, int x, int y, int width, const char *capti
     return label;
 }
 
+/* LVGL пропускает опрос при анимации. Снимок сенсора учитывает палец на стыке экранов */
+static void ScreenLoaded(lv_event_t *event)
+{
+    if (lv_event_get_target(event) != pages[page].root)
+        return;
+    int x, y;
+    Gesture_Reset(&touch, Services_Touch(&x, &y));
+    screen_loading = false;
+}
+
+static void BuildPalette(View_t *view);
+
 /* Статические страницы появляются при первом входе и затем используются повторно */
 static void Build(Page_t id)
 {
     View_t *view = &pages[id];
     view->root = lv_obj_create(NULL);
+    lv_obj_add_event_cb(view->root, ScreenLoaded, LV_EVENT_SCREEN_LOADED, NULL);
     lv_obj_remove_style_all(view->root);
     lv_obj_set_style_bg_color(view->root, lv_color_hex(BACKGROUND), 0);
     lv_obj_set_style_bg_opa(view->root, LV_OPA_COVER, 0);
@@ -195,7 +227,11 @@ static void Build(Page_t id)
     if (id == FACE)
         return;
     static const char *const titles[] = { "", "Помощник", "Часы", "Таймер", "Диктофон", "Музыка",
-        "Настройки", "Дата и время", "Устройство" };
+        "Настройки", "Дата и время", "Устройство", "Палитра" };
+    if (id == PALETTE) {
+        BuildPalette(view);
+        return;
+    }
     Label(view->root, 48, 210, titles[id]);
     Button(view, 180, 307, 132, "К питомцу", GO_FACE);
     if (id == MENU) {
@@ -241,8 +277,122 @@ static void Build(Page_t id)
     }
     else {
         Button(view, 180, 197, 124, "Далее", NEXT);
-        Button(view, 180, 251, 175, "Дата и время", GO_EDIT);
+        Button(view, 109, 251, 144, "Дата и время", GO_EDIT);
+        Button(view, 251, 251, 122, "Палитра", GO_PALETTE);
     }
+}
+
+/* Обновление рабочей палитры заканчивает одно изменение в NVS */
+static void SavePalette(void)
+{
+    if (memcmp(app->settings.colors, draft_colors, sizeof(draft_colors)) == 0)
+        return;
+    App_SetPalette(app, draft_colors);
+    for (unsigned side = 0; side < 2; ++side) {
+        lv_obj_set_style_bg_color(eyes[side].object, lv_color_hex(draft_colors[COLOR_EYES]), 0);
+        lv_obj_set_style_bg_color(glints[side].object, lv_color_hex(draft_colors[COLOR_EYES]), 0);
+        lv_obj_set_style_bg_color(brows[side].object, lv_color_hex(draft_colors[COLOR_EXPRESSION]), 0);
+        lv_obj_set_style_bg_color(cheeks[side].object, lv_color_hex(draft_colors[COLOR_CHEEKS]), 0);
+    }
+    lv_obj_set_style_bg_color(mouth.object, lv_color_hex(draft_colors[COLOR_EXPRESSION]), 0);
+    lv_obj_set_style_bg_color(tongue.object, lv_color_hex(draft_colors[COLOR_CHEEKS]), 0);
+}
+
+/* У каждой детали миниатюры те же назначение цвета и порядок слоев, что у лица */
+static void PreviewPart(lv_draw_ctx_t *ctx, int x, int y, int width, int height, uint32_t color)
+{
+    lv_draw_rect_dsc_t fill;
+    lv_draw_rect_dsc_init(&fill);
+    fill.bg_color = lv_color_hex(color);
+    fill.bg_opa = LV_OPA_COVER;
+    fill.radius = LV_RADIUS_CIRCLE;
+    lv_area_t box = {x, y, x + width - 1, y + height - 1};
+    lv_draw_rect(ctx, &fill, &box);
+}
+
+static void DrawPreview(lv_event_t *event)
+{
+    lv_area_t area;
+    lv_obj_get_coords(lv_event_get_target(event), &area);
+    lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(event);
+    int x = area.x1, y = area.y1;
+    for (int side = 0; side < 2; ++side) {
+        int eye_x = x + 24 + 59 * side;
+        PreviewPart(ctx, eye_x + 2, y + 1, 21, 4, draft_colors[COLOR_EXPRESSION]);
+        PreviewPart(ctx, eye_x, y + 9, 25, 28, draft_colors[COLOR_EYES]);
+        PreviewPart(ctx, eye_x + 6, y + 16, 13, 14, INK);
+        PreviewPart(ctx, eye_x + 8, y + 17, 4, 4, draft_colors[COLOR_EYES]);
+        PreviewPart(ctx, eye_x - 7 + 12 * side, y + 38, 21, 6, draft_colors[COLOR_CHEEKS]);
+    }
+    PreviewPart(ctx, x + 53, y + 36, 26, 13, draft_colors[COLOR_EXPRESSION]);
+    PreviewPart(ctx, x + 51, y + 32, 30, 11, BACKGROUND);
+}
+
+/* Предпросмотр обновляется при движении, запись следует после отпускания */
+static void PaletteSlider(lv_event_t *event)
+{
+    lv_event_code_t code = lv_event_get_code(event);
+    if (screen_loading || page != PALETTE || touch.blocked)
+        return;
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        SavePalette();
+        return;
+    }
+    if (code != LV_EVENT_VALUE_CHANGED)
+        return;
+    unsigned shift = (unsigned)(uintptr_t)lv_event_get_user_data(event);
+    uint32_t value = lv_slider_get_value(lv_event_get_target(event));
+    draft_colors[color_role] = (draft_colors[color_role] & ~(0xffu << shift)) | (value << shift);
+    lv_obj_invalidate(palette_preview);
+}
+
+/* Выбранная деталь получает обводку, компоненты RGB следуют за ее цветом */
+static void ShowPalette(void)
+{
+    for (unsigned role = 0; role < PET_COLOR_COUNT; ++role)
+        lv_obj_set_style_border_width(role_buttons[role], role == color_role ? 2 : 0, 0);
+    for (unsigned channel = 0; channel < 3; ++channel) {
+        unsigned shift = 16 - 8 * channel;
+        lv_slider_set_value(channels[channel], (draft_colors[color_role] >> shift) & 255, LV_ANIM_OFF);
+    }
+    lv_obj_invalidate(palette_preview);
+}
+
+static void BuildPalette(View_t *view)
+{
+    Label(view->root, 33, 155, "Палитра");
+    palette_preview = lv_obj_create(view->root);
+    lv_obj_remove_style_all(palette_preview);
+    lv_obj_set_pos(palette_preview, 114, 51);
+    lv_obj_set_size(palette_preview, 132, 50);
+    lv_obj_clear_flag(palette_preview, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(palette_preview, DrawPreview, LV_EVENT_DRAW_MAIN_END, NULL);
+
+    role_buttons[COLOR_EYES] = lv_obj_get_parent(Button(view, 74, 128, 77, "Глаза", PICK_EYES));
+    role_buttons[COLOR_EXPRESSION] = lv_obj_get_parent(Button(view, 180, 128, 126, "Брови и рот", PICK_EXPRESSION));
+    role_buttons[COLOR_CHEEKS] = lv_obj_get_parent(Button(view, 286, 128, 77, "Щеки", PICK_CHEEKS));
+    for (unsigned role = 0; role < PET_COLOR_COUNT; ++role)
+        lv_obj_set_style_border_color(role_buttons[role], lv_color_hex(MINT), 0);
+
+    static const char *const names[] = {"R", "G", "B"};
+    static const unsigned tint[] = {0xef847c, 0x7ad59c, 0x79aee5};
+    for (unsigned channel = 0; channel < 3; ++channel) {
+        int y = 174 + 35 * channel;
+        lv_obj_t *label = Label(view->root, y, 35, names[channel]);
+        lv_obj_set_x(label, -118);
+        lv_obj_t *slider = lv_slider_create(view->root);
+        channels[channel] = slider;
+        lv_slider_set_range(slider, 0, 255);
+        lv_obj_set_pos(slider, 96, y - 5);
+        lv_obj_set_size(slider, 188, 10);
+        lv_obj_set_ext_click_area(slider, 9);
+        lv_obj_set_style_bg_color(slider, lv_color_hex(CARD), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(slider, lv_color_hex(tint[channel]), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(slider, lv_color_hex(tint[channel]), LV_PART_KNOB);
+        lv_obj_add_event_cb(slider, PaletteSlider, LV_EVENT_ALL, (void *)(uintptr_t)(16 - 8 * channel));
+    }
+    Button(view, 118, 291, 126, "Исходная", PALETTE_RESET);
+    Button(view, 247, 291, 110, "Готово", GO_SETTINGS);
 }
 
 /* Создает цветные детали лица только при запуске */
@@ -292,30 +442,21 @@ static void ChargeIndicator(void)
 }
 
 typedef enum { OPEN_EYE, ARC_EYE, HEART_EYE, SPIRAL_EYE, SQUEEZE_EYE, STAR_EYE } EyeKind_t;
-typedef struct {
-    EyeKind_t eye[2];       // Силуэт слева и справа
-    unsigned accent;        // Цвет акцента RGB888
-} Expression_t;
-
-/* Индекс палитры и силуэтов совпадает с настроением питомца */
-static const Expression_t expressions[] = {
-    [PET_IDLE] = { {OPEN_EYE, OPEN_EYE}, MINT },
-    [PET_HAPPY] = { {ARC_EYE, ARC_EYE}, 0xffc857 },
-    [PET_SURPRISED] = { {OPEN_EYE, OPEN_EYE}, 0xffb84a },
-    [PET_CURIOUS] = { {OPEN_EYE, OPEN_EYE}, 0x62dfff },
-    [PET_SHY] = { {OPEN_EYE, OPEN_EYE}, 0xff82b6 },
-    [PET_DROWSY] = { {OPEN_EYE, OPEN_EYE}, 0xac9fef },
-    [PET_SLEEP] = { {ARC_EYE, ARC_EYE}, 0xada4ee },
-    [PET_WAKE] = { {OPEN_EYE, OPEN_EYE}, 0xffcd70 },
-    [PET_LISTEN] = { {OPEN_EYE, OPEN_EYE}, 0x58eccd },
-    [PET_TALK] = { {OPEN_EYE, OPEN_EYE}, 0xffa285 },
-    [PET_LOUD] = { {SQUEEZE_EYE, SQUEEZE_EYE}, 0xff775b },
-    [PET_DANCE] = { {STAR_EYE, STAR_EYE}, 0x66efff },
-    [PET_WINK] = { {ARC_EYE, OPEN_EYE}, 0xffc879 },
-    [PET_LOVE] = { {HEART_EYE, HEART_EYE}, 0xff659b },
-    [PET_GIGGLE] = { {SQUEEZE_EYE, SQUEEZE_EYE}, 0xffd35c },
-    [PET_DIZZY] = { {SPIRAL_EYE, SPIRAL_EYE}, 0xc39bff }
-};
+/* Форму закрытого глаза определяет сторона фактического касания */
+static EyeKind_t EyeKind(PetMood_t mood, unsigned side)
+{
+    switch (mood) {
+    case PET_WINK: return side == wink_side ? ARC_EYE : OPEN_EYE;
+    case PET_HAPPY:
+    case PET_SLEEP: return ARC_EYE;
+    case PET_LOVE: return HEART_EYE;
+    case PET_DIZZY: return SPIRAL_EYE;
+    case PET_LOUD:
+    case PET_GIGGLE: return SQUEEZE_EYE;
+    case PET_DANCE: return STAR_EYE;
+    default: return OPEN_EYE;
+    }
+}
 
 /* Контуры занимают малую область каждого глаза, точки заданы в процентах */
 static void DrawEye(lv_event_t *event)
@@ -338,8 +479,7 @@ static void DrawEye(lv_event_t *event)
         [SQUEEZE_EYE] = {squeeze, sizeof(squeeze) / sizeof(*squeeze)}, [STAR_EYE] = {star, sizeof(star) / sizeof(*star)}
     };
     unsigned side = (unsigned)(uintptr_t)lv_event_get_user_data(event);
-    const Expression_t *expression = &expressions[app->pet.mood];
-    EyeKind_t kind = expression->eye[side];
+    EyeKind_t kind = EyeKind(app->pet.mood, side);
     if (kind == OPEN_EYE)
         return;
 
@@ -350,7 +490,7 @@ static void DrawEye(lv_event_t *event)
     pen.width = kind == SPIRAL_EYE ? 4 : 6;
     pen.round_start = true;
     pen.round_end = true;
-    pen.color = lv_color_hex(expression->accent);
+    pen.color = lv_color_hex(app->settings.colors[COLOR_EYES]);
     int width = lv_area_get_width(&box) - pen.width;
     int height = lv_area_get_height(&box) - pen.width;
     lv_point_t previous = {0};
@@ -366,19 +506,17 @@ static void DrawEye(lv_event_t *event)
     }
 }
 
-/* Цвета и видимость обновляются один раз при смене выражения */
+/* Зрачки видны внутри открытых глаз */
 static void StyleFace(PetMood_t mood)
 {
     static int last_mood = -1;
-    if (last_mood == (int)mood)
+    static unsigned last_wink_side;
+    if (last_mood == (int)mood && last_wink_side == wink_side)
         return;
     last_mood = mood;
-    const Expression_t *style = &expressions[mood];
+    last_wink_side = wink_side;
     for (unsigned side = 0; side < 2; ++side) {
-        bool open = style->eye[side] == OPEN_EYE;
-        lv_obj_set_style_bg_opa(eyes[side].object, open ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_bg_color(brows[side].object, lv_color_hex(style->accent), 0);
-        lv_obj_set_style_bg_color(cheeks[side].object, lv_color_hex(mood == PET_SHY || mood == PET_LOVE ? 0xff639b : PINK), 0);
+        bool open = EyeKind(mood, side) == OPEN_EYE;
         if (open) {
             lv_obj_clear_flag(pupils[side].object, LV_OBJ_FLAG_HIDDEN);
             lv_obj_clear_flag(glints[side].object, LV_OBJ_FLAG_HIDDEN);
@@ -389,7 +527,6 @@ static void StyleFace(PetMood_t mood)
         }
         lv_obj_invalidate(eyes[side].object);
     }
-    lv_obj_set_style_bg_color(mouth.object, lv_color_hex(style->accent), 0);
     if (mood == PET_GIGGLE || mood == PET_TALK)
         lv_obj_clear_flag(tongue.object, LV_OBJ_FLAG_HIDDEN);
     else
@@ -409,15 +546,13 @@ static void DrawFace(void)
     StyleFace(mood);
     for (unsigned side = 0; side < 2; ++side) {
         int sign = side ? 1 : -1;
-        int x = 180 + sign * 64, y = 157 + pose.lift;
+        int x = 180 + sign * 64 + (int)(pose.x / 4), y = 157 + pose.lift + (int)(pose.y / 5);
         int height = fmaxf(3, pose.eye * 2);
-        EyeKind_t kind = expressions[mood].eye[side];
+        EyeKind_t kind = EyeKind(mood, side);
         if (kind == ARC_EYE)
             height = mood == PET_SLEEP ? 12 : 27;
         if (kind == SQUEEZE_EYE)
             height = mood == PET_LOUD ? 38 : 28;
-        if (mood == PET_CURIOUS && side)
-            height = height * 2 / 3;
         int pupil = fminf(mood == PET_SURPRISED ? 14 : 32, height - 2);
         int shine = fminf(9, pupil / 3);
         Place(&eyes[side], x, y, pose.width * 2, height);
@@ -439,16 +574,16 @@ void Ui_Init(App_t *device)
     app = device;
     Build(FACE);
     for (unsigned side = 0; side < 2; ++side) {
-        InitShape(&cheeks[side], PINK);
-        InitShape(&brows[side], MINT);
-        InitShape(&eyes[side], WHITE);
+        InitShape(&cheeks[side], app->settings.colors[COLOR_CHEEKS]);
+        InitShape(&brows[side], app->settings.colors[COLOR_EXPRESSION]);
+        InitShape(&eyes[side], app->settings.colors[COLOR_EYES]);
         lv_obj_add_event_cb(eyes[side].object, DrawEye, LV_EVENT_DRAW_MAIN_END, (void *)(uintptr_t)side);
         InitShape(&pupils[side], INK);
-        InitShape(&glints[side], WHITE);
+        InitShape(&glints[side], app->settings.colors[COLOR_EYES]);
     }
-    InitShape(&mouth, MINT);
+    InitShape(&mouth, app->settings.colors[COLOR_EXPRESSION]);
     InitShape(&mouth_cover, BACKGROUND);
-    InitShape(&tongue, 0xff7190);
+    InitShape(&tongue, app->settings.colors[COLOR_CHEEKS]);
     charge_icon = lv_obj_create(pages[FACE].root);
     lv_obj_remove_style_all(charge_icon);
     lv_obj_set_pos(charge_icon, 137, 55);
@@ -477,67 +612,58 @@ void Ui_Init(App_t *device)
     DrawFace();
 }
 
-/* Вертикальный свайп отделен от поглаживания и остальных жестов */
+/* Попадание проверяется по текущим видимым границам каждого глаза */
+static EyeHit_t EyeAt(int x, int y)
+{
+    for (unsigned side = 0; side < 2; ++side) {
+        const Shape_t *shape = &eyes[side];
+        int rx = shape->w / 2, ry = shape->h / 2;
+        if (rx < 1 || ry < 1)
+            continue;
+        int dx = x - shape->x - rx, dy = y - shape->y - ry;
+        if (abs(dx) > rx || abs(dy) > ry)
+            continue;
+        if (dx * dx * ry * ry + dy * dy * rx * rx <= rx * rx * ry * ry)
+            return side ? EYE_RIGHT : EYE_LEFT;
+    }
+    return EYE_OUTSIDE;
+}
+
+/* Владельцем всего контакта остается экран первого касания */
 void Ui_Touch(bool down, int x, int y)
 {
+    if (screen_loading || target != page)
+        return;
+    bool face = page == FACE;
     int64_t now = App_Now();
-    if (down && !pressed) {
-        pressed = true;
-        skip_click = false;
-        start_x = previous_x = x;
-        start_y = previous_y = y;
-        if (page != FACE) {
-            if (app->pet.mood == PET_SLEEP)
-                App_Contact(app, PET_WAKE, SOUND_WAKE);
-            app->pet.contact_ms = now;
-        }
-        Trace_Begin(&trace, x, y);
-        press_ms = now;
-        travel = 0;
-    }
-    if (down) {
-        travel += abs(x - previous_x) + abs(y - previous_y);
-        previous_x = x;
-        previous_y = y;
-        if (page == FACE) {
-            TraceKind_t gesture = Trace_Move(&trace, x, y);
-            if (gesture == TRACE_CIRCLE)
-                App_Contact(app, PET_DIZZY, SOUND_SURPRISE);
-            else if (gesture == TRACE_SCRATCH)
-                App_Contact(app, PET_GIGGLE, SOUND_JOY);
-            app->pet.tracking = true;
-            app->pet.gaze_x = (x - 180) / 9;
-            app->pet.gaze_y = (y - 180) / 10;
-            app->pet.contact_ms = now;
-        }
+    EyeHit_t eye = face ? EyeAt(x, y) : EYE_OUTSIDE;
+    TouchAction_t action = Gesture_Sample(&touch, face, down, x, y, eye, now);
+    if (action == TOUCH_SWIPE && page != PALETTE) {
+        target = face ? MENU : FACE;
+        app->pet.tracking = false;
         return;
     }
-    if (!pressed)
+    if (!face)
         return;
-    pressed = false;
-    app->pet.tracking = false;
-    if (trace.kind != TRACE_NONE) {
-        tap_ms = 0;
-        return;
+    app->pet.tracking = touch.down;
+    if (touch.down) {
+        app->pet.gaze_x = (x - 180) / 9;
+        app->pet.gaze_y = (y - 157) / 10;
+        app->pet.contact_ms = now;
     }
-    int dy = y - start_y;
-    if (abs(dy) > 65 && abs(dy) > 2 * abs(x - start_x) && travel < abs(dy) * 2) {
-        skip_click = true;
-        target = page == FACE ? MENU : FACE;
-        tap_ms = 0;
-    }
-    else if (page == FACE) {
-        if (travel > 45)
-            App_Contact(app, PET_LOVE, SOUND_STROKE);
-        else if (now - press_ms >= 550)
-            App_Contact(app, PET_SHY, SOUND_STROKE);
-        else if (tap_ms && now - tap_ms < 350)
-            App_Contact(app, PET_SURPRISED, SOUND_SURPRISE);
-        else if (abs(abs(x - 180) - 64) < 32 && abs(y - 157) < 34)
-            App_Contact(app, PET_WINK, SOUND_JOY);
-        else
-            App_Contact(app, PET_CURIOUS, SOUND_JOY);
-        tap_ms = now;
+    switch (action) {
+    case TOUCH_CIRCLE: App_Contact(app, PET_DIZZY, SOUND_SURPRISE); break;
+    case TOUCH_SCRATCH: App_Contact(app, PET_GIGGLE, SOUND_JOY); break;
+    case TOUCH_STROKE: App_Contact(app, PET_LOVE, SOUND_STROKE); break;
+    case TOUCH_HOLD: App_Contact(app, PET_SHY, SOUND_STROKE); break;
+    case TOUCH_DOUBLE: App_Contact(app, PET_SURPRISED, SOUND_SURPRISE); break;
+    case TOUCH_WINK_LEFT:
+    case TOUCH_WINK_RIGHT:
+        wink_side = action == TOUCH_WINK_RIGHT;
+        App_Contact(app, PET_WINK, SOUND_JOY);
+        break;
+    case TOUCH_TAP: App_Contact(app, PET_CURIOUS, SOUND_JOY); break;
+    default: break;
     }
 }
 
@@ -654,9 +780,18 @@ void Ui_Update(void)
         target = FACE;
     was_finished = app->finished;
     if (target != page) {
+        if (page == PALETTE)
+            SavePalette();
+        screen_loading = true;
+        Gesture_Reset(&touch, true);
+        app->pet.tracking = false;
         page = target;
         if (!pages[page].root)
             Build(page);
+        if (page == PALETTE) {
+            memcpy(draft_colors, app->settings.colors, sizeof(draft_colors));
+            ShowPalette();
+        }
         if (page == EDITOR) {
             editor = app->sensors.clock_valid ? app->sensors.date :
                 (struct tm){ .tm_year = 126, .tm_mon = 0, .tm_mday = 1 };
