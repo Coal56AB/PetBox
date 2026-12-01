@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 enum { TOUCH_SETTLE_MS = 550, TOUCH_HOLD_MS = 750, STROKE_PX = 72,
-    STROKE_PX_PER_S = 520, FIGURE_PX_PER_S = 420, TRACK_PX_PER_S = 320, NAV_PX_PER_S = 210, MENU_SWIPE_PX = 150, TRACE_POINTS = 160 };
+    STROKE_PX_PER_S = 520, CIRCLE_PX_PER_S = 420, SCRATCH_PX_PER_S = 350, TRACK_PX_PER_S = 320, NAV_PX_PER_S = 210, MENU_SWIPE_PX = 150, TRACE_POINTS = 160 };
 typedef struct {
     int16_t x, y;             // Положение пальца, пиксели
     uint32_t time_ms;         // Время отсчета, мс

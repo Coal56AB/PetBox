@@ -146,8 +146,8 @@ static void Navigation(void)
         for (int direction = -1; direction <= 1; direction += 2) {
             TouchGesture_t contact = {0};
             unsigned strokes = 0;
-            for (int travel = 0; travel <= 300; ++travel) {
-                int y = 180 + direction * (75 - abs(travel % 150 - 75));
+            for (int travel = 0; travel <= 440; ++travel) {
+                int y = 180 + direction * (110 - abs(travel % 220 - 110));
                 TouchAction_t action = Gesture_Sample(&contact, face != 0, true, 180, y, EYE_OUTSIDE, 1200 + travel);
                 assert(action == TOUCH_NONE || action == TOUCH_STROKE);
                 if (action == TOUCH_STROKE)
@@ -195,11 +195,11 @@ static void Pace(void)
                 }
                 ms = 100 + step * (slow == 2 ? 28 : slow == 1 ? 5 : 1);
                 TouchAction_t action = Gesture_Sample(&contact, true, true, x, y, EYE_OUTSIDE, ms);
-                if (slow)
+                if (slow && !(shape == 2 && slow == 1))
                     assert(action == TOUCH_NONE || action == TOUCH_TRACK);
             }
             TouchAction_t wanted[] = { TOUCH_STROKE, TOUCH_CIRCLE, TOUCH_SCRATCH };
-            if (slow)
+            if (slow && !(shape == 2 && slow == 1))
                 assert(!contact.expressed);
             else
                 assert(contact.active == wanted[shape]);
@@ -235,6 +235,26 @@ static void Pace(void)
     assert(Gesture_Sample(&contact, true, false, 150, 163, EYE_OUTSIDE, 6470) == TOUCH_NONE);
 }
 
+/* Один быстрый ход дает сердечки, затем умеренная щекотка той же ширины вызывает смех */
+static void StrokeToTickle(void)
+{
+    TouchGesture_t contact = {0};
+    unsigned strokes = 0, laughs = 0;
+    for (int travel = 0; travel <= 6 * 78; ++travel) {
+        int y = 130 + 78 - abs(travel % 156 - 78);
+        int ms = travel <= 78 ? travel : 78 + (travel - 78) * 8 / 3;
+        TouchAction_t action = Gesture_Sample(&contact, true, true, 180, y, EYE_OUTSIDE, 100 + ms);
+        if (action == TOUCH_STROKE)
+            ++strokes;
+        if (action == TOUCH_SCRATCH)
+            ++laughs;
+        if (travel > 4 * 78)
+            assert(contact.active == TOUCH_SCRATCH);
+    }
+    assert(strokes == 1 && laughs == 1);
+    assert(Gesture_Sample(&contact, true, false, 180, 130, EYE_OUTSIDE, 2000) == TOUCH_NONE);
+}
+
 int main(void)
 {
     Circle(27, 1, 16);
@@ -245,6 +265,7 @@ int main(void)
     Navigation();
     Continuous();
     Pace();
+    StrokeToTickle();
     puts("screen input and gestures: OK");
     return 0;
 }

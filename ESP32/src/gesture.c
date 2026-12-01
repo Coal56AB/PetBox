@@ -48,10 +48,9 @@ static TouchAction_t Figure(const TouchGesture_t *gesture, bool released)
         int shorter = width < height ? width : height;
         int closure = shorter / 3;
         uint32_t elapsed_ms = tip.time_ms - gesture->points[index].time_ms;
-        bool brisk = FastEnough(length, elapsed_ms, FIGURE_PX_PER_S);
-        if (brisk && shorter >= 42 && width <= 2 * height && height <= 2 * width &&
+        if (shorter >= 42 && width <= 2 * height && height <= 2 * width &&
             x * x + y * y <= closure * closure && abs(twice_area) >= 1.15f * width * height &&
-            length <= 2.2f * (width + height))
+            length <= 2.2f * (width + height) && FastEnough(length, elapsed_ms, CIRCLE_PX_PER_S))
             return TOUCH_CIRCLE;
 
         /* Прямой ход после фигуры длиннее, пологая дуга круга сохраняет спираль */
@@ -69,7 +68,7 @@ static TouchAction_t Figure(const TouchGesture_t *gesture, bool released)
             stroke = true;
 
         /* Щекотке соответствуют короткие ходы в узкой полосе под любым углом */
-        if (width > 70 || height > 70)
+        if (width > 86 || height > 86)
             continue;
         if (!direction) {
             int distance_sq = x * x + y * y;
@@ -92,7 +91,8 @@ static TouchAction_t Figure(const TouchGesture_t *gesture, bool released)
             direction = -direction;
             extreme = position;
         }
-        if (brisk && length >= 78 && reversals >= 3 && max_cross - min_cross <= 18)
+        if (length >= 78 && reversals >= 3 && max_cross - min_cross <= 18 &&
+            FastEnough(length, elapsed_ms, SCRATCH_PX_PER_S))
             return TOUCH_SCRATCH;
     }
     return stroke ? TOUCH_STROKE : TOUCH_NONE;
