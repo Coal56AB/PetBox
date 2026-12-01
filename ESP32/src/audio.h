@@ -1,0 +1,31 @@
+#pragma once
+
+#include <stdint.h>
+#include "board.h"
+#include "acoustics.h"
+
+typedef enum { SOUND_HELLO, SOUND_WAKE, SOUND_JOY, SOUND_SURPRISE, SOUND_STROKE, SOUND_SLEEP,
+    SOUND_TIMER, SOUND_MELODY } Sound_t;
+typedef enum { AUDIO_QUIET, AUDIO_EFFECT, AUDIO_MUSIC, AUDIO_RECORD, AUDIO_REPLAY } AudioMode_t;
+typedef enum { AUDIO_STOP, AUDIO_PLAY, AUDIO_NEXT, AUDIO_CAPTURE, AUDIO_LAST, AUDIO_CHIME,
+    AUDIO_VOLUME, AUDIO_SENSITIVITY } AudioCommand_t;
+
+typedef struct {
+    AudioMode_t mode;         // Текущая операция тракта
+    Noise_t noise;            // Тип последнего акустического события
+    uint32_t noise_serial;    // Номер последнего события
+    unsigned level;           // Амплитуда микрофона или музыки, 0-100
+    unsigned recorded_ms;     // Длительность записи, мс
+    bool ready;               // Кодеки открыты
+    bool card;                // Файловая система SD доступна
+    bool saved;               // Последняя запись доступна
+    bool error;               // Последняя операция завершилась ошибкой
+    char title[96];           // Байт UTF-8 по позиции в имени композиции
+} AudioStatus_t;
+
+/* Открывает очередь и запускает рабочего владельца кодеков */
+bool Audio_Init(Board_t *board, int volume, int sensitivity);
+/* Передает команду без ожидания файловой системы */
+bool Audio_Command(AudioCommand_t command, int value);
+/* Копирует согласованный снимок состояния */
+void Audio_Status(AudioStatus_t *status);
