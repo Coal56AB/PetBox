@@ -12,7 +12,7 @@ typedef enum { AUDIO_QUIET, AUDIO_EFFECT, AUDIO_MUSIC, AUDIO_RECORD, AUDIO_REPLA
 typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUDIO_PREVIOUS, AUDIO_CAPTURE, AUDIO_LAST, AUDIO_CHIME,
     AUDIO_VOLUME, AUDIO_SENSITIVITY, AUDIO_NOTICE,
     AUDIO_ARCHIVE_PREVIOUS, AUDIO_ARCHIVE_NEXT, AUDIO_ARCHIVE_PLAY, AUDIO_ARCHIVE_DELETE,
-    AUDIO_TRACK_PAGE, AUDIO_TRACK_SELECT } AudioCommand_t;
+    AUDIO_TRACK_PAGE, AUDIO_TRACK_SELECT, AUDIO_MUSIC_ORDER_NEXT } AudioCommand_t;
 
 
 typedef struct {
@@ -36,6 +36,7 @@ typedef struct {
     bool saved;               // Последняя запись доступна
     bool music_paused;        // Позиция выбранной композиции сохранена
     bool music_buffering;     // Сетевой поток временно без звуковых данных
+    PlayOrder_t play_order;   // Порядок автоматического воспроизведения
     unsigned track_number;    // Порядковый номер композиции вместе со встроенной
     unsigned track_total;     // Число композиций вместе со встроенной
     bool error;               // Последняя операция завершилась ошибкой

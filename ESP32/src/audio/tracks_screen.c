@@ -9,9 +9,10 @@ enum { TRACK_WIDTH = 254, TRACK_TEXT_WIDTH = 222, TRACK_SELECTED = 0x416765 };
 static Label_t rows[AUDIO_TRACK_PAGE_SIZE]; // Подпись по номеру строки страницы
 static lv_obj_t *track_buttons[AUDIO_TRACK_PAGE_SIZE]; // Кнопка по номеру строки страницы
 static lv_obj_t *previous_button, *next_button;
-static Label_t page_label;
+static Label_t page_label, order_label;
 static void (*change_page)(int step);
 static void (*select_track)(unsigned number);
+static void (*change_order)(void);
 static unsigned first_track, visible_rows, page, pages;
 
 /* Номер вычисляется по последнему показанному снимку */
@@ -29,6 +30,14 @@ static void Step(lv_event_t *event)
         change_page(step);
 }
 
+/* Интерфейс ждет новый порядок от владельца воспроизведения */
+static void CycleOrder(lv_event_t *event)
+{
+    (void)event;
+    if (change_order)
+        change_order();
+}
+
 static lv_obj_t *PageButton(lv_obj_t *root, int x, const char *caption, int step)
 {
     lv_obj_t *label = Ui_Button(root, x, 303, 52, caption);
@@ -39,11 +48,20 @@ static lv_obj_t *PageButton(lv_obj_t *root, int x, const char *caption, int step
     return button;
 }
 
-void TracksScreen_Build(lv_obj_t *root, void (*page_step)(int step), void (*choose)(unsigned one_based_number))
+void TracksScreen_Build(lv_obj_t *root, void (*page_step)(int step), void (*choose)(unsigned one_based_number),
+    void (*cycle_order)(void))
 {
     change_page = page_step;
     select_track = choose;
-    Ui_Label(root, 40, 190, "Музыка");
+    change_order = cycle_order;
+    lv_obj_t *title = Ui_Label(root, 50, 104, "Музыка");
+    lv_obj_set_x(title, -64);
+    order_label.object = Ui_Button(root, 226, 50, 128, "");
+    lv_obj_t *order_button = lv_obj_get_parent(order_label.object);
+    lv_obj_set_height(order_button, 34);
+    lv_obj_set_y(order_button, 33);
+    lv_obj_set_style_bg_color(order_button, lv_color_hex(TRACK_SELECTED), LV_STATE_CHECKED);
+    lv_obj_add_event_cb(order_button, CycleOrder, LV_EVENT_CLICKED, NULL);
     for (unsigned row = 0; row < AUDIO_TRACK_PAGE_SIZE; ++row) {
         lv_obj_t *label = Ui_Button(root, 180, 95 + (int)row * 51, TRACK_WIDTH, "");
         lv_obj_t *button = lv_obj_get_parent(label);
@@ -61,6 +79,30 @@ void TracksScreen_Build(lv_obj_t *root, void (*page_step)(int step), void (*choo
     page_label.object = Ui_Label(root, 303, 100, "");
     lv_obj_add_flag(previous_button, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(next_button, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TracksScreen_Order(PlayOrder_t order)
+{
+    static const char *const names[PLAY_ORDER_COUNT] = { "Один", "Повтор", "Случайно" }; // Подпись по режиму
+    if ((unsigned)order >= PLAY_ORDER_COUNT)
+        return;
+    lv_obj_t *button = lv_obj_get_parent(order_label.object);
+    if (order == PLAY_ORDER_SINGLE)
+        lv_obj_clear_state(button, LV_STATE_CHECKED);
+    else
+        lv_obj_add_state(button, LV_STATE_CHECKED);
+    Ui_Text(&order_label, "%s", names[order]);
+}
+
+void TracksScreen_Selected(unsigned selected)
+{
+    for (unsigned row = 0; row < visible_rows; ++row) {
+        lv_obj_t *button = track_buttons[row];
+        if (first_track + row == selected)
+            lv_obj_add_state(button, LV_STATE_CHECKED);
+        else
+            lv_obj_clear_state(button, LV_STATE_CHECKED);
+    }
 }
 
 /* При обрезке многобайтный символ целиком уступает место троеточию */
@@ -127,12 +169,9 @@ void TracksScreen_Show(unsigned first, unsigned total, unsigned selected,
             continue;
         }
         lv_obj_clear_flag(button, LV_OBJ_FLAG_HIDDEN);
-        if (first + row == selected)
-            lv_obj_add_state(button, LV_STATE_CHECKED);
-        else
-            lv_obj_clear_state(button, LV_STATE_CHECKED);
         ShowTitle(&rows[row], titles[row]);
     }
+    TracksScreen_Selected(selected);
 
     PageArrow(previous_button, page > 1);
     PageArrow(next_button, page && page < pages);

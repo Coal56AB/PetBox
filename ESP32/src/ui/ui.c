@@ -380,15 +380,24 @@ static void ChooseTrack(unsigned number)
         target = PLAYER;
 }
 
+static void CycleTrackOrder(void)
+{
+    if (!screen_loading && !touch.skip_click && target == TRACKS_PAGE)
+        App_Audio(app, AUDIO_MUSIC_ORDER_NEXT);
+}
+
 static void RefreshTracks(void)
 {
     AudioTrackPage_t result;
+    TracksScreen_Order(app->audio.play_order);
     if (!track_page_requested && app->audio.ready)
         track_page_requested = Audio_Command(AUDIO_TRACK_PAGE, track_first);
     if (Audio_TrackPage(&result) && result.first == track_first) {
         TracksScreen_Show(result.first, result.total, app->audio.track_number, result.titles);
         track_shown = result.first;
     }
+    else
+        TracksScreen_Selected(app->audio.track_number);
 }
 
 /* Статические страницы появляются при первом входе и затем используются повторно */
@@ -435,7 +444,7 @@ static void Build(Page_t id)
         return;
     }
     if (id == TRACKS_PAGE) {
-        TracksScreen_Build(view->root, TurnTrackPage, ChooseTrack);
+        TracksScreen_Build(view->root, TurnTrackPage, ChooseTrack, CycleTrackOrder);
         return;
     }
     if (id == PACE_METER) {

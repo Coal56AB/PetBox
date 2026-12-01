@@ -63,6 +63,7 @@ static Codec_t codec;
 static AudioStatus_t state;
 static int volume, sensitivity;
 static unsigned selected, track_count, record_number, last_number;
+static uint64_t shuffled_tracks; // Бит номера трека от 0, прозвучавшего в цикле
 static char (*tracks)[PATH_BYTES];
 static RecordingIndex_t *recordings;
 static char record_path[48];
@@ -237,6 +238,7 @@ static void Stop(void)
             ArchiveNewest();
             if (tracks && track_count < MAX_TRACKS)
                 strlcpy(tracks[track_count++], final_path, PATH_BYTES);
+            shuffled_tracks = 0;
         }
         else {
             unlink(record_path);
@@ -465,6 +467,17 @@ static bool PlaybackBlocked(void)
         atomic_load_explicit(&ring_volume, memory_order_relaxed);
 }
 
+/* Начало выбранной композиции используется для команды и автоматического перехода. */
+static void StartSelectedMusic(void)
+{
+    if (selected)
+        state.error = !StartTrack(tracks[selected - 1]);
+    else
+        StartTone(SOUND_MELODY);
+    if (!state.error && !music.radio && state.play_order == PLAY_ORDER_SHUFFLE)
+        shuffled_tracks |= UINT64_C(1) << selected;
+}
+
 /* Пауза освобождает аудиотракт, файл и позиция остаются у аудиозадачи */
 static void ToggleMusic(void)
 {
@@ -493,10 +506,8 @@ static void ToggleMusic(void)
         state.music_paused = false;
         paused_music = (MusicPause_t){0};
     }
-    else if (selected)
-        state.error = !StartTrack(tracks[selected - 1]);
     else
-        StartTone(SOUND_MELODY);
+        StartSelectedMusic();
 }
 
 /* Стоп и смена композиции сбрасывают только источник музыки */
@@ -536,6 +547,40 @@ static void SelectMusic(unsigned index)
     StopMusic();
     selected = index;
     CopyTrackTitle(selected, state.title);
+}
+
+/* Случайный цикл охватывает локальные треки и пропускает сейчас звучавший. */
+static unsigned ShuffleMusic(void)
+{
+    uint64_t local = 1; // Встроенная мелодия имеет индекс 0
+    for (unsigned index = 0; index < track_count; ++index)
+        if (!HasSuffix(tracks[index], ".m3u"))
+            local |= UINT64_C(1) << (index + 1);
+    uint64_t current = UINT64_C(1) << selected;
+    uint64_t available = local & ~shuffled_tracks & ~current;
+    if (!available) {
+        shuffled_tracks = current;
+        available = local & ~current;
+    }
+    if (!available)
+        return selected;
+    unsigned skip = esp_random() % (unsigned)__builtin_popcountll(available);
+    for (unsigned index = 0; index < skip; ++index)
+        available &= available - 1;
+    return (unsigned)__builtin_ctzll(available);
+}
+
+/* Только штатный конец локальной композиции запускает следующий источник. */
+static void FinishPlayback(bool error)
+{
+    bool advance = !error && state.mode == AUDIO_MUSIC && !music.radio && state.play_order != PLAY_ORDER_SINGLE;
+    state.error = error;
+    Stop();
+    if (!advance)
+        return;
+    if (state.play_order == PLAY_ORDER_SHUFFLE)
+        SelectMusic(ShuffleMusic());
+    StartSelectedMusic();
 }
 
 /* UI получает только запрошенную страницу. Пути остаются у аудиозадачи. */
@@ -607,6 +652,7 @@ static void ArchiveDelete(unsigned number)
             selected = 0;
         else if (selected > track)
             --selected;
+        shuffled_tracks = 0;
         CopyTrackTitle(selected, state.title);
     }
 }
@@ -631,6 +677,11 @@ static void Command(Request_t request)
     case AUDIO_TRACK_SELECT:
         if (request.value > 0)
             SelectMusic((unsigned)request.value - 1);
+        return;
+    case AUDIO_MUSIC_ORDER_NEXT:
+        state.play_order = (state.play_order + 1) % PLAY_ORDER_COUNT;
+        shuffled_tracks = state.play_order == PLAY_ORDER_SHUFFLE && state.mode == AUDIO_MUSIC && !music.radio ?
+            UINT64_C(1) << selected : 0;
         return;
     default:
         break;
@@ -868,8 +919,7 @@ static void PlayBlock(void)
         ended = position == total;
     }
     if (!count && (ended || failed)) {
-        state.error = failed;
-        Stop();
+        FinishPlayback(failed);
         return;
     }
     state.music_buffering = music.radio && !count;
@@ -880,7 +930,7 @@ static void PlayBlock(void)
     Analyze(false);
     state.error = !WritePlayback(mono) || failed;
     if (ended || state.error)
-        Stop();
+        FinishPlayback(state.error);
 }
 
 #ifdef PETBOX_AUDIO_DIAG
