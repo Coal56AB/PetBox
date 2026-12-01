@@ -6,6 +6,7 @@
 #include "clock_face.h"
 #include "utility_art.h"
 #include "app/alarm_screen.h"
+#include "audio/recordings_screen.h"
 #include "network/network_screen.h"
 #include "network/weather_screen.h"
 
@@ -21,8 +22,8 @@
 LV_FONT_DECLARE(petbox_font);
 /* Основные утилиты идут подряд в порядке вертикального листания */
 typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
-    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, WEATHER_PAGE, PAGE_COUNT } Page_t;
-typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK,
+    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, WEATHER_PAGE, ARCHIVE_PAGE, PAGE_COUNT } Page_t;
+typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
     LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
@@ -145,8 +146,8 @@ static void Click(lv_event_t *event)
     if (screen_loading || touch.skip_click || target != page)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
-    static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE };
-    if (action <= GO_NETWORK) {
+    static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE, ARCHIVE_PAGE };
+    if (action <= GO_RECORDINGS) {
         target = destination[action];
         return;
     }
@@ -393,6 +394,10 @@ static void Build(Page_t id)
         WeatherScreen_Build(view->root);
         return;
     }
+    if (id == ARCHIVE_PAGE) {
+        RecordingsScreen_Build(view->root, app);
+        return;
+    }
     if (id == PACE_METER) {
         view->value.object = Ui_Label(view->root, 74, 232, "");
         view->detail.object = Ui_Label(view->root, 169, 280, "");
@@ -438,12 +443,13 @@ static void Build(Page_t id)
         UtilityArt_Attach(view->root, ART_RECORDER);
         view->value.object = Ui_Label(view->root, 190, 270, "");
         view->detail.object = Ui_Label(view->root, 217, 300, "");
-        view->action.object = AccentButton(view, 180, 262, 180, "Запись", ACTION, 0x4c3035);
+        view->action.object = AccentButton(view, 180, 255, 180, "Запись", ACTION, 0x4c3035);
         lv_obj_set_style_text_color(view->action.object, lv_color_hex(WHITE), 0);
         lv_obj_set_style_bg_color(lv_obj_get_parent(view->action.object), lv_color_hex(0x71404a), LV_STATE_PRESSED);
         Ui_TransportAttach(&record_control, view->action.object, TRANSPORT_RECORD);
-        replay_action.object = Button(view, 180, 310, 154, "Прослушка", SECONDARY);
+        replay_action.object = Button(view, 125, 302, 110, "Прослушка", SECONDARY);
         Ui_TransportAttach(&replay_control, replay_action.object, TRANSPORT_PLAY);
+        Button(view, 242, 302, 94, "Записи", GO_RECORDINGS);
     }
     else if (id == PLAYER) {
         UtilityArt_Attach(view->root, ART_PLAYER);
@@ -744,6 +750,10 @@ void Ui_Touch(bool down, int x, int y)
             target = NETWORK_PAGE;
         return;
     }
+    if (action == TOUCH_SWIPE_RIGHT && page == ARCHIVE_PAGE) {
+        target = RECORDER;
+        return;
+    }
     if (action == TOUCH_SWIPE_RIGHT && (page == PALETTE || page == SOUND_LOCATOR || page == EDITOR || page == ALARMS)) {
         target = page == EDITOR || page == ALARMS ? CLOCK : SETTINGS;
         return;
@@ -1036,6 +1046,8 @@ void Ui_Update(void)
             NetworkScreen_Leave();
         if (page == WEATHER_PAGE)
             WeatherScreen_Leave();
+        if (page == ARCHIVE_PAGE)
+            RecordingsScreen_Leave();
         screen_loading = true;
         Gesture_Reset(&touch, true);
         Pet_Release(&app->pet, now, true);
@@ -1091,6 +1103,8 @@ void Ui_Update(void)
         NetworkScreen_Refresh();
     else if (page == WEATHER_PAGE)
         WeatherScreen_Refresh();
+    else if (page == ARCHIVE_PAGE)
+        RecordingsScreen_Refresh();
     else
         Refresh(&pages[page]);
     next_frame = now + (page == FACE ? 16 : page == DIAGNOSTICS ? 500 : 80);

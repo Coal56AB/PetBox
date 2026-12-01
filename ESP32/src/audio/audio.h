@@ -9,7 +9,8 @@ typedef enum { SOUND_NONE, SOUND_HELLO, SOUND_WAKE, SOUND_JOY, SOUND_SURPRISE, S
     SOUND_DIZZY, SOUND_DROWSY, SOUND_TIMER, SOUND_MELODY } Sound_t;
 typedef enum { AUDIO_QUIET, AUDIO_EFFECT, AUDIO_MUSIC, AUDIO_RECORD, AUDIO_REPLAY } AudioMode_t;
 typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUDIO_CAPTURE, AUDIO_LAST, AUDIO_CHIME,
-    AUDIO_VOLUME, AUDIO_SENSITIVITY, AUDIO_NOTICE } AudioCommand_t;
+    AUDIO_VOLUME, AUDIO_SENSITIVITY, AUDIO_NOTICE,
+    AUDIO_ARCHIVE_PREVIOUS, AUDIO_ARCHIVE_NEXT, AUDIO_ARCHIVE_PLAY, AUDIO_ARCHIVE_DELETE } AudioCommand_t;
 
 typedef struct {
     AudioMode_t mode;         // Текущая операция тракта
@@ -23,6 +24,10 @@ typedef struct {
     unsigned level;           // Амплитуда микрофона или музыки, 0-100
     unsigned voice_gate;      // Порог амплитуды речи, десятые доли процента PCM16
     unsigned recorded_ms;     // Длительность записи, мс
+    unsigned archive_number;  // Выбранный номер файла, 0 для записи в RAM
+    unsigned archive_ms;      // Длительность выбранной записи, мс
+    unsigned archive_count;   // Число доступных записей
+    bool archive_playing;     // Идет прослушивание из списка
     bool ready;               // Кодеки открыты
     bool card;                // Файловая система SD доступна
     bool saved;               // Последняя запись доступна

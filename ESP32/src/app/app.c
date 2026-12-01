@@ -305,6 +305,12 @@ void App_Audio(App_t *app, AudioCommand_t command)
         Audio_Command(command, 0);
 }
 
+void App_DeleteRecording(App_t *app, unsigned number)
+{
+    if (app->audio.ready && number == app->audio.archive_number)
+        Audio_Command(AUDIO_ARCHIVE_DELETE, number);
+}
+
 /* Одинаковая ориентация для взгляда и индикатора на экране */
 int App_SoundProjection(const App_t *app)
 {

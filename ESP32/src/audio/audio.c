@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "recordings.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -52,6 +53,7 @@ static AudioStatus_t state;
 static int volume, sensitivity;
 static unsigned selected, track_count, record_number, last_number;
 static char (*tracks)[PATH_BYTES];
+static RecordingIndex_t *recordings;
 static char record_path[48];
 static int16_t *memory;
 static bool last_in_ram;
@@ -94,18 +96,47 @@ static int64_t Now(void)
     return esp_timer_get_time();
 }
 
-/* Имя штатной записи содержит ровно пять цифр */
-static unsigned RecordingNumber(const char *name)
+/* Штатные файлы воспроизводятся по тому же имени, что использует запись */
+static void RecordingPath(char path[48], unsigned number)
 {
-    if (strlen(name) != 11 || strncasecmp(name, "PB", 2) || strcasecmp(name + 7, ".WAV"))
+    snprintf(path, 48, "/sd/PB%05u.WAV", number);
+}
+
+static unsigned RecordingDuration(unsigned number)
+{
+    if (!number)
         return 0;
-    unsigned number = 0;
-    for (unsigned index = 2; index < 7; ++index) {
-        if (name[index] < '0' || name[index] > '9')
-            return 0;
-        number = number * 10 + (unsigned)(name[index] - '0');
-    }
-    return number;
+    char path[48];
+    RecordingPath(path, number);
+    FILE *file = fopen(path, "rb");
+    uint32_t samples = 0;
+    bool valid = Wav_Open(file, &samples);
+    if (file)
+        fclose(file);
+    return valid ? samples / (RATE / 1000) : 0;
+}
+
+/* После запуска и новой записи список открывается на самой свежей позиции */
+static void ArchiveNewest(void)
+{
+    state.archive_count = recordings ? recordings->count : (!state.card && state.saved ? 1u : 0u);
+    state.archive_number = recordings ? last_number : 0;
+    state.archive_ms = state.archive_count ? last_recorded_ms : 0;
+}
+
+static bool ArchiveIdle(void)
+{
+    return state.mode == AUDIO_QUIET && !atomic_load_explicit(&ring_volume, memory_order_relaxed);
+}
+
+static void ArchiveMove(bool newer)
+{
+    if (!recordings || !state.archive_count || !ArchiveIdle())
+        return;
+    state.archive_number = newer ? RecordingIndex_Next(recordings, state.archive_number) :
+        RecordingIndex_Previous(recordings, state.archive_number);
+    state.archive_ms = state.archive_number == last_number ? last_recorded_ms : RecordingDuration(state.archive_number);
+    state.error = false;
 }
 
 /* Читает действительные WAV и находит последнюю запись прошлых сеансов */
@@ -133,6 +164,8 @@ static void ScanCard(void)
             continue;
 
         unsigned number = RecordingNumber(entry->d_name);
+        if (recordings && number)
+            RecordingIndex_Mark(recordings, number);
         if (number > last_number) {
             last_number = number;
             state.saved = true;
@@ -143,6 +176,7 @@ static void ScanCard(void)
     }
     closedir(dir);
     record_number = last_number;
+    ArchiveNewest();
 }
 
 /* Закрывает поток и публикует только целый файл с верным заголовком */
@@ -154,12 +188,15 @@ static void Stop(void)
             ok = false;
         stream = NULL;
         char final_path[48];
-        snprintf(final_path, sizeof(final_path), "/sd/PB%05u.WAV", record_number);
+        RecordingPath(final_path, record_number);
         if (ok && rename(record_path, final_path) == 0) {
             last_number = record_number;
             last_recorded_ms = state.recorded_ms;
             last_in_ram = false;
             state.saved = true;
+            if (recordings)
+                RecordingIndex_Mark(recordings, record_number);
+            ArchiveNewest();
             if (tracks && track_count < MAX_TRACKS)
                 strlcpy(tracks[track_count++], final_path, PATH_BYTES);
         }
@@ -173,6 +210,7 @@ static void Stop(void)
         last_in_ram = true;
         state.saved = true;
         last_recorded_ms = state.recorded_ms;
+        ArchiveNewest();
     }
     if (stream) {
         fclose(stream);
@@ -190,6 +228,7 @@ static void Stop(void)
     voice = (PetVoice_t){0};
     replay_peak = 0;
     state.mode = AUDIO_QUIET;
+    state.archive_playing = false;
     position = 0;
 }
 
@@ -197,11 +236,11 @@ static void Stop(void)
 static bool StartRecord(void)
 {
     if (state.card) {
-        while (record_number < 99999) {
+        while (record_number < RECORDING_MAX) {
             ++record_number;
             char final_path[48];
             struct stat info;
-            snprintf(final_path, sizeof(final_path), "/sd/PB%05u.WAV", record_number);
+            RecordingPath(final_path, record_number);
             if (!stat(final_path, &info))
                 continue;
             snprintf(record_path, sizeof(record_path), "/sd/PB%05u.TMP", record_number);
@@ -248,6 +287,20 @@ static bool StartFile(const char *path, AudioMode_t mode)
     return true;
 }
 
+static bool StartReplay(unsigned number)
+{
+    if (number) {
+        char path[48];
+        RecordingPath(path, number);
+        return StartFile(path, AUDIO_REPLAY);
+    }
+    if (!last_in_ram || !memory_length)
+        return false;
+    total = memory_length;
+    state.mode = AUDIO_REPLAY;
+    return true;
+}
+
 /* Музыка и таймер сохраняют свои синтезируемые сигналы */
 static void StartTone(Sound_t effect)
 {
@@ -291,6 +344,14 @@ static void ApplyPetState(void)
         pending_held = SOUND_NONE;
 }
 
+/* Активное оповещение, запись и прослушка имеют приоритет */
+static bool PlaybackBlocked(void)
+{
+    return state.mode == AUDIO_RECORD || state.mode == AUDIO_REPLAY ||
+        (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER) ||
+        atomic_load_explicit(&ring_volume, memory_order_relaxed);
+}
+
 /* Пауза освобождает аудиотракт, файл и позиция остаются у аудиозадачи */
 static void ToggleMusic(void)
 {
@@ -302,10 +363,7 @@ static void ToggleMusic(void)
         return;
     }
 
-    /* Активное оповещение, запись и прослушка имеют приоритет */
-    if (state.mode == AUDIO_RECORD || state.mode == AUDIO_REPLAY ||
-        (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER) ||
-        atomic_load_explicit(&ring_volume, memory_order_relaxed))
+    if (PlaybackBlocked())
         return;
 
     Stop();
@@ -340,10 +398,8 @@ static void StopMusic(void)
 }
 
 /* Название сохраняет целую строку UTF-8 по границе буфера */
-static void NextMusic(void)
+static void TrackTitle(void)
 {
-    StopMusic();
-    selected = (selected + 1) % (track_count + 1);
     const char *name = selected ? tracks[selected - 1] + 4 : "Утренний мотив";
     size_t length = strnlen(name, sizeof(state.title) - 1);
     while (length && ((unsigned char)name[length] & 0xc0) == 0x80)
@@ -352,9 +408,91 @@ static void NextMusic(void)
     state.title[length] = 0;
 }
 
+static void NextMusic(void)
+{
+    StopMusic();
+    selected = (selected + 1) % (track_count + 1);
+    TrackTitle();
+}
+
+static void ArchivePlay(void)
+{
+    if (!state.archive_count || !ArchiveIdle())
+        return;
+    pending_held = SOUND_NONE;
+    state.archive_playing = StartReplay(state.archive_number);
+    state.error = !state.archive_playing;
+}
+
+/* Удаление подтвержденного номера не затрагивает другой выбранный файл */
+static void ArchiveDelete(unsigned number)
+{
+    if (!ArchiveIdle() || !state.archive_count || number != state.archive_number)
+        return;
+    if (!state.card) {
+        memory_length = 0;
+        last_in_ram = false;
+        state.saved = false;
+        state.recorded_ms = last_recorded_ms = 0;
+        state.error = false;
+        ArchiveNewest();
+        return;
+    }
+
+    char path[48];
+    RecordingPath(path, number);
+    unsigned track = 0;
+    for (unsigned index = 0; index < track_count; ++index)
+        if (!strcasecmp(path, tracks[index])) {
+            track = index + 1;
+            break;
+        }
+    if (track && track == selected && state.music_paused)
+        StopMusic();
+    if (unlink(path) != 0) {
+        state.error = true;
+        return;
+    }
+
+    RecordingIndex_Remove(recordings, number);
+    if (number == last_number) {
+        last_number = RecordingIndex_Previous(recordings, 0);
+        state.saved = last_number != 0;
+        state.recorded_ms = last_recorded_ms = RecordingDuration(last_number);
+    }
+    state.archive_count = recordings->count;
+    state.archive_number = RecordingIndex_Previous(recordings, number);
+    state.archive_ms = state.archive_number == last_number ? last_recorded_ms : RecordingDuration(state.archive_number);
+    state.error = false;
+    if (track) {
+        if (track < track_count)
+            memmove(tracks + track - 1, tracks + track, (track_count - track) * sizeof(*tracks));
+        --track_count;
+        if (selected == track)
+            selected = 0;
+        else if (selected > track)
+            --selected;
+        TrackTitle();
+    }
+}
+
 /* Выбирает источник и допускает прерывание пользователем */
 static void Command(Request_t request)
 {
+    switch (request.command) {
+    case AUDIO_ARCHIVE_PREVIOUS:
+    case AUDIO_ARCHIVE_NEXT:
+        ArchiveMove(request.command == AUDIO_ARCHIVE_NEXT);
+        return;
+    case AUDIO_ARCHIVE_PLAY:
+        ArchivePlay();
+        return;
+    case AUDIO_ARCHIVE_DELETE:
+        ArchiveDelete(request.value);
+        return;
+    default:
+        break;
+    }
     if (request.command == AUDIO_MUSIC_TOGGLE) {
         ToggleMusic();
         return;
@@ -406,15 +544,8 @@ static void Command(Request_t request)
         state.error = !StartRecord();
         break;
     case AUDIO_LAST:
-        if (state.saved && last_in_ram) {
-            total = memory_length;
-            state.mode = AUDIO_REPLAY;
-        }
-        else if (state.saved) {
-            char path[48];
-            snprintf(path, sizeof(path), "/sd/PB%05u.WAV", last_number);
-            state.error = !StartFile(path, AUDIO_REPLAY);
-        }
+        if (state.saved)
+            state.error = !StartReplay(last_in_ram ? 0 : last_number);
         break;
     case AUDIO_CHIME:
         StartTone(request.value);
@@ -667,6 +798,7 @@ static void AudioTask(void *context)
     state.card = Board_MountCard();
     if (state.card) {
         tracks = heap_caps_calloc(MAX_TRACKS, PATH_BYTES, MALLOC_CAP_SPIRAM);
+        recordings = heap_caps_calloc(1, sizeof(*recordings), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         ScanCard();
     }
     else
