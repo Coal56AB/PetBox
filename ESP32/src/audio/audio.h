@@ -21,9 +21,7 @@ typedef struct {
     uint32_t look_serial;     // Номер последнего перевода взгляда
     uint32_t noise_serial;    // Номер последнего события
     unsigned level;           // Амплитуда микрофона или музыки, 0-100
-    unsigned noise_level;     // Средний модуль микрофонного блока, десятые доли процента PCM16
     unsigned voice_gate;      // Порог амплитуды речи, десятые доли процента PCM16
-    bool microphone_level;    // Микрофонный уровень относится к текущему блоку
     unsigned recorded_ms;     // Длительность записи, мс
     bool ready;               // Кодеки открыты
     bool card;                // Файловая система SD доступна

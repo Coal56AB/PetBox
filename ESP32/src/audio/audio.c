@@ -417,12 +417,6 @@ static void Analyze(bool listen)
     state.level = block.peak * 100 / 32768;
     int64_t now_us = Now();
     int64_t now_ms = now_us / 1000;
-    state.microphone_level = listen && now_us >= quiet_until;
-    if (state.microphone_level) {
-        state.noise_level = (block.mean * 1000 + 16384) / 32768;
-        float gate_level = Acoustics_VoiceGate(acoustics.background, sensitivity) * (1000.0f / 32768);
-        state.voice_gate = gate_level >= 1000 ? 1000 : (unsigned)(gate_level + 0.5f);
-    }
     if (!listen || !sensitivity || now_us < quiet_until) {
         listen_count = 0;
         listen_index = 0;
@@ -632,7 +626,6 @@ static void AudioTask(void *context)
         bool ringing = ring_level && !timer_signal;
         if (ringing || timer_signal || state.mode == AUDIO_RECORD)
             preview_left = 0;
-        state.microphone_level = false;
         if (!ring_level)
             ring_frame = 0;
         /* Вход задает такт работы даже при отключенном динамике */
@@ -702,6 +695,9 @@ static void AudioTask(void *context)
             ring_frame = (ring_frame + BLOCK) % RING_PERIOD_FRAMES;
             quiet_until = Now() + 350000;
         }
+        /* Настройка показывает тот же порог амплитуды, что использует детектор */
+        float gate_level = Acoustics_VoiceGate(acoustics.background, sensitivity) * (1000.0f / 32768);
+        state.voice_gate = gate_level >= 1000 ? 1000 : (unsigned)(gate_level + 0.5f);
         xQueueOverwrite(snapshots, &state);
     }
 }
