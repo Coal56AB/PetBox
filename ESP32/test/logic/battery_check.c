@@ -22,6 +22,12 @@ int main(void)
     Battery_Update(&battery, 900);
     assert(battery.mode == BAT_UNKNOWN);
 
+    Battery_Update(&battery, 4116);
+    Battery_Update(&battery, 4116);
+    assert(battery.mode == BAT_CONNECTED && battery.percent == 100);
+    Battery_Update(&battery, 4200);
+    assert(battery.percent == 100);
+
     int previous = 0;
     for (int mv = 2500; mv <= 4350; mv += 2) {
         battery = (Battery_t){0};

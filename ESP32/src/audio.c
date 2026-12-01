@@ -335,8 +335,6 @@ static void AudioTask(void *context)
     }
     else
         memory = heap_caps_malloc(RAM_SECONDS * RATE * sizeof(*memory), MALLOC_CAP_SPIRAM);
-    Board_t *board = context;
-    state.ready = board->bus && Codec_Init(&codec, board->bus) == ESP_OK;
     strlcpy(state.title, "Утренний мотив", sizeof(state.title));
     xQueueOverwrite(snapshots, &state);
     if (!state.ready) {
@@ -396,9 +394,10 @@ bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity)
 {
     volume = initial_volume;
     sensitivity = initial_sensitivity;
+    state.ready = board->bus && Codec_Init(&codec, board->bus) == ESP_OK;
     requests = xQueueCreate(16, sizeof(Request_t));
     snapshots = xQueueCreate(1, sizeof(state));
-    return requests && snapshots && xTaskCreatePinnedToCore(AudioTask, "audio", 8192, board, 5, NULL, 0) == pdPASS;
+    return requests && snapshots && xTaskCreatePinnedToCore(AudioTask, "audio", 8192, NULL, 5, NULL, 0) == pdPASS;
 }
 
 /* Команда ограничена емкостью очереди, вызывающая задача не ждет */

@@ -17,6 +17,10 @@ esp_err_t Codec_Init(Codec_t *codec, i2c_master_bus_handle_t bus)
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(tx, &format), "audio", "TX");
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(rx, &format), "audio", "RX");
 
+    /* Адаптер кодека при открытии сначала останавливает действующие каналы */
+    ESP_RETURN_ON_ERROR(i2s_channel_enable(tx), "audio", "TX start");
+    ESP_RETURN_ON_ERROR(i2s_channel_enable(rx), "audio", "RX start");
+
     audio_codec_i2s_cfg_t stream = { .port = I2S_NUM_1, .rx_handle = rx, .tx_handle = tx };
     const audio_codec_data_if_t *data = audio_codec_new_i2s_data(&stream);
     audio_codec_i2c_cfg_t link = { .addr = ES7210_CODEC_DEFAULT_ADDR, .bus_handle = bus };

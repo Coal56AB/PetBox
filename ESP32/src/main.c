@@ -1,0 +1,54 @@
+#include "app.h"
+#include "display_port.h"
+#include "performance.h"
+#include "ui.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static Board_t board;
+static App_t app;
+
+/* Ядро 1 владеет LVGL и прикладными состояниями */
+static void UiTask(void *unused)
+{
+    bool screen = Display_Init(Ui_Touch) == ESP_OK;
+    if (screen) {
+        Ui_Init(&app);
+        Display_Brightness(app.settings.values[SET_LIGHT]);
+        ESP_LOGI("ui", "PetBox display ready");
+    }
+    else
+        ESP_LOGE("ui", "LCD unavailable");
+
+    int64_t previous_ms = App_Now();
+    for (;;) {
+        App_Update(&app);
+        int64_t now = App_Now();
+        if (screen) {
+            lv_tick_inc((uint32_t)(now - previous_ms));
+            Ui_Update();
+            lv_timer_handler();
+            Performance_Report();
+        }
+        previous_ms = now;
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+}
+
+/* Готовит общие ресурсы до запуска их владельцев */
+void app_main(void)
+{
+    if (Board_Init(&board) != ESP_OK)
+        ESP_LOGW("board", "Peripheral reset unavailable");
+    App_Init(&app);
+    Services_LoadSettings(&app.settings);
+    if (!Audio_Init(&board, app.settings.values[SET_VOLUME], app.settings.values[SET_SENSE]))
+        ESP_LOGE("audio", "Audio task unavailable");
+    if (!Services_Init(&board)) {
+        ESP_LOGE("board", "Input service unavailable");
+        return;
+    }
+    if (xTaskCreatePinnedToCore(UiTask, "ui", 8192, NULL, 4, NULL, 1) != pdPASS)
+        ESP_LOGE("ui", "UI task unavailable");
+}

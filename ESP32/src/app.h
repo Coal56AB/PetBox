@@ -1,0 +1,36 @@
+#pragma once
+
+#include "audio.h"
+#include "services.h"
+#include "pet.h"
+
+typedef struct {
+    Settings_t settings;       // Текущие параметры
+    Sensors_t sensors;         // Снимок RTC и измерений
+    AudioStatus_t audio;       // Снимок звукового тракта
+    Pet_t pet;                 // Поведение персонажа
+    unsigned duration_min;     // Заданная длительность таймера, мин
+    int64_t left_ms;           // Остаток таймера, мс
+    int64_t deadline_ms;       // Монотонный срок окончания, мс
+    bool running;              // Таймер отсчитывает время
+    bool finished;             // Таймер достиг нуля
+} App_t;
+
+/* Возвращает монотонное время, мс */
+int64_t App_Now(void);
+/* Задает начальную длительность таймера и состояние питомца */
+void App_Init(App_t *app);
+/* Принимает события BOOT, звука, времени и питания */
+void App_Update(App_t *app);
+/* Применяет параметр к устройству и сохраняет изменение */
+void App_Adjust(App_t *app, Setting_t field, int delta);
+/* Меняет длительность остановленного таймера */
+void App_Duration(App_t *app, int minutes);
+/* Переключает запуск и паузу */
+void App_TimerToggle(App_t *app);
+/* Возвращает таймер к выбранной длительности */
+void App_TimerReset(App_t *app);
+/* Реагирует на контакт и выбирает звуковое сопровождение */
+void App_Contact(App_t *app, PetMood_t mood, Sound_t sound);
+/* Раздельные команды диктофона и плеера используют общий аудиотракт */
+void App_Audio(App_t *app, AudioCommand_t command);

@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include "driver/gpio.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -52,7 +53,7 @@ static void PollTouch(Board_t *board)
 {
     static Touch_t touch;
     uint8_t reg = 2, sample[5];
-    if (board->touch && i2c_master_transmit_receive(board->touch, &reg, 1, sample, sizeof(sample), 4) == ESP_OK) {
+    if (board->touch && i2c_master_transmit_receive(board->touch, &reg, 1, sample, sizeof(sample), 25) == ESP_OK) {
         touch.down = sample[0] == 1;
         if (touch.down) {
             int x = ((sample[1] & 15) << 8) | sample[2];
@@ -92,7 +93,12 @@ static void ServiceTask(void *context)
         if (esp_timer_get_time() >= next_read) {
             sensors.clock_valid = Board_ReadClock(board, &sensors.date);
             sensors.battery_mv = Board_BatteryMv();
+            BatteryMode_t previous_mode = sensors.battery.mode;
             Battery_Update(&sensors.battery, sensors.battery_mv);
+            if (previous_mode != sensors.battery.mode)
+                ESP_LOGI("power", "BAT_OUT=%d mV, mode=%s, estimate=%d%%", sensors.battery_mv,
+                    sensors.battery.mode == BAT_CONNECTED ? "battery" :
+                    sensors.battery.mode == BAT_USB_ONLY ? "USB" : "unknown", sensors.battery.percent);
             sensors.chip_c = Board_ChipTemperature();
             next_read = esp_timer_get_time() + 1000000;
         }
@@ -102,7 +108,7 @@ static void ServiceTask(void *context)
 }
 
 /* Старые или поврежденные настройки уступают заводским значениям приложения */
-bool Services_Init(Board_t *board, Settings_t *settings)
+void Services_LoadSettings(Settings_t *settings)
 {
     *settings = (Settings_t){ .version = 1, .values = { [SET_LIGHT] = 65, [SET_VOLUME] = 45,
         [SET_SOUNDS] = 1, [SET_SENSE] = 50, [SET_SLEEP] = 5 } };
@@ -117,6 +123,11 @@ bool Services_Init(Board_t *board, Settings_t *settings)
         }
     }
 
+}
+
+/* Опрос I2C начинается после настройки кодеков на той же шине */
+bool Services_Init(Board_t *board)
+{
     buttons = xQueueCreate(12, sizeof(ButtonEvent_t));
     changes = xQueueCreate(1, sizeof(Settings_t));
     dates = xQueueCreate(1, sizeof(struct tm));

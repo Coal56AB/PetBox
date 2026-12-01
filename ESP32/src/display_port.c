@@ -1,0 +1,146 @@
+#include "display_port.h"
+#include "services.h"
+#include "performance.h"
+
+#include "driver/ledc.h"
+#include "driver/spi_master.h"
+#include "esp_check.h"
+#include "esp_heap_caps.h"
+#include "esp_lcd_panel_io.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_lcd_st77916.h"
+#include "panel_table.inc"
+
+enum { WIDTH = 360, STRIPE = 24 };
+static esp_lcd_panel_handle_t panel;
+static esp_lcd_panel_io_handle_t pixel_io;
+static lv_disp_drv_t display;
+static lv_indev_drv_t pointer;
+static lv_disp_draw_buf_t draw_buffer;
+static TouchSample_t touch_sample;
+static TaskHandle_t graphics_task;
+
+/* Завершение DMA возвращает буфер библиотеке LVGL */
+static bool TransferDone(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *event, void *ctx)
+{
+    Performance_Done();
+    lv_disp_flush_ready(&display);
+    BaseType_t wake = pdFALSE;
+    vTaskNotifyGiveFromISR(graphics_task, &wake);
+    return wake == pdTRUE;
+}
+
+/* Правый и нижний края окна у ESP-IDF исключены */
+static void Flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixels)
+{
+    /* Штатный драйвер скрывает ошибку последней транзакции RAMWR */
+    uint8_t columns[] = { area->x1 >> 8, area->x1, area->x2 >> 8, area->x2 };
+    uint8_t rows[] = { area->y1 >> 8, area->y1, area->y2 >> 8, area->y2 };
+    size_t bytes = lv_area_get_size(area) * sizeof(*pixels);
+    Performance_Flush(lv_disp_flush_is_last(driver));
+    if (esp_lcd_panel_io_tx_param(pixel_io, 0x02002a00, columns, sizeof(columns)) != ESP_OK ||
+        esp_lcd_panel_io_tx_param(pixel_io, 0x02002b00, rows, sizeof(rows)) != ESP_OK ||
+        esp_lcd_panel_io_tx_color(pixel_io, 0x32002c00, pixels, bytes) != ESP_OK) {
+        Performance_Failed();
+        lv_disp_flush_ready(driver);
+    }
+    Performance_Queued();
+}
+
+/* Координаты одного отсчета поступают жестам и стандартным кнопкам */
+static void ReadTouch(lv_indev_drv_t *driver, lv_indev_data_t *data)
+{
+    int x, y;
+    bool down = Services_Touch(&x, &y);
+    lv_point_t last = { x, y };
+    data->point = last;
+    data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    touch_sample(down, last.x, last.y);
+}
+
+/* Настраивает частоту чтения ID отдельно от частоты передачи изображения */
+static esp_err_t InitPanel(void)
+{
+    spi_bus_config_t spi = { .sclk_io_num = 40, .data0_io_num = 46, .data1_io_num = 45,
+        .data2_io_num = 42, .data3_io_num = 41, .data4_io_num = -1, .data5_io_num = -1,
+        .data6_io_num = -1, .data7_io_num = -1, .max_transfer_sz = WIDTH * STRIPE * 2 };
+    ESP_RETURN_ON_ERROR(spi_bus_initialize(SPI2_HOST, &spi, SPI_DMA_CH_AUTO), "lcd", "SPI");
+
+    esp_lcd_panel_io_spi_config_t link = { .cs_gpio_num = 21, .dc_gpio_num = -1,
+        .pclk_hz = 3000000, .trans_queue_depth = 3, .lcd_cmd_bits = 32, .lcd_param_bits = 8,
+        .flags.quad_mode = true };
+    esp_lcd_panel_io_handle_t io;
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi(SPI2_HOST, &link, &io), "lcd", "ID");
+    uint8_t id[4] = {0};
+    esp_err_t read = esp_lcd_panel_io_rx_param(io, 0x0b000400, id, sizeof(id));
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_del(io), "lcd", "ID");
+    ESP_RETURN_ON_ERROR(read, "lcd", "ID");
+
+    /* У двух партий ST77916 различаются таблицы питания матрицы */
+    st77916_vendor_config_t vendor = { .flags.use_qspi_interface = true };
+    if (id[0] == 0 && id[1] == 2 && id[2] == 0x7f && id[3] == 0x7f) {
+        vendor.init_cmds = vendor_specific_init_new;
+        vendor.init_cmds_size = sizeof(vendor_specific_init_new) / sizeof(vendor_specific_init_new[0]);
+    }
+
+    link.pclk_hz = 80000000;
+    link.on_color_trans_done = TransferDone;
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi(SPI2_HOST, &link, &io), "lcd", "QSPI");
+    esp_lcd_panel_dev_config_t config = { .reset_gpio_num = -1, .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
+        .bits_per_pixel = 16, .vendor_config = &vendor };
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_st77916(io, &config, &panel), "lcd", "ST77916");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(panel), "lcd", "RST");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_init(panel), "lcd", "ST77916");
+    pixel_io = io;
+    return esp_lcd_panel_disp_on_off(panel, true);
+}
+
+/* Задача ждет возврата буфера только при занятой DMA */
+static void WaitFlush(lv_disp_drv_t *driver)
+{
+    Performance_Wait(true);
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
+    Performance_Wait(false);
+}
+
+/* Два буфера полосы занимают 34560 байт внутренней DMA памяти */
+esp_err_t Display_Init(TouchSample_t sample)
+{
+    graphics_task = xTaskGetCurrentTaskHandle();
+    touch_sample = sample;
+    lv_init();
+    ESP_RETURN_ON_ERROR(InitPanel(), "lcd", "ST77916");
+    lv_color_t *pixels = heap_caps_malloc(WIDTH * STRIPE * sizeof(*pixels), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    lv_color_t *next = heap_caps_malloc(WIDTH * STRIPE * sizeof(*pixels), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    ESP_RETURN_ON_FALSE(pixels && next, ESP_ERR_NO_MEM, "lcd", "DMA");
+    lv_disp_draw_buf_init(&draw_buffer, pixels, next, WIDTH * STRIPE);
+    lv_disp_drv_init(&display);
+    display.hor_res = WIDTH;
+    display.ver_res = WIDTH;
+    display.draw_buf = &draw_buffer;
+    display.flush_cb = Flush;
+    display.wait_cb = WaitFlush;
+    display.render_start_cb = Performance_Start;
+    ESP_RETURN_ON_FALSE(lv_disp_drv_register(&display), ESP_ERR_NO_MEM, "lcd", "LVGL");
+
+    lv_indev_drv_init(&pointer);
+    pointer.type = LV_INDEV_TYPE_POINTER;
+    pointer.read_cb = ReadTouch;
+    ESP_RETURN_ON_FALSE(lv_indev_drv_register(&pointer), ESP_ERR_NO_MEM, "lcd", "CST816");
+
+    ledc_timer_config_t timer = { .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_12_BIT,
+        .timer_num = LEDC_TIMER_0, .freq_hz = 5000, .clk_cfg = LEDC_AUTO_CLK };
+    ledc_channel_config_t light = { .gpio_num = 5, .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0 };
+    ESP_RETURN_ON_ERROR(ledc_timer_config(&timer), "lcd", "PWM");
+    return ledc_channel_config(&light);
+}
+
+/* Уровень в процентах ограничен физическим диапазоном ШИМ */
+void Display_Brightness(unsigned percent)
+{
+    if (percent > 100)
+        percent = 100;
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, percent * 4095 / 100);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+}

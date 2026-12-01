@@ -1,0 +1,171 @@
+#include "app.h"
+
+#include <math.h>
+#include "display_port.h"
+#include "esp_timer.h"
+
+/* Таймер устройства не зависит от перевода часов RTC */
+int64_t App_Now(void)
+{
+    return esp_timer_get_time() / 1000;
+}
+
+/* Тихий ночной режим подавляет короткие звуки персонажа */
+static bool Night(const App_t *app)
+{
+    return app->sensors.clock_valid && (app->sensors.date.tm_hour < 7 || app->sensors.date.tm_hour >= 22);
+}
+
+/* Уведомление таймера управляется общей громкостью */
+static void Effect(App_t *app, Sound_t sound)
+{
+    if (sound == SOUND_TIMER || (app->settings.values[SET_SOUNDS] && !Night(app)))
+        Audio_Command(AUDIO_CHIME, sound);
+}
+
+/* Начальный снимок явно обозначает отсутствие измерений */
+void App_Init(App_t *app)
+{
+    app->duration_min = 5;
+    App_TimerReset(app);
+    app->sensors.battery_mv = -1;
+    app->sensors.chip_c = NAN;
+    Pet_React(&app->pet, PET_WAKE, App_Now(), true);
+}
+
+/* Касание будит спящего персонажа */
+void App_Contact(App_t *app, PetMood_t mood, Sound_t sound)
+{
+    if (app->pet.mood == PET_SLEEP) {
+        mood = PET_WAKE;
+        sound = SOUND_WAKE;
+    }
+    Pet_React(&app->pet, mood, App_Now(), true);
+    Effect(app, sound);
+}
+
+/* Параметры с одинаковыми границами применяются одинаково для всех источников команд */
+void App_Adjust(App_t *app, Setting_t field, int delta)
+{
+    if ((unsigned)field >= SET_COUNT)
+        return;
+    int old = app->settings.values[field];
+    int value = old + delta;
+    if (value < (int)Setting_Min(field))
+        value = Setting_Min(field);
+    if (value > (int)Setting_Max(field))
+        value = Setting_Max(field);
+    if (value == old)
+        return;
+    app->settings.values[field] = value;
+    if (field == SET_LIGHT)
+        Display_Brightness(value);
+    else if (field == SET_VOLUME)
+        Audio_Command(AUDIO_VOLUME, value);
+    else if (field == SET_SENSE)
+        Audio_Command(AUDIO_SENSITIVITY, value);
+    Services_Save(&app->settings);
+}
+
+/* Остановленный таймер принимает длительность от минуты до трех часов */
+void App_Duration(App_t *app, int minutes)
+{
+    if (app->running || minutes < 1 || minutes > 180)
+        return;
+    app->duration_min = minutes;
+    App_TimerReset(app);
+}
+
+/* Сброс сохраняет предыдущее значение регулятора */
+void App_TimerReset(App_t *app)
+{
+    app->running = false;
+    app->finished = false;
+    app->left_ms = app->duration_min * 60000LL;
+}
+
+/* Пауза хранит точный остаток, продолжение назначает новый срок */
+void App_TimerToggle(App_t *app)
+{
+    if (app->running) {
+        app->left_ms = app->deadline_ms - App_Now();
+        if (app->left_ms < 0)
+            app->left_ms = 0;
+    }
+    else {
+        if (!app->left_ms)
+            App_TimerReset(app);
+        app->deadline_ms = App_Now() + app->left_ms;
+    }
+    app->running = !app->running;
+}
+
+/* Воспроизведение и запись доступны любому источнику команд */
+void App_Audio(App_t *app, AudioCommand_t command)
+{
+    if (app->audio.ready)
+        Audio_Command(command, 0);
+}
+
+/* Обслуживает все события без ожидания периферии */
+void App_Update(App_t *app)
+{
+    int64_t now = App_Now();
+    bool ready = app->audio.ready;
+    uint32_t previous_noise = app->audio.noise_serial;
+    PetMood_t previous_mood = app->pet.mood;
+    static bool battery_low;
+    bool sleep_requested = false;
+    Audio_Status(&app->audio);
+    Services_Read(&app->sensors);
+    if (!ready && app->audio.ready)
+        Effect(app, SOUND_HELLO);
+
+    /* Физическая кнопка управляет приложением с любого экрана */
+    ButtonEvent_t event;
+    while ((event = Services_Button()) != BUTTON_NONE) {
+        if (event == BUTTON_SHORT)
+            App_Contact(app, PET_HAPPY, SOUND_JOY);
+        else if (event == BUTTON_DOUBLE)
+            App_Adjust(app, SET_SOUNDS, app->settings.values[SET_SOUNDS] ? -1 : 1);
+        else if (app->pet.mood == PET_SLEEP)
+            App_Contact(app, PET_WAKE, SOUND_WAKE);
+        else {
+            if (app->audio.mode == AUDIO_MUSIC)
+                App_Audio(app, AUDIO_STOP);
+            sleep_requested = true;
+            Pet_React(&app->pet, PET_SLEEP, now, true);
+        }
+    }
+
+    if (previous_noise != app->audio.noise_serial) {
+        if (app->pet.mood == PET_SLEEP)
+            App_Contact(app, PET_WAKE, SOUND_WAKE);
+        else if (app->audio.noise == NOISE_VOICE)
+            Pet_React(&app->pet, PET_LISTEN, now, true);
+        else
+            App_Contact(app, app->audio.noise == NOISE_CLAP ? PET_SURPRISED : PET_LOUD, SOUND_SURPRISE);
+    }
+    if (!battery_low && app->sensors.battery_mv >= 2900 && app->sensors.battery_mv < 3450) {
+        battery_low = true;
+        if (app->pet.mood == PET_IDLE)
+            Pet_React(&app->pet, PET_DROWSY, now, false);
+    }
+    else if (app->sensors.battery_mv > 3550)
+        battery_low = false;
+    Pet_Update(&app->pet, now, app->settings.values[SET_SLEEP], Night(app), !sleep_requested && app->pet.mood != PET_SLEEP && app->audio.mode == AUDIO_MUSIC);
+    if (previous_mood != PET_SLEEP && app->pet.mood == PET_SLEEP)
+        Effect(app, SOUND_SLEEP);
+
+    /* Однократный сигнал не зависит от открытого экрана */
+    if (app->running) {
+        app->left_ms = app->deadline_ms - now;
+        if (app->left_ms <= 0) {
+            app->running = false;
+            app->finished = true;
+            app->left_ms = 0;
+            Pet_React(&app->pet, PET_SURPRISED, now, true);
+            Effect(app, SOUND_TIMER);
+        }
+    }
+}

@@ -20,8 +20,10 @@ typedef struct {
     bool storage_error;     // Ошибка сохранения параметров
 } Sensors_t;
 
-/* Восстанавливает настройки, готовит опрос кнопки и периферии */
-bool Services_Init(Board_t *board, Settings_t *settings);
+/* Восстанавливает сохраненные настройки до старта рабочих задач */
+void Services_LoadSettings(Settings_t *settings);
+/* Готовит опрос кнопки и периферии */
+bool Services_Init(Board_t *board);
 /* Возвращает очередной распознанный жест BOOT */
 ButtonEvent_t Services_Button(void);
 /* Передает завершающее значение всей группы параметров в NVS */
