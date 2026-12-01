@@ -58,7 +58,7 @@ static struct tm editor;
 static int64_t next_frame;
 static Label_t clock_power, replay_action, device_voltage, device_version;
 static bool device_expanded;
-static TransportButton_t timer_control, player_control, record_control, replay_control;
+static TransportButton_t timer_control, player_control, player_stop, record_control, replay_control;
 static Label_t timer_mode;
 static lv_obj_t *timer_minus, *timer_plus;
 static bool stopwatch_view;
@@ -150,7 +150,9 @@ static void Click(lv_event_t *event)
     }
     else if (page == PLAYER) {
         if (action == ACTION)
-            App_Audio(app, app->audio.mode == AUDIO_MUSIC ? AUDIO_STOP : AUDIO_PLAY);
+            App_Audio(app, AUDIO_MUSIC_TOGGLE);
+        else if (action == SECONDARY)
+            App_Audio(app, AUDIO_MUSIC_STOP);
         else if (action == NEXT)
             App_Audio(app, AUDIO_NEXT);
         else
@@ -407,8 +409,10 @@ static void Build(Page_t id)
         view->detail.object = Ui_Label(view->root, 226, 270, "");
         volume_minus = lv_obj_get_parent(Button(view, 78, 261, 52, "-", LESS));
         volume_plus = lv_obj_get_parent(Button(view, 282, 261, 52, "+", MORE));
-        view->action.object = AccentButton(view, 180, 261, 126, "Пуск", ACTION, 0xd4b9f4);
+        view->action.object = AccentButton(view, 144, 261, 64, "", ACTION, 0xd4b9f4);
         Ui_TransportAttach(&player_control, view->action.object, TRANSPORT_PLAY);
+        lv_obj_t *stop = Button(view, 216, 261, 64, "", SECONDARY);
+        Ui_TransportAttach(&player_stop, stop, TRANSPORT_STOP);
         Button(view, 180, 309, 164, "Другая песня", NEXT);
     }
     else if (id == SETTINGS) {
@@ -804,13 +808,14 @@ static void Refresh(View_t *view)
     case PLAYER:
         PlayerArt_Update(view->root, app->audio.mode == AUDIO_MUSIC, app->settings.values[SET_VOLUME], App_Now());
         Ui_Text(&view->value, "%s", app->audio.title);
-        if (!app->settings.values[SET_DETAIL] && app->audio.ready && !app->audio.error)
+        if (app->audio.music_paused && app->audio.ready && !app->audio.error)
+            Ui_Text(&view->detail, "Пауза  Звук %u%%", app->settings.values[SET_VOLUME]);
+        else if (!app->settings.values[SET_DETAIL] && app->audio.ready && !app->audio.error)
             Ui_Text(&view->detail, "Громкость %u%%", app->settings.values[SET_VOLUME]);
         else
             Ui_Text(&view->detail, "%s  %u%%", app->audio.error ? "Ошибка" : !app->audio.ready ? "Нет звука" :
                 app->audio.mode == AUDIO_MUSIC ? "Играет" : "Готово", app->settings.values[SET_VOLUME]);
-        Ui_TransportUpdate(&player_control, app->audio.mode == AUDIO_MUSIC ? TRANSPORT_STOP : TRANSPORT_PLAY);
-        Ui_Text(&view->action, "%s", app->audio.mode == AUDIO_MUSIC ? "Стоп" : "Пуск");
+        Ui_TransportUpdate(&player_control, app->audio.mode == AUDIO_MUSIC ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
         break;
     case RECORDER:
         RecorderArt_Update(view->root, app->audio.level, app->audio.ready &&

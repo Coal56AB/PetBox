@@ -258,7 +258,7 @@ void App_Update(App_t *app)
             App_Contact(app, PET_WAKE, SOUND_WAKE);
         else {
             if (app->audio.mode == AUDIO_MUSIC)
-                App_Audio(app, AUDIO_STOP);
+                App_Audio(app, AUDIO_MUSIC_STOP);
             sleep_requested = true;
             Pet_React(&app->pet, PET_SLEEP, now, true);
         }

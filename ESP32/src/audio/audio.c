@@ -40,6 +40,12 @@ typedef struct {
     int64_t time_ms;         // Время приема блока, мс
 } ListenBlock_t;
 
+typedef struct {
+    FILE *stream;       // Открытый WAV или NULL у встроенной мелодии
+    uint32_t position;  // Следующий кадр композиции
+    uint32_t total;     // Длина композиции, кадры
+} MusicPause_t;
+
 static QueueHandle_t requests, snapshots;
 static Codec_t codec;
 static AudioStatus_t state;
@@ -54,6 +60,7 @@ static unsigned alarm_left;
 static unsigned preview_left;
 static atomic_uint ring_volume;
 static FILE *stream;
+static MusicPause_t paused_music;
 static uint32_t position, total, memory_length;
 static unsigned replay_peak;
 static uint32_t record_overruns;
@@ -283,9 +290,82 @@ static void ApplyPetState(void)
         pending_held = SOUND_NONE;
 }
 
+/* Пауза освобождает аудиотракт, файл и позиция остаются у аудиозадачи */
+static void ToggleMusic(void)
+{
+    if (state.mode == AUDIO_MUSIC) {
+        paused_music = (MusicPause_t){ .stream = stream, .position = position, .total = total };
+        stream = NULL;
+        Stop();
+        state.music_paused = true;
+        return;
+    }
+
+    /* Активное оповещение, запись и прослушка имеют приоритет */
+    if (state.mode == AUDIO_RECORD || state.mode == AUDIO_REPLAY ||
+        (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER) ||
+        atomic_load_explicit(&ring_volume, memory_order_relaxed))
+        return;
+
+    Stop();
+    pending_held = SOUND_NONE;
+    state.error = false;
+    if (state.music_paused) {
+        stream = paused_music.stream;
+        position = paused_music.position;
+        total = paused_music.total;
+        sound = SOUND_MELODY;
+        state.mode = AUDIO_MUSIC;
+        state.music_paused = false;
+        paused_music = (MusicPause_t){0};
+    }
+    else if (selected)
+        state.error = !StartFile(tracks[selected - 1], AUDIO_MUSIC);
+    else
+        StartTone(SOUND_MELODY);
+}
+
+/* Стоп и смена композиции сбрасывают только источник музыки */
+static void StopMusic(void)
+{
+    if (state.mode == AUDIO_MUSIC)
+        Stop();
+    if (paused_music.stream)
+        fclose(paused_music.stream);
+    paused_music = (MusicPause_t){0};
+    state.music_paused = false;
+    if (state.mode == AUDIO_QUIET)
+        state.error = false;
+}
+
+/* Название сохраняет целую строку UTF-8 по границе буфера */
+static void NextMusic(void)
+{
+    StopMusic();
+    selected = (selected + 1) % (track_count + 1);
+    const char *name = selected ? tracks[selected - 1] + 4 : "Утренний мотив";
+    size_t length = strnlen(name, sizeof(state.title) - 1);
+    while (length && ((unsigned char)name[length] & 0xc0) == 0x80)
+        --length;
+    memcpy(state.title, name, length);
+    state.title[length] = 0;
+}
+
 /* Выбирает источник и допускает прерывание пользователем */
 static void Command(Request_t request)
 {
+    if (request.command == AUDIO_MUSIC_TOGGLE) {
+        ToggleMusic();
+        return;
+    }
+    if (request.command == AUDIO_MUSIC_STOP) {
+        StopMusic();
+        return;
+    }
+    if (request.command == AUDIO_NEXT) {
+        NextMusic();
+        return;
+    }
     if (request.command == AUDIO_VOLUME) {
         volume = request.value;
         preview_left = volume && state.mode != AUDIO_RECORD ? PREVIEW_FRAMES : 0;
@@ -319,21 +399,6 @@ static void Command(Request_t request)
         return;
     state.error = false;
     switch (request.command) {
-    case AUDIO_NEXT:
-        selected = (selected + 1) % (track_count + 1);
-        const char *name = selected ? tracks[selected - 1] + 4 : "Утренний мотив";
-        size_t length = strnlen(name, sizeof(state.title) - 1);
-        while (length && ((unsigned char)name[length] & 0xc0) == 0x80)
-            --length;
-        memcpy(state.title, name, length);
-        state.title[length] = 0;
-        break;
-    case AUDIO_PLAY:
-        if (selected)
-            state.error = !StartFile(tracks[selected - 1], AUDIO_MUSIC);
-        else
-            StartTone(SOUND_MELODY);
-        break;
     case AUDIO_CAPTURE:
         state.error = !StartRecord();
         break;
