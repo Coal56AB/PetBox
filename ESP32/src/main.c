@@ -2,6 +2,7 @@
 #include "display/display_port.h"
 #include "diagnostics/performance.h"
 #include "diagnostics/audio_probe.h"
+#include "network/network.h"
 #include "ui/ui.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -84,5 +85,7 @@ void app_main(void)
     }
     if (xTaskCreatePinnedToCore(UiTask, "ui", 8192, NULL, 4, NULL, 1) != pdPASS)
         ESP_LOGE("ui", "UI task unavailable");
+    if (!Network_Init())
+        ESP_LOGW("net", "Wi-Fi task unavailable");
     AudioProbe_Init();
 }

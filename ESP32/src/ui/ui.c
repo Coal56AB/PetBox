@@ -6,6 +6,7 @@
 #include "clock_face.h"
 #include "utility_art.h"
 #include "app/alarm_screen.h"
+#include "network/network_screen.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -19,8 +20,8 @@
 LV_FONT_DECLARE(petbox_font);
 /* Основные утилиты идут подряд в порядке вертикального листания */
 typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
-    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, PAGE_COUNT } Page_t;
-typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS,
+    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, PAGE_COUNT } Page_t;
+typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK,
     LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
     PALETTE_RESET, TIMER_MODE } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_FIELDS } DateField_t;
@@ -129,8 +130,8 @@ static void Click(lv_event_t *event)
     if (screen_loading || touch.skip_click || target != page)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
-    static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS };
-    if (action <= GO_ALARMS) {
+    static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE };
+    if (action <= GO_NETWORK) {
         target = destination[action];
         return;
     }
@@ -364,6 +365,10 @@ static void Build(Page_t id)
         AlarmScreen_Build(view->root, app, CloseClockEditor);
         return;
     }
+    if (id == NETWORK_PAGE) {
+        NetworkScreen_Build(view->root);
+        return;
+    }
     if (id == PACE_METER) {
         view->value.object = Ui_Label(view->root, 74, 232, "");
         view->detail.object = Ui_Label(view->root, 169, 280, "");
@@ -460,8 +465,10 @@ static void Build(Page_t id)
             lv_obj_set_x(free_memory[group].object, 87);
         }
         device_version.object = Ui_Label(view->root, 249, 235, "");
-        view->action.object = Button(view, 180, 296, 190, "Замеры", PERF);
-        device_details = Button(view, 180, 296, 170, "Подробнее", DEVICE_DETAILS);
+        view->action.object = Button(view, 126, 296, 132, "Замеры", PERF);
+        lv_obj_set_style_bg_color(lv_obj_get_parent(view->action.object), lv_color_hex(0x416765), LV_STATE_CHECKED);
+        device_details = Button(view, 126, 296, 132, "Подробнее", DEVICE_DETAILS);
+        Button(view, 239, 296, 84, "Wi-Fi", GO_NETWORK);
     }
     else if (id == EDITOR) {
         view->value.object = Ui_Label(view->root, 94, 270, "");
@@ -702,6 +709,10 @@ void Ui_Touch(bool down, int x, int y)
             if (lv_obj_hit_test(channels[channel], &origin))
                 return;
     }
+    if (action == TOUCH_SWIPE_RIGHT && page == NETWORK_PAGE) {
+        target = DIAGNOSTICS;
+        return;
+    }
     if (action == TOUCH_SWIPE_RIGHT && (page == PALETTE || page == SOUND_LOCATOR || page == EDITOR || page == ALARMS)) {
         target = page == EDITOR || page == ALARMS ? CLOCK : SETTINGS;
         return;
@@ -941,7 +952,10 @@ static void Refresh(View_t *view)
                 Ui_Text(&free_memory[group], "---");
         }
         DeviceArt_Update(view->root, app->sensors.battery.mode == BAT_CONNECTED ? app->sensors.battery.percent : -1, percent);
-        Ui_Text(&view->action, "Замеры %s", profile ? "вкл" : "выкл");
+        if (profile)
+            lv_obj_add_state(lv_obj_get_parent(view->action.object), LV_STATE_CHECKED);
+        else
+            lv_obj_clear_state(lv_obj_get_parent(view->action.object), LV_STATE_CHECKED);
         break;
     }
     default: break;
@@ -953,6 +967,7 @@ void Ui_Update(void)
 {
     int64_t now = App_Now();
     AlarmScreen_Reminder(now < app->reminder_until_ms ? app->reminder_notice : 0);
+    NetworkScreen_Update();
     if (startup_profile_until_ms && now >= startup_profile_until_ms) {
         startup_profile_until_ms = 0;
         profile = false;
@@ -976,6 +991,8 @@ void Ui_Update(void)
     if (target != page) {
         if (page == PALETTE)
             SavePalette();
+        if (page == NETWORK_PAGE)
+            NetworkScreen_Leave();
         screen_loading = true;
         Gesture_Reset(&touch, true);
         Pet_Release(&app->pet, now, true);
@@ -1024,6 +1041,8 @@ void Ui_Update(void)
         return;
     if (page == FACE)
         Face_Draw();
+    else if (page == NETWORK_PAGE)
+        NetworkScreen_Refresh();
     else
         Refresh(&pages[page]);
     next_frame = now + (page == FACE ? 16 : page == DIAGNOSTICS ? 500 : 80);

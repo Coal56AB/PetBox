@@ -1,0 +1,33 @@
+#pragma once
+
+#include <stdbool.h>
+
+typedef enum {
+    NETWORK_ENABLE, NETWORK_DISABLE, NETWORK_BEGIN_SETUP, NETWORK_CANCEL_SETUP, NETWORK_FORGET
+} NetworkCommand_t;
+
+typedef enum {
+    NETWORK_OFF, NETWORK_NEEDS_SETUP, NETWORK_SETUP, NETWORK_CONNECTING,
+    NETWORK_ONLINE, NETWORK_RETRY, NETWORK_ERROR
+} NetworkPhase_t;
+
+typedef struct {
+    NetworkPhase_t phase; // Состояние радиосвязи
+    bool configured;     // Настройка подтвердилась получением адреса
+    bool enabled;        // Подтвержденная сеть разрешена после перезапуска
+} NetworkStatus_t;
+
+typedef struct {
+    char ssid[20];   // Имя временной точки, байты UTF-8 по позиции
+    char key[13];    // Ключ временной точки, символы ASCII по позиции
+    char proof[13];  // Код подтверждения сеанса, символы ASCII по позиции
+} NetworkSetupInfo_t;
+
+/* Выделяет очереди и запускает владельца сети после инициализации NVS */
+bool Network_Init(void);
+/* Передает команду без ожидания драйвера Wi-Fi */
+bool Network_Request(NetworkCommand_t command);
+/* Копирует снимок состояния без учетных данных */
+void Network_Status(NetworkStatus_t *status);
+/* Копирует секреты активного сеанса для местного экрана настройки */
+bool Network_SetupInfo(NetworkSetupInfo_t *info);
