@@ -18,10 +18,51 @@ static void Behaviour(void)
     assert(pet.mood == PET_DANCE);
 }
 
+/* Интервалы и направления меняются днем, ночью взгляд сдержаннее */
+static void Glances(void)
+{
+    Pet_t day = {0};
+    Pet_React(&day, PET_IDLE, 100, true);
+    Pet_Update(&day, 3099, 30, false, false);
+    assert(!day.glance_random);
+    day.tracking = true;
+    Pet_Update(&day, 3200, 30, false, false);
+    assert(!day.glance_random);
+    day.tracking = false;
+
+    Pet_t night = day;
+    Pet_Update(&day, 3200, 30, false, false);
+    Pet_Update(&night, 3200, 30, true, false);
+    assert(day.glance_random && day.glance_random == night.glance_random);
+    assert(day.glance_ms >= 8200 && day.glance_ms < 13200);
+    assert(night.glance_ms == day.glance_ms + 6000);
+    assert(night.gaze_x == day.gaze_x / 2 && night.gaze_y == day.gaze_y / 2);
+    assert(night.mood == PET_IDLE);
+
+    uint32_t previous_random = day.glance_random;
+    int64_t next = day.glance_ms;
+    Pet_Update(&day, next - 1, 30, false, false);
+    assert(day.glance_random == previous_random);
+    Pet_Update(&day, next, 30, false, false);
+    assert(day.glance_random != previous_random && day.glance_ms > next);
+
+    Pet_t quiet = {0};
+    Pet_React(&quiet, PET_IDLE, 100, true);
+    Pet_Update(&quiet, 30100, 1, false, false);
+    assert(quiet.mood == PET_IDLE && quiet.glance_ms >= 41100);
+    Pet_Update(&quiet, 60100, 1, false, false);
+    assert(quiet.mood == PET_SLEEP);
+    assert(!Pet_LongRest(&quiet, 180099));
+    assert(Pet_LongRest(&quiet, 180100));
+    Pet_React(&quiet, PET_WAKE, 180100, true);
+    assert(!Pet_LongRest(&quiet, 180101));
+}
+
 /* Проверяет переходы между автономным поведением и реакцией на музыку */
 int main(void)
 {
     Behaviour();
+    Glances();
     Pet_t pet = {0};
     Face_t pose = {0};
     Pet_React(&pet, PET_GIGGLE, 100, true);

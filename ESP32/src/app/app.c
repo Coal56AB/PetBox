@@ -56,15 +56,21 @@ void App_Init(App_t *app)
     Pet_React(&app->pet, PET_WAKE, App_Now(), true);
 }
 
-/* Касание будит спящего персонажа */
-void App_Contact(App_t *app, PetMood_t mood, Sound_t sound)
+/* Прямой контакт после долгого сна меняет звук пробуждения */
+static void Contact(App_t *app, PetMood_t mood, Sound_t sound, bool direct)
 {
+    int64_t now = App_Now();
     if (app->pet.mood == PET_SLEEP) {
         mood = PET_WAKE;
-        sound = SOUND_WAKE;
+        sound = direct && Pet_LongRest(&app->pet, now) ? SOUND_HELLO : SOUND_WAKE;
     }
-    Pet_React(&app->pet, mood, App_Now(), true);
+    Pet_React(&app->pet, mood, now, true);
     Effect(app, sound);
+}
+
+void App_Contact(App_t *app, PetMood_t mood, Sound_t sound)
+{
+    Contact(app, mood, sound, true);
 }
 
 void App_TapLaugh(App_t *app)
@@ -260,12 +266,12 @@ void App_Update(App_t *app)
 
     if (previous_noise != app->audio.noise_serial && !app->pet.tracking) {
         if (app->pet.mood == PET_SLEEP)
-            App_Contact(app, PET_WAKE, SOUND_WAKE);
+            Contact(app, PET_WAKE, SOUND_WAKE, false);
         else if (app->audio.noise == NOISE_VOICE)
             Pet_React(&app->pet, PET_LISTEN, now, true);
         else
-            App_Contact(app, app->audio.noise == NOISE_CLAP ? PET_SURPRISED : PET_LOUD,
-                app->audio.noise == NOISE_CLAP ? SOUND_SURPRISE : SOUND_STARTLE);
+            Contact(app, app->audio.noise == NOISE_CLAP ? PET_SURPRISED : PET_LOUD,
+                app->audio.noise == NOISE_CLAP ? SOUND_SURPRISE : SOUND_STARTLE, false);
     }
     /* Слабый боковой звук ведет взгляд, касание и сон сохраняют приоритет */
     if (previous_look != app->audio.look_serial && !app->pet.tracking && app->pet.mood != PET_SLEEP) {

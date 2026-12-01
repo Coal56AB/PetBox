@@ -5,11 +5,19 @@
 /* Повторное событие продлевает контакт */
 void Pet_React(Pet_t *pet, PetMood_t mood, int64_t now_ms, bool contact)
 {
-    if (contact)
+    if (contact) {
         pet->contact_ms = now_ms;
+        if (pet->glance_ms < now_ms + 3000)
+            pet->glance_ms = now_ms + 3000;
+    }
     pet->touch_expression = PET_TOUCH_NONE;
     pet->mood = mood;
     pet->since_ms = now_ms;
+}
+
+bool Pet_LongRest(const Pet_t *pet, int64_t now_ms)
+{
+    return pet->mood == PET_SLEEP && now_ms - pet->since_ms >= 120000;
 }
 
 void Pet_Release(Pet_t *pet, int64_t now_ms, bool settle)
@@ -19,10 +27,32 @@ void Pet_Release(Pet_t *pet, int64_t now_ms, bool settle)
         Pet_React(pet, PET_IDLE, now_ms, true);
         pet->gaze_x = 0;
         pet->gaze_y = 0;
-        pet->glance_ms = now_ms + 3000;
     }
     else if (pet->touch_expression == PET_TOUCH_HELD)
         pet->touch_expression = PET_TOUCH_BRIEF;
+}
+
+/* Взгляд и интервал меняются только в момент самостоятельной реакции */
+static void Glance(Pet_t *pet, int64_t now_ms, bool calm)
+{
+    uint32_t random = pet->glance_random;
+    if (!random)
+        random = (uint32_t)now_ms | 1u;
+    random ^= random << 13;
+    random ^= random >> 17;
+    random ^= random << 5;
+    pet->glance_random = random;
+
+    pet->gaze_x = (int)(random % 25) - 12;
+    pet->gaze_y = (int)((random >> 8) % 13) - 6;
+    pet->glance_ms = now_ms + 5000 + (random >> 16) % 5000;
+    if (calm) {
+        pet->gaze_x /= 2;
+        pet->gaze_y /= 2;
+        pet->glance_ms += 6000;
+    }
+    else if ((random & 7u) < 2)
+        Pet_React(pet, PET_CURIOUS, now_ms, false);
 }
 
 /* Короткие реакции завершаются раньше фоновых состояний */
@@ -59,14 +89,9 @@ void Pet_Update(Pet_t *pet, int64_t now_ms, unsigned sleep_minutes, bool night, 
         Pet_React(pet, PET_SLEEP, now_ms, false);
     else if (idle >= delay * 3 / 4 && pet->mood == PET_IDLE)
         Pet_React(pet, PET_DROWSY, now_ms, false);
-    else if (pet->mood == PET_IDLE && now_ms >= pet->glance_ms && !pet->tracking) {
-        unsigned phase = (unsigned)(now_ms % 7013);
-        pet->gaze_x = (int)(phase % 25) - 12;
-        pet->gaze_y = (int)(phase % 13) - 6;
-        pet->glance_ms = now_ms + 4100 + phase;
-        if (phase % 4 == 0)
-            Pet_React(pet, PET_CURIOUS, now_ms, false);
-    }
+    else if (pet->mood == PET_IDLE && now_ms >= pet->glance_ms && !pet->tracking &&
+        idle >= 3000)
+        Glance(pet, now_ms, night || idle >= delay / 2);
 }
 
 /* Параметры позы сглаживаются одинаково при любой частоте вызовов */
