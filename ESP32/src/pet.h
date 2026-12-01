@@ -6,12 +6,15 @@
 typedef enum { PET_IDLE, PET_HAPPY, PET_SURPRISED, PET_CURIOUS, PET_SHY, PET_DROWSY,
     PET_SLEEP, PET_WAKE, PET_LISTEN, PET_TALK, PET_LOUD, PET_DANCE, PET_WINK, PET_LOVE, PET_GIGGLE, PET_DIZZY } PetMood_t;
 
+typedef enum { PET_TOUCH_NONE, PET_TOUCH_HELD, PET_TOUCH_BRIEF } PetTouch_t;
+
 typedef struct {
     PetMood_t mood;          // Текущее выражение
     int64_t since_ms;        // Начало выражения, мс
     int64_t contact_ms;      // Последнее взаимодействие, мс
     int64_t glance_ms;       // Следующая самостоятельная реакция, мс
     int gaze_x, gaze_y;      // Смещение взгляда, пиксели
+    PetTouch_t touch_expression; // Источник и длительность мимики от пальца
     bool tracking;           // Взгляд следует за пальцем
 } Pet_t;
 
@@ -26,6 +29,8 @@ typedef struct {
 
 /* Меняет выражение с сохранением времени его начала */
 void Pet_React(Pet_t *pet, PetMood_t mood, int64_t now_ms, bool contact);
+/* Завершает только мимику текущего пальца */
+void Pet_Release(Pet_t *pet, int64_t now_ms, bool settle);
 /* Выбирает поведение между событиями */
 void Pet_Update(Pet_t *pet, int64_t now_ms, unsigned sleep_minutes, bool night, bool music);
 /* Переводит настроение в плавную позу по физическому времени */

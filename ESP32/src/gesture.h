@@ -3,29 +3,29 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef enum { TRACE_NONE, TRACE_CIRCLE, TRACE_SCRATCH } TraceKind_t;
+enum { TOUCH_SETTLE_MS = 550, TOUCH_HOLD_MS = 750, STROKE_PX = 72,
+    STROKE_PX_PER_S = 520, FIGURE_PX_PER_S = 420, TRACK_PX_PER_S = 320, NAV_PX_PER_S = 210, MENU_SWIPE_PX = 150, TRACE_POINTS = 160 };
 typedef struct {
-    int start_x, start_y;  // Начало контакта, пиксели
-    int last_x, last_y;    // Последняя принятая точка, пиксели
-    int min_x, max_x;      // Горизонтальные границы, пиксели
-    int min_y, max_y;      // Вертикальные границы, пиксели
-    float length;          // Длина траектории, пиксели
-    float twice_area;      // Удвоенная ориентированная площадь, квадратные пиксели
-    float axis_x, axis_y;  // Единичное направление первого хода
-    int extreme;           // Край хода вдоль оси, пиксели
-    int direction;         // Направление движения по оси
-    unsigned reversals;    // Число ходов с переменой направления
-    int cross_min, cross_max; // Границы поперечного ухода, пиксели
-    TraceKind_t kind;      // Единственное событие текущего контакта
-} Trace_t;
+    int16_t x, y;             // Положение пальца, пиксели
+    uint32_t time_ms;         // Время отсчета, мс
+    float step;               // Путь от предыдущего отсчета, пиксели
+} TracePoint_t;
 
 typedef enum { TOUCH_NONE, TOUCH_SWIPE, TOUCH_TAP, TOUCH_DOUBLE, TOUCH_HOLD, TOUCH_STROKE,
-    TOUCH_WINK_LEFT, TOUCH_WINK_RIGHT, TOUCH_CIRCLE, TOUCH_SCRATCH } TouchAction_t;
+    TOUCH_WINK_LEFT, TOUCH_WINK_RIGHT, TOUCH_CIRCLE, TOUCH_SCRATCH, TOUCH_TRACK } TouchAction_t;
 typedef enum { EYE_OUTSIDE, EYE_LEFT, EYE_RIGHT } EyeHit_t;
 typedef struct {
-    Trace_t path;             // Геометрия текущего контакта
+    TracePoint_t points[TRACE_POINTS]; // По циклическому индексу отсчета
+    unsigned newest, count;   // Индекс последней точки и число доступных точек
     bool down, face;          // Активный контакт и его исходный экран
     bool blocked, skip_click; // Ожидание отпускания и подавление клика кнопки
+    bool shifted, expressed;  // Палец вышел из зоны удержания, в контакте уже была эмоция
+    float slow_travel;        // Непрерывный медленный ход, пиксели
+    TouchAction_t active;     // Последняя реакция текущего контакта
+    int origin_x, origin_y;   // Начало всего контакта, пиксели
+    int cross_travel;         // Наибольшее вертикальное отклонение от начала, пиксели
+    float travel;             // Полный путь пальца, пиксели
+    uint32_t at_last_ms;      // Последний отсчет на месте последней принятой точки, мс
     EyeHit_t first_eye;       // Глаз под пальцем при первом отсчете
     int64_t start_ms;         // Время касания, мс
     int64_t tap_ms;           // Время первого короткого касания вне глаз, мс

@@ -31,6 +31,28 @@ int main(void)
     assert(pet.mood == PET_GIGGLE);
     Pet_Update(&pet, 3000, 5, false, true);
     assert(pet.mood == PET_DANCE);
+    Pet_React(&pet, PET_LOVE, 3100, true);
+    pet.touch_expression = PET_TOUCH_HELD;
+    Pet_Update(&pet, 9100, 5, false, true);
+    assert(pet.mood == PET_LOVE && pet.since_ms == 3100);
+    Pet_Release(&pet, 9120, true);
+    Pet_Update(&pet, 9140, 5, false, false);
+    assert(pet.mood == PET_IDLE && !pet.touch_expression);
+
+    Pet_React(&pet, PET_LOVE, 9300, true);
+    pet.touch_expression = PET_TOUCH_HELD;
+    Pet_Release(&pet, 9500, false);
+    Pet_Update(&pet, 9800, 5, false, false);
+    assert(pet.mood == PET_LOVE && pet.since_ms == 9300);
+
+    assert(pet.touch_expression == PET_TOUCH_BRIEF);
+    Pet_Release(&pet, 9850, true);
+    assert(pet.mood == PET_IDLE);
+
+    pet.touch_expression = PET_TOUCH_HELD;
+    Pet_React(&pet, PET_SURPRISED, 9900, true);
+    Pet_Release(&pet, 9950, true);
+    assert(pet.mood == PET_SURPRISED);
     puts("pet: OK");
     return 0;
 }

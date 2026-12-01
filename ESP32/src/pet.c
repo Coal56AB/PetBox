@@ -7,13 +7,30 @@ void Pet_React(Pet_t *pet, PetMood_t mood, int64_t now_ms, bool contact)
 {
     if (contact)
         pet->contact_ms = now_ms;
+    pet->touch_expression = PET_TOUCH_NONE;
     pet->mood = mood;
     pet->since_ms = now_ms;
+}
+
+void Pet_Release(Pet_t *pet, int64_t now_ms, bool settle)
+{
+    pet->tracking = false;
+    if (pet->touch_expression != PET_TOUCH_NONE && settle) {
+        Pet_React(pet, PET_IDLE, now_ms, true);
+        pet->gaze_x = 0;
+        pet->gaze_y = 0;
+        pet->glance_ms = now_ms + 3000;
+    }
+    else if (pet->touch_expression == PET_TOUCH_HELD)
+        pet->touch_expression = PET_TOUCH_BRIEF;
 }
 
 /* Короткие реакции завершаются раньше фоновых состояний */
 void Pet_Update(Pet_t *pet, int64_t now_ms, unsigned sleep_minutes, bool night, bool music)
 {
+    if (pet->touch_expression == PET_TOUCH_HELD)
+        return;
+
     int64_t age = now_ms - pet->since_ms;
     int64_t idle = now_ms - pet->contact_ms;
     int64_t delay = sleep_minutes * 60000LL;

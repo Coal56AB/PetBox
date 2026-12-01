@@ -147,7 +147,7 @@ void App_Update(App_t *app)
         }
     }
 
-    if (previous_noise != app->audio.noise_serial) {
+    if (previous_noise != app->audio.noise_serial && !app->pet.tracking) {
         if (app->pet.mood == PET_SLEEP)
             App_Contact(app, PET_WAKE, SOUND_WAKE);
         else if (app->audio.noise == NOISE_VOICE)

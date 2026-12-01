@@ -48,6 +48,7 @@ static lv_obj_t *palette_preview;
 
 static lv_obj_t *menu_hint;
 static int64_t hint_until_ms, startup_profile_until_ms;
+enum { CHARGE_TOP_PX = 10 };
 static lv_obj_t *charge_icon, *charge_fill;
 static int visible_charge = -1;
 static Page_t page, target;
@@ -410,6 +411,11 @@ static void InitShape(Shape_t *shape, unsigned color)
 /* Целочисленная геометрия ограничивает инвалидацию реально измененными деталями */
 static void Place(Shape_t *s, int cx, int cy, int w, int h)
 {
+    /* Масштаб 5/4 относительно центра экрана применяется и к границам касания */
+    cx = 180 + (cx - 180) * 5 / 4;
+    cy = 180 + (cy - 180) * 5 / 4;
+    w = w * 5 / 4;
+    h = h * 5 / 4;
     int x = cx - w / 2, y = cy - h / 2;
     if (s->w != w || s->h != h) {
         lv_obj_set_size(s->object, w, h);
@@ -487,7 +493,7 @@ static void DrawEye(lv_event_t *event)
     lv_obj_get_coords(lv_event_get_target(event), &box);
     lv_draw_line_dsc_t pen;
     lv_draw_line_dsc_init(&pen);
-    pen.width = kind == SPIRAL_EYE ? 4 : 6;
+    pen.width = kind == SPIRAL_EYE ? 5 : 7;
     pen.round_start = true;
     pen.round_end = true;
     pen.color = lv_color_hex(app->settings.colors[COLOR_EYES]);
@@ -545,9 +551,11 @@ static void DrawFace(void)
     Pet_Animate(&app->pet, &pose, App_Now(), app->audio.level);
     PetMood_t mood = app->pet.mood;
     StyleFace(mood);
+    int head_x = (int)(pose.x * 0.6f);
+    int head_y = (int)(pose.y * 0.6f + pose.lift);
     for (unsigned side = 0; side < 2; ++side) {
         int sign = side ? 1 : -1;
-        int x = 180 + sign * 64 + (int)(pose.x / 4), y = 157 + pose.lift + (int)(pose.y / 5);
+        int x = 180 + sign * 64 + head_x, y = 157 + head_y;
         int height = fmaxf(3, pose.eye * 2);
         EyeKind_t kind = EyeKind(mood, side);
         if (kind == ARC_EYE)
@@ -559,17 +567,17 @@ static void DrawFace(void)
         Place(&eyes[side], x, y, pose.width * 2, height);
         Place(&pupils[side], x + pose.x / 3, y + pose.y / 3, pupil, pupil);
         Place(&glints[side], x + pose.x / 3 - pupil / 5, y + pose.y / 3 - pupil / 5, shine, shine);
-        Place(&cheeks[side], x + sign * 21, 200 + pose.lift, 25 + pose.blush, 5 + pose.blush / 2);
+        Place(&cheeks[side], x + sign * 21, 200 + head_y, 25 + pose.blush, 5 + pose.blush / 2);
         Place(&brows[side], x, y - 43 + sign * pose.tilt, 29, 6);
     }
     int mouth_w = mood == PET_SURPRISED || mood == PET_DIZZY ? 22 : 26 + pose.smile;
-    Place(&mouth, 180, 213 + pose.lift, mouth_w, 2 * pose.mouth + pose.smile);
+    Place(&mouth, 180 + head_x, 213 + head_y, mouth_w, 2 * pose.mouth + pose.smile);
     if (mood == PET_GIGGLE || mood == PET_TALK)
-        Place(&tongue, 180, 217 + pose.lift + pose.mouth / 2, mouth_w / 2, fmaxf(4, pose.mouth * 0.6f));
-    Place(&mouth_cover, 180, 202 + pose.lift, 35 + pose.smile, 2 * pose.smile);
+        Place(&tongue, 180 + head_x, 217 + head_y + pose.mouth / 2, mouth_w / 2, fmaxf(4, pose.mouth * 0.6f));
+    Place(&mouth_cover, 180 + head_x, 202 + head_y, 35 + pose.smile, 2 * pose.smile);
 }
 
-/* Все остальные страницы остаются доступными через вертикальный свайп */
+/* Главная страница и постоянные детали лица */
 void Ui_Init(App_t *device)
 {
     app = device;
@@ -587,7 +595,7 @@ void Ui_Init(App_t *device)
     InitShape(&tongue, app->settings.colors[COLOR_CHEEKS]);
     charge_icon = lv_obj_create(pages[FACE].root);
     lv_obj_remove_style_all(charge_icon);
-    lv_obj_set_pos(charge_icon, 137, 55);
+    lv_obj_set_pos(charge_icon, 137, CHARGE_TOP_PX + 6);
     lv_obj_set_size(charge_icon, 28, 14);
     lv_obj_set_style_radius(charge_icon, 3, 0);
     lv_obj_set_style_border_width(charge_icon, 1, 0);
@@ -599,12 +607,12 @@ void Ui_Init(App_t *device)
     lv_obj_set_size(charge_fill, 0, 8);
     lv_obj_set_style_bg_color(charge_fill, lv_color_hex(MINT), 0);
     lv_obj_set_style_bg_opa(charge_fill, LV_OPA_COVER, 0);
-    face_charge.object = Label(pages[FACE].root, 62, 85, "");
-    lv_obj_align(face_charge.object, LV_ALIGN_TOP_MID, 22, 49);
+    face_charge.object = Label(pages[FACE].root, CHARGE_TOP_PX + 13, 66, "");
+    lv_obj_set_x(face_charge.object, 22);
     lv_obj_add_flag(charge_icon, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(face_charge.object, LV_OBJ_FLAG_HIDDEN);
 
-    menu_hint = Label(pages[FACE].root, 274, 242, "Свайп вверх - меню");
+    menu_hint = Label(pages[FACE].root, 284, 252, "Длинный свайп вправо\nоткроет меню");
     hint_until_ms = App_Now() + 4000;
     startup_profile_until_ms = hint_until_ms;
     profile = true;
@@ -630,6 +638,14 @@ static EyeHit_t EyeAt(int x, int y)
     return EYE_OUTSIDE;
 }
 
+/* Одно начало мимики и один звук на смену жеста */
+static void TouchExpression(PetMood_t mood, Sound_t sound, bool down)
+{
+    App_Contact(app, mood, sound);
+    if (app->pet.mood == mood)
+        app->pet.touch_expression = down ? PET_TOUCH_HELD : PET_TOUCH_BRIEF;
+}
+
 /* Владельцем всего контакта остается экран первого касания */
 void Ui_Touch(bool down, int x, int y)
 {
@@ -637,8 +653,11 @@ void Ui_Touch(bool down, int x, int y)
         return;
     bool face = page == FACE;
     int64_t now = App_Now();
-    EyeHit_t eye = face ? EyeAt(x, y) : EYE_OUTSIDE;
+    bool released = touch.down && !down;
+    EyeHit_t eye = face && down && !touch.down ? EyeAt(x, y) : EYE_OUTSIDE;
     TouchAction_t action = Gesture_Sample(&touch, face, down, x, y, eye, now);
+    if (face && (released || action == TOUCH_TRACK))
+        Pet_Release(&app->pet, now, action == TOUCH_TRACK || now - touch.start_ms >= TOUCH_SETTLE_MS);
     if (action == TOUCH_SWIPE && page != PALETTE) {
         target = face ? MENU : FACE;
         app->pet.tracking = false;
@@ -653,17 +672,17 @@ void Ui_Touch(bool down, int x, int y)
         app->pet.contact_ms = now;
     }
     switch (action) {
-    case TOUCH_CIRCLE: App_Contact(app, PET_DIZZY, SOUND_SURPRISE); break;
-    case TOUCH_SCRATCH: App_Contact(app, PET_GIGGLE, SOUND_JOY); break;
-    case TOUCH_STROKE: App_Contact(app, PET_LOVE, SOUND_STROKE); break;
-    case TOUCH_HOLD: App_Contact(app, PET_SHY, SOUND_STROKE); break;
-    case TOUCH_DOUBLE: App_Contact(app, PET_SURPRISED, SOUND_SURPRISE); break;
+    case TOUCH_CIRCLE: TouchExpression(PET_DIZZY, SOUND_SURPRISE, down); break;
+    case TOUCH_SCRATCH: TouchExpression(PET_GIGGLE, SOUND_JOY, down); break;
+    case TOUCH_STROKE: TouchExpression(PET_LOVE, SOUND_STROKE, down); break;
+    case TOUCH_HOLD: TouchExpression(PET_SHY, SOUND_STROKE, down); break;
+    case TOUCH_DOUBLE: TouchExpression(PET_SURPRISED, SOUND_SURPRISE, false); break;
     case TOUCH_WINK_LEFT:
     case TOUCH_WINK_RIGHT:
         wink_side = action == TOUCH_WINK_RIGHT;
-        App_Contact(app, PET_WINK, SOUND_JOY);
+        TouchExpression(PET_WINK, SOUND_JOY, false);
         break;
-    case TOUCH_TAP: App_Contact(app, PET_CURIOUS, SOUND_JOY); break;
+    case TOUCH_TAP: TouchExpression(PET_CURIOUS, SOUND_JOY, false); break;
     default: break;
     }
 }
@@ -785,7 +804,12 @@ void Ui_Update(void)
             SavePalette();
         screen_loading = true;
         Gesture_Reset(&touch, true);
-        app->pet.tracking = false;
+        Pet_Release(&app->pet, now, true);
+        lv_scr_load_anim_t transition = LV_SCR_LOAD_ANIM_FADE_ON;
+        if (page == FACE && target == MENU)
+            transition = LV_SCR_LOAD_ANIM_MOVE_RIGHT;
+        else if (target == FACE)
+            transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
         page = target;
         if (!pages[page].root)
             Build(page);
@@ -798,7 +822,7 @@ void Ui_Update(void)
                 (struct tm){ .tm_year = 126, .tm_mon = 0, .tm_mday = 1 };
             date_field = DATE_YEAR;
         }
-        lv_scr_load_anim(pages[page].root, LV_SCR_LOAD_ANIM_FADE_ON, 170, 0, false);
+        lv_scr_load_anim(pages[page].root, transition, 170, 0, false);
         next_frame = 0;
     }
     if (now < next_frame)

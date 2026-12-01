@@ -13,15 +13,32 @@ static void Circle(int radius, int direction, int samples)
     for (int sample = 1; sample <= samples; ++sample) {
         double angle = direction * 6.2831853 * sample / samples;
         TouchAction_t action = Gesture_Sample(&contact, true, true, 150 + (int)(radius * cos(angle)),
-            160 + (int)(radius * sin(angle)), EYE_OUTSIDE, 1000 + sample * 12);
+            160 + (int)(radius * sin(angle)), EYE_OUTSIDE, 1000 + sample * 7);
         assert(action != TOUCH_SCRATCH);
         if (sample < samples * 3 / 4)
-            assert(action == TOUCH_NONE);
+            assert(action == TOUCH_NONE || action == TOUCH_STROKE);
         if (action == TOUCH_CIRCLE)
             ++circles;
     }
     assert(circles == 1);
     assert(Gesture_Sample(&contact, true, false, 150 + radius, 160, EYE_OUTSIDE, 3000) == TOUCH_NONE);
+}
+
+/* Последующие обороты большого круга сохраняют выражение без повторных звуков */
+static void RepeatedCircle(void)
+{
+    TouchGesture_t contact = {0};
+    bool recognized = false;
+    for (int step = 0; step <= 360; ++step) {
+        double angle = step * 6.2831853 / 120;
+        TouchAction_t action = Gesture_Sample(&contact, true, true, 180 + (int)(101 * cos(angle)),
+            180 + (int)(101 * sin(angle)), EYE_OUTSIDE, 100 + step * 10);
+        if (recognized)
+            assert(action == TOUCH_NONE);
+        if (action == TOUCH_CIRCLE)
+            recognized = true;
+    }
+    assert(recognized);
 }
 
 /* Одни точки на разных экранах дают разные события */
@@ -49,34 +66,32 @@ static void Screens(void)
     assert(Gesture_Sample(&contact, true, false, 244, 157, EYE_OUTSIDE, 2600) == TOUCH_WINK_RIGHT);
     Gesture_Sample(&contact, true, true, 116, 156, EYE_LEFT, 2700);
     assert(Gesture_Sample(&contact, true, false, 116, 156, EYE_LEFT, 2800) == TOUCH_WINK_LEFT);
-    for (int face = 0; face < 2; ++face) {
-        for (int y = 240; y >= 65; y -= 3)
-            assert(Gesture_Sample(&contact, face != 0, true, 180, y, EYE_OUTSIDE, 3000) == TOUCH_NONE);
-        assert(Gesture_Sample(&contact, face != 0, false, 180, 65, EYE_OUTSIDE, 3200) == TOUCH_SWIPE);
-        assert(contact.skip_click);
-    }
+
 }
 
 /* Малый шум не накапливается в поглаживание, удержание и двойное касание различимы */
 static void Face(void)
 {
     TouchGesture_t contact = {0};
-    for (int sample = 0; sample < 100; ++sample)
-        assert(Gesture_Sample(&contact, true, true, 180 + sample % 4, 200, EYE_OUTSIDE, sample * 10) == TOUCH_NONE);
-    assert(Gesture_Sample(&contact, true, false, 180, 200, EYE_OUTSIDE, 1030) == TOUCH_HOLD);
+    for (int sample = 0; sample < 100; ++sample) {
+        TouchAction_t action = Gesture_Sample(&contact, true, true, 180 + sample % 4, 200, EYE_OUTSIDE, sample * 10);
+        assert(action == (sample == 75 ? TOUCH_HOLD : TOUCH_NONE));
+    }
+    assert(Gesture_Sample(&contact, true, false, 180, 200, EYE_OUTSIDE, 1030) == TOUCH_NONE);
     Gesture_Sample(&contact, true, true, 180, 200, EYE_OUTSIDE, 1100);
     assert(Gesture_Sample(&contact, true, false, 180, 200, EYE_OUTSIDE, 1120) == TOUCH_TAP);
     Gesture_Sample(&contact, true, true, 182, 198, EYE_OUTSIDE, 1200);
     assert(Gesture_Sample(&contact, true, false, 182, 198, EYE_OUTSIDE, 1250) == TOUCH_DOUBLE);
     Gesture_Sample(&contact, true, true, 170, 156, EYE_OUTSIDE, 1400);
-    assert(Gesture_Sample(&contact, true, false, 240, 156, EYE_RIGHT, 1700) == TOUCH_STROKE);
+    Gesture_Sample(&contact, true, true, 213, 156, EYE_RIGHT, 1450);
+    assert(Gesture_Sample(&contact, true, false, 251, 156, EYE_RIGHT, 1510) == TOUCH_STROKE);
     for (int angle = 0; angle <= 90; angle += 15) {
         Gesture_Reset(&contact, false);
         unsigned scratches = 0;
         for (int step = 0; step < 120; ++step) {
             int distance = abs(step % 40 - 20) * 2;
             TouchAction_t action = Gesture_Sample(&contact, true, true, 100 + (int)(distance * cos(angle * 0.0174533)),
-                100 + (int)(distance * sin(angle * 0.0174533)), EYE_OUTSIDE, step * 12);
+                100 + (int)(distance * sin(angle * 0.0174533)), EYE_OUTSIDE, step * 4);
             if (action == TOUCH_SCRATCH)
                 ++scratches;
         }
@@ -84,12 +99,152 @@ static void Face(void)
     }
 }
 
+/* Долгое касание допускает смену жеста без паузы и без повторного старта при отпускании */
+static void Continuous(void)
+{
+    TouchGesture_t contact = {0};
+    Gesture_Sample(&contact, true, true, 170, 100, EYE_OUTSIDE, 0);
+    assert(Gesture_Sample(&contact, true, true, 170, 100, EYE_OUTSIDE, 750) == TOUCH_HOLD);
+    assert(Gesture_Sample(&contact, true, true, 170, 110, EYE_OUTSIDE, 760) == TOUCH_NONE);
+    assert(Gesture_Sample(&contact, true, true, 170, 142, EYE_OUTSIDE, 786) == TOUCH_NONE);
+    assert(Gesture_Sample(&contact, true, true, 170, 184, EYE_OUTSIDE, 820) == TOUCH_STROKE);
+    assert(Gesture_Sample(&contact, true, true, 170, 205, EYE_OUTSIDE, 850) == TOUCH_NONE);
+    for (int index = 0; index < 60; ++index) {
+        int x = 170 + abs(index % 20 - 10) * 4;
+        Gesture_Sample(&contact, true, true, x, 205, EYE_OUTSIDE, 860 + index * 7);
+    }
+    assert(contact.active == TOUCH_SCRATCH);
+    for (int index = 0; index <= 40; ++index) {
+        double angle = index * 6.2831853 / 40;
+        Gesture_Sample(&contact, true, true, 180 + (int)(28 * cos(angle)),
+            205 + (int)(28 * sin(angle)), EYE_OUTSIDE, 1300 + index * 7);
+    }
+    assert(contact.active == TOUCH_CIRCLE);
+    for (int y = 205; y > 95; y -= 3)
+        Gesture_Sample(&contact, true, true, 208, y, EYE_OUTSIDE, 1610 + (205 - y));
+    assert(contact.active == TOUCH_STROKE);
+    assert(Gesture_Sample(&contact, true, true, 208, 95, EYE_OUTSIDE, 6100) == TOUCH_NONE);
+    assert(Gesture_Sample(&contact, true, false, 208, 95, EYE_OUTSIDE, 6200) == TOUCH_NONE);
+}
+
+/* Направление, прямота и длина навигации проверяются на границе с поглаживанием */
+static void Navigation(void)
+{
+    for (int face = 0; face < 2; ++face) {
+        int sign = face ? 1 : -1;
+        for (int length = MENU_SWIPE_PX - 1; length <= MENU_SWIPE_PX; ++length) {
+            TouchGesture_t contact = {0};
+            int start = face ? 80 : 280;
+            for (int x = 0; x <= length; ++x)
+                assert(Gesture_Sample(&contact, face != 0, true, start + sign * x, 170 + x / 10,
+                    EYE_OUTSIDE, 100 + x * 2) == TOUCH_NONE);
+            TouchAction_t release = Gesture_Sample(&contact, face != 0, false, start + sign * length,
+                170 + length / 10, EYE_OUTSIDE, 470);
+            assert((release == TOUCH_SWIPE) == (length == MENU_SWIPE_PX));
+            assert(contact.skip_click);
+        }
+        for (int direction = -1; direction <= 1; direction += 2) {
+            TouchGesture_t contact = {0};
+            unsigned strokes = 0;
+            for (int travel = 0; travel <= 300; ++travel) {
+                int y = 180 + direction * (75 - abs(travel % 150 - 75));
+                TouchAction_t action = Gesture_Sample(&contact, face != 0, true, 180, y, EYE_OUTSIDE, 1200 + travel);
+                assert(action == TOUCH_NONE || action == TOUCH_STROKE);
+                if (action == TOUCH_STROKE)
+                    ++strokes;
+            }
+            assert(strokes == (unsigned)face);
+            assert(Gesture_Sample(&contact, face != 0, false, 180, 180, EYE_OUTSIDE, 2200) == TOUCH_NONE);
+        }
+    }
+
+    /* Обратный, диагональный и ломаный ход с большим итоговым смещением */
+    for (int variant = 0; variant < 3; ++variant) {
+        TouchGesture_t contact = {0};
+        int start = variant == 0 ? 260 : 65;
+        int end = variant == 0 ? 65 : 260;
+        Gesture_Sample(&contact, true, true, start, 160, EYE_OUTSIDE, 1000);
+        if (variant == 2) {
+            Gesture_Sample(&contact, true, true, 180, 160, EYE_OUTSIDE, 1030);
+            Gesture_Sample(&contact, true, true, 105, 160, EYE_OUTSIDE, 1060);
+        }
+        assert(Gesture_Sample(&contact, true, false, end, variant == 1 ? 250 : 160,
+            EYE_OUTSIDE, 1150) != TOUCH_SWIPE);
+    }
+}
+
+/* Одна траектория в двух темпах. Медленное движение сохраняет только взгляд */
+static void Pace(void)
+{
+    for (int shape = 0; shape < 3; ++shape) {
+        for (int slow = 0; slow < 3; ++slow) {
+            TouchGesture_t contact = {0};
+            int x = 0, y = 0, ms = 100;
+            for (int step = 0; step <= 120; ++step) {
+                if (shape == 0) {
+                    x = 170;
+                    y = 100 + step;
+                }
+                else if (shape == 1) {
+                    x = 150 + (int)(38 * cos(step * 6.2831853 / 120));
+                    y = 180 + (int)(38 * sin(step * 6.2831853 / 120));
+                }
+                else {
+                    x = 150 + abs(step % 40 - 20) * 2;
+                    y = 180;
+                }
+                ms = 100 + step * (slow == 2 ? 28 : slow == 1 ? 5 : 1);
+                TouchAction_t action = Gesture_Sample(&contact, true, true, x, y, EYE_OUTSIDE, ms);
+                if (slow)
+                    assert(action == TOUCH_NONE || action == TOUCH_TRACK);
+            }
+            TouchAction_t wanted[] = { TOUCH_STROKE, TOUCH_CIRCLE, TOUCH_SCRATCH };
+            if (slow)
+                assert(!contact.expressed);
+            else
+                assert(contact.active == wanted[shape]);
+            assert(Gesture_Sample(&contact, true, false, x, y, EYE_OUTSIDE, ms + 20) == TOUCH_NONE);
+        }
+    }
+
+    /* Долгий медленный ход вправо остается на лице. Быстрый ход и последующее замедление различимы */
+    TouchGesture_t contact = {0};
+    for (int x = 70; x <= 270; ++x) {
+        TouchAction_t action = Gesture_Sample(&contact, true, true, x, 180, EYE_OUTSIDE, x * 14);
+        assert(action == TOUCH_NONE || action == TOUCH_TRACK);
+    }
+    assert(Gesture_Sample(&contact, true, false, 270, 180, EYE_OUTSIDE, 3800) == TOUCH_NONE);
+    Gesture_Sample(&contact, true, true, 150, 100, EYE_OUTSIDE, 4000);
+    Gesture_Sample(&contact, true, true, 150, 140, EYE_OUTSIDE, 4060);
+    assert(Gesture_Sample(&contact, true, true, 150, 175, EYE_OUTSIDE, 4120) == TOUCH_STROKE);
+    unsigned tracking = 0;
+    for (int x = 151; x <= 240; ++x) {
+        TouchAction_t action = Gesture_Sample(&contact, true, true, x, 175, EYE_OUTSIDE, 4180 + (x - 150) * 18);
+        assert(action == TOUCH_NONE || action == TOUCH_TRACK);
+        if (action == TOUCH_TRACK)
+            ++tracking;
+    }
+    assert(tracking == 1 && contact.active == TOUCH_TRACK);
+    Gesture_Sample(&contact, true, true, 240, 175, EYE_OUTSIDE, 5700);
+    Gesture_Sample(&contact, true, true, 240, 136, EYE_OUTSIDE, 5750);
+    assert(Gesture_Sample(&contact, true, true, 240, 94, EYE_OUTSIDE, 5800) == TOUCH_STROKE);
+    Gesture_Reset(&contact, false);
+    Gesture_Sample(&contact, true, true, 150, 100, EYE_OUTSIDE, 5900);
+    assert(Gesture_Sample(&contact, true, false, 150, 212, EYE_OUTSIDE, 5940) == TOUCH_NONE);
+    Gesture_Sample(&contact, true, true, 150, 100, EYE_OUTSIDE, 6000);
+    assert(Gesture_Sample(&contact, true, false, 150, 163, EYE_OUTSIDE, 6470) == TOUCH_NONE);
+}
+
 int main(void)
 {
     Circle(27, 1, 16);
     Circle(64, -1, 90);
+    RepeatedCircle();
     Screens();
     Face();
+    Navigation();
+    Continuous();
+    Pace();
     puts("screen input and gestures: OK");
     return 0;
 }
