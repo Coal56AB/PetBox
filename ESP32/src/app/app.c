@@ -17,10 +17,15 @@ static bool Night(const App_t *app)
     return app->sensors.clock_valid && (app->sensors.date.tm_hour < 7 || app->sensors.date.tm_hour >= 22);
 }
 
+static bool PetSounds(const App_t *app)
+{
+    return app->settings.values[SET_SOUNDS] && !app->settings.dnd && !Night(app);
+}
+
 /* Уведомление таймера управляется общей громкостью */
 static void Effect(App_t *app, Sound_t sound)
 {
-    if (sound == SOUND_TIMER || (sound != SOUND_NONE && app->settings.values[SET_SOUNDS] && !Night(app)))
+    if (sound == SOUND_TIMER || (sound != SOUND_NONE && PetSounds(app)))
         Audio_Command(AUDIO_CHIME, sound);
 }
 
@@ -90,7 +95,7 @@ void App_Adjust(App_t *app, Setting_t field, int delta)
 {
     if ((unsigned)field >= SET_COUNT)
         return;
-    int old = app->settings.values[field];
+    int old = Setting_Value(&app->settings, field);
     int value = old + delta;
     if (value < (int)Setting_Min(field))
         value = Setting_Min(field);
@@ -98,7 +103,10 @@ void App_Adjust(App_t *app, Setting_t field, int delta)
         value = Setting_Max(field);
     if (value == old)
         return;
-    app->settings.values[field] = (uint16_t)value;
+    if (field == SET_DND)
+        app->settings.dnd = (uint8_t)value;
+    else
+        app->settings.values[field] = (uint16_t)value;
     if (field == SET_VOLUME)
         Audio_Command(AUDIO_VOLUME, value);
     else if (field == SET_SENSE)
@@ -249,7 +257,8 @@ static void UpdateAlarms(App_t *app, int64_t now)
         Alarm_Acknowledge(&app->reminders, now, false);
         app->reminder_notice = reminders;
         app->reminder_until_ms = now + 3000;
-        Audio_Command(AUDIO_NOTICE, ScheduleVolume(app->settings.reminders, reminders));
+        if (!app->settings.dnd)
+            Audio_Command(AUDIO_NOTICE, ScheduleVolume(app->settings.reminders, reminders));
     }
 }
 
@@ -301,7 +310,7 @@ void App_Update(App_t *app)
         }
     }
 
-    if (previous_noise != app->audio.noise_serial && !app->pet.tracking) {
+    if (previous_noise != app->audio.noise_serial && !app->pet.tracking && !app->settings.dnd) {
         if (app->pet.mood == PET_SLEEP)
             Contact(app, PET_WAKE, SOUND_WAKE, false);
         else if (app->audio.noise == NOISE_VOICE)
@@ -311,7 +320,8 @@ void App_Update(App_t *app)
                 app->audio.noise == NOISE_CLAP ? SOUND_SURPRISE : SOUND_STARTLE, false);
     }
     /* Слабый боковой звук ведет взгляд, касание и сон сохраняют приоритет */
-    if (previous_look != app->audio.look_serial && !app->pet.tracking && app->pet.mood != PET_SLEEP) {
+    if (previous_look != app->audio.look_serial && !app->pet.tracking && app->pet.mood != PET_SLEEP &&
+        !app->settings.dnd) {
         int projection = App_SoundProjection(app);
         app->pet.gaze_x = projection * 21 / 100;
         app->pet.gaze_y = -projection * 7 / 100;
@@ -338,5 +348,5 @@ void App_Update(App_t *app)
     UpdateAlarms(app, now);
     if (Pomodoro_Update(&app->pomodoro, now))
         PomodoroNotice(app, now);
-    Audio_PetState(HeldVoice(app, now), app->settings.values[SET_SOUNDS] && !Night(app));
+    Audio_PetState(HeldVoice(app, now), PetSounds(app));
 }

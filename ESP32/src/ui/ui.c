@@ -187,7 +187,7 @@ static void Click(lv_event_t *event)
             int amount = setting_field == SET_SLEEP || setting_field == SET_SOUNDS || setting_field == SET_MIC_FLIP ? 1 : 5;
             if (setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV)
                 amount = 10;
-            if (setting_field == SET_DETAIL)
+            if (setting_field == SET_DETAIL || setting_field == SET_DND)
                 amount = 1;
             App_Adjust(app, setting_field, step * amount);
             if (setting_field == SET_DETAIL) {
@@ -753,7 +753,7 @@ static void Refresh(View_t *view)
     static const char *const settings[SET_COUNT] = { [SET_LIGHT] = "Яркость", [SET_VOLUME] = "Громкость",
         [SET_SOUNDS] = "Звуки питомца", [SET_SENSE] = "Чувствительность", [SET_SLEEP] = "Сон через",
         [SET_EMPTY_MV] = "Батарея 0%", [SET_FULL_MV] = "Батарея 100%", [SET_MIC_FLIP] = "Стороны звука",
-        [SET_DETAIL] = "Вид утилит" };
+        [SET_DETAIL] = "Вид утилит", [SET_DND] = "Не беспокоить" };
     struct tm *date = &app->sensors.date;
     unsigned seconds = (app->left_ms + 999) / 1000;
     char battery_text[48];
@@ -882,7 +882,7 @@ static void Refresh(View_t *view)
                 Ui_Text(&view->action, sample == PACE_FOLLOW ? "Ориентир %u пикс/с" : "Вход от %u пикс/с", threshold[sample]);
             break;
         }
-        SettingsArt_Update(view->root, setting_field, app->settings.values[setting_field]);
+        SettingsArt_Update(view->root, setting_field, Setting_Value(&app->settings, setting_field));
         lv_obj_clear_flag(setting_minus, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(setting_plus, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(measure_button, LV_OBJ_FLAG_HIDDEN);
@@ -897,8 +897,10 @@ static void Refresh(View_t *view)
             Ui_Text(&view->detail, "%s", app->settings.values[SET_MIC_FLIP] ? "Зеркально" : "Обычно");
         else if (setting_field == SET_SOUNDS)
             Ui_Text(&view->detail, "%s", app->settings.values[SET_SOUNDS] ? "Включены" : "Выключены");
+        else if (setting_field == SET_DND)
+            Ui_Text(&view->detail, "%s", app->settings.dnd ? "Вкл." : "Выкл.");
         else
-            Ui_Text(&view->detail, "%u %s", app->settings.values[setting_field], setting_field == SET_SLEEP ? "мин" : "%");
+            Ui_Text(&view->detail, "%u %s", Setting_Value(&app->settings, setting_field), setting_field == SET_SLEEP ? "мин" : "%");
         if (app->sensors.storage_error)
             Ui_Text(&view->action, "Ошибка памяти NVS");
         else if (setting_field == SET_SENSE && app->settings.values[SET_SENSE] && app->audio.ready) {

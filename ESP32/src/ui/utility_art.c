@@ -207,8 +207,10 @@ void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value)
     unsigned degrees = (LV_CLAMP(low, value, high) - low) * 70 / (high - low);
     if (scale_degrees != degrees)
         RefreshArea(screen, 121, 57, 239, 81);
-    if (scale_field != (unsigned)field)
-        RefreshArea(screen, 117, 300, 243, 306);
+    if (scale_field != (unsigned)field) {
+        int half_width = (SET_COUNT - 1) * 7 + 7;
+        RefreshArea(screen, 180 - half_width, 300, 180 + half_width, 306);
+    }
     scale_degrees = degrees;
     scale_field = field;
 }

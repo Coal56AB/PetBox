@@ -24,7 +24,8 @@ static void TouchSample(bool down, int x, int y)
 static unsigned BacklightLevel(int64_t now_ms)
 {
     unsigned normal = app.settings.values[SET_LIGHT];
-    if (!Ui_FaceVisible() || app.alarms.ringing || now_ms < app.reminder_until_ms || now_ms < reveal_until_ms)
+    if (!Ui_FaceVisible() || app.alarms.ringing || now_ms < reveal_until_ms ||
+        (!app.settings.dnd && now_ms < app.reminder_until_ms))
         return normal;
     if (app.pet.mood != PET_DROWSY && app.pet.mood != PET_SLEEP)
         return normal;

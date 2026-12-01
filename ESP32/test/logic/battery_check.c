@@ -70,7 +70,7 @@ static void Storage(void)
     assert(settings.values[SET_EMPTY_MV] == EMPTY_MV && settings.values[SET_FULL_MV] == FULL_MV);
     const uint16_t legacy_v2[] = {2, 70, 25, 1, 60, 9, 3190, 4090};
     Settings_Decode(&settings, legacy_v2, sizeof(legacy_v2));
-    assert(settings.version == 8 && settings.values[SET_VOLUME] == 25);
+    assert(settings.version == 9 && settings.values[SET_VOLUME] == 25);
     assert(settings.values[SET_EMPTY_MV] == 3190 && settings.values[SET_FULL_MV] == 4090);
     assert(settings.colors[COLOR_EYES] == 0xf3f2db && settings.colors[COLOR_CHEEKS] == 0xe7a49b);
     assert(settings.colors[COLOR_EXPRESSION] == 0x9fe5cd);
@@ -79,7 +79,7 @@ static void Storage(void)
         uint32_t colors[3];  // Цвет по индексу детали
     } legacy_v3 = {{3, 70, 25, 1, 60, 9, 3190, 4090}, {0x123456, 0x345678, 0x781234}};
     Settings_Decode(&settings, &legacy_v3, sizeof(legacy_v3));
-    assert(settings.version == 8 && !settings.values[SET_MIC_FLIP] && settings.values[SET_SENSE] == 60);
+    assert(settings.version == 9 && !settings.values[SET_MIC_FLIP] && settings.values[SET_SENSE] == 60);
     assert(settings.colors[COLOR_CHEEKS] == 0x781234 && settings.values[SET_FULL_MV] == 4090);
     Settings_t old_layout = settings;
     old_layout.version = 4;
@@ -120,7 +120,7 @@ static void Storage(void)
     memcpy(legacy_v7, &settings, sizeof(legacy_v7));
     legacy_v7[55] = 0xff;
     Settings_Decode(&restored, legacy_v7, sizeof(legacy_v7));
-    assert(restored.version == 8 && restored.values[SET_DETAIL] == 1 && restored.pace[PACE_STROKE] == 591);
+    assert(restored.version == 9 && restored.values[SET_DETAIL] == 1 && restored.pace[PACE_STROKE] == 591);
     assert(memcmp(&restored.alarms[0], &settings.alarms[0], sizeof(AlarmConfig_t)) == 0);
     for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
         assert(!restored.reminders[slot].enabled && !restored.reminders[slot].days);
@@ -130,6 +130,7 @@ static void Storage(void)
 
     /* Записи двух раздельных расписаний восстанавливаются независимо */
     settings.version = 8;
+    settings.dnd = 1; // Байт хвостового выравнивания прежнего формата
     settings.reminders[0] = (AlarmConfig_t){ .hour = 17, .minute = 15, .days = 64, .volume = 30, .enabled = 1 };
     settings.reminders[1] = (AlarmConfig_t){ .hour = 25, .enabled = 1 };
     settings.colors[COLOR_EYES] = 0xffffffff;
@@ -140,8 +141,19 @@ static void Storage(void)
     assert(memcmp(&restored.alarms[0], &settings.alarms[0], sizeof(AlarmConfig_t)) == 0);
     assert(memcmp(&restored.reminders[0], &settings.reminders[0], sizeof(AlarmConfig_t)) == 0);
     assert(restored.reminders[1].hour == 12 && !restored.reminders[1].enabled);
+    assert(!Setting_Value(&restored, SET_DND));
 
-    /* Усеченная запись версии 8 остается неизвестным форматом */
+    /* Версия 9 сохраняет переключатель отдельно от старых настроек */
+    settings.version = 9;
+    assert(Setting_Min(SET_DND) == 0 && Setting_Max(SET_DND) == 1);
+    Settings_Decode(&restored, &settings, sizeof(settings));
+    assert(Setting_Value(&restored, SET_DND) == 1 && Setting_Value(&restored, SET_DETAIL) == 1);
+    assert(memcmp(&restored.reminders[0], &settings.reminders[0], sizeof(AlarmConfig_t)) == 0);
+    settings.dnd = 2;
+    Settings_Decode(&restored, &settings, sizeof(settings));
+    assert(!Setting_Value(&restored, SET_DND) && Setting_Value(&restored, SET_DETAIL) == 1);
+
+    /* Усеченная запись версии 9 остается неизвестным форматом */
     Settings_Decode(&restored, &settings, sizeof(legacy_v7));
     assert(!restored.alarms[0].enabled && !restored.reminders[0].enabled);
 }
