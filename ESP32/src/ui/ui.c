@@ -223,6 +223,7 @@ static void Click(lv_event_t *event)
             editor_auto = !editor_auto;
         else if (action == ACTION) {
             bool write_date = editor_time_changed || (!app->sensors.clock_valid && !editor_auto);
+            editor.tm_sec = 0;
             if (!write_date || Services_SetClock(editor)) {
                 App_ClockZone(app, editor_zone, editor_auto);
                 CloseClockEditor();

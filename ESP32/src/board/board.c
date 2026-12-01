@@ -132,9 +132,9 @@ bool Board_SetClock(const Board_t *board, struct tm date)
 {
     if (!board->rtc || date.tm_year < 100 || date.tm_year > 199 || date.tm_mday < 1 ||
         date.tm_mday > Board_MonthDays(date.tm_year + 1900, date.tm_mon + 1) ||
-        date.tm_hour < 0 || date.tm_hour > 23 || date.tm_min < 0 || date.tm_min > 59)
+        date.tm_hour < 0 || date.tm_hour > 23 || date.tm_min < 0 || date.tm_min > 59 ||
+        date.tm_sec < 0 || date.tm_sec > 59)
         return false;
-    date.tm_sec = 0;
     if (mktime(&date) == (time_t)-1)
         return false;
 
@@ -142,7 +142,7 @@ bool Board_SetClock(const Board_t *board, struct tm date)
     if (i2c_master_transmit_receive(board->rtc, &reg, 1, &control, 1, 15) != ESP_OK)
         return false;
     uint8_t mode[] = { reg, control & ~0x22 };
-    uint8_t calendar[] = { 3, RTC_FORMAT_2000, 0, Bcd(date.tm_min), Bcd(date.tm_hour), Bcd(date.tm_mday),
+    uint8_t calendar[] = { 3, RTC_FORMAT_2000, Bcd(date.tm_sec), Bcd(date.tm_min), Bcd(date.tm_hour), Bcd(date.tm_mday),
         date.tm_wday, Bcd(date.tm_mon + 1), Bcd(date.tm_year - 100) };
     return i2c_master_transmit(board->rtc, mode, sizeof(mode), 15) == ESP_OK &&
         i2c_master_transmit(board->rtc, calendar, sizeof(calendar), 15) == ESP_OK;
