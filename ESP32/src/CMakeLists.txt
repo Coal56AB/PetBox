@@ -10,7 +10,7 @@ idf_component_register(
          "audio/speech_segment.c" "audio/speech_screen.c"
          "audio/mp3_source.c" "audio/mp3_index.c" "audio/id3.c" "audio/wav_source.c" "audio/src16.c" "audio/tracks_screen.c"
          "ui/ui.c" "ui/widgets.c" "ui/clock_face.c" "ui/utility_art.c" "diagnostics/performance.c"
-         "network/network.c" "network/network_clock.c" "network/network_screen.c" "network/network_https.c"
+         "network/network.c" "network/network_clock.c" "network/network_screen.c" "network/network_https.c" "network/setup_portal.c"
          "network/weather_data.c" "network/weather_service.c" "network/weather_screen.c"
          "network/radio_stream.c" "network/speech_gateway.c"
          "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c"
@@ -19,7 +19,7 @@ idf_component_register(
     EMBED_FILES "audio/pet_voice.pcm"
     REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format
              esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi wifi_provisioning
-             esp_http_client esp-tls mbedtls json)
+             esp_http_client esp_http_server esp-tls mbedtls json)
 
 idf_component_get_property(petbox_lvgl lvgl__lvgl COMPONENT_LIB)
 target_compile_definitions(${petbox_lvgl} PRIVATE LV_MEM_POOL_ALLOC=Display_LvglPool

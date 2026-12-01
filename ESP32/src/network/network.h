@@ -2,6 +2,8 @@
 
 #include <stdbool.h>
 
+enum { NETWORK_SETUP_HOST_BYTES = 16 }; // Адрес временной точки IPv4 в точечной записи
+
 typedef enum {
     NETWORK_ENABLE, NETWORK_DISABLE, NETWORK_BEGIN_SETUP, NETWORK_CANCEL_SETUP, NETWORK_FORGET
 } NetworkCommand_t;
@@ -21,6 +23,7 @@ typedef struct {
     char ssid[20];   // Имя временной точки, байты UTF-8 по позиции
     char key[13];    // Ключ временной точки, символы ASCII по позиции
     char proof[13];  // Код подтверждения сеанса, символы ASCII по позиции
+    char host[NETWORK_SETUP_HOST_BYTES]; // Адрес страницы, пустая строка без серверного режима
 } NetworkSetupInfo_t;
 
 /* Выделяет очереди и запускает владельца сети после инициализации NVS */

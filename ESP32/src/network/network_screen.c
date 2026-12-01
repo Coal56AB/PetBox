@@ -13,7 +13,7 @@ static NetworkStatus_t network_state;
 static lv_obj_t *symbol, *primary_button, *secondary_button;
 static lv_obj_t *weather_button;
 static void (*open_weather)(void);
-static Label_t state_label, ssid_label, key_label, proof_label, primary_label, secondary_label;
+static Label_t state_label, ssid_label, key_label, proof_label, portal_label, primary_label, secondary_label;
 static WifiAction_t primary_action, secondary_action;
 static uint32_t forget_started_ms;
 static bool forget_armed, setup_owned, setup_started, cancel_pending;
@@ -47,9 +47,11 @@ static void ClearSetup(void)
     Ui_Text(&ssid_label, "");
     Ui_Text(&key_label, "");
     Ui_Text(&proof_label, "");
+    Ui_Text(&portal_label, "");
     memset(ssid_label.text, 0, sizeof(ssid_label.text));
     memset(key_label.text, 0, sizeof(key_label.text));
     memset(proof_label.text, 0, sizeof(proof_label.text));
+    memset(portal_label.text, 0, sizeof(portal_label.text));
 }
 
 void NetworkScreen_Update(void)
@@ -133,6 +135,7 @@ void NetworkScreen_Build(lv_obj_t *screen, void (*weather)(void))
     ssid_label.object = Ui_Label(screen, 135, 320, "");
     key_label.object = Ui_Label(screen, 175, 320, "");
     proof_label.object = Ui_Label(screen, 211, 320, "");
+    portal_label.object = Ui_Label(screen, 238, 230, "");
     lv_obj_set_style_text_color(ssid_label.object, lv_color_hex(MINT), 0);
 
     primary_label.object = Ui_Button(screen, 180, 218, 180, "");
@@ -162,7 +165,7 @@ void NetworkScreen_Refresh(void)
     if (setup) {
         lv_obj_add_flag(symbol, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_y(state_label.object, 89 - 13);
-        lv_obj_set_y(primary_button, 270 - 21);
+        lv_obj_set_y(primary_button, 278 - 21);
         Ui_Text(&state_label, "%s", network_state.phase == NETWORK_SETUP ? "Настройка сети" : "Подготовка");
         Ui_Text(&primary_label, "Отмена");
         primary_action = WIFI_CANCEL;
@@ -173,6 +176,7 @@ void NetworkScreen_Refresh(void)
             Ui_Text(&ssid_label, "%s", info.ssid);
             Ui_Text(&key_label, "Ключ %s", info.key);
             Ui_Text(&proof_label, "Код %s", info.proof);
+            Ui_Text(&portal_label, "%s", info.host);
         }
         else
             ClearSetup();
