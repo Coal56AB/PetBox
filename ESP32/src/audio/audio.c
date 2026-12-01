@@ -570,6 +570,21 @@ static void SendSpeech(uint32_t request)
     }
 }
 
+/* Ошибка возвращает фразу той же сессии, отмененная фраза освобождается. */
+static void ReturnSpeech(void)
+{
+    SpeechGatewayClip_t clip;
+    if (!SpeechGateway_TakeClip(&clip))
+        return;
+    if (!speech_pcm && state.speech_status == SPEECH_STATUS_SENDING &&
+        state.speech_sent && state.speech_request == clip.request) {
+        speech_pcm = clip.allocation;
+        state.speech_status = SPEECH_STATUS_READY;
+    }
+    else
+        heap_caps_free(clip.allocation);
+}
+
 /* Прослушивание ограничено границами выделенной фразы. */
 static void ReplaySpeech(void)
 {
@@ -1279,6 +1294,7 @@ static void AudioTask(void *context)
             Command(request);
         if (atomic_exchange_explicit(&speech_cancel, false, memory_order_acquire))
             CancelSpeech();
+        ReturnSpeech();
         ApplyPetState();
         unsigned ring_level = atomic_load_explicit(&ring_volume, memory_order_relaxed);
         bool timer_signal = alarm_left || (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER);

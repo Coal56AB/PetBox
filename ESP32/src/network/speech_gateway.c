@@ -19,6 +19,7 @@ typedef struct {
 } SpeechJob_t;
 
 static QueueHandle_t jobs;                    // Вход одного сетевого владельца
+static QueueHandle_t returned;                // Буфер неудавшейся отправки для аудиозадачи
 static _Atomic(QueueHandle_t) responses;      // Снимок ответа для прикладной задачи
 static _Atomic uint32_t active;               // Номер запроса, старший бит отмечает отмену
 
@@ -54,11 +55,15 @@ static void SpeechTask(void *context)
             NetworkHttps_Post(job.url, &payload, result.text, sizeof(result.text), &received, &status) == NETWORK_HTTPS_OK &&
             !memchr(result.text, '\0', received))
             result.ok = true;
-        if (!result.ok)
+        if (!result.ok) {
             result.text[0] = 0;
+            SpeechGatewayClip_t clip = { .request = job.request, .allocation = job.allocation };
+            if (!Canceled(&job) && xQueueSend(returned, &clip, 0) == pdTRUE)
+                job.allocation = NULL;
+        }
         heap_caps_free(job.allocation);
-        xQueueOverwrite(atomic_load_explicit(&responses, memory_order_acquire), &result);
         atomic_store_explicit(&active, 0, memory_order_release);
+        xQueueOverwrite(atomic_load_explicit(&responses, memory_order_acquire), &result);
     }
 }
 
@@ -67,8 +72,10 @@ static bool InitGateway(void)
 {
     QueueHandle_t inbox = xQueueCreate(1, sizeof(SpeechJob_t));
     QueueHandle_t outbox = xQueueCreate(1, sizeof(SpeechGatewayResponse_t));
-    if (inbox && outbox && xTaskCreate(SpeechTask, "speech_net", 6144, inbox, 3, NULL) == pdPASS) {
+    QueueHandle_t clips = xQueueCreate(1, sizeof(SpeechGatewayClip_t));
+    if (inbox && outbox && clips && xTaskCreate(SpeechTask, "speech_net", 6144, inbox, 3, NULL) == pdPASS) {
         jobs = inbox;
+        returned = clips;
         atomic_store_explicit(&responses, outbox, memory_order_release);
         return true;
     }
@@ -76,6 +83,8 @@ static bool InitGateway(void)
         vQueueDelete(inbox);
     if (outbox)
         vQueueDelete(outbox);
+    if (clips)
+        vQueueDelete(clips);
     return false;
 }
 
@@ -113,4 +122,9 @@ bool SpeechGateway_Response(SpeechGatewayResponse_t *response)
 {
     QueueHandle_t outbox = atomic_load_explicit(&responses, memory_order_acquire);
     return outbox && response && xQueueReceive(outbox, response, 0) == pdTRUE;
+}
+
+bool SpeechGateway_TakeClip(SpeechGatewayClip_t *clip)
+{
+    return returned && xQueueReceive(returned, clip, 0) == pdTRUE;
 }

@@ -7,7 +7,7 @@ enum {
     CAPTURE_X = 142      // Центр основной кнопки рядом с воспроизведением, пиксели
 };
 
-static Label_t caption, capture_label;
+static Label_t caption, capture_label, send_label;
 static lv_obj_t *meter, *send_button, *icon;
 static int reply_mouth = -1; // Высота раскрытия рта, пиксели, -1 для микрофона
 static TransportButton_t replay;
@@ -114,7 +114,8 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     lv_obj_t *play_label = Ui_Button(root, 245, 271, 58, "");
     Ui_TransportAttach(&replay, play_label, TRANSPORT_PLAY);
     lv_obj_add_event_cb(replay.button, Replay, LV_EVENT_CLICKED, NULL);
-    send_button = lv_obj_get_parent(Ui_Button(root, 180, 321, 128, "Отправить"));
+    send_label.object = Ui_Button(root, 180, 321, 128, "");
+    send_button = lv_obj_get_parent(send_label.object);
     lv_obj_add_event_cb(send_button, Send, LV_EVENT_CLICKED, NULL);
     SpeechScreen_Show(SPEECH_STATUS_IDLE, 0, 0, false, false, false);
 }
@@ -141,6 +142,7 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseco
     };
     bool listening = status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE;
     bool ready = status == SPEECH_STATUS_READY;
+    bool retry = status == SPEECH_STATUS_GATEWAY_ERROR;
     int mouth = replying ? 4 + (int)(level > 50 ? 50 : level) / 3 : -1;
     if (mouth != reply_mouth) {
         if (replying != (reply_mouth >= 0)) {
@@ -166,8 +168,10 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseco
         lv_obj_clear_flag(replay.button, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(replay.button, LV_OBJ_FLAG_HIDDEN);
-    if (ready && can_send)
+    if ((ready || retry) && can_send) {
+        Ui_Text(&send_label, "%s", retry ? "Повторить" : "Отправить");
         lv_obj_clear_flag(send_button, LV_OBJ_FLAG_HIDDEN);
+    }
     else
         lv_obj_add_flag(send_button, LV_OBJ_FLAG_HIDDEN);
     Ui_TransportUpdate(&replay, playing ? TRANSPORT_STOP : TRANSPORT_PLAY);

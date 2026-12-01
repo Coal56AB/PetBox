@@ -374,7 +374,9 @@ void App_ToggleSpeech(App_t *app)
 
 void App_SendSpeech(App_t *app)
 {
-    if (!app->audio.speech_gateway || App_SpeechStatus(app) != SPEECH_STATUS_READY || app->audio.speech_playing)
+    SpeechStatus_t status = App_SpeechStatus(app);
+    if (!app->audio.speech_gateway || app->audio.speech_status != SPEECH_STATUS_READY || app->audio.speech_playing ||
+        (status != SPEECH_STATUS_READY && status != SPEECH_STATUS_GATEWAY_ERROR))
         return;
     app->speech_serial = app->speech_serial == INT32_MAX ? 1 : app->speech_serial + 1;
     app->speech_pending = Audio_Command(AUDIO_SPEECH_SEND, (int)app->speech_serial);
