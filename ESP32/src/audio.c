@@ -273,19 +273,10 @@ static int16_t Tone(Sound_t voice, uint32_t frame, unsigned frames)
 /* Уровень и пересечения нуля различают импульс и продолжительную активность */
 static void Analyze(bool listen)
 {
-    unsigned sum = 0, peak = 0, crossings = 0;
-    for (unsigned index = 0; index < BLOCK; ++index) {
-        unsigned amplitude = abs(mono[index]);
-        sum += amplitude;
-        if (amplitude > peak)
-            peak = amplitude;
-        if (index && (mono[index] < 0) != (mono[index - 1] < 0))
-            ++crossings;
-    }
-    unsigned mean = sum / BLOCK;
-    state.level = peak * 100 / 32768;
+    AcousticBlock_t block = Acoustics_Measure(mono, BLOCK);
+    state.level = block.peak * 100 / 32768;
     int64_t now = Now();
-    Noise_t event = Acoustics_Update(&acoustics, mean, peak, crossings, sensitivity,
+    Noise_t event = Acoustics_Update(&acoustics, block, sensitivity,
         listen && now >= quiet_until, now / 1000);
     if (event != NO_NOISE) {
         state.noise = event;
