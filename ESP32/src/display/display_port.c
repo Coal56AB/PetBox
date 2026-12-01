@@ -21,6 +21,7 @@ static lv_disp_draw_buf_t draw_buffer;
 static void *lvgl_pool;
 static TouchSample_t touch_sample;
 static TaskHandle_t graphics_task;
+static bool panel_showing = true; // Состояние выдачи изображения и инвалидирования LVGL
 
 /* Завершение DMA возвращает буфер библиотеке LVGL */
 static bool TransferDone(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *event, void *ctx)
@@ -35,6 +36,10 @@ static bool TransferDone(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_da
 /* Правый и нижний края окна у ESP-IDF исключены */
 static void Flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixels)
 {
+    if (!panel_showing) {
+        lv_disp_flush_ready(driver);
+        return;
+    }
     /* Штатный драйвер скрывает ошибку последней транзакции RAMWR */
     uint8_t columns[] = { area->x1 >> 8, area->x1, area->x2 >> 8, area->x2 };
     uint8_t rows[] = { area->y1 >> 8, area->y1, area->y2 >> 8, area->y2 };
@@ -186,14 +191,25 @@ failed:
     return result;
 }
 
-/* Уровень в процентах ограничен физическим диапазоном ШИМ */
+/* Нулевая яркость отключает выдачу изображения, опрос касаний остается у LVGL. */
 void Display_Brightness(unsigned percent)
 {
     static unsigned previous = 101;
     if (percent > 100)
         percent = 100;
+    if (percent && !panel_showing) {
+        if (esp_lcd_panel_disp_on_off(panel, true) != ESP_OK)
+            return;
+        panel_showing = true;
+        lv_disp_enable_invalidation(NULL, true);
+        lv_obj_invalidate(lv_scr_act());
+    }
     if (percent != previous &&
         ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, percent * 4095 / 100) == ESP_OK &&
         ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0) == ESP_OK)
         previous = percent;
+    if (!percent && !previous && panel_showing && esp_lcd_panel_disp_on_off(panel, false) == ESP_OK) {
+        panel_showing = false;
+        lv_disp_enable_invalidation(NULL, false);
+    }
 }

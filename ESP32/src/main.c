@@ -12,7 +12,7 @@
 static Board_t board;
 static App_t app;
 static int64_t reveal_until_ms;
-enum { SLEEP_VISIBLE_MS = 5000 };
+enum { SLEEP_VISIBLE_MS = 5000, UI_ACTIVE_PERIOD_MS = 2, UI_DARK_PERIOD_MS = 8 };
 
 /* Касание открывает лицо и передается распознавателю без смены жеста */
 static void TouchSample(bool down, int x, int y)
@@ -59,15 +59,19 @@ static void UiTask(void *unused)
         }
         App_Update(&app);
         int64_t now = App_Now();
+        unsigned delay_ms = UI_ACTIVE_PERIOD_MS;
         if (screen) {
             lv_tick_inc((uint32_t)(now - previous_ms));
             Ui_Update();
             lv_timer_handler();
-            Display_Brightness(BacklightLevel(now));
+            unsigned level = BacklightLevel(now);
+            Display_Brightness(level);
+            if (!level)
+                delay_ms = UI_DARK_PERIOD_MS;
             Performance_Report();
         }
         previous_ms = now;
-        vTaskDelay(pdMS_TO_TICKS(2));
+        vTaskDelay(pdMS_TO_TICKS(delay_ms));
     }
 }
 
