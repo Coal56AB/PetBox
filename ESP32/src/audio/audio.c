@@ -244,11 +244,11 @@ static void ApplyPetState(void)
         observed_pet_state = desired;
         pending_held = SOUND_NONE;
         if (voice.pcm) {
-            /* Серия касаний заменяет звук ее первых касаний */
-            bool tap_intro = desired == SOUND_GIGGLE &&
-                (sound == SOUND_CURIOSITY || sound == SOUND_SURPRISE || sound == SOUND_WINK);
-            if (voice.loop || desired == PET_MUTED || tap_intro)
-                PetVoice_End(&voice, tap_intro);
+            /* Смех быстро сменяет ранние реакции лица и мурлыканье */
+            bool laugh_priority = desired == SOUND_GIGGLE &&
+                (sound == SOUND_CURIOSITY || sound == SOUND_SURPRISE || sound == SOUND_WINK || sound == SOUND_PURR);
+            if (voice.loop || desired == PET_MUTED || laugh_priority)
+                PetVoice_End(&voice, laugh_priority);
         }
         if (desired > SOUND_NONE && (state.mode == AUDIO_QUIET || voice.pcm))
             pending_held = desired;

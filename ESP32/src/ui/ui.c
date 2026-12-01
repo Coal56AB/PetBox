@@ -234,7 +234,7 @@ static void ScreenLoaded(lv_event_t *event)
     if (lv_event_get_target(event) != pages[page].root)
         return;
     int x, y;
-    Gesture_Reset(&touch, Services_Touch(&x, &y));
+    Gesture_Reset(&touch, Services_Touch(&x, &y, NULL));
     if (page == GAME_PLAY)
         GameScreen_Ready(App_Now());
     screen_loading = false;

@@ -14,6 +14,7 @@
 typedef struct {
     int x, y;  // Координаты в пикселях
     bool down; // Признак касания
+    uint32_t contact; // Номер физического контакта
 } Touch_t;
 static QueueHandle_t buttons, changes, dates, readings, touches;
 static ButtonState_t key;
@@ -42,20 +43,31 @@ static void PollTouch(Board_t *board)
 {
     static Touch_t touch;
     static unsigned missing_samples;
+    static bool saw_empty;
     uint8_t reg = 2, sample[5];
-    if (board->touch && i2c_master_transmit_receive(board->touch, &reg, 1, sample, sizeof(sample), 25) == ESP_OK &&
-        sample[0] == 1) {
+    bool valid = board->touch &&
+        i2c_master_transmit_receive(board->touch, &reg, 1, sample, sizeof(sample), 25) == ESP_OK;
+    if (valid && sample[0] == 1) {
         int x = ((sample[1] & 15) << 8) | sample[2];
         int y = ((sample[3] & 15) << 8) | sample[4];
         if (x < 360 && y < 360) {
-            if (!touch.down)
+            int dx = x - touch.x, dy = y - touch.y;
+            /* Пустой кадр перед скачком координат разделяет два быстрых тапа */
+            if (!touch.down || (saw_empty && dx * dx + dy * dy >= 24 * 24)) {
+                ++touch.contact;
                 atomic_store_explicit(&touch_press_ms, esp_timer_get_time() / 1000, memory_order_relaxed);
+            }
             missing_samples = 0;
-            touch = (Touch_t){ .x = x, .y = y, .down = true };
+            saw_empty = false;
+            touch.x = x;
+            touch.y = y;
+            touch.down = true;
             xQueueOverwrite(touches, &touch);
             return;
         }
     }
+    if (valid && sample[0] == 0)
+        saw_empty = true;
 
     /* Два пустых опроса подтверждают отпускание без разрыва на единичном сбое */
     if (touch.down && ++missing_samples >= 2) {
@@ -165,12 +177,14 @@ void Services_Read(Sensors_t *sensors)
 }
 
 /* Графика получает координаты без ожидания I2C */
-bool Services_Touch(int *x, int *y)
+bool Services_Touch(int *x, int *y, uint32_t *contact)
 {
     Touch_t touch = {0};
     xQueuePeek(touches, &touch, 0);
     *x = touch.x;
     *y = touch.y;
+    if (contact)
+        *contact = touch.contact;
     return touch.down;
 }
 

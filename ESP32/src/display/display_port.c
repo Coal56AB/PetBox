@@ -50,9 +50,25 @@ static void Flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixe
 /* Координаты одного отсчета поступают жестам и стандартным кнопкам */
 static void ReadTouch(lv_indev_drv_t *driver, lv_indev_data_t *data)
 {
+    static lv_point_t last;
+    static uint32_t last_contact;
+    static bool last_down;
     int x, y;
-    bool down = Services_Touch(&x, &y);
-    lv_point_t last = { x, y };
+    uint32_t contact;
+    bool down = Services_Touch(&x, &y, &contact);
+    if (down && last_down && contact != last_contact) {
+        /* Между опросами LVGL сенсор уже успел начать новое касание */
+        data->point = last;
+        data->state = LV_INDEV_STATE_RELEASED;
+        data->continue_reading = true;
+        last_down = false;
+        touch_sample(false, last.x, last.y);
+        return;
+    }
+
+    last = (lv_point_t){ x, y };
+    last_contact = contact;
+    last_down = down;
     data->point = last;
     data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     touch_sample(down, last.x, last.y);

@@ -56,6 +56,11 @@ void PetVoice_End(PetVoice_t *voice, bool quick)
         voice->release_total = quick ? QUICK_RELEASE : RELEASE;
         voice->release = voice->release_total;
     }
+    else if (voice->pcm && quick && voice->release > QUICK_RELEASE) {
+        /* Ускоренное завершение начинается с уже достигнутой громкости */
+        voice->gain = voice->gain * voice->release / voice->release_total;
+        voice->release = voice->release_total = QUICK_RELEASE;
+    }
 }
 
 unsigned PetVoice_Read(PetVoice_t *voice, int16_t *output, unsigned count)
