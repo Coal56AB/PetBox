@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "recordings.h"
+#include "id3.h"
 #include "mp3_source.h"
 #include "wav_source.h"
 #include "network/radio_stream.h"
@@ -381,6 +382,37 @@ static void StartStation(FILE *playlist)
     music.mp3 = Mp3Source_OpenInput(ReadStation, NULL);
 }
 
+/* Название сохраняет целую строку UTF-8 по границе буфера. */
+static void CopyTitle(char title[AUDIO_TRACK_TITLE_BYTES], const char *text, size_t length)
+{
+    if (length >= AUDIO_TRACK_TITLE_BYTES)
+        length = AUDIO_TRACK_TITLE_BYTES - 1;
+    while (length && ((unsigned char)text[length] & 0xc0) == 0x80)
+        --length;
+    memcpy(title, text, length);
+    title[length] = 0;
+}
+
+/* Необязательные теги читаются до передачи файла декодеру. */
+static void StartMp3Track(void)
+{
+    Id3Info_t info;
+    bool tagged = Id3_Read(stream, &info);
+    if (fseek(stream, 0, SEEK_SET) != 0)
+        return;
+    music.mp3 = Mp3Source_Open(stream);
+    if (!music.mp3 || !tagged)
+        return;
+    const char *name = info.title[0] ? info.title : state.title;
+    if (info.artist[0]) {
+        char caption[sizeof(info.artist) + AUDIO_TRACK_TITLE_BYTES + 2];
+        snprintf(caption, sizeof(caption), "%s - %s", info.artist, name);
+        CopyTitle(state.title, caption, strlen(caption));
+    } else {
+        CopyTitle(state.title, name, strlen(name));
+    }
+}
+
 /* Локальные композиции и сетевая станция поступают в общий PCM-тракт. */
 static bool StartTrack(const char *path)
 {
@@ -390,7 +422,7 @@ static bool StartTrack(const char *path)
     if (HasSuffix(path, ".m3u")) {
         StartStation(stream);
     } else if (HasSuffix(path, ".mp3")) {
-        music.mp3 = Mp3Source_Open(stream);
+        StartMp3Track();
     } else {
         music.wav = WavSource_Open(stream);
     }
@@ -467,9 +499,12 @@ static bool PlaybackBlocked(void)
         atomic_load_explicit(&ring_volume, memory_order_relaxed);
 }
 
+static void CopyTrackTitle(unsigned index, char title[AUDIO_TRACK_TITLE_BYTES]);
+
 /* Начало выбранной композиции используется для команды и автоматического перехода. */
 static void StartSelectedMusic(void)
 {
+    CopyTrackTitle(selected, state.title);
     if (selected)
         state.error = !StartTrack(tracks[selected - 1]);
     else
@@ -544,19 +579,14 @@ static void SeekMusic(int seconds)
     }
 }
 
-/* Название сохраняет целую строку UTF-8 по границе буфера */
+/* Название файла используется в списке и при отсутствии тегов. */
 static void CopyTrackTitle(unsigned index, char title[AUDIO_TRACK_TITLE_BYTES])
 {
     const char *name = index ? tracks[index - 1] + 4 : "Утренний мотив";
     size_t length = strlen(name);
     if (length > 4 && !strcasecmp(name + length - 4, ".m3u"))
         length -= 4;
-    if (length >= AUDIO_TRACK_TITLE_BYTES)
-        length = AUDIO_TRACK_TITLE_BYTES - 1;
-    while (length && ((unsigned char)name[length] & 0xc0) == 0x80)
-        --length;
-    memcpy(title, name, length);
-    title[length] = 0;
+    CopyTitle(title, name, length);
 }
 
 /* Смена трека сбрасывает позицию. Повторный выбор сохраняет текущее воспроизведение. */
