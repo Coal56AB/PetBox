@@ -5,6 +5,7 @@
 
 enum { GOLD = 0xffba70, CORAL = 0xff997f, LILAC = 0xd4b9f4, STEEL = 0x42616a, LEVEL_SAMPLES = 33 };
 static unsigned timer_seconds, timer_degrees;
+static bool timer_has_duration;
 static bool timer_running;
 static uint8_t levels[LEVEL_SAMPLES]; // Уровень от старого к новому, проценты
 static bool record_red;
@@ -75,7 +76,7 @@ static void RefreshArea(lv_obj_t *screen, int x1, int y1, int x2, int y2)
 static void DrawTimer(lv_event_t *event)
 {
     Surface_t s = Surface(event);
-    if (lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1)) {
+    if (timer_has_duration && lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1)) {
         Arc(s, 180, 180, 168, 7, 139, 262, CARD);
         Arc(s, 180, 180, 168, 7, 139, timer_degrees, timer_running ? GOLD : STEEL);
     }
@@ -85,11 +86,13 @@ static void DrawTimer(lv_event_t *event)
 void TimerArt_Update(lv_obj_t *screen, unsigned seconds, unsigned duration_min, bool running)
 {
     unsigned degrees = duration_min ? 262 * seconds / (duration_min * 60) : 0;
-    if (lv_obj_has_state(screen, LV_STATE_USER_1) && (degrees != timer_degrees || running != timer_running))
+    if (lv_obj_has_state(screen, LV_STATE_USER_1) &&
+        (degrees != timer_degrees || timer_has_duration != (duration_min != 0) || (duration_min && running != timer_running)))
         lv_obj_invalidate(screen);
     else if (seconds != timer_seconds)
         RefreshArea(screen, 34, 88, 325, 175);
     timer_degrees = degrees;
+    timer_has_duration = duration_min != 0;
     timer_running = running;
     timer_seconds = seconds;
 }

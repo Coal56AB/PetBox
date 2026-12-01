@@ -3,12 +3,14 @@
 #include "audio/audio.h"
 #include "sensors/services.h"
 #include "pet/pet.h"
+#include "stopwatch.h"
 
 typedef struct {
     Settings_t settings;       // Текущие параметры
     Sensors_t sensors;         // Снимок RTC и измерений
     AudioStatus_t audio;       // Снимок звукового тракта
     AlarmState_t alarms;       // Текущие сигналы и отсрочки
+    Stopwatch_t stopwatch;     // Независимый отсчет секундомера
     Pet_t pet;                 // Поведение персонажа
     uint32_t touch_motion_ms;  // Последнее движение пальца по лицу, мс
     int64_t tap_laugh_until_ms; // Монотонный срок смеха от серии касаний, мс

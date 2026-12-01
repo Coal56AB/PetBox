@@ -8,6 +8,7 @@ typedef enum { MEMORY_SRAM, MEMORY_DMA, MEMORY_PSRAM, MEMORY_COUNT } MemoryKind_
 
 /* Графика получает значения из снимков приложения. Координаты в пикселях */
 void UtilityArt_Attach(lv_obj_t *screen, UtilityArt_t kind);
+/* Нулевая заданная длительность отключает дугу отсчета */
 void TimerArt_Update(lv_obj_t *screen, unsigned seconds, unsigned duration_min, bool running);
 void RecorderArt_Update(lv_obj_t *screen, unsigned level, bool active, bool recording, int64_t now_ms);
 void PlayerArt_Update(lv_obj_t *screen, bool playing, unsigned volume, int64_t now_ms);

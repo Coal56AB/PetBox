@@ -21,7 +21,8 @@ LV_FONT_DECLARE(petbox_font);
 typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS,
-    LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PALETTE_RESET } Action_t;
+    LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
+    PALETTE_RESET, TIMER_MODE } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *root;         // Постоянный экран
@@ -58,6 +59,9 @@ static int64_t next_frame;
 static Label_t clock_power, replay_action, device_voltage, device_version;
 static bool device_expanded;
 static TransportButton_t timer_control, player_control, record_control, replay_control;
+static Label_t timer_mode;
+static lv_obj_t *timer_minus, *timer_plus;
+static bool stopwatch_view;
 static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по MemoryKind_t
 static lv_obj_t *device_details, *volume_minus, *volume_plus;
 static Label_t free_memory[MEMORY_COUNT]; // Свободные КБ по MemoryKind_t
@@ -127,7 +131,17 @@ static void Click(lv_event_t *event)
     }
     int step = action == LESS ? -1 : 1;
     if (page == TIMER) {
-        if (action == ACTION)
+        if (action == TIMER_MODE) {
+            stopwatch_view = !stopwatch_view;
+            next_frame = 0;
+        }
+        else if (stopwatch_view) {
+            if (action == ACTION)
+                Stopwatch_Toggle(&app->stopwatch, App_Now());
+            else if (action == SECONDARY)
+                Stopwatch_Reset(&app->stopwatch);
+        }
+        else if (action == ACTION)
             App_TimerToggle(app);
         else if (action == SECONDARY)
             App_TimerReset(app);
@@ -362,17 +376,20 @@ static void Build(Page_t id)
         lv_obj_set_style_text_color(clock_power.object, lv_color_hex(0x9ab4b7), 0);
         return;
     }
-    Ui_Label(view->root, 40, 210, titles[id]);
     if (id == TIMER) {
         UtilityArt_Attach(view->root, ART_TIMER);
+        view->value.object = Ui_Label(view->root, 40, 210, "");
         view->detail.object = Ui_Label(view->root, 193, 270, "");
-        Button(view, 77, 233, 54, "-", LESS);
-        Button(view, 283, 233, 54, "+", MORE);
+        timer_minus = lv_obj_get_parent(Button(view, 77, 233, 54, "-", LESS));
+        timer_plus = lv_obj_get_parent(Button(view, 283, 233, 54, "+", MORE));
         view->action.object = AccentButton(view, 180, 233, 128, "Старт", ACTION, 0xffba70);
         Ui_TransportAttach(&timer_control, view->action.object, TRANSPORT_PLAY);
-        Button(view, 180, 287, 128, "Сброс", SECONDARY);
+        Button(view, 113, 282, 98, "Сброс", SECONDARY);
+        timer_mode.object = Button(view, 234, 282, 136, "Секундомер", TIMER_MODE);
+        return;
     }
-    else if (id == RECORDER) {
+    Ui_Label(view->root, 40, 210, titles[id]);
+    if (id == RECORDER) {
         UtilityArt_Attach(view->root, ART_RECORDER);
         view->value.object = Ui_Label(view->root, 190, 270, "");
         view->detail.object = Ui_Label(view->root, 217, 300, "");
@@ -755,6 +772,21 @@ static void Refresh(View_t *view)
         Ui_Text(&view->detail, "%s", fields[date_field]);
         break;
     case TIMER:
+        Ui_Text(&view->value, "%s", stopwatch_view ? "Секундомер" : "Таймер");
+        Ui_Text(&timer_mode, "%s", stopwatch_view ? "Таймер" : "Секундомер");
+        Visible(timer_minus, !stopwatch_view);
+        Visible(timer_plus, !stopwatch_view);
+        if (stopwatch_view) {
+            int64_t elapsed = Stopwatch_Elapsed(&app->stopwatch, App_Now()) / 1000;
+            TimerArt_Update(view->root, (unsigned)(elapsed % 3600), 0, app->stopwatch.running);
+            if (elapsed >= 3600)
+                Ui_Text(&view->detail, "%lld ч", (long long)(elapsed / 3600));
+            else
+                Ui_Text(&view->detail, "");
+            Ui_TransportUpdate(&timer_control, app->stopwatch.running ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
+            Ui_Text(&view->action, "%s", app->stopwatch.running ? "Пауза" : "Старт");
+            break;
+        }
         TimerArt_Update(view->root, seconds, app->duration_min, app->running);
         if (app->finished)
             Ui_Text(&view->detail, "Время вышло");
