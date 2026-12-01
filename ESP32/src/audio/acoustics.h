@@ -40,6 +40,9 @@ typedef struct {
 /* Измеряет звуковой блок по исходным отсчетам микрофона */
 AcousticBlock_t Acoustics_Measure(const int16_t *samples, unsigned count);
 
+/* Возвращает порог речи в единицах среднего модуля PCM16 */
+float Acoustics_VoiceGate(float background, unsigned sensitivity);
+
 /* Оценивает один блок 160 отсчетов PCM16, чувствительность 0-100 */
 Noise_t Acoustics_Update(AcousticState_t *state, AcousticBlock_t block,
     unsigned sensitivity, bool listen, bool near_press, int64_t now_ms);

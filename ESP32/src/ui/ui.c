@@ -403,7 +403,7 @@ static void Build(Page_t id)
         setting_plus = lv_obj_get_parent(Button(view, 300, 153, 48, "+", MORE));
         measure_button = lv_obj_get_parent(Button(view, 294, 153, 86, "Замер", GO_MEASURE));
         lv_obj_add_flag(measure_button, LV_OBJ_FLAG_HIDDEN);
-        view->action.object = Ui_Label(view->root, 181, 240, "");
+        view->action.object = Ui_Label(view->root, 181, 330, "");
         Button(view, 113, 221, 110, "Пред.", PREVIOUS);
         Button(view, 247, 221, 110, "Далее", NEXT);
         Button(view, 99, 269, 108, "Палитра", GO_PALETTE);
@@ -832,6 +832,16 @@ static void Refresh(View_t *view)
             Ui_Text(&view->detail, "%u %s", app->settings.values[setting_field], setting_field == SET_SLEEP ? "мин" : "%");
         if (app->sensors.storage_error)
             Ui_Text(&view->action, "Ошибка памяти NVS");
+        else if (setting_field == SET_SENSE && app->audio.microphone_level) {
+            unsigned level = app->audio.noise_level;
+            unsigned gate = app->audio.voice_gate;
+            if (app->settings.values[SET_SENSE])
+                Ui_Text(&view->action, "Шум %u,%u%% / порог %u,%u%%", level / 10, level % 10, gate / 10, gate % 10);
+            else
+                Ui_Text(&view->action, "Шум %u,%u%% / выкл.", level / 10, level % 10);
+        }
+        else if (setting_field == SET_SENSE)
+            Ui_Text(&view->action, "%s", app->audio.ready ? "Шум --" : "Микрофон недоступен");
         else if ((setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV) && app->sensors.battery_mv >= 0)
             Ui_Text(&view->action, "BAT %.2f В", app->sensors.battery_mv / 1000.0);
         else

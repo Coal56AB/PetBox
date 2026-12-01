@@ -33,6 +33,13 @@ static void ClearCandidates(AcousticState_t *state)
     state->loud_blocks = 0;
 }
 
+/* Нижний порог речи зависит от фона и настройки чувствительности */
+float Acoustics_VoiceGate(float background, unsigned sensitivity)
+{
+    float quiet = (100 - sensitivity) * 0.01f;
+    return background * (2 + 3 * quiet) + 150 + 500 * (quiet * quiet);
+}
+
 Noise_t Acoustics_Update(AcousticState_t *state, AcousticBlock_t block, unsigned sensitivity,
     bool listen, bool near_press, int64_t now_ms)
 {
@@ -55,7 +62,7 @@ Noise_t Acoustics_Update(AcousticState_t *state, AcousticBlock_t block, unsigned
     /* Нижний предел растет в тихой комнате вместе со снижением чувствительности */
     float quiet = (100 - sensitivity) * 0.01f;
     float margin = quiet * quiet;
-    float gate = state->background * (2 + 3 * quiet) + 150 + 500 * margin;
+    float gate = Acoustics_VoiceGate(state->background, sensitivity);
     state->background += ((float)block.mean - state->background) * (block.mean < gate ? 0.025f : 0.003f);
     if (now_ms < state->next_ms)
         return NO_NOISE;

@@ -189,8 +189,8 @@ static void DrawSettings(lv_event_t *event)
     Surface_t s = Surface(event);
     if (!lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1))
         return;
-    Arc(s, 180, 154, 87, 6, 160, 220, CARD);
-    Arc(s, 180, 154, 87, 6, 160, scale_degrees, MINT);
+    Arc(s, 180, 154, 94, 6, 235, 70, CARD);
+    Arc(s, 180, 154, 94, 6, 235, scale_degrees, MINT);
     for (unsigned i = 0; i < SET_COUNT; ++i)
         Panel(s, 125 + 15 * i, 301, i == scale_field ? 13 : 5, 5, 2, i == scale_field ? MINT : STEEL);
 }
@@ -198,9 +198,9 @@ static void DrawSettings(lv_event_t *event)
 void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value)
 {
     unsigned low = Setting_Min(field), high = Setting_Max(field);
-    unsigned degrees = (LV_CLAMP(low, value, high) - low) * 220 / (high - low);
+    unsigned degrees = (LV_CLAMP(low, value, high) - low) * 70 / (high - low);
     if (scale_degrees != degrees)
-        RefreshArea(screen, 90, 64, 270, 188);
+        RefreshArea(screen, 121, 57, 239, 81);
     if (scale_field != (unsigned)field)
         RefreshArea(screen, 120, 298, 247, 308);
     scale_degrees = degrees;

@@ -26,7 +26,7 @@ enum { RATE = MIC_RATE_HZ, BLOCK = CODEC_BLOCK_FRAMES, RAM_SECONDS = 30, MAX_TRA
 enum { PET_MUTED = -1, PET_EVENT_MAX_US = 180000, PET_GAP_US = 220000 };
 enum { PRESS_LOOKAHEAD_BLOCKS = 3 };
 enum { REPLAY_UNITY = 256, REPLAY_LIMIT = 8, REPLAY_TARGET = 15000 };
-enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3 };
+enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3, PREVIEW_FRAMES = RATE / 10 };
 typedef struct {
     AudioCommand_t command; // Операция рабочего потока
     int value;              // Громкость, чувствительность или номер звука
@@ -50,6 +50,7 @@ static char record_path[48];
 static int16_t *memory;
 static bool last_in_ram;
 static unsigned alarm_left;
+static unsigned preview_left;
 static atomic_uint ring_volume;
 static FILE *stream;
 static uint32_t position, total, memory_length;
@@ -268,6 +269,7 @@ static void Command(Request_t request)
 {
     if (request.command == AUDIO_VOLUME) {
         volume = request.value;
+        preview_left = volume && state.mode != AUDIO_RECORD ? PREVIEW_FRAMES : 0;
         return;
     }
     if (request.command == AUDIO_SENSITIVITY) {
@@ -366,6 +368,26 @@ static bool WriteSignal(unsigned frame, unsigned level)
     return Codec_Write(&codec, output);
 }
 
+/* Проба громкости подмешивается в текущий вывод и не меняет позицию источника */
+static bool WritePlayback(const int16_t *samples)
+{
+    for (unsigned index = 0; index < BLOCK; ++index) {
+        int32_t sample = samples ? samples[index] : 0;
+        if (preview_left)
+            sample += Tone(SOUND_TIMER, PREVIEW_FRAMES - preview_left + index, PREVIEW_FRAMES * 3);
+        sample = sample * volume / 100;
+        if (sample > INT16_MAX)
+            sample = INT16_MAX;
+        if (sample < INT16_MIN)
+            sample = INT16_MIN;
+        output[2 * index] = sample * 65536;
+        output[2 * index + 1] = output[2 * index];
+    }
+    if (preview_left)
+        preview_left -= BLOCK;
+    return Codec_Write(&codec, output);
+}
+
 /* Уровень и пересечения нуля различают импульс и продолжительную активность */
 static void Analyze(bool listen)
 {
@@ -373,6 +395,12 @@ static void Analyze(bool listen)
     state.level = block.peak * 100 / 32768;
     int64_t now_us = Now();
     int64_t now_ms = now_us / 1000;
+    state.microphone_level = listen && now_us >= quiet_until;
+    if (state.microphone_level) {
+        state.noise_level = (block.mean * 1000 + 16384) / 32768;
+        float gate_level = Acoustics_VoiceGate(acoustics.background, sensitivity) * (1000.0f / 32768);
+        state.voice_gate = gate_level >= 1000 ? 1000 : (unsigned)(gate_level + 0.5f);
+    }
     if (!listen || !sensitivity || now_us < quiet_until) {
         listen_count = 0;
         listen_index = 0;
@@ -476,12 +504,7 @@ static void PlayBlock(void)
     /* Неполный хвост дополняется тишиной перед анализом уровня */
     memset(mono + count, 0, (BLOCK - count) * sizeof(*mono));
     Analyze(false);
-    for (unsigned index = 0; index < BLOCK; ++index) {
-        int32_t sample = (int32_t)mono[index] * volume / 100 * 65536;
-        output[2 * index] = sample;
-        output[2 * index + 1] = sample;
-    }
-    state.error = !Codec_Write(&codec, output);
+    state.error = !WritePlayback(mono);
     if (!pet)
         position += count;
     if ((pet ? !voice.pcm : position == total) || state.error)
@@ -585,6 +608,9 @@ static void AudioTask(void *context)
         unsigned ring_level = atomic_load_explicit(&ring_volume, memory_order_relaxed);
         bool timer_signal = alarm_left || (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER);
         bool ringing = ring_level && !timer_signal;
+        if (ringing || timer_signal || state.mode == AUDIO_RECORD)
+            preview_left = 0;
+        state.microphone_level = false;
         if (!ring_level)
             ring_frame = 0;
         /* Вход задает такт работы даже при отключенном динамике */
@@ -604,7 +630,12 @@ static void AudioTask(void *context)
             for (unsigned index = 0; index < BLOCK; ++index)
                 mono[index] = ((int)input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] +
                     input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT]) / 2;
-            Analyze(state.mode == AUDIO_QUIET && !ringing);
+            bool preview = preview_left != 0;
+            Analyze(state.mode == AUDIO_QUIET && !ringing && !preview);
+            if (preview) {
+                state.error = !WritePlayback(NULL);
+                quiet_until = Now() + 350000;
+            }
             if (state.mode == AUDIO_RECORD) {
                 /* Запись с потерей DMA завершается до склейки разорванных блоков */
                 if (codec.rx_overruns != record_overruns) {
