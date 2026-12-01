@@ -98,6 +98,15 @@ static void ApplyUtilityStyle(Page_t id);
 static void ShowPalette(void);
 static void SavePalette(void);
 
+/* Редактор меняет поле при нажатии и каждом такте удержания */
+static void DateStep(lv_event_t *event)
+{
+    if (page == EDITOR && target == page && !screen_loading && !touch.skip_click && !touch.blocked) {
+        Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
+        EditDate(action == LESS ? -1 : 1);
+    }
+}
+
 /* Навигация откладывается до выхода из обработчика LVGL */
 static void Click(lv_event_t *event)
 {
@@ -169,8 +178,6 @@ static void Click(lv_event_t *event)
                 setting_clock = true;
             }
         }
-        else
-            EditDate(step);
     }
     else if (page == DIAGNOSTICS && action == DEVICE_DETAILS) {
         device_expanded = !device_expanded;
@@ -196,7 +203,13 @@ static lv_obj_t *Button(View_t *view, int x, int y, int width, const char *capti
     lv_obj_set_style_bg_color(button, lv_color_hex(CARD), 0);
     lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(button, lv_color_hex(0x416765), LV_STATE_PRESSED);
-    lv_obj_add_event_cb(button, Click, LV_EVENT_CLICKED, (void *)(intptr_t)action);
+    if (view == &pages[EDITOR] && (action == LESS || action == MORE)) {
+        lv_obj_add_event_cb(button, DateStep, LV_EVENT_PRESSED, (void *)(intptr_t)action);
+        lv_obj_add_event_cb(button, DateStep, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)action);
+        lv_obj_add_event_cb(button, DateStep, LV_EVENT_LONG_PRESSED_REPEAT, (void *)(intptr_t)action);
+    }
+    else
+        lv_obj_add_event_cb(button, Click, LV_EVENT_CLICKED, (void *)(intptr_t)action);
     lv_obj_t *label = lv_label_create(button);
     lv_label_set_text_static(label, caption);
     lv_obj_set_style_text_color(label, lv_color_hex(MINT), 0);
@@ -671,23 +684,23 @@ void Ui_Touch(bool down, int x, int y)
         app->pet.gaze_x = (x - 180) / 9;
         app->pet.gaze_y = (y - 157) / 10;
         app->pet.contact_ms = now;
+        app->touch_motion_ms = touch.points[touch.newest].time_ms;
     }
     switch (action) {
     case TOUCH_TAP_BURST:
-        if (app->pet.mood != PET_GIGGLE)
-            TouchExpression(PET_GIGGLE, SOUND_JOY, false);
+        TouchExpression(PET_GIGGLE, SOUND_GIGGLE, false);
         break;
-    case TOUCH_CIRCLE: TouchExpression(PET_DIZZY, SOUND_SURPRISE, down); break;
-    case TOUCH_SCRATCH: TouchExpression(PET_GIGGLE, SOUND_JOY, down); break;
-    case TOUCH_STROKE: TouchExpression(PET_LOVE, SOUND_STROKE, down); break;
-    case TOUCH_HOLD: TouchExpression(PET_SHY, SOUND_STROKE, down); break;
+    case TOUCH_CIRCLE: TouchExpression(PET_DIZZY, down ? SOUND_NONE : SOUND_DIZZY, down); break;
+    case TOUCH_SCRATCH: TouchExpression(PET_GIGGLE, down ? SOUND_NONE : SOUND_GIGGLE, down); break;
+    case TOUCH_STROKE: TouchExpression(PET_LOVE, down ? SOUND_NONE : SOUND_PURR, down); break;
+    case TOUCH_HOLD: TouchExpression(PET_SHY, SOUND_SHY, down); break;
     case TOUCH_DOUBLE: TouchExpression(PET_SURPRISED, SOUND_SURPRISE, false); break;
     case TOUCH_WINK_LEFT:
     case TOUCH_WINK_RIGHT:
         Face_Wink(action == TOUCH_WINK_RIGHT);
-        TouchExpression(PET_WINK, SOUND_JOY, false);
+        TouchExpression(PET_WINK, SOUND_WINK, false);
         break;
-    case TOUCH_TAP: TouchExpression(PET_CURIOUS, SOUND_JOY, false); break;
+    case TOUCH_TAP: TouchExpression(PET_CURIOUS, SOUND_CURIOSITY, false); break;
     default: break;
     }
 }

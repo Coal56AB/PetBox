@@ -42,7 +42,7 @@ AcousticBlock_t Acoustics_Measure(const int16_t *samples, unsigned count);
 
 /* Оценивает один блок 160 отсчетов PCM16, чувствительность 0-100 */
 Noise_t Acoustics_Update(AcousticState_t *state, AcousticBlock_t block,
-    unsigned sensitivity, bool listen, int64_t now_ms);
+    unsigned sensitivity, bool listen, bool near_press, int64_t now_ms);
 
 /* Сравнивает две микрофонные дорожки одного блока RMNM, результат относительно первой и второй дорожек */
 SoundBearing_t Acoustics_Bearing(const int16_t *frames, unsigned count);

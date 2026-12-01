@@ -4,24 +4,40 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "codec.h"
+#include "diagnostics/audio_probe.h"
+#include "pet_voice.h"
+#include "sensors/services.h"
 #include "wav.h"
 #include "esp_heap_caps.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
 
-enum { RATE = MIC_RATE_HZ, BLOCK = 160, RAM_SECONDS = 30, MAX_TRACKS = 32, PATH_BYTES = 272 };
+enum { RATE = MIC_RATE_HZ, BLOCK = CODEC_BLOCK_FRAMES, RAM_SECONDS = 30, MAX_TRACKS = 32, PATH_BYTES = 272 };
+enum { PET_MUTED = -1, PET_EVENT_MAX_US = 180000, PET_GAP_US = 220000 };
+enum { PRESS_LOOKAHEAD_BLOCKS = 3 };
+enum { REPLAY_UNITY = 256, REPLAY_LIMIT = 8, REPLAY_TARGET = 15000 };
 typedef struct {
     AudioCommand_t command; // Операция рабочего потока
     int value;              // Громкость, чувствительность или номер звука
+    int64_t queued_us;      // Монотонное время команды, мкс
 } Request_t;
+
+typedef struct {
+    AcousticBlock_t block;   // Уровень и спектральные признаки
+    SoundBearing_t bearing;  // Оценка для того же блока
+    bool signal;             // Уровень выше порога направления
+    int64_t time_ms;         // Время приема блока, мс
+} ListenBlock_t;
 
 static QueueHandle_t requests, snapshots;
 static Codec_t codec;
@@ -35,12 +51,31 @@ static bool last_in_ram;
 static unsigned alarm_left;
 static FILE *stream;
 static uint32_t position, total, memory_length;
+static unsigned replay_peak;
+static uint32_t record_overruns;
+#ifdef PETBOX_AUDIO_DIAG
+static unsigned file_read_us, file_write_us;
+static atomic_uint probe_state;
+static ProbeMode_t probe_mode;
+static int16_t *probe_raw;
+static unsigned probe_seconds;
+static ProbeReport_t probe_report;
+enum { PROBE_IDLE, PROBE_PENDING, PROBE_DONE };
+#endif
 static Sound_t sound;
+static PetVoice_t voice;
+static atomic_int pet_state;
+static int observed_pet_state;
+static Sound_t pending_held;
+static int64_t pet_allowed_us;
+static int64_t laugh_until_us;
 static int16_t mono[BLOCK], input[BLOCK * MIC_FRAME_WORDS];
 static int32_t output[BLOCK * 2];
 static int64_t quiet_until;
 static AcousticState_t acoustics;
 static AcousticFocus_t focus;
+static ListenBlock_t listen_blocks[PRESS_LOOKAHEAD_BLOCKS]; // Соседние блоки по порядку приема
+static unsigned listen_index, listen_count;
 
 /* Время поступает с монотонного таймера в микросекундах */
 static int64_t Now(void)
@@ -123,6 +158,8 @@ static void Stop(void)
     if (state.mode != AUDIO_QUIET && state.mode != AUDIO_RECORD)
         quiet_until = Now() + 350000;
     alarm_left = 0;
+    voice = (PetVoice_t){0};
+    replay_peak = 0;
     state.mode = AUDIO_QUIET;
     position = 0;
 }
@@ -165,6 +202,7 @@ static bool StartRecord(void)
         return false;
 
     state.mode = AUDIO_RECORD;
+    record_overruns = codec.rx_overruns;
     state.recorded_ms = 0;
     return true;
 }
@@ -181,12 +219,48 @@ static bool StartFile(const char *path, AudioMode_t mode)
     return true;
 }
 
-/* Мелодия и короткие сигналы имеют разные огибающие и высоты */
+/* Музыка и таймер сохраняют свои синтезируемые сигналы */
 static void StartTone(Sound_t effect)
 {
     sound = effect;
-    total = effect == SOUND_MELODY ? RATE * 8 : effect == SOUND_TIMER ? RATE * 2 : RATE / 2;
+    total = effect == SOUND_MELODY ? RATE * 8 : RATE * 2;
     state.mode = effect == SOUND_MELODY ? AUDIO_MUSIC : AUDIO_EFFECT;
+}
+
+/* Реакция занимает динамик только при свободном тракте */
+static void StartPet(Sound_t effect, bool held)
+{
+    if (PetVoice_Start(&voice, effect, held, 94 + esp_random() % 7)) {
+        sound = effect;
+        state.mode = AUDIO_EFFECT;
+        pet_allowed_us = Now() + PET_GAP_US;
+    }
+}
+
+/* Между блоками действует только последнее состояние жеста */
+static void ApplyPetState(void)
+{
+    int desired = atomic_load_explicit(&pet_state, memory_order_relaxed);
+    if (desired != observed_pet_state) {
+        observed_pet_state = desired;
+        pending_held = SOUND_NONE;
+        if (voice.pcm && (voice.loop || desired == PET_MUTED))
+            PetVoice_End(&voice, false);
+        if (desired > SOUND_NONE && (state.mode == AUDIO_QUIET || voice.pcm))
+            pending_held = desired;
+    }
+    if (laugh_until_us && (desired == PET_MUTED || Now() > laugh_until_us))
+        laugh_until_us = 0;
+    if (laugh_until_us && state.mode == AUDIO_QUIET) {
+        laugh_until_us = 0;
+        StartPet(SOUND_GIGGLE, false);
+    }
+    if (pending_held != SOUND_NONE && state.mode == AUDIO_QUIET) {
+        StartPet(pending_held, true);
+        pending_held = SOUND_NONE;
+    }
+    else if (pending_held != SOUND_NONE && !voice.pcm)
+        pending_held = SOUND_NONE;
 }
 
 /* Выбирает источник и допускает прерывание пользователем */
@@ -200,15 +274,33 @@ static void Command(Request_t request)
         sensitivity = request.value;
         return;
     }
-    if (request.command == AUDIO_CHIME && state.mode != AUDIO_QUIET) {
-        if (request.value != SOUND_TIMER)
+    if (request.command == AUDIO_CHIME) {
+        if (request.value != SOUND_TIMER) {
+            int64_t now = Now();
+            if (atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED ||
+                now - request.queued_us > PET_EVENT_MAX_US)
+                return;
+            /* Серия касаний заменяет звук ее первых касаний */
+            bool laugh = request.value == SOUND_GIGGLE;
+            if (laugh && voice.pcm && !voice.loop &&
+                (sound == SOUND_CURIOSITY || sound == SOUND_SURPRISE || sound == SOUND_WINK)) {
+                PetVoice_End(&voice, true);
+                laugh_until_us = request.queued_us + PET_EVENT_MAX_US;
+            }
+            else if (state.mode == AUDIO_QUIET && !laugh_until_us && (laugh || now >= pet_allowed_us)) {
+                state.error = false;
+                StartPet(request.value, false);
+            }
             return;
+        }
         if (state.mode == AUDIO_RECORD) {
             alarm_left = RATE * 2;
             return;
         }
     }
     Stop();
+    pending_held = SOUND_NONE;
+    laugh_until_us = 0;
     state.error = false;
     switch (request.command) {
     case AUDIO_NEXT:
@@ -252,11 +344,10 @@ static void Command(Request_t request)
 static int16_t Tone(Sound_t voice, uint32_t frame, unsigned frames)
 {
     static const unsigned melody[] = { 330,392,494,440,392,330,294,392,330,392,523,494,440,330,294,262 };
-    static const unsigned effects[][3] = { {330,440,554},{262,392,494},{440,554,659},{392,587,784},
-        {494,440,554},{392,330,262},{523,659,784} };
+    static const unsigned alarm[] = {523,659,784};
     unsigned length = voice == SOUND_MELODY ? RATE / 2 : frames / 3;
     unsigned note = frame / length;
-    unsigned hz = voice == SOUND_MELODY ? melody[note % 16] : effects[voice][note % 3];
+    unsigned hz = voice == SOUND_MELODY ? melody[note % 16] : alarm[note % 3];
     /* Фазовый аккумулятор повторно использует таблицу синуса */
     static int16_t sine[256];
     static bool initialized;
@@ -276,71 +367,189 @@ static void Analyze(bool listen)
 {
     AcousticBlock_t block = Acoustics_Measure(mono, BLOCK);
     state.level = block.peak * 100 / 32768;
-    int64_t now = Now();
-    bool listening = listen && sensitivity > 0 && now >= quiet_until;
-    Noise_t event = Acoustics_Update(&acoustics, block, sensitivity, listening, now / 1000);
-    state.locating = listening && acoustics.warmup >= 25;
-    if (state.locating) {
-        /* В тишине корреляция не расходует время звуковой задачи */
-        float gate = acoustics.background * 1.65f + 150 + (100 - sensitivity) * 4;
-        SoundBearing_t bearing = BEARING_UNKNOWN;
-        if (block.mean > gate) {
-            state.signal_ms = now / 1000;
-            bearing = Acoustics_Bearing(input, BLOCK);
-        }
-        bearing = Acoustics_Focus(&focus, bearing, event, now / 1000);
-        if (bearing != BEARING_UNKNOWN) {
-            state.bearing = bearing;
-            state.bearing_ms = now / 1000;
-            ++state.look_serial;
-        }
-    }
-    else {
+    int64_t now_us = Now();
+    int64_t now_ms = now_us / 1000;
+    if (!listen || !sensitivity || now_us < quiet_until) {
+        listen_count = 0;
+        listen_index = 0;
+        Acoustics_Update(&acoustics, block, sensitivity, false, false, now_ms);
+        state.locating = false;
         focus = (AcousticFocus_t){0};
         /* Собственный отклик не стирает отметку вызвавшего его хлопка */
         if (!sensitivity || (state.mode != AUDIO_QUIET && state.mode != AUDIO_EFFECT)) {
             state.signal_ms = 0;
             state.bearing_ms = 0;
         }
+        return;
     }
 
+    /* Оценка ждет опроса касания, сырой PCM и звуковой вывод не задерживаются */
+    float gate = acoustics.background * 1.65f + 150 + (100 - sensitivity) * 4;
+    bool signal = block.mean > gate;
+    ListenBlock_t next = { block, signal ? Acoustics_Bearing(input, BLOCK) : BEARING_UNKNOWN, signal, now_ms };
+    ListenBlock_t ready = listen_blocks[listen_index];
+    listen_blocks[listen_index] = next;
+    listen_index = (listen_index + 1) % PRESS_LOOKAHEAD_BLOCKS;
+    if (listen_count < PRESS_LOOKAHEAD_BLOCKS) {
+        ++listen_count;
+        return;
+    }
+
+    Noise_t event = Acoustics_Update(&acoustics, ready.block, sensitivity, true,
+        Services_PressNear((uint32_t)ready.time_ms), ready.time_ms);
+    state.locating = acoustics.warmup >= 25;
+    if (state.locating) {
+        if (ready.signal)
+            state.signal_ms = ready.time_ms;
+        SoundBearing_t bearing = Acoustics_Focus(&focus, ready.bearing, event, ready.time_ms);
+        if (bearing != BEARING_UNKNOWN) {
+            state.bearing = bearing;
+            state.bearing_ms = ready.time_ms;
+            ++state.look_serial;
+        }
+    }
     if (event != NO_NOISE) {
         state.noise = event;
         ++state.noise_serial;
     }
 }
+/* Поднимает тихую запись при прослушивании, сохраняя громкие блоки */
+static void LevelReplay(unsigned count)
+{
+    unsigned peak = 0;
+    for (unsigned index = 0; index < count; ++index) {
+        unsigned value = abs((int)mono[index]);
+        if (value > peak)
+            peak = value;
+    }
+
+    /* Пик падает медленно в паузах и сразу учитывает новый громкий отсчет */
+    if (replay_peak)
+        replay_peak -= replay_peak / 64 + 1;
+    if (peak > replay_peak)
+        replay_peak = peak;
+    if (replay_peak >= REPLAY_TARGET)
+        return;
+    unsigned reference = replay_peak > REPLAY_TARGET / REPLAY_LIMIT ? replay_peak : REPLAY_TARGET / REPLAY_LIMIT;
+    int32_t gain = REPLAY_TARGET * REPLAY_UNITY / reference;
+    for (unsigned index = 0; index < count; ++index)
+        mono[index] = (int32_t)mono[index] * gain / REPLAY_UNITY;
+}
+
 /* Обслуживает источник блоками по 10 мс */
 static void PlayBlock(void)
 {
-    unsigned count = total - position;
-    if (count > BLOCK)
-        count = BLOCK;
-    if (stream) {
-        if (fread(mono, sizeof(*mono), count, stream) != count) {
-            state.error = true;
-            Stop();
-            return;
+    bool pet = voice.pcm != NULL;
+    unsigned count = pet ? PetVoice_Read(&voice, mono, BLOCK) : total - position;
+    if (!pet) {
+        if (count > BLOCK)
+            count = BLOCK;
+        if (stream) {
+#ifdef PETBOX_AUDIO_DIAG
+            int64_t file_at = Now();
+#endif
+            size_t read = fread(mono, sizeof(*mono), count, stream);
+#ifdef PETBOX_AUDIO_DIAG
+            unsigned elapsed = Now() - file_at;
+            if (elapsed > file_read_us)
+                file_read_us = elapsed;
+#endif
+            if (read != count) {
+                state.error = true;
+                Stop();
+                return;
+            }
+        }
+        else if (state.mode == AUDIO_REPLAY)
+            memcpy(mono, memory + position, count * sizeof(*mono));
+        else {
+            for (unsigned index = 0; index < count; ++index)
+                mono[index] = Tone(sound, position + index, total);
         }
     }
-    else if (state.mode == AUDIO_REPLAY)
-        memcpy(mono, memory + position, count * sizeof(*mono));
-    else {
-        for (unsigned index = 0; index < count; ++index)
-            mono[index] = Tone(sound, position + index, total);
-    }
+    if (state.mode == AUDIO_REPLAY)
+        LevelReplay(count);
     /* Неполный хвост дополняется тишиной перед анализом уровня */
     memset(mono + count, 0, (BLOCK - count) * sizeof(*mono));
     Analyze(false);
-    for (unsigned index = 0; index < count; ++index) {
+    for (unsigned index = 0; index < BLOCK; ++index) {
         int32_t sample = (int32_t)mono[index] * volume / 100 * 65536;
         output[2 * index] = sample;
         output[2 * index + 1] = sample;
     }
-    state.error = esp_codec_dev_write(codec.speaker, output, count * 2 * sizeof(*output)) != ESP_OK;
-    position += count;
-    if (position == total || state.error)
+    state.error = !Codec_Write(&codec, output);
+    if (!pet)
+        position += count;
+    if ((pet ? !voice.pcm : position == total) || state.error)
         Stop();
 }
+
+#ifdef PETBOX_AUDIO_DIAG
+bool Audio_ProbeStart(ProbeMode_t mode, int16_t *raw, unsigned seconds)
+{
+    if (atomic_load_explicit(&probe_state, memory_order_acquire) != PROBE_IDLE)
+        return false;
+    probe_mode = mode;
+    probe_raw = raw;
+    probe_seconds = seconds;
+    atomic_store_explicit(&probe_state, PROBE_PENDING, memory_order_release);
+    return true;
+}
+
+bool Audio_ProbeResult(ProbeReport_t *report)
+{
+    if (atomic_load_explicit(&probe_state, memory_order_acquire) != PROBE_DONE)
+        return false;
+    *report = probe_report;
+    atomic_store_explicit(&probe_state, PROBE_IDLE, memory_order_release);
+    return true;
+}
+
+/* Исходные слоты идут в PSRAM без сведения и записи на SD */
+static void RunProbe(void)
+{
+    unsigned limit = probe_seconds * RATE;
+    unsigned received = 0;
+    uint32_t overruns = 0, lost = 0, tx_queue = 0, tx_zero = 0;
+    int64_t start = Now();
+    if (probe_mode != PROBE_STATS && state.mode == AUDIO_QUIET) {
+        codec.rx_io = (CodecIo_t){0};
+        codec.tx_io = (CodecIo_t){0};
+        codec.rx_at_us = codec.tx_at_us = 0;
+        overruns = codec.rx_overruns;
+        lost = codec.rx_lost_frames;
+        tx_queue = codec.tx_queue_full;
+        tx_zero = codec.tx_zero_blocks;
+        if (probe_mode != PROBE_RAW) {
+            /* Половина периода отсчета сохраняет ненулевые контрольные позиции DMA */
+            for (unsigned index = 0; index < BLOCK; ++index) {
+                int32_t sample = 3500 * sinf((index % 40 + 0.5f) * 0.157079633f);
+                output[2 * index] = output[2 * index + 1] = sample * 65536;
+            }
+        }
+        while (received < limit) {
+            if (probe_mode != PROBE_TONE &&
+                !Codec_Read(&codec, probe_raw + received * MIC_FRAME_WORDS))
+                break;
+            if (probe_mode != PROBE_RAW) {
+                if (received == RATE / 5)
+                    codec.tx_probe = true;
+                if (!Codec_Write(&codec, output))
+                    break;
+            }
+            received += BLOCK;
+        }
+        codec.tx_probe = false;
+        quiet_until = Now() + 350000;
+    }
+    probe_report = (ProbeReport_t){ .rx = codec.rx_io, .tx = codec.tx_io,
+        .rx_overruns = codec.rx_overruns - overruns, .rx_lost = codec.rx_lost_frames - lost,
+        .tx_queue = codec.tx_queue_full - tx_queue, .tx_zero = codec.tx_zero_blocks - tx_zero,
+        .file_read_us = file_read_us, .file_write_us = file_write_us, .frames = received,
+        .elapsed_us = Now() - start };
+    atomic_store_explicit(&probe_state, PROBE_DONE, memory_order_release);
+}
+#endif
 
 /* Обе физические микрофонные дорожки занимают позиции 1 и 3 формата RMNM */
 static void AudioTask(void *context)
@@ -360,16 +569,22 @@ static void AudioTask(void *context)
     }
 
     for (;;) {
+#ifdef PETBOX_AUDIO_DIAG
+        if (atomic_load_explicit(&probe_state, memory_order_acquire) == PROBE_PENDING)
+            RunProbe();
+#endif
         Request_t request;
         while (xQueueReceive(requests, &request, 0))
             Command(request);
+        ApplyPetState();
         /* Вход задает такт работы даже при отключенном динамике */
-        if (esp_codec_dev_read(codec.microphone, input, sizeof(input)) != ESP_OK) {
+        if (!Codec_Read(&codec, input)) {
             state.error = true;
             state.locating = false;
             state.signal_ms = 0;
             state.bearing_ms = 0;
             focus = (AcousticFocus_t){0};
+            listen_index = listen_count = 0;
             Stop();
             xQueueOverwrite(snapshots, &state);
             vTaskDelay(pdMS_TO_TICKS(40));
@@ -381,8 +596,24 @@ static void AudioTask(void *context)
                     input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT]) / 2;
             Analyze(state.mode == AUDIO_QUIET);
             if (state.mode == AUDIO_RECORD) {
-                if (stream)
+                /* Запись с потерей DMA завершается до склейки разорванных блоков */
+                if (codec.rx_overruns != record_overruns) {
+                    state.error = true;
+                    Stop();
+                    xQueueOverwrite(snapshots, &state);
+                    continue;
+                }
+                if (stream) {
+#ifdef PETBOX_AUDIO_DIAG
+                    int64_t file_at = Now();
+#endif
                     state.error = fwrite(mono, sizeof(*mono), BLOCK, stream) != BLOCK;
+#ifdef PETBOX_AUDIO_DIAG
+                    unsigned elapsed = Now() - file_at;
+                    if (elapsed > file_write_us)
+                        file_write_us = elapsed;
+#endif
+                }
                 else
                     memcpy(memory + position, mono, sizeof(mono));
                 /* Таймер звучит вовремя при записи, счетчик и файл остаются у диктофона */
@@ -393,7 +624,7 @@ static void AudioTask(void *context)
                         output[index * 2] = sample;
                         output[index * 2 + 1] = sample;
                     }
-                    if (esp_codec_dev_write(codec.speaker, output, sizeof(output)) != ESP_OK)
+                    if (!Codec_Write(&codec, output))
                         alarm_left = 0;
                     else
                         alarm_left -= BLOCK;
@@ -425,8 +656,15 @@ bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity)
 /* Команда ограничена емкостью очереди, вызывающая задача не ждет */
 bool Audio_Command(AudioCommand_t command, int value)
 {
-    Request_t request = { command, value };
+    Request_t request = { command, value, Now() };
     return requests && xQueueSend(requests, &request, 0) == pdTRUE;
+}
+
+void Audio_PetState(Sound_t held, bool enabled)
+{
+    int desired = enabled ? (int)held : PET_MUTED;
+    if (atomic_load_explicit(&pet_state, memory_order_relaxed) != desired)
+        atomic_store_explicit(&pet_state, desired, memory_order_relaxed);
 }
 
 /* Только рабочая задача меняет исходный снимок */

@@ -5,7 +5,7 @@
 typedef struct {
     ButtonState_t key;       // Состояние фильтра
     uint32_t now;            // Время очередного отсчета, мс
-    unsigned events[4];      // Число событий по номеру ButtonEvent_t
+    unsigned events[BUTTON_LONG + 1]; // Число событий по номеру ButtonEvent_t
 } Trace_t;
 
 /* Подает серию отсчетов с тем же периодом, что аппаратный таймер */
@@ -37,17 +37,18 @@ static void Buttons(uint32_t start)
     Level(&trace, true, 65);
     Level(&trace, false, 10);
     Level(&trace, true, 5);
-    Level(&trace, false, 300);
+    Level(&trace, false, 25);
     assert(!trace.events[BUTTON_SHORT]);
-    Level(&trace, false, 15);
+    Level(&trace, false, 5);
     assert(trace.events[BUTTON_SHORT] == 1);
 
-    /* Второй фронт на самой границе окна сохраняет двойное нажатие */
+    /* Быстрые нажатия выдают два независимых коротких события */
     Level(&trace, true, 40);
-    Level(&trace, false, 300);
+    Level(&trace, false, 40);
+    assert(trace.events[BUTTON_SHORT] == 2);
     Level(&trace, true, 50);
-    Level(&trace, false, 500);
-    assert(trace.events[BUTTON_DOUBLE] == 1 && trace.events[BUTTON_SHORT] == 1);
+    Level(&trace, false, 40);
+    assert(trace.events[BUTTON_SHORT] == 3);
 
     /* Долгое нажатие выдается один раз до отпускания */
     Level(&trace, true, 750);
@@ -56,19 +57,19 @@ static void Buttons(uint32_t start)
     assert(trace.events[BUTTON_LONG] == 1);
     Level(&trace, false, 400);
 
-    /* Долгое второе нажатие поглощает ожидающее короткое */
+    /* Долгое нажатие не отменяет предшествующее короткое */
     Level(&trace, true, 60);
     Level(&trace, false, 85);
     Level(&trace, true, 850);
     Level(&trace, false, 800);
-    assert(trace.events[BUTTON_LONG] == 2 && trace.events[BUTTON_SHORT] == 1);
+    assert(trace.events[BUTTON_LONG] == 2 && trace.events[BUTTON_SHORT] == 4);
 
-    /* Два раздельных нажатия после истечения окна */
+    /* Раздельные нажатия дают по одному событию */
     Level(&trace, true, 40);
     Level(&trace, false, 305);
     Level(&trace, true, 40);
     Level(&trace, false, 350);
-    assert(trace.events[BUTTON_SHORT] == 3 && trace.events[BUTTON_DOUBLE] == 1);
+    assert(trace.events[BUTTON_SHORT] == 6 && trace.events[BUTTON_LONG] == 2);
 }
 
 /* Выполняет обе временные последовательности */

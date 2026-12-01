@@ -359,6 +359,14 @@ static void WideTickle(void)
 /* Серия с переходами между глазами, прерыванием движением и выходом с лица */
 static void TapBurst(void)
 {
+    TouchGesture_t same = {0};
+    const TouchAction_t expected_same[] = { TOUCH_TAP, TOUCH_DOUBLE, TOUCH_TAP_BURST, TOUCH_NONE };
+    for (unsigned tap = 0; tap < sizeof(expected_same) / sizeof(*expected_same); ++tap) {
+        int64_t start = 100 + tap * 100;
+        assert(Gesture_Sample(&same, true, true, 180, 170, EYE_OUTSIDE, start) == TOUCH_NONE);
+        assert(Gesture_Sample(&same, true, false, 180, 170, EYE_OUTSIDE, start + 35) == expected_same[tap]);
+    }
+
     TouchGesture_t contact = {0};
     int ms = 100;
     for (int group = 0; group < 5; ++group) {
@@ -367,7 +375,12 @@ static void TapBurst(void)
             int x = tap % 2 ? 200 : 120;
             Gesture_Sample(&contact, true, true, x, 170, eye, ms);
             TouchAction_t action = Gesture_Sample(&contact, true, false, x, 170, eye, ms + 30);
-            assert(action == (tap >= 3 ? TOUCH_TAP_BURST : eye == EYE_LEFT ? TOUCH_WINK_LEFT : TOUCH_TAP));
+            TouchAction_t expected = eye == EYE_LEFT ? TOUCH_WINK_LEFT : TOUCH_TAP;
+            if (tap == 2)
+                expected = TOUCH_TAP_BURST;
+            else if (tap > 2)
+                expected = TOUCH_NONE;
+            assert(action == expected);
             ms += 130;
         }
         if (group == 0)

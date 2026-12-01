@@ -20,8 +20,22 @@ static bool Night(const App_t *app)
 /* Уведомление таймера управляется общей громкостью */
 static void Effect(App_t *app, Sound_t sound)
 {
-    if (sound == SOUND_TIMER || (app->settings.values[SET_SOUNDS] && !Night(app)))
+    if (sound == SOUND_TIMER || (sound != SOUND_NONE && app->settings.values[SET_SOUNDS] && !Night(app)))
         Audio_Command(AUDIO_CHIME, sound);
+}
+
+/* Реакция удерживается движением пальца, а не неподвижным касанием */
+static Sound_t HeldVoice(const App_t *app, int64_t now)
+{
+    if (!app->pet.tracking || app->pet.touch_expression != PET_TOUCH_HELD ||
+        (uint32_t)now - app->touch_motion_ms >= 350)
+        return SOUND_NONE;
+    switch (app->pet.mood) {
+    case PET_GIGGLE: return SOUND_GIGGLE;
+    case PET_LOVE: return SOUND_PURR;
+    case PET_DIZZY: return SOUND_DIZZY;
+    default: return SOUND_NONE;
+    }
 }
 
 /* Начальный снимок явно обозначает отсутствие измерений */
@@ -154,8 +168,6 @@ void App_Update(App_t *app)
     while ((event = Services_Button()) != BUTTON_NONE) {
         if (event == BUTTON_SHORT)
             App_Contact(app, PET_HAPPY, SOUND_JOY);
-        else if (event == BUTTON_DOUBLE)
-            App_Adjust(app, SET_SOUNDS, app->settings.values[SET_SOUNDS] ? -1 : 1);
         else if (app->pet.mood == PET_SLEEP)
             App_Contact(app, PET_WAKE, SOUND_WAKE);
         else {
@@ -172,7 +184,8 @@ void App_Update(App_t *app)
         else if (app->audio.noise == NOISE_VOICE)
             Pet_React(&app->pet, PET_LISTEN, now, true);
         else
-            App_Contact(app, app->audio.noise == NOISE_CLAP ? PET_SURPRISED : PET_LOUD, SOUND_SURPRISE);
+            App_Contact(app, app->audio.noise == NOISE_CLAP ? PET_SURPRISED : PET_LOUD,
+                app->audio.noise == NOISE_CLAP ? SOUND_SURPRISE : SOUND_STARTLE);
     }
     /* Слабый боковой звук ведет взгляд, касание и сон сохраняют приоритет */
     if (previous_look != app->audio.look_serial && !app->pet.tracking && app->pet.mood != PET_SLEEP) {
@@ -192,6 +205,8 @@ void App_Update(App_t *app)
     Pet_Update(&app->pet, now, app->settings.values[SET_SLEEP], Night(app), !sleep_requested && app->pet.mood != PET_SLEEP && app->audio.mode == AUDIO_MUSIC);
     if (previous_mood != PET_SLEEP && app->pet.mood == PET_SLEEP)
         Effect(app, SOUND_SLEEP);
+    else if (previous_mood != PET_DROWSY && app->pet.mood == PET_DROWSY)
+        Effect(app, SOUND_DROWSY);
 
     /* Однократный сигнал не зависит от открытого экрана */
     if (app->running) {
@@ -204,4 +219,5 @@ void App_Update(App_t *app)
             Effect(app, SOUND_TIMER);
         }
     }
+    Audio_PetState(HeldVoice(app, now), app->settings.values[SET_SOUNDS] && !Night(app));
 }

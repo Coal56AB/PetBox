@@ -4,8 +4,9 @@
 #include "board/board.h"
 #include "acoustics.h"
 
-typedef enum { SOUND_HELLO, SOUND_WAKE, SOUND_JOY, SOUND_SURPRISE, SOUND_STROKE, SOUND_SLEEP,
-    SOUND_TIMER, SOUND_MELODY } Sound_t;
+typedef enum { SOUND_NONE, SOUND_HELLO, SOUND_WAKE, SOUND_JOY, SOUND_SURPRISE, SOUND_PURR,
+    SOUND_SLEEP, SOUND_STARTLE, SOUND_WINK, SOUND_CURIOSITY, SOUND_SHY, SOUND_GIGGLE,
+    SOUND_DIZZY, SOUND_DROWSY, SOUND_TIMER, SOUND_MELODY } Sound_t;
 typedef enum { AUDIO_QUIET, AUDIO_EFFECT, AUDIO_MUSIC, AUDIO_RECORD, AUDIO_REPLAY } AudioMode_t;
 typedef enum { AUDIO_STOP, AUDIO_PLAY, AUDIO_NEXT, AUDIO_CAPTURE, AUDIO_LAST, AUDIO_CHIME,
     AUDIO_VOLUME, AUDIO_SENSITIVITY } AudioCommand_t;
@@ -32,5 +33,7 @@ typedef struct {
 bool Audio_Init(Board_t *board, int volume, int sensitivity);
 /* Передает команду без ожидания файловой системы */
 bool Audio_Command(AudioCommand_t command, int value);
+/* Передает актуальное состояние долгой реакции и разрешение звуков питомца */
+void Audio_PetState(Sound_t held, bool enabled);
 /* Копирует согласованный снимок состояния */
 void Audio_Status(AudioStatus_t *status);

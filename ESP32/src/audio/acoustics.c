@@ -34,7 +34,7 @@ static void ClearCandidates(AcousticState_t *state)
 }
 
 Noise_t Acoustics_Update(AcousticState_t *state, AcousticBlock_t block, unsigned sensitivity,
-    bool listen, int64_t now_ms)
+    bool listen, bool near_press, int64_t now_ms)
 {
     unsigned previous = state->previous_mean;
     state->previous_mean = block.mean;
@@ -60,8 +60,10 @@ Noise_t Acoustics_Update(AcousticState_t *state, AcousticBlock_t block, unsigned
     if (now_ms < state->next_ms)
         return NO_NOISE;
 
+    /* Вблизи нажатия выше порог испуга, а фон и речь сохраняют свои уставки */
+    float impact_gate = near_press ? 1.8f : 1.0f;
     bool bright = block.edge > block.mean * (0.25f + 0.35f * quiet);
-    if (block.mean > gate * 1.5f && block.mean > 1200 + 5000 * margin)
+    if (block.mean > gate * 1.5f * impact_gate && block.mean > (1200 + 5000 * margin) * impact_gate)
         ++state->loud_blocks;
     else
         state->loud_blocks = 0;
@@ -76,14 +78,15 @@ Noise_t Acoustics_Update(AcousticState_t *state, AcousticBlock_t block, unsigned
             state->impulse_blocks = 0;
         }
         else {
-            if (bright && block.mean > 250 + 1200 * margin)
+            if (bright && block.mean > (250 + 1200 * margin) * impact_gate)
                 ++state->bright_blocks;
             if (++state->impulse_blocks > 6)
                 state->impulse_blocks = 0;
         }
     }
-    else if (bright && block.mean > gate && block.mean > 180 + 2800 * margin &&
-        block.mean > previous * 2 + 60 && block.peak > gate * 4 && block.peak > 1600 + 13500 * margin) {
+    else if (bright && block.mean > gate * impact_gate && block.mean > (180 + 2800 * margin) * impact_gate &&
+        block.mean > previous * 2 + 60 && block.peak > gate * 4 * impact_gate &&
+        block.peak > (1600 + 13500 * margin) * impact_gate) {
         state->impulse_blocks = 1;
         state->bright_blocks = 1;
         state->voice_blocks = 0;

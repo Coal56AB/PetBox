@@ -1,6 +1,8 @@
 #include "services.h"
+#include "diagnostics/audio_probe.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -15,6 +17,7 @@ typedef struct {
 } Touch_t;
 static QueueHandle_t buttons, changes, dates, readings, touches;
 static ButtonState_t key;
+static atomic_uint touch_press_ms, boot_press_ms;
 static nvs_handle_t nvs;
 static bool storage_ready;
 static Settings_t board_settings;
@@ -23,8 +26,13 @@ static const gpio_num_t boot_pin = GPIO_NUM_0;
 /* События BOOT идут прикладной задаче независимо от LVGL */
 static void PollButton(void *unused)
 {
+    if (AudioProbe_Paused())
+        return;
     uint32_t now_ms = esp_timer_get_time() / 1000;
-    ButtonEvent_t event = Button_Update(&key, gpio_get_level(boot_pin) == 0, now_ms);
+    bool pressed = gpio_get_level(boot_pin) == 0;
+    if (pressed && !key.raw)
+        atomic_store_explicit(&boot_press_ms, now_ms, memory_order_relaxed);
+    ButtonEvent_t event = Button_Update(&key, pressed, now_ms);
     if (event != BUTTON_NONE)
         xQueueSend(buttons, &event, 0);
 }
@@ -40,6 +48,8 @@ static void PollTouch(Board_t *board)
         int x = ((sample[1] & 15) << 8) | sample[2];
         int y = ((sample[3] & 15) << 8) | sample[4];
         if (x < 360 && y < 360) {
+            if (!touch.down)
+                atomic_store_explicit(&touch_press_ms, esp_timer_get_time() / 1000, memory_order_relaxed);
             missing_samples = 0;
             touch = (Touch_t){ .x = x, .y = y, .down = true };
             xQueueOverwrite(touches, &touch);
@@ -61,6 +71,10 @@ static void ServiceTask(void *context)
     Sensors_t sensors = { .battery_mv = -1, .chip_c = NAN, .storage_error = !storage_ready };
     int64_t next_read = 0;
     for (;;) {
+        if (AudioProbe_Paused()) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
         PollTouch(board);
         if (xQueueReceive(changes, &board_settings, 0))
             sensors.storage_error = !storage_ready || nvs_set_blob(nvs, "settings", &board_settings, sizeof(board_settings)) ||
@@ -158,4 +172,17 @@ bool Services_Touch(int *x, int *y)
     *x = touch.x;
     *y = touch.y;
     return touch.down;
+}
+
+/* Удар может предшествовать опросу датчика, затухающие колебания следуют за ним */
+static bool NearPress(uint32_t sample_ms, uint32_t press_ms)
+{
+    int32_t elapsed_ms = (int32_t)(sample_ms - press_ms);
+    return press_ms && elapsed_ms >= -35 && elapsed_ms <= 90;
+}
+
+bool Services_PressNear(uint32_t sample_ms)
+{
+    return NearPress(sample_ms, atomic_load_explicit(&touch_press_ms, memory_order_relaxed)) ||
+        NearPress(sample_ms, atomic_load_explicit(&boot_press_ms, memory_order_relaxed));
 }

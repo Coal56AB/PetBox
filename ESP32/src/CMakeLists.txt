@@ -5,8 +5,10 @@ idf_component_register(
          "games/games.c" "games/game_screen.c"
          "input/button.c" "input/gesture.c"
          "sensors/services.c" "sensors/battery.c" "board/board.c"
-         "audio/audio.c" "audio/acoustics.c" "audio/codec.c" "audio/wav.c"
+         "audio/audio.c" "audio/acoustics.c" "audio/codec.c" "audio/wav.c" "audio/pet_voice.c"
          "ui/ui.c" "ui/widgets.c" "ui/clock_face.c" "ui/utility_art.c" "diagnostics/performance.c"
          "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c"
+         "diagnostics/audio_probe.c"
     INCLUDE_DIRS "."
-    REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format)
+    EMBED_FILES "audio/pet_voice.pcm"
+    REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format esp_driver_usb_serial_jtag)

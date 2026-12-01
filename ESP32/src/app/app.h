@@ -9,6 +9,7 @@ typedef struct {
     Sensors_t sensors;         // Снимок RTC и измерений
     AudioStatus_t audio;       // Снимок звукового тракта
     Pet_t pet;                 // Поведение персонажа
+    uint32_t touch_motion_ms;  // Последнее движение пальца по лицу, мс
     unsigned duration_min;     // Заданная длительность таймера, мин
     int64_t left_ms;           // Остаток таймера, мс
     int64_t deadline_ms;       // Монотонный срок окончания, мс

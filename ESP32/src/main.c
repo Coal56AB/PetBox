@@ -1,6 +1,7 @@
 #include "app/app.h"
 #include "display/display_port.h"
 #include "diagnostics/performance.h"
+#include "diagnostics/audio_probe.h"
 #include "ui/ui.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -23,6 +24,10 @@ static void UiTask(void *unused)
 
     int64_t previous_ms = App_Now();
     for (;;) {
+        if (AudioProbe_Paused()) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
         App_Update(&app);
         int64_t now = App_Now();
         if (screen) {
@@ -51,4 +56,5 @@ void app_main(void)
     }
     if (xTaskCreatePinnedToCore(UiTask, "ui", 8192, NULL, 4, NULL, 1) != pdPASS)
         ESP_LOGE("ui", "UI task unavailable");
+    AudioProbe_Init();
 }

@@ -30,3 +30,5 @@ bool Services_SetClock(struct tm date);
 void Services_Read(Sensors_t *sensors);
 /* Готовит последний отсчет сенсора для задачи графики */
 bool Services_Touch(int *x, int *y);
+/* Сопоставляет монотонное время звукового блока с фронтом касания или BOOT */
+bool Services_PressNear(uint32_t sample_ms);
