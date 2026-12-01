@@ -3,6 +3,7 @@
 #include "games/game_screen.h"
 #include "pet/face.h"
 #include "widgets.h"
+#include "clock_face.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -14,8 +15,10 @@
 #include "diagnostics/performance.h"
 
 LV_FONT_DECLARE(petbox_font);
-typedef enum { FACE, MENU, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS, PALETTE, SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, PAGE_COUNT } Page_t;
-typedef enum { GO_MENU, GO_FACE, GO_CLOCK, GO_TIMER, GO_REC, GO_PLAYER, GO_SETTINGS, GO_EDIT, GO_DIAG, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_GAMES,
+/* Основные утилиты идут подряд в порядке вертикального листания */
+typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDITOR, PALETTE,
+    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, PAGE_COUNT } Page_t;
+typedef enum { GO_FACE, GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_GAMES,
     LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PALETTE_RESET } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_FIELDS } DateField_t;
 typedef struct {
@@ -49,6 +52,20 @@ static const char *const pace_names[PACE_COUNT] = {
 static DateField_t date_field;
 static struct tm editor;
 static int64_t next_frame;
+static Label_t clock_power;
+
+static bool IsUtility(Page_t id)
+{
+    return id >= CLOCK && id <= DIAGNOSTICS;
+}
+
+/* Кольцевой порядок дает доступ к настройкам и системе также от часов вниз */
+static Page_t NextUtility(Page_t id, int step)
+{
+    int count = DIAGNOSTICS - CLOCK + 1;
+    return (Page_t)(CLOCK + (id - CLOCK + count + step) % count);
+}
+
 /* Календарное поле остается в допустимом диапазоне после изменения месяца */
 static void EditDate(int step)
 {
@@ -79,7 +96,7 @@ static void Click(lv_event_t *event)
     if (screen_loading || touch.skip_click || target != page)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
-    static const Page_t destination[] = { MENU, FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, EDITOR, DIAGNOSTICS, PALETTE, SOUND_LOCATOR, PACE_METER, GAME_LIST };
+    static const Page_t destination[] = { FACE, SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, GAME_LIST };
     if (action <= GO_GAMES) {
         target = destination[action];
         return;
@@ -257,8 +274,8 @@ static void Build(Page_t id)
     lv_obj_clear_flag(view->root, LV_OBJ_FLAG_SCROLLABLE);
     if (id == FACE)
         return;
-    static const char *const titles[] = { "", "Помощник", "Часы", "Таймер", "Диктофон", "Музыка",
-        "Настройки", "Дата и время", "Устройство", "Палитра" };
+    static const char *const titles[] = { [TIMER] = "Таймер", [RECORDER] = "Диктофон", [PLAYER] = "Музыка",
+        [SETTINGS] = "Настройки", [EDITOR] = "Дата и время", [DIAGNOSTICS] = "Устройство" };
     if (id == GAME_LIST) {
         GameList_Build(view->root);
         return;
@@ -290,18 +307,19 @@ static void Build(Page_t id)
         Button(view, 180, 277, 170, "К настройкам", GO_SETTINGS);
         return;
     }
-    Ui_Label(view->root, 48, 210, titles[id]);
-    Button(view, 180, 307, 132, "К питомцу", GO_FACE);
-    if (id == MENU) {
-        view->detail.object = Ui_Label(view->root, 77, 245, "");
-        Button(view, 115, 116, 120, "Часы", GO_CLOCK);
-        Button(view, 245, 116, 120, "Таймер", GO_TIMER);
-        Button(view, 108, 174, 136, "Диктофон", GO_REC);
-        Button(view, 252, 174, 136, "Музыка", GO_PLAYER);
-        Button(view, 113, 231, 138, "Настройки", GO_SETTINGS);
-        Button(view, 252, 231, 128, "Система", GO_DIAG);
+    if (id == CLOCK) {
+        ClockFace_Build(view->root);
+        view->detail.object = Ui_Label(view->root, 90, 230, "");
+        lv_obj_set_style_text_color(view->detail.object, lv_color_hex(MINT), 0);
+        view->value.object = Ui_Label(view->root, 174, 280, "");
+        view->action.object = Button(view, 180, 253, 176, "Дата и время", GO_EDIT);
+        clock_power.object = Ui_Label(view->root, 297, 178, "");
+        lv_obj_set_style_text_color(clock_power.object, lv_color_hex(0x9ab4b7), 0);
         return;
     }
+    Ui_Label(view->root, 48, 210, titles[id]);
+    if (id == EDITOR)
+        Button(view, 180, 307, 132, "К питомцу", GO_FACE);
     view->value.object = Ui_Label(view->root, 94, 270, "");
     if (id == SETTINGS) {
         view->detail.object = Ui_Label(view->root, 135, 156, "");
@@ -319,10 +337,6 @@ static void Build(Page_t id)
     view->detail.object = Ui_Label(view->root, 137, 304, "");
     if (id == PLAYER)
         lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    if (id == CLOCK) {
-        Button(view, 180, 225, 190, "Дата и время", GO_EDIT);
-        return;
-    }
     if (id == DIAGNOSTICS) {
         view->action.object = Button(view, 180, 247, 215, "Замеры", PERF);
         return;
@@ -519,7 +533,7 @@ void Ui_Touch(bool down, int x, int y)
         return;
     }
     if (face && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
-        target = action == TOUCH_SWIPE_LEFT ? GAME_LIST : MENU;
+        target = action == TOUCH_SWIPE_LEFT ? GAME_LIST : CLOCK;
         app->pet.tracking = false;
         return;
     }
@@ -527,8 +541,14 @@ void Ui_Touch(bool down, int x, int y)
         target = FACE;
         return;
     }
-    if (!face)
+    if (!face) {
+        if (released && IsUtility(page)) {
+            int dx = x - touch.origin_x, dy = y - touch.origin_y;
+            if (abs(dy) >= 55 && abs(dy) >= 2 * abs(dx) && touch.travel <= 1.4f * abs(dy))
+                target = NextUtility(page, dy < 0 ? 1 : -1);
+        }
         return;
+    }
     app->pet.tracking = touch.down;
     if (touch.down) {
         app->pet.gaze_x = (x - 180) / 9;
@@ -575,9 +595,6 @@ static void Refresh(View_t *view)
         strlcpy(battery_text, "BAT неизвестно", sizeof(battery_text));
 
     switch (page) {
-    case MENU:
-        Ui_Text(&view->detail, "%s", battery_text);
-        break;
     case PACE_METER:
         Ui_Text(&view->value, "%s", pace_names[setting_field - SET_COUNT]);
         Ui_Text(&view->detail, "%s", measuring ? "Идет замер" : short_sample ? "Слишком короткий след" : "Проведите пальцем");
@@ -586,17 +603,17 @@ static void Refresh(View_t *view)
         RefreshLocator(view);
         break;
     case CLOCK:
-        if (app->sensors.clock_valid) {
-            Ui_Text(&view->value, "%02d:%02d:%02d", date->tm_hour, date->tm_min, date->tm_sec);
-            Ui_Text(&view->detail, "%02d.%02d.%04d\n%s", date->tm_mday, date->tm_mon + 1,
-                date->tm_year + 1900, weekdays[date->tm_wday]);
-        }
-        else {
-            Ui_Text(&view->value, "Время неизвестно");
-            Ui_Text(&view->detail, "Нужны дата и время");
-        }
+        ClockFace_Update(view->root, date, app->sensors.clock_valid);
+        Ui_Text(&clock_power, "%s", battery_text);
+        Ui_Text(&view->value, "%s", app->sensors.clock_valid ? "" : "Время неизвестно");
+        if (app->sensors.clock_valid)
+            Ui_Text(&view->action, "%02d.%02d.%04d", date->tm_mday, date->tm_mon + 1, date->tm_year + 1900);
+        else
+            Ui_Text(&view->action, "Дата и время");
         if (setting_clock && app->sensors.clock_result < 0)
             Ui_Text(&view->detail, "Ошибка записи RTC");
+        else
+            Ui_Text(&view->detail, "%s", app->sensors.clock_valid ? weekdays[date->tm_wday] : "");
         break;
     case EDITOR:
         Ui_Text(&view->value, "%02d.%02d.%04d  %02d:%02d", editor.tm_mday, editor.tm_mon + 1,
@@ -705,10 +722,12 @@ void Ui_Update(void)
         Gesture_Reset(&touch, true);
         Pet_Release(&app->pet, now, true);
         lv_scr_load_anim_t transition = LV_SCR_LOAD_ANIM_FADE_ON;
-        if ((page == FACE && target == MENU) || (page == GAME_LIST && target == FACE))
+        if ((page == FACE && target == CLOCK) || (page == GAME_LIST && target == FACE))
             transition = LV_SCR_LOAD_ANIM_MOVE_RIGHT;
         else if (target == FACE || (page == FACE && target == GAME_LIST))
             transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
+        else if (IsUtility(page) && IsUtility(target))
+            transition = target == NextUtility(page, 1) ? LV_SCR_LOAD_ANIM_MOVE_TOP : LV_SCR_LOAD_ANIM_MOVE_BOTTOM;
         bool discard = page == GAME_LIST || page == GAME_PLAY;
         if (discard)
             pages[page].root = NULL;

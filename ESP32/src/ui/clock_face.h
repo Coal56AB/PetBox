@@ -1,0 +1,9 @@
+#pragma once
+
+#include <stdbool.h>
+#include <time.h>
+#include "lvgl.h"
+
+/* Циферблат показывает часы и минуты крупными цифрами, секунды отмечены на ободе */
+void ClockFace_Build(lv_obj_t *screen);
+void ClockFace_Update(lv_obj_t *screen, const struct tm *date, bool valid);
