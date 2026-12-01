@@ -51,6 +51,7 @@ void App_Init(App_t *app)
 {
     app->duration_min = 5;
     App_TimerReset(app);
+    Pomodoro_Init(&app->pomodoro);
     app->sensors.battery_mv = -1;
     app->sensors.chip_c = NAN;
     Pet_React(&app->pet, PET_WAKE, App_Now(), true);
@@ -170,6 +171,23 @@ void App_TimerToggle(App_t *app)
         App_TimerReset(app);
     app->deadline_ms = now + app->left_ms;
     app->running = true;
+}
+
+/* Смена этапа отмечается тихим голосом без перехвата текущего экрана */
+static void PomodoroNotice(App_t *app, int64_t now)
+{
+    if (app->alarms.ringing)
+        return;
+    if (app->pet.mood == PET_IDLE && !app->pet.tracking)
+        Pet_React(&app->pet, PET_WINK, now, false);
+    Effect(app, app->pomodoro.phase == POMODORO_WORK ? SOUND_WAKE : SOUND_DROWSY);
+}
+
+void App_PomodoroToggle(App_t *app)
+{
+    int64_t now = App_Now();
+    if (Pomodoro_Toggle(&app->pomodoro, now))
+        PomodoroNotice(app, now);
 }
 
 bool App_AlarmSave(App_t *app, unsigned slot, AlarmConfig_t config)
@@ -299,5 +317,7 @@ void App_Update(App_t *app)
     /* Однократный сигнал не зависит от открытого экрана */
     UpdateTimer(app, now);
     UpdateAlarms(app, now);
+    if (Pomodoro_Update(&app->pomodoro, now))
+        PomodoroNotice(app, now);
     Audio_PetState(HeldVoice(app, now), app->settings.values[SET_SOUNDS] && !Night(app));
 }

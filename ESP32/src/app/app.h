@@ -4,6 +4,7 @@
 #include "sensors/services.h"
 #include "pet/pet.h"
 #include "stopwatch.h"
+#include "pomodoro.h"
 
 typedef struct {
     Settings_t settings;       // Текущие параметры
@@ -11,6 +12,7 @@ typedef struct {
     AudioStatus_t audio;       // Снимок звукового тракта
     AlarmState_t alarms;       // Текущие сигналы и отсрочки
     Stopwatch_t stopwatch;     // Независимый отсчет секундомера
+    Pomodoro_t pomodoro;       // Рабочие интервалы и перерывы
     Pet_t pet;                 // Поведение персонажа
     uint32_t touch_motion_ms;  // Последнее движение пальца по лицу, мс
     int64_t tap_laugh_until_ms; // Монотонный срок смеха от серии касаний, мс
@@ -41,6 +43,8 @@ void App_Duration(App_t *app, int minutes);
 void App_TimerToggle(App_t *app);
 /* Возвращает таймер к выбранной длительности */
 void App_TimerReset(App_t *app);
+/* Запускает, приостанавливает или продолжает текущий интервал */
+void App_PomodoroToggle(App_t *app);
 /* Сохраняет расписание выбранного будильника */
 bool App_AlarmSave(App_t *app, unsigned slot, AlarmConfig_t config);
 /* Останавливает активные будильники или переносит их на пять минут */

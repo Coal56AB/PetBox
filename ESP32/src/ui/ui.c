@@ -61,7 +61,7 @@ static bool device_expanded;
 static TransportButton_t timer_control, player_control, player_stop, record_control, replay_control;
 static Label_t timer_mode;
 static lv_obj_t *timer_minus, *timer_plus;
-static bool stopwatch_view;
+static enum { TIMER_COUNTDOWN, TIMER_STOPWATCH, TIMER_POMODORO, TIMER_MODE_COUNT } timer_view;
 static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по MemoryKind_t
 static lv_obj_t *device_details, *volume_minus, *volume_plus;
 static Label_t free_memory[MEMORY_COUNT]; // Свободные КБ по MemoryKind_t
@@ -132,14 +132,23 @@ static void Click(lv_event_t *event)
     int step = action == LESS ? -1 : 1;
     if (page == TIMER) {
         if (action == TIMER_MODE) {
-            stopwatch_view = !stopwatch_view;
+            timer_view = (timer_view + 1) % TIMER_MODE_COUNT;
             next_frame = 0;
         }
-        else if (stopwatch_view) {
+        else if (timer_view == TIMER_STOPWATCH) {
             if (action == ACTION)
                 Stopwatch_Toggle(&app->stopwatch, App_Now());
             else if (action == SECONDARY)
                 Stopwatch_Reset(&app->stopwatch);
+        }
+        else if (timer_view == TIMER_POMODORO) {
+            Pomodoro_t *pomodoro = &app->pomodoro;
+            if (action == ACTION)
+                App_PomodoroToggle(app);
+            else if (action == SECONDARY)
+                Pomodoro_Reset(pomodoro);
+            else
+                Pomodoro_SetDuration(pomodoro, pomodoro->phase, (int)pomodoro->minutes[pomodoro->phase] + step);
         }
         else if (action == ACTION)
             App_TimerToggle(app);
@@ -775,12 +784,15 @@ static void Refresh(View_t *view)
             editor.tm_year + 1900, editor.tm_hour, editor.tm_min);
         Ui_Text(&view->detail, "%s", fields[date_field]);
         break;
-    case TIMER:
-        Ui_Text(&view->value, "%s", stopwatch_view ? "Секундомер" : "Таймер");
-        Ui_Text(&timer_mode, "%s", stopwatch_view ? "Таймер" : "Секундомер");
-        Visible(timer_minus, !stopwatch_view);
-        Visible(timer_plus, !stopwatch_view);
-        if (stopwatch_view) {
+    case TIMER: {
+        static const char *const modes[TIMER_MODE_COUNT] = { "Таймер", "Секундомер", "Помодоро" };
+        Ui_Text(&view->value, "%s", modes[timer_view]);
+        Ui_Text(&timer_mode, "%s", modes[(timer_view + 1) % TIMER_MODE_COUNT]);
+        bool adjust = timer_view == TIMER_COUNTDOWN ||
+            (timer_view == TIMER_POMODORO && app->pomodoro.state == POMODORO_READY);
+        Visible(timer_minus, adjust);
+        Visible(timer_plus, adjust);
+        if (timer_view == TIMER_STOPWATCH) {
             int64_t elapsed = Stopwatch_Elapsed(&app->stopwatch, App_Now()) / 1000;
             TimerArt_Update(view->root, (unsigned)(elapsed % 3600), 0, app->stopwatch.running);
             if (elapsed >= 3600)
@@ -789,6 +801,19 @@ static void Refresh(View_t *view)
                 Ui_Text(&view->detail, "");
             Ui_TransportUpdate(&timer_control, app->stopwatch.running ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
             Ui_Text(&view->action, "%s", app->stopwatch.running ? "Пауза" : "Старт");
+            break;
+        }
+        if (timer_view == TIMER_POMODORO) {
+            const Pomodoro_t *pomodoro = &app->pomodoro;
+            bool running = pomodoro->state == POMODORO_RUNNING;
+            unsigned left = (Pomodoro_Remaining(pomodoro, App_Now()) + 999) / 1000;
+            TimerArt_Update(view->root, left, pomodoro->minutes[pomodoro->phase], running);
+            if (pomodoro->phase == POMODORO_WORK)
+                Ui_Text(&view->detail, "Работа %u/%u", pomodoro->work_done + 1, (unsigned)POMODORO_WORK_COUNT);
+            else
+                Ui_Text(&view->detail, "%s", pomodoro->phase == POMODORO_SHORT_BREAK ? "Перерыв" : "Длинный перерыв");
+            Ui_TransportUpdate(&timer_control, running ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
+            Ui_Text(&view->action, "%s", running ? "Пауза" : "Старт");
             break;
         }
         TimerArt_Update(view->root, seconds, app->duration_min, app->running);
@@ -805,6 +830,7 @@ static void Refresh(View_t *view)
         Ui_TransportUpdate(&timer_control, app->running ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
         Ui_Text(&view->action, "%s", app->running ? "Пауза" : "Старт");
         break;
+    }
     case PLAYER:
         PlayerArt_Update(view->root, app->audio.mode == AUDIO_MUSIC, app->settings.values[SET_VOLUME], App_Now());
         Ui_Text(&view->value, "%s", app->audio.title);
