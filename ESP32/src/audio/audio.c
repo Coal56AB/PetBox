@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "recordings.h"
+#include "mp3_source.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -42,7 +43,8 @@ typedef struct {
 } ListenBlock_t;
 
 typedef struct {
-    FILE *stream;       // Открытый WAV или NULL у встроенной мелодии
+    FILE *stream;       // Открытый файл композиции, NULL у встроенной мелодии
+    Mp3Source_t *mp3;   // Декодер и фаза MP3 на паузе
     uint32_t position;  // Следующий кадр композиции
     uint32_t total;     // Длина композиции, кадры
 } MusicPause_t;
@@ -63,6 +65,7 @@ static unsigned cue_left;
 static int cue_volume;
 static atomic_uint ring_volume;
 static FILE *stream;
+static Mp3Source_t *mp3; // Декодер текущего потока плеера
 static MusicPause_t paused_music;
 static uint32_t position, total, memory_length;
 static unsigned replay_peak;
@@ -139,7 +142,14 @@ static void ArchiveMove(bool newer)
     state.error = false;
 }
 
-/* Читает действительные WAV и находит последнюю запись прошлых сеансов */
+/* Плеер распознает расширение MP3 независимо от регистра букв. */
+static bool IsMp3(const char *name)
+{
+    const char *suffix = strrchr(name, '.');
+    return suffix && !strcasecmp(suffix, ".mp3");
+}
+
+/* Обновляет список композиций и находит последнюю запись прошлых сеансов */
 static void ScanCard(void)
 {
     DIR *dir = opendir("/sd");
@@ -149,12 +159,20 @@ static void ScanCard(void)
     struct dirent *entry;
     while ((entry = readdir(dir))) {
         const char *suffix = strrchr(entry->d_name, '.');
-        if (!suffix || strcasecmp(suffix, ".wav"))
+        bool compressed = IsMp3(entry->d_name);
+        if (!compressed && (!suffix || strcasecmp(suffix, ".wav")))
             continue;
 
         char path[PATH_BYTES];
         if (snprintf(path, sizeof(path), "/sd/%s", entry->d_name) >= sizeof(path))
             continue;
+        if (compressed) {
+            struct stat info;
+            if (tracks && track_count < MAX_TRACKS && stat(path, &info) == 0 &&
+                S_ISREG(info.st_mode) && info.st_size > 0)
+                strlcpy(tracks[track_count++], path, PATH_BYTES);
+            continue;
+        }
         FILE *file = fopen(path, "rb");
         uint32_t samples = 0;
         bool valid = Wav_Open(file, &samples);
@@ -182,6 +200,10 @@ static void ScanCard(void)
 /* Закрывает поток и публикует только целый файл с верным заголовком */
 static void Stop(void)
 {
+    if (mp3) {
+        Mp3Source_Close(mp3);
+        mp3 = NULL;
+    }
     if (state.mode == AUDIO_RECORD && stream) {
         bool ok = !state.error && position && Wav_Header(stream, position);
         if (fclose(stream))
@@ -287,6 +309,23 @@ static bool StartFile(const char *path, AudioMode_t mode)
     return true;
 }
 
+/* Плеер подает WAV и декодированный MP3 в один PCM-тракт */
+static bool StartTrack(const char *path)
+{
+    if (!IsMp3(path))
+        return StartFile(path, AUDIO_MUSIC);
+    stream = fopen(path, "rb");
+    if (!stream)
+        return false;
+    mp3 = Mp3Source_Open(stream);
+    if (!mp3) {
+        Stop();
+        return false;
+    }
+    state.mode = AUDIO_MUSIC;
+    return true;
+}
+
 static bool StartReplay(unsigned number)
 {
     if (number) {
@@ -356,8 +395,9 @@ static bool PlaybackBlocked(void)
 static void ToggleMusic(void)
 {
     if (state.mode == AUDIO_MUSIC) {
-        paused_music = (MusicPause_t){ .stream = stream, .position = position, .total = total };
+        paused_music = (MusicPause_t){ .stream = stream, .mp3 = mp3, .position = position, .total = total };
         stream = NULL;
+        mp3 = NULL;
         Stop();
         state.music_paused = true;
         return;
@@ -371,6 +411,7 @@ static void ToggleMusic(void)
     state.error = false;
     if (state.music_paused) {
         stream = paused_music.stream;
+        mp3 = paused_music.mp3;
         position = paused_music.position;
         total = paused_music.total;
         sound = SOUND_MELODY;
@@ -379,7 +420,7 @@ static void ToggleMusic(void)
         paused_music = (MusicPause_t){0};
     }
     else if (selected)
-        state.error = !StartFile(tracks[selected - 1], AUDIO_MUSIC);
+        state.error = !StartTrack(tracks[selected - 1]);
     else
         StartTone(SOUND_MELODY);
 }
@@ -389,6 +430,8 @@ static void StopMusic(void)
 {
     if (state.mode == AUDIO_MUSIC)
         Stop();
+    if (paused_music.mp3)
+        Mp3Source_Close(paused_music.mp3);
     if (paused_music.stream)
         fclose(paused_music.stream);
     paused_music = (MusicPause_t){0};
@@ -688,9 +731,15 @@ static void LevelReplay(unsigned count)
 /* Обслуживает источник блоками по 10 мс */
 static void PlayBlock(void)
 {
-    bool pet = voice.pcm != NULL;
-    unsigned count = pet ? PetVoice_Read(&voice, mono, BLOCK) : total - position;
-    if (!pet) {
+    bool ended = false, failed = false;
+    unsigned count;
+    if (voice.pcm) {
+        count = PetVoice_Read(&voice, mono, BLOCK);
+        ended = !voice.pcm;
+    } else if (mp3) {
+        count = Mp3Source_Read(mp3, mono, BLOCK, &ended, &failed);
+    } else {
+        count = total - position;
         if (count > BLOCK)
             count = BLOCK;
         if (stream) {
@@ -715,16 +764,21 @@ static void PlayBlock(void)
             for (unsigned index = 0; index < count; ++index)
                 mono[index] = Tone(sound, position + index, total);
         }
+        position += count;
+        ended = position == total;
+    }
+    if (!count && (ended || failed)) {
+        state.error = failed;
+        Stop();
+        return;
     }
     if (state.mode == AUDIO_REPLAY)
         LevelReplay(count);
     /* Неполный хвост дополняется тишиной перед анализом уровня */
     memset(mono + count, 0, (BLOCK - count) * sizeof(*mono));
     Analyze(false);
-    state.error = !WritePlayback(mono);
-    if (!pet)
-        position += count;
-    if ((pet ? !voice.pcm : position == total) || state.error)
+    state.error = !WritePlayback(mono) || failed;
+    if (ended || state.error)
         Stop();
 }
 
