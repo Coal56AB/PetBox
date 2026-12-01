@@ -5,6 +5,7 @@
 #include "widgets.h"
 #include "clock_face.h"
 #include "utility_art.h"
+#include "app/alarm_screen.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -17,9 +18,9 @@
 
 LV_FONT_DECLARE(petbox_font);
 /* Основные утилиты идут подряд в порядке вертикального листания */
-typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDITOR, PALETTE,
+typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, PAGE_COUNT } Page_t;
-typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE,
+typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS,
     LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PALETTE_RESET } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_FIELDS } DateField_t;
 typedef struct {
@@ -98,6 +99,12 @@ static void ApplyUtilityStyle(Page_t id);
 static void ShowPalette(void);
 static void SavePalette(void);
 
+/* Календарь и будильники возвращаются к часам */
+static void CloseClockEditor(void)
+{
+    target = CLOCK;
+}
+
 /* Редактор меняет поле при нажатии и каждом такте удержания */
 static void DateStep(lv_event_t *event)
 {
@@ -113,8 +120,8 @@ static void Click(lv_event_t *event)
     if (screen_loading || touch.skip_click || target != page)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
-    static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER };
-    if (action <= GO_MEASURE) {
+    static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS };
+    if (action <= GO_ALARMS) {
         target = destination[action];
         return;
     }
@@ -174,7 +181,7 @@ static void Click(lv_event_t *event)
             date_field = (date_field + 1) % DATE_FIELDS;
         else if (action == ACTION) {
             if (Services_SetClock(editor)) {
-                target = CLOCK;
+                CloseClockEditor();
                 setting_clock = true;
             }
         }
@@ -195,14 +202,8 @@ static void Click(lv_event_t *event)
 /* Плашка кнопки имеет устойчивый размер и простую зону касания */
 static lv_obj_t *Button(View_t *view, int x, int y, int width, const char *caption, Action_t action)
 {
-    lv_obj_t *button = lv_btn_create(view->root);
-    lv_obj_remove_style_all(button);
-    lv_obj_set_size(button, width, 43);
-    lv_obj_set_pos(button, x - width / 2, y - 21);
-    lv_obj_set_style_radius(button, 17, 0);
-    lv_obj_set_style_bg_color(button, lv_color_hex(CARD), 0);
-    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(button, lv_color_hex(0x416765), LV_STATE_PRESSED);
+    lv_obj_t *label = Ui_Button(view->root, x, y, width, caption);
+    lv_obj_t *button = lv_obj_get_parent(label);
     if (view == &pages[EDITOR] && (action == LESS || action == MORE)) {
         lv_obj_add_event_cb(button, DateStep, LV_EVENT_PRESSED, (void *)(intptr_t)action);
         lv_obj_add_event_cb(button, DateStep, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)action);
@@ -210,10 +211,6 @@ static lv_obj_t *Button(View_t *view, int x, int y, int width, const char *capti
     }
     else
         lv_obj_add_event_cb(button, Click, LV_EVENT_CLICKED, (void *)(intptr_t)action);
-    lv_obj_t *label = lv_label_create(button);
-    lv_label_set_text_static(label, caption);
-    lv_obj_set_style_text_color(label, lv_color_hex(MINT), 0);
-    lv_obj_center(label);
     return label;
 }
 
@@ -333,6 +330,10 @@ static void Build(Page_t id)
         BuildPalette(view);
         return;
     }
+    if (id == ALARMS) {
+        AlarmScreen_Build(view->root, app, CloseClockEditor);
+        return;
+    }
     if (id == PACE_METER) {
         view->value.object = Ui_Label(view->root, 74, 232, "");
         view->detail.object = Ui_Label(view->root, 169, 280, "");
@@ -355,7 +356,8 @@ static void Build(Page_t id)
         view->detail.object = Ui_Label(view->root, 90, 230, "");
         lv_obj_set_style_text_color(view->detail.object, lv_color_hex(MINT), 0);
         view->value.object = Ui_Label(view->root, 174, 280, "");
-        view->action.object = Button(view, 180, 253, 176, "Дата и время", GO_EDIT);
+        view->action.object = Button(view, 105, 253, 146, "Дата и время", GO_EDIT);
+        Button(view, 255, 253, 146, "Будильники", GO_ALARMS);
         clock_power.object = Ui_Label(view->root, 297, 178, "");
         lv_obj_set_style_text_color(clock_power.object, lv_color_hex(0x9ab4b7), 0);
         return;
@@ -591,6 +593,7 @@ void Ui_Init(App_t *device)
     app = device;
     Build(FACE);
     Face_Build(pages[FACE].root, device);
+    AlarmScreen_BuildNotice(pages[FACE].root, device);
     startup_profile_until_ms = App_Now() + 4000;
     profile = true;
     Performance_Enable(profile);
@@ -609,7 +612,7 @@ static void TouchExpression(PetMood_t mood, Sound_t sound, bool down)
 /* Владельцем всего контакта остается экран первого касания */
 void Ui_Touch(bool down, int x, int y)
 {
-    if (screen_loading || target != page)
+    if (screen_loading || target != page || app->alarms.ringing)
         return;
     bool face = page == FACE;
     int64_t now = App_Now();
@@ -663,8 +666,8 @@ void Ui_Touch(bool down, int x, int y)
             if (lv_obj_hit_test(channels[channel], &origin))
                 return;
     }
-    if (action == TOUCH_SWIPE_RIGHT && (page == PALETTE || page == SOUND_LOCATOR || page == EDITOR)) {
-        target = page == EDITOR ? CLOCK : SETTINGS;
+    if (action == TOUCH_SWIPE_RIGHT && (page == PALETTE || page == SOUND_LOCATOR || page == EDITOR || page == ALARMS)) {
+        target = page == EDITOR || page == ALARMS ? CLOCK : SETTINGS;
         return;
     }
     if (!face && action == TOUCH_SWIPE_LEFT) {
@@ -881,9 +884,19 @@ void Ui_Update(void)
     }
 
     static bool was_finished;
+    static bool was_ringing;
     if (app->finished && !was_finished)
         target = FACE;
     was_finished = app->finished;
+    bool ringing = app->alarms.ringing != 0;
+    if (ringing != was_ringing) {
+        if (ringing)
+            target = FACE;
+        int x, y;
+        Gesture_Reset(&touch, Services_Touch(&x, &y, NULL));
+        AlarmScreen_Notice();
+        was_ringing = ringing;
+    }
     if (target != page) {
         if (page == PALETTE)
             SavePalette();
@@ -919,6 +932,8 @@ void Ui_Update(void)
             measuring = false;
             short_sample = false;
         }
+        if (page == ALARMS)
+            AlarmScreen_Open();
         if (page == EDITOR) {
             editor = app->sensors.clock_valid ? app->sensors.date :
                 (struct tm){ .tm_year = 126, .tm_mon = 0, .tm_mday = 1 };

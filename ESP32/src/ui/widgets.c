@@ -33,6 +33,24 @@ lv_obj_t *Ui_Label(lv_obj_t *parent, int center_y, int width, const char *captio
     return label;
 }
 
+/* Плашка кнопки имеет устойчивый размер и простую зону касания */
+lv_obj_t *Ui_Button(lv_obj_t *parent, int x, int y, int width, const char *caption)
+{
+    lv_obj_t *button = lv_btn_create(parent);
+    lv_obj_remove_style_all(button);
+    lv_obj_set_size(button, width, 43);
+    lv_obj_set_pos(button, x - width / 2, y - 21);
+    lv_obj_set_style_radius(button, 17, 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(CARD), 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(0x416765), LV_STATE_PRESSED);
+    lv_obj_t *label = lv_label_create(button);
+    lv_label_set_text_static(label, caption);
+    lv_obj_set_style_text_color(label, lv_color_hex(MINT), 0);
+    lv_obj_center(label);
+    return label;
+}
+
 static void Digit(lv_draw_ctx_t *ctx, int x, int y, unsigned digit, lv_draw_line_dsc_t *pen)
 {
     static const uint8_t masks[] = { 0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f };

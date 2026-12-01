@@ -1,0 +1,30 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+
+enum { ALARM_COUNT = 3, ALARM_DAYS = 7, ALARM_ALL_DAYS = (1 << ALARM_DAYS) - 1 };
+enum { ALARM_SNOOZE_MS = 5 * 60000, ALARM_RING_MS = 60000 };
+
+typedef struct {
+    uint8_t hour;       // Часы, 0-23
+    uint8_t minute;     // Минуты, 0-59
+    uint8_t days;       // Биты tm_wday, 0 для разового сигнала
+    uint8_t volume;     // Громкость сигнала, проценты
+    uint8_t enabled;    // 1 при активном расписании
+} AlarmConfig_t;
+
+typedef struct {
+    int32_t last_day[ALARM_COUNT];     // Дата последнего сигнала по номеру будильника
+    int64_t snooze_ms[ALARM_COUNT];   // Монотонный срок отсрочки по номеру будильника, мс
+    int64_t ring_until_ms;            // Монотонный срок остановки сигнала, мс
+    uint8_t ringing;                 // По одному биту на звучащий будильник
+} AlarmState_t;
+
+/* Проверяет границы полей перед исполнением сохраненного расписания */
+bool Alarm_Valid(AlarmConfig_t config);
+/* Возвращает биты новых сигналов по номеру будильника */
+uint8_t Alarm_Update(AlarmState_t *state, const AlarmConfig_t config[ALARM_COUNT], const struct tm *date, int64_t now);
+/* Закрывает сигнал с возможностью повторить его через пять минут */
+void Alarm_Acknowledge(AlarmState_t *state, int64_t now, bool snooze);

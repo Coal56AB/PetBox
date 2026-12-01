@@ -152,6 +152,50 @@ void App_TimerToggle(App_t *app)
     app->running = !app->running;
 }
 
+bool App_AlarmSave(App_t *app, unsigned slot, AlarmConfig_t config)
+{
+    if (slot >= ALARM_COUNT || !Alarm_Valid(config))
+        return false;
+    if (memcmp(&app->settings.alarms[slot], &config, sizeof(config)) != 0) {
+        app->settings.alarms[slot] = config;
+        app->alarms.snooze_ms[slot] = 0;
+        Services_Save(&app->settings);
+    }
+    return true;
+}
+
+void App_AlarmAcknowledge(App_t *app, bool snooze)
+{
+    Alarm_Acknowledge(&app->alarms, App_Now(), snooze);
+    Audio_Alarm(0);
+}
+
+/* Выбирает громкость среди совпавших сигналов и сохраняет отключенные разовые будильники */
+static void UpdateAlarms(App_t *app, int64_t now)
+{
+    uint8_t due = Alarm_Update(&app->alarms, app->settings.alarms,
+        app->sensors.clock_valid ? &app->sensors.date : NULL, now);
+    unsigned volume = 0;
+    bool changed = false;
+    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
+        AlarmConfig_t *alarm = &app->settings.alarms[slot];
+        unsigned bit = 1u << slot;
+        if ((app->alarms.ringing & bit) && alarm->volume > volume)
+            volume = alarm->volume;
+        if ((due & bit) && alarm->enabled && !alarm->days) {
+            alarm->enabled = 0;
+            changed = true;
+        }
+    }
+    if (changed)
+        Services_Save(&app->settings);
+    if (due) {
+        app->pet.tracking = false;
+        Pet_React(&app->pet, PET_SURPRISED, now, true);
+    }
+    Audio_Alarm(volume);
+}
+
 /* Воспроизведение и запись доступны любому источнику команд */
 void App_Audio(App_t *app, AudioCommand_t command)
 {
@@ -186,7 +230,9 @@ void App_Update(App_t *app)
     /* Физическая кнопка управляет приложением с любого экрана */
     ButtonEvent_t event;
     while ((event = Services_Button()) != BUTTON_NONE) {
-        if (event == BUTTON_SHORT)
+        if (event == BUTTON_SHORT && app->alarms.ringing)
+            App_AlarmAcknowledge(app, false);
+        else if (event == BUTTON_SHORT)
             App_Contact(app, PET_HAPPY, SOUND_JOY);
         else if (app->pet.mood == PET_SLEEP)
             App_Contact(app, PET_WAKE, SOUND_WAKE);
@@ -224,7 +270,7 @@ void App_Update(App_t *app)
         battery_low = false;
     if (!TapLaughActive(app, now))
         Pet_Update(&app->pet, now, app->settings.values[SET_SLEEP], Night(app),
-            !sleep_requested && app->pet.mood != PET_SLEEP && app->audio.mode == AUDIO_MUSIC);
+            !sleep_requested && !app->alarms.ringing && app->pet.mood != PET_SLEEP && app->audio.mode == AUDIO_MUSIC);
     if (previous_mood != PET_SLEEP && app->pet.mood == PET_SLEEP)
         Effect(app, SOUND_SLEEP);
     else if (previous_mood != PET_DROWSY && app->pet.mood == PET_DROWSY)
@@ -241,5 +287,6 @@ void App_Update(App_t *app)
             Effect(app, SOUND_TIMER);
         }
     }
+    UpdateAlarms(app, now);
     Audio_PetState(HeldVoice(app, now), app->settings.values[SET_SOUNDS] && !Night(app));
 }

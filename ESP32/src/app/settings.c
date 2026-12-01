@@ -27,18 +27,30 @@ unsigned Setting_Max(Setting_t setting)
 /* Версия 1 содержала байт версии и пять однобайтных параметров */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
 {
-    *settings = (Settings_t){ .version = 6, .values = {
+    *settings = (Settings_t){ .version = 7, .values = {
         [SET_LIGHT] = 65, [SET_VOLUME] = 45, [SET_SOUNDS] = 1, [SET_SENSE] = 50,
         [SET_SLEEP] = 5, [SET_EMPTY_MV] = 3310, [SET_FULL_MV] = 4070 } };
     memcpy(settings->colors, pet_default_colors, sizeof(settings->colors));
+    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot)
+        settings->alarms[slot] = (AlarmConfig_t){ .hour = 7, .volume = 65 };
     /* В версиях 4 и 5 два байта перед палитрой служили выравниванию, в версии 6 там хранится вид утилит */
     _Static_assert(offsetof(Settings_t, colors) == 20 && offsetof(Settings_t, pace) == 32 &&
-        sizeof(Settings_t) == 40, "NVS layout");
+        offsetof(Settings_t, alarms) == 40 && sizeof(AlarmConfig_t) == 5 && sizeof(Settings_t) == 56, "NVS layout");
     Settings_t stored = {0};
     unsigned fields = 0;
-    if (size == sizeof(stored) && blob) {
+    if (blob && size == sizeof(stored)) {
         memcpy(&stored, blob, size);
-        if (stored.version == 5 || stored.version == settings->version) {
+        if (stored.version == settings->version) {
+            fields = SET_COUNT;
+            memcpy(settings->pace, stored.pace, sizeof(settings->pace));
+            for (unsigned slot = 0; slot < ALARM_COUNT; ++slot)
+                if (Alarm_Valid(stored.alarms[slot]))
+                    settings->alarms[slot] = stored.alarms[slot];
+        }
+    }
+    else if (blob && size == offsetof(Settings_t, alarms)) {
+        memcpy(&stored, blob, size);
+        if (stored.version == 5 || stored.version == 6) {
             fields = stored.version == 5 ? SET_DETAIL : SET_COUNT;
             memcpy(settings->pace, stored.pace, sizeof(settings->pace));
         }

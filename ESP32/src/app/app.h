@@ -8,6 +8,7 @@ typedef struct {
     Settings_t settings;       // Текущие параметры
     Sensors_t sensors;         // Снимок RTC и измерений
     AudioStatus_t audio;       // Снимок звукового тракта
+    AlarmState_t alarms;       // Текущие сигналы и отсрочки
     Pet_t pet;                 // Поведение персонажа
     uint32_t touch_motion_ms;  // Последнее движение пальца по лицу, мс
     int64_t tap_laugh_until_ms; // Монотонный срок смеха от серии касаний, мс
@@ -38,6 +39,10 @@ void App_Duration(App_t *app, int minutes);
 void App_TimerToggle(App_t *app);
 /* Возвращает таймер к выбранной длительности */
 void App_TimerReset(App_t *app);
+/* Сохраняет расписание выбранного будильника */
+bool App_AlarmSave(App_t *app, unsigned slot, AlarmConfig_t config);
+/* Останавливает активные будильники или переносит их на пять минут */
+void App_AlarmAcknowledge(App_t *app, bool snooze);
 /* Реагирует на контакт и выбирает звуковое сопровождение */
 void App_Contact(App_t *app, PetMood_t mood, Sound_t sound);
 /* Продлевает смех от серии коротких касаний */

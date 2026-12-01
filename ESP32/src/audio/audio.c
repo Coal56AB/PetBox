@@ -26,6 +26,7 @@ enum { RATE = MIC_RATE_HZ, BLOCK = CODEC_BLOCK_FRAMES, RAM_SECONDS = 30, MAX_TRA
 enum { PET_MUTED = -1, PET_EVENT_MAX_US = 180000, PET_GAP_US = 220000 };
 enum { PRESS_LOOKAHEAD_BLOCKS = 3 };
 enum { REPLAY_UNITY = 256, REPLAY_LIMIT = 8, REPLAY_TARGET = 15000 };
+enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3 };
 typedef struct {
     AudioCommand_t command; // Операция рабочего потока
     int value;              // Громкость, чувствительность или номер звука
@@ -49,6 +50,7 @@ static char record_path[48];
 static int16_t *memory;
 static bool last_in_ram;
 static unsigned alarm_left;
+static atomic_uint ring_volume;
 static FILE *stream;
 static uint32_t position, total, memory_length;
 static unsigned replay_peak;
@@ -352,6 +354,18 @@ static int16_t Tone(Sound_t voice, uint32_t frame, unsigned frames)
     return (int32_t)sine[phase] * (int32_t)attack / 100 * (int32_t)(length - offset) / (int32_t)length;
 }
 
+/* В паузе будильника следующий полный дескриптор содержит тишину */
+static bool WriteSignal(unsigned frame, unsigned level)
+{
+    for (unsigned index = 0; index < BLOCK; ++index) {
+        int32_t sample = frame < RING_SIGNAL_FRAMES ? Tone(SOUND_TIMER, frame + index, RING_SIGNAL_FRAMES) : 0;
+        sample = sample * (int32_t)level / 100 * 65536;
+        output[index * 2] = sample;
+        output[index * 2 + 1] = sample;
+    }
+    return Codec_Write(&codec, output);
+}
+
 /* Уровень и пересечения нуля различают импульс и продолжительную активность */
 static void Analyze(bool listen)
 {
@@ -558,6 +572,7 @@ static void AudioTask(void *context)
         return;
     }
 
+    unsigned ring_frame = 0;
     for (;;) {
 #ifdef PETBOX_AUDIO_DIAG
         if (atomic_load_explicit(&probe_state, memory_order_acquire) == PROBE_PENDING)
@@ -567,6 +582,11 @@ static void AudioTask(void *context)
         while (xQueueReceive(requests, &request, 0))
             Command(request);
         ApplyPetState();
+        unsigned ring_level = atomic_load_explicit(&ring_volume, memory_order_relaxed);
+        bool timer_signal = alarm_left || (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER);
+        bool ringing = ring_level && !timer_signal;
+        if (!ring_level)
+            ring_frame = 0;
         /* Вход задает такт работы даже при отключенном динамике */
         if (!Codec_Read(&codec, input)) {
             state.error = true;
@@ -584,7 +604,7 @@ static void AudioTask(void *context)
             for (unsigned index = 0; index < BLOCK; ++index)
                 mono[index] = ((int)input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] +
                     input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT]) / 2;
-            Analyze(state.mode == AUDIO_QUIET);
+            Analyze(state.mode == AUDIO_QUIET && !ringing);
             if (state.mode == AUDIO_RECORD) {
                 /* Запись с потерей DMA завершается до склейки разорванных блоков */
                 if (codec.rx_overruns != record_overruns) {
@@ -608,13 +628,7 @@ static void AudioTask(void *context)
                     memcpy(memory + position, mono, sizeof(mono));
                 /* Таймер звучит вовремя при записи, счетчик и файл остаются у диктофона */
                 if (alarm_left) {
-                    for (unsigned index = 0; index < BLOCK; ++index) {
-                        int32_t sample = Tone(SOUND_TIMER, RATE * 2 - alarm_left + index, RATE * 2);
-                        sample = sample * volume / 100 * 65536;
-                        output[index * 2] = sample;
-                        output[index * 2 + 1] = sample;
-                    }
-                    if (!Codec_Write(&codec, output))
+                    if (!WriteSignal(RING_SIGNAL_FRAMES - alarm_left, volume))
                         alarm_left = 0;
                     else
                         alarm_left -= BLOCK;
@@ -626,8 +640,15 @@ static void AudioTask(void *context)
                     Stop();
             }
         }
-        else
+        else if (!ringing)
             PlayBlock();
+        /* Будильник сохраняет позицию плеера и не прерывает запись */
+        if (ringing) {
+            if (!WriteSignal(ring_frame, ring_level))
+                state.error = true;
+            ring_frame = (ring_frame + BLOCK) % RING_PERIOD_FRAMES;
+            quiet_until = Now() + 350000;
+        }
         xQueueOverwrite(snapshots, &state);
     }
 }
@@ -648,6 +669,11 @@ bool Audio_Command(AudioCommand_t command, int value)
 {
     Request_t request = { command, value, Now() };
     return requests && xQueueSend(requests, &request, 0) == pdTRUE;
+}
+
+void Audio_Alarm(unsigned level)
+{
+    atomic_store_explicit(&ring_volume, level, memory_order_relaxed);
 }
 
 void Audio_PetState(Sound_t held, bool enabled)

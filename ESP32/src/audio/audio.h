@@ -35,5 +35,7 @@ bool Audio_Init(Board_t *board, int volume, int sensitivity);
 bool Audio_Command(AudioCommand_t command, int value);
 /* Передает актуальное состояние долгой реакции и разрешение звуков питомца */
 void Audio_PetState(Sound_t held, bool enabled);
+/* Передает уровень непрерывного уведомления будильника, 0-100 процентов */
+void Audio_Alarm(unsigned volume);
 /* Копирует согласованный снимок состояния */
 void Audio_Status(AudioStatus_t *status);
