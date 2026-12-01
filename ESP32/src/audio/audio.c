@@ -408,10 +408,13 @@ static void TrackTitle(void)
     state.title[length] = 0;
 }
 
-static void NextMusic(void)
+static void SelectMusic(bool forward)
 {
     StopMusic();
-    selected = (selected + 1) % (track_count + 1);
+    if (forward)
+        selected = (selected + 1) % (track_count + 1);
+    else
+        selected = selected ? selected - 1 : track_count;
     TrackTitle();
 }
 
@@ -501,8 +504,8 @@ static void Command(Request_t request)
         StopMusic();
         return;
     }
-    if (request.command == AUDIO_NEXT) {
-        NextMusic();
+    if (request.command == AUDIO_NEXT || request.command == AUDIO_PREVIOUS) {
+        SelectMusic(request.command == AUDIO_NEXT);
         return;
     }
     if (request.command == AUDIO_VOLUME || request.command == AUDIO_NOTICE) {
@@ -792,6 +795,14 @@ static void RunProbe(void)
 }
 #endif
 
+/* Номер композиции публикуется вместе с ее названием и состоянием */
+static void PublishAudio(void)
+{
+    state.track_number = selected + 1;
+    state.track_total = track_count + 1;
+    xQueueOverwrite(snapshots, &state);
+}
+
 /* Обе физические микрофонные дорожки занимают позиции 1 и 3 формата RMNM */
 static void AudioTask(void *context)
 {
@@ -804,7 +815,7 @@ static void AudioTask(void *context)
     else
         memory = heap_caps_malloc(RAM_SECONDS * RATE * sizeof(*memory), MALLOC_CAP_SPIRAM);
     strlcpy(state.title, "Утренний мотив", sizeof(state.title));
-    xQueueOverwrite(snapshots, &state);
+    PublishAudio();
     if (!state.ready) {
         vTaskDelete(NULL);
         return;
@@ -836,7 +847,7 @@ static void AudioTask(void *context)
             focus = (AcousticFocus_t){0};
             listen_index = listen_count = 0;
             Stop();
-            xQueueOverwrite(snapshots, &state);
+            PublishAudio();
             vTaskDelay(pdMS_TO_TICKS(40));
             continue;
         }
@@ -855,7 +866,7 @@ static void AudioTask(void *context)
                 if (codec.rx_overruns != record_overruns) {
                     state.error = true;
                     Stop();
-                    xQueueOverwrite(snapshots, &state);
+                    PublishAudio();
                     continue;
                 }
                 if (stream) {
@@ -897,7 +908,7 @@ static void AudioTask(void *context)
         /* Настройка показывает тот же порог амплитуды, что использует детектор */
         float gate_level = Acoustics_VoiceGate(acoustics.background, sensitivity) * (1000.0f / 32768);
         state.voice_gate = gate_level >= 1000 ? 1000 : (unsigned)(gate_level + 0.5f);
-        xQueueOverwrite(snapshots, &state);
+        PublishAudio();
     }
 }
 

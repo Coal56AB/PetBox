@@ -75,6 +75,8 @@ static lv_obj_t *timer_minus, *timer_plus;
 static enum { TIMER_COUNTDOWN, TIMER_STOPWATCH, TIMER_POMODORO, TIMER_MODE_COUNT } timer_view;
 static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по MemoryKind_t
 static lv_obj_t *device_details, *volume_minus, *volume_plus;
+static lv_obj_t *player_previous, *player_next;
+static Label_t player_index;
 static Label_t free_memory[MEMORY_COUNT]; // Свободные КБ по MemoryKind_t
 
 static bool IsUtility(Page_t id)
@@ -184,8 +186,8 @@ static void Click(lv_event_t *event)
             App_Audio(app, AUDIO_MUSIC_TOGGLE);
         else if (action == SECONDARY)
             App_Audio(app, AUDIO_MUSIC_STOP);
-        else if (action == NEXT)
-            App_Audio(app, AUDIO_NEXT);
+        else if (action == NEXT || action == PREVIOUS)
+            App_Audio(app, action == NEXT ? AUDIO_NEXT : AUDIO_PREVIOUS);
         else
             App_Adjust(app, SET_VOLUME, step * 5);
     }
@@ -462,7 +464,9 @@ static void Build(Page_t id)
         Ui_TransportAttach(&player_control, view->action.object, TRANSPORT_PLAY);
         lv_obj_t *stop = Button(view, 216, 261, 64, "", SECONDARY);
         Ui_TransportAttach(&player_stop, stop, TRANSPORT_STOP);
-        Button(view, 180, 309, 164, "Другая песня", NEXT);
+        player_previous = lv_obj_get_parent(Button(view, 112, 307, 64, "<", PREVIOUS));
+        player_next = lv_obj_get_parent(Button(view, 248, 307, 64, ">", NEXT));
+        player_index.object = Ui_Label(view->root, 307, 70, "");
     }
     else if (id == SETTINGS) {
         UtilityArt_Attach(view->root, ART_SETTINGS);
@@ -899,18 +903,25 @@ static void Refresh(View_t *view)
         Ui_Text(&view->action, "%s", app->running ? "Пауза" : "Старт");
         break;
     }
-    case PLAYER:
+    case PLAYER: {
+        bool several = app->audio.track_total > 1;
+        Visible(player_previous, several);
+        Visible(player_next, several);
+        if (several)
+            Ui_Text(&player_index, "%u/%u", app->audio.track_number, app->audio.track_total);
+        else
+            Ui_Text(&player_index, "");
         PlayerArt_Update(view->root, app->audio.mode == AUDIO_MUSIC, app->settings.values[SET_VOLUME], App_Now());
         Ui_Text(&view->value, "%s", app->audio.title);
-        if (app->audio.music_paused && app->audio.ready && !app->audio.error)
-            Ui_Text(&view->detail, "Пауза  Звук %u%%", app->settings.values[SET_VOLUME]);
-        else if (!app->settings.values[SET_DETAIL] && app->audio.ready && !app->audio.error)
-            Ui_Text(&view->detail, "Громкость %u%%", app->settings.values[SET_VOLUME]);
+        if (app->audio.error)
+            Ui_Text(&view->detail, "Ошибка");
+        else if (!app->audio.ready)
+            Ui_Text(&view->detail, "Нет звука");
         else
-            Ui_Text(&view->detail, "%s  %u%%", app->audio.error ? "Ошибка" : !app->audio.ready ? "Нет звука" :
-                app->audio.mode == AUDIO_MUSIC ? "Играет" : "Готово", app->settings.values[SET_VOLUME]);
+            Ui_Text(&view->detail, "%s%u%%", app->audio.music_paused ? "Пауза  " : "", app->settings.values[SET_VOLUME]);
         Ui_TransportUpdate(&player_control, app->audio.mode == AUDIO_MUSIC ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
         break;
+    }
     case RECORDER:
         RecorderArt_Update(view->root, app->audio.level, app->audio.ready &&
             (app->audio.mode == AUDIO_QUIET || app->audio.mode == AUDIO_RECORD), app->audio.mode == AUDIO_RECORD, App_Now());

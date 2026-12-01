@@ -8,7 +8,7 @@ typedef enum { SOUND_NONE, SOUND_HELLO, SOUND_WAKE, SOUND_JOY, SOUND_SURPRISE, S
     SOUND_SLEEP, SOUND_STARTLE, SOUND_WINK, SOUND_CURIOSITY, SOUND_SHY, SOUND_GIGGLE,
     SOUND_DIZZY, SOUND_DROWSY, SOUND_TIMER, SOUND_MELODY } Sound_t;
 typedef enum { AUDIO_QUIET, AUDIO_EFFECT, AUDIO_MUSIC, AUDIO_RECORD, AUDIO_REPLAY } AudioMode_t;
-typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUDIO_CAPTURE, AUDIO_LAST, AUDIO_CHIME,
+typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUDIO_PREVIOUS, AUDIO_CAPTURE, AUDIO_LAST, AUDIO_CHIME,
     AUDIO_VOLUME, AUDIO_SENSITIVITY, AUDIO_NOTICE,
     AUDIO_ARCHIVE_PREVIOUS, AUDIO_ARCHIVE_NEXT, AUDIO_ARCHIVE_PLAY, AUDIO_ARCHIVE_DELETE } AudioCommand_t;
 
@@ -32,6 +32,8 @@ typedef struct {
     bool card;                // Файловая система SD доступна
     bool saved;               // Последняя запись доступна
     bool music_paused;        // Позиция выбранной композиции сохранена
+    unsigned track_number;    // Порядковый номер композиции вместе со встроенной
+    unsigned track_total;     // Число композиций вместе со встроенной
     bool error;               // Последняя операция завершилась ошибкой
     char title[96];           // Байт UTF-8 по позиции в имени композиции
 } AudioStatus_t;
