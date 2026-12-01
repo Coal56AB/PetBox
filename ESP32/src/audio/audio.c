@@ -2,6 +2,7 @@
 #include "recordings.h"
 #include "mp3_source.h"
 #include "wav_source.h"
+#include "network/radio_stream.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -26,6 +27,7 @@
 #include "freertos/queue.h"
 
 enum { RATE = MIC_RATE_HZ, BLOCK = CODEC_BLOCK_FRAMES, RAM_SECONDS = 30, MAX_TRACKS = 32, PATH_BYTES = 272 };
+enum { PLAYLIST_SCAN_BYTES = 4096 };
 enum { PET_MUTED = -1, PET_EVENT_MAX_US = 180000, PET_GAP_US = 220000 };
 enum { PRESS_LOOKAHEAD_BLOCKS = 3 };
 enum { REPLAY_UNITY = 256, REPLAY_LIMIT = 8, REPLAY_TARGET = 15000 };
@@ -46,6 +48,7 @@ typedef struct {
 typedef struct {
     Mp3Source_t *mp3;   // Декодер композиции MP3
     WavSource_t *wav;   // Источник композиции WAV
+    bool radio;         // Плеер владеет текущим сетевым потоком
 } MusicSource_t;
 
 typedef struct {
@@ -148,11 +151,11 @@ static void ArchiveMove(bool newer)
     state.error = false;
 }
 
-/* Плеер распознает расширение MP3 независимо от регистра букв. */
-static bool IsMp3(const char *name)
+/* Плеер распознает расширение независимо от регистра букв. */
+static bool HasSuffix(const char *name, const char *extension)
 {
     const char *suffix = strrchr(name, '.');
-    return suffix && !strcasecmp(suffix, ".mp3");
+    return suffix && !strcasecmp(suffix, extension);
 }
 
 /* Обновляет список композиций и находит последнюю запись прошлых сеансов */
@@ -165,14 +168,14 @@ static void ScanCard(void)
     struct dirent *entry;
     while ((entry = readdir(dir))) {
         const char *suffix = strrchr(entry->d_name, '.');
-        bool compressed = IsMp3(entry->d_name);
-        if (!compressed && (!suffix || strcasecmp(suffix, ".wav")))
+        bool listed = HasSuffix(entry->d_name, ".mp3") || HasSuffix(entry->d_name, ".m3u");
+        if (!listed && (!suffix || strcasecmp(suffix, ".wav")))
             continue;
 
         char path[PATH_BYTES];
         if (snprintf(path, sizeof(path), "/sd/%s", entry->d_name) >= sizeof(path))
             continue;
-        if (compressed) {
+        if (listed) {
             struct stat info;
             if (tracks && track_count < MAX_TRACKS && stat(path, &info) == 0 &&
                 S_ISREG(info.st_mode) && info.st_size > 0)
@@ -206,6 +209,8 @@ static void ScanCard(void)
 /* Буферы композиции освобождаются перед закрытием файла. */
 static void ReleaseMusicSource(MusicSource_t *source)
 {
+    if (source->radio)
+        RadioStream_Stop();
     Mp3Source_Close(source->mp3);
     WavSource_Close(source->wav);
     *source = (MusicSource_t){0};
@@ -261,6 +266,7 @@ static void Stop(void)
     voice = (PetVoice_t){0};
     replay_peak = 0;
     state.mode = AUDIO_QUIET;
+    state.music_buffering = false;
     state.archive_playing = false;
     position = 0;
 }
@@ -320,16 +326,72 @@ static bool StartWavReplay(const char *path)
     return true;
 }
 
-/* Плеер подает WAV и декодированный MP3 в один PCM-тракт */
+/* Первый действительный адрес в M3U задает станцию. Сканирование ограничено. */
+static bool ReadStationUrl(FILE *file, char url[RADIO_URL_BYTES])
+{
+    char line[RADIO_URL_BYTES + 4];
+    unsigned length = 0;
+    for (unsigned scanned = 0; scanned < PLAYLIST_SCAN_BYTES; ++scanned) {
+        int next = fgetc(file);
+        if (next != '\n' && next != EOF) {
+            if (length < sizeof(line))
+                line[length++] = (char)next;
+            continue;
+        }
+        if (length < sizeof(line) && !memchr(line, '\0', length)) {
+            unsigned start = 0;
+            if (length >= 3 && !memcmp(line, "\xef\xbb\xbf", 3))
+                start = 3;
+            while (start < length && (line[start] == ' ' || line[start] == '\t'))
+                ++start;
+            while (length > start && (line[length - 1] == ' ' ||
+                line[length - 1] == '\t' || line[length - 1] == '\r'))
+                --length;
+            line[length] = 0;
+            if (!ferror(file) && length - start < RADIO_URL_BYTES && RadioStream_ValidUrl(line + start)) {
+                memcpy(url, line + start, length - start + 1);
+                return true;
+            }
+        }
+        if (next == EOF)
+            break;
+        length = 0;
+    }
+    return false;
+}
+
+/* Аудиозадача забирает только уже полученные сетевые байты. */
+static size_t ReadStation(void *context, uint8_t *dst, size_t capacity, bool *ended, bool *error)
+{
+    (void)context;
+    return RadioStream_Read(dst, capacity, ended, error);
+}
+
+static void StartStation(FILE *playlist)
+{
+    char url[RADIO_URL_BYTES];
+    bool valid = ReadStationUrl(playlist, url);
+    fclose(playlist);
+    stream = NULL;
+    if (!valid || !RadioStream_Start(url))
+        return;
+    music.radio = true;
+    music.mp3 = Mp3Source_OpenInput(ReadStation, NULL);
+}
+
+/* Локальные композиции и сетевая станция поступают в общий PCM-тракт. */
 static bool StartTrack(const char *path)
 {
     stream = fopen(path, "rb");
     if (!stream)
         return false;
-    if (IsMp3(path))
+    if (HasSuffix(path, ".m3u")) {
+        StartStation(stream);
+    } else if (HasSuffix(path, ".mp3")) {
         music.mp3 = Mp3Source_Open(stream);
-    else
+    } else {
         music.wav = WavSource_Open(stream);
+    }
     if (!music.mp3 && !music.wav) {
         Stop();
         return false;
@@ -455,7 +517,11 @@ static void StopMusic(void)
 static void CopyTrackTitle(unsigned index, char title[AUDIO_TRACK_TITLE_BYTES])
 {
     const char *name = index ? tracks[index - 1] + 4 : "Утренний мотив";
-    size_t length = strnlen(name, AUDIO_TRACK_TITLE_BYTES - 1);
+    size_t length = strlen(name);
+    if (length > 4 && !strcasecmp(name + length - 4, ".m3u"))
+        length -= 4;
+    if (length >= AUDIO_TRACK_TITLE_BYTES)
+        length = AUDIO_TRACK_TITLE_BYTES - 1;
     while (length && ((unsigned char)name[length] & 0xc0) == 0x80)
         --length;
     memcpy(title, name, length);
@@ -806,6 +872,7 @@ static void PlayBlock(void)
         Stop();
         return;
     }
+    state.music_buffering = music.radio && !count;
     if (state.mode == AUDIO_REPLAY)
         LevelReplay(count);
     /* Неполный хвост дополняется тишиной перед анализом уровня */
