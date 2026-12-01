@@ -19,7 +19,7 @@ unsigned Setting_Max(Setting_t setting)
 {
     static const unsigned maximum[SET_COUNT] = {
         [SET_LIGHT] = 100, [SET_VOLUME] = 100, [SET_SOUNDS] = 1, [SET_SENSE] = 100,
-        [SET_SLEEP] = 30, [SET_EMPTY_MV] = 3700, [SET_FULL_MV] = 4300, [SET_MIC_FLIP] = 1
+        [SET_SLEEP] = 30, [SET_EMPTY_MV] = 3700, [SET_FULL_MV] = 4300, [SET_MIC_FLIP] = 1, [SET_DETAIL] = 1
     };
     return maximum[setting];
 }
@@ -27,23 +27,26 @@ unsigned Setting_Max(Setting_t setting)
 /* Версия 1 содержала байт версии и пять однобайтных параметров */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
 {
-    *settings = (Settings_t){ .version = 5, .values = {
+    *settings = (Settings_t){ .version = 6, .values = {
         [SET_LIGHT] = 65, [SET_VOLUME] = 45, [SET_SOUNDS] = 1, [SET_SENSE] = 50,
         [SET_SLEEP] = 5, [SET_EMPTY_MV] = 3310, [SET_FULL_MV] = 4070 } };
     memcpy(settings->colors, pet_default_colors, sizeof(settings->colors));
+    /* В версиях 4 и 5 два байта перед палитрой служили выравниванию, в версии 6 там хранится вид утилит */
+    _Static_assert(offsetof(Settings_t, colors) == 20 && offsetof(Settings_t, pace) == 32 &&
+        sizeof(Settings_t) == 40, "NVS layout");
     Settings_t stored = {0};
     unsigned fields = 0;
     if (size == sizeof(stored) && blob) {
         memcpy(&stored, blob, size);
-        if (stored.version == settings->version) {
-            fields = SET_COUNT;
+        if (stored.version == 5 || stored.version == settings->version) {
+            fields = stored.version == 5 ? SET_DETAIL : SET_COUNT;
             memcpy(settings->pace, stored.pace, sizeof(settings->pace));
         }
     }
     else if (size == offsetof(Settings_t, pace) && blob) {
         memcpy(&stored, blob, size);
         if (stored.version == 4)
-            fields = SET_COUNT;
+            fields = SET_DETAIL;
     }
     else if (blob) {
         /* В версиях 2 и 3 перед палитрой находились семь 16-битных параметров */

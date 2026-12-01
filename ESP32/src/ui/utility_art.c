@@ -1,0 +1,252 @@
+#include "utility_art.h"
+#include "widgets.h"
+
+#include <string.h>
+
+enum { GOLD = 0xffba70, CORAL = 0xff997f, LILAC = 0xd4b9f4, STEEL = 0x42616a, LEVEL_SAMPLES = 33 };
+static unsigned timer_seconds, timer_degrees;
+static bool timer_running;
+static uint8_t levels[LEVEL_SAMPLES]; // Уровень от старого к новому, проценты
+static bool record_red;
+static int64_t last_sample_ms;
+static unsigned disc_phase, disc_volume;
+static bool spinning;
+static unsigned scale_degrees, scale_field;
+static unsigned memory_percent[MEMORY_COUNT]; // Свободная память по MemoryKind_t, проценты
+static int battery_charge = -1;
+
+typedef struct {
+    lv_draw_ctx_t *ctx;     // Контекст текущей полосы отрисовки
+    lv_point_t origin;      // Начало экрана во время перехода, пиксели
+} Surface_t;
+
+static Surface_t Surface(lv_event_t *event)
+{
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    return (Surface_t){ lv_event_get_draw_ctx(event), {box.x1, box.y1} };
+}
+
+static void Panel(Surface_t s, int x, int y, int w, int h, int radius, uint32_t color)
+{
+    lv_draw_rect_dsc_t rect;
+    lv_draw_rect_dsc_init(&rect);
+    rect.bg_color = lv_color_hex(color);
+    rect.radius = radius;
+    lv_area_t area = { s.origin.x + x, s.origin.y + y, s.origin.x + x + w - 1, s.origin.y + y + h - 1 };
+    lv_draw_rect(s.ctx, &rect, &area);
+}
+
+static void Arc(Surface_t s, int x, int y, int radius, int width, int start, int span, uint32_t color)
+{
+    if (span <= 0)
+        return;
+
+    lv_draw_arc_dsc_t pen;
+    lv_draw_arc_dsc_init(&pen);
+    pen.width = width;
+    pen.rounded = true;
+    pen.color = lv_color_hex(color);
+    lv_point_t center = { s.origin.x + x, s.origin.y + y };
+    lv_draw_arc(s.ctx, &pen, &center, radius, start % 360, (start + span) % 360);
+}
+
+static void Stroke(Surface_t s, int x1, int y1, int x2, int y2, int width, uint32_t color)
+{
+    lv_draw_line_dsc_t pen;
+    lv_draw_line_dsc_init(&pen);
+    pen.round_start = pen.round_end = 1;
+    pen.width = width;
+    pen.color = lv_color_hex(color);
+    lv_point_t a = {s.origin.x + x1, s.origin.y + y1}, b = {s.origin.x + x2, s.origin.y + y2};
+    lv_draw_line(s.ctx, &pen, &a, &b);
+}
+
+/* Координаты относятся к экрану, LVGL переводит область в буфер дисплея */
+static void RefreshArea(lv_obj_t *screen, int x1, int y1, int x2, int y2)
+{
+    lv_area_t box;
+    lv_obj_get_coords(screen, &box);
+    lv_area_t dirty = {box.x1 + x1, box.y1 + y1, box.x1 + x2, box.y1 + y2};
+    lv_obj_invalidate_area(screen, &dirty);
+}
+
+/* Внешняя дуга убывает вместе с остатком времени */
+static void DrawTimer(lv_event_t *event)
+{
+    Surface_t s = Surface(event);
+    if (lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1)) {
+        Arc(s, 180, 180, 168, 7, 139, 262, CARD);
+        Arc(s, 180, 180, 168, 7, 139, timer_degrees, timer_running ? GOLD : STEEL);
+    }
+    Ui_DigitalTime(s.ctx, s.origin.x + 180, s.origin.y + 95, timer_seconds / 60, timer_seconds % 60, GOLD);
+}
+
+void TimerArt_Update(lv_obj_t *screen, unsigned seconds, unsigned duration_min, bool running)
+{
+    unsigned degrees = duration_min ? 262 * seconds / (duration_min * 60) : 0;
+    if (lv_obj_has_state(screen, LV_STATE_USER_1) && (degrees != timer_degrees || running != timer_running))
+        lv_obj_invalidate(screen);
+    else if (seconds != timer_seconds)
+        RefreshArea(screen, 34, 88, 325, 175);
+    timer_degrees = degrees;
+    timer_running = running;
+    timer_seconds = seconds;
+}
+
+/* Капсула показывает огибающую измеренного уровня за последние несколько секунд */
+static void DrawRecorder(lv_event_t *event)
+{
+    Surface_t s = Surface(event);
+    if (!lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1)) {
+        uint32_t color = record_red ? CORAL : MINT;
+        Panel(s, 166, 83, 28, 48, 14, color);
+        Arc(s, 180, 118, 24, 4, 0, 180, color);
+        Stroke(s, 180, 141, 180, 151, 4, color);
+        Stroke(s, 168, 152, 192, 152, 4, color);
+        return;
+    }
+    Panel(s, 43, 76, 274, 95, 35, 0x1d3943);
+    for (unsigned i = 0; i < LEVEL_SAMPLES; ++i) {
+        int half = 1 + levels[i] * 38 / 100;
+        int x = 68 + 7 * i;
+        Panel(s, x, 123 - half, 4, 2 * half, 2, record_red ? CORAL : MINT);
+    }
+}
+
+void RecorderArt_Update(lv_obj_t *screen, unsigned level, bool active, bool recording, int64_t now_ms)
+{
+    bool changed = recording != record_red;
+    record_red = recording;
+    if (!lv_obj_has_state(screen, LV_STATE_USER_1)) {
+        last_sample_ms = 0;
+        if (changed)
+            RefreshArea(screen, 152, 78, 208, 156);
+        return;
+    }
+    if (!active || now_ms - last_sample_ms > 500) {
+        for (unsigned i = 0; i < LEVEL_SAMPLES; ++i)
+            changed |= levels[i] != 0;
+        memset(levels, 0, sizeof(levels));
+    }
+    if (active && now_ms - last_sample_ms >= 80) {
+        uint8_t sample = (uint8_t)LV_MIN(level, 100u);
+        changed |= levels[LEVEL_SAMPLES - 1] != sample || memcmp(levels, levels + 1, LEVEL_SAMPLES - 1) != 0;
+        memmove(levels, levels + 1, LEVEL_SAMPLES - 1);
+        levels[LEVEL_SAMPLES - 1] = sample;
+        last_sample_ms = now_ms;
+    }
+    if (changed)
+        RefreshArea(screen, 66, 82, 298, 164);
+}
+
+/* Дорожки и этикетка пластинки движутся только во время музыки */
+static void DrawPlayer(lv_event_t *event)
+{
+    Surface_t s = Surface(event);
+    if (!lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1)) {
+        uint32_t color = spinning ? MINT : STEEL;
+        Stroke(s, 170, 140, 170, 99, 5, color);
+        Stroke(s, 170, 99, 201, 92, 6, color);
+        Stroke(s, 201, 92, 201, 133, 5, color);
+        Panel(s, 151, 135, 21, 14, 7, color);
+        Panel(s, 182, 128, 21, 14, 7, color);
+        return;
+    }
+    Panel(s, 62, 70, 236, 111, 32, 0x233640);
+    Panel(s, 96, 74, 104, 104, 52, 0x11232a);
+    for (int r = 30; r <= 47; r += 6) {
+        Arc(s, 148, 126, r, 2, 0, 359, 0x304550);
+        Arc(s, 148, 126, r, 2, disc_phase + 195, 40, 0x677780);
+    }
+    Panel(s, 128, 106, 40, 40, 20, LILAC);
+    int angle = (int)disc_phase;
+    int x = 148 + lv_trigo_cos(angle) * 12 / 32768, y = 126 + lv_trigo_sin(angle) * 12 / 32768;
+    Panel(s, x - 2, y - 2, 4, 4, 2, 0x685887);
+    Panel(s, 145, 123, 6, 6, 3, BACKGROUND);
+    int tip_x = spinning ? 181 : 208;
+    Stroke(s, 224, 90, 217, 132, 4, WHITE);
+    Stroke(s, 217, 132, tip_x, 146, 4, WHITE);
+    Panel(s, tip_x - 5, 143, 10, 7, 2, GOLD);
+    Panel(s, 217, 83, 14, 14, 7, STEEL);
+    for (int i = 0; i < 10; ++i)
+        Panel(s, 255, 148 - 6 * i, 14, 3, 1, disc_volume > (unsigned)i * 10 ? LILAC : STEEL);
+}
+
+void PlayerArt_Update(lv_obj_t *screen, bool playing, unsigned volume, int64_t now_ms)
+{
+    unsigned phase = playing && lv_obj_has_state(screen, LV_STATE_USER_1) ? (unsigned)(now_ms / 120 % 60) * 6 : disc_phase;
+    if (phase != disc_phase || spinning != playing || disc_volume != volume)
+        RefreshArea(screen, 95, 72, 275, 179);
+    spinning = playing;
+    disc_phase = phase;
+    disc_volume = volume;
+}
+
+/* Дуга соответствует диапазону параметра, нижние точки отмечают его место в списке */
+static void DrawSettings(lv_event_t *event)
+{
+    Surface_t s = Surface(event);
+    if (!lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1))
+        return;
+    Arc(s, 180, 154, 87, 6, 160, 220, CARD);
+    Arc(s, 180, 154, 87, 6, 160, scale_degrees, MINT);
+    for (unsigned i = 0; i < SET_COUNT; ++i)
+        Panel(s, 125 + 15 * i, 301, i == scale_field ? 13 : 5, 5, 2, i == scale_field ? MINT : STEEL);
+}
+
+void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value)
+{
+    unsigned low = Setting_Min(field), high = Setting_Max(field);
+    unsigned degrees = (LV_CLAMP(low, value, high) - low) * 220 / (high - low);
+    if (scale_degrees != degrees)
+        RefreshArea(screen, 90, 64, 270, 188);
+    if (scale_field != (unsigned)field)
+        RefreshArea(screen, 120, 298, 247, 308);
+    scale_degrees = degrees;
+    scale_field = field;
+}
+
+/* Полосы отражают свободную долю каждого пула, рядом экран показывает свободные КБ */
+static void DrawDevice(lv_event_t *event)
+{
+    Surface_t s = Surface(event);
+    if (!lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1)) {
+        Panel(s, 133, 89, 88, 42, 10, STEEL);
+        Panel(s, 221, 100, 6, 18, 3, STEEL);
+        Panel(s, 137, 93, 80, 34, 7, BACKGROUND);
+        if (battery_charge > 0)
+            Panel(s, 140, 96, (74 * battery_charge + 99) / 100, 28, 4, battery_charge <= 15 ? CORAL : MINT);
+        return;
+    }
+    Panel(s, 60, 82, 68, 34, 8, STEEL);
+    Panel(s, 128, 92, 5, 14, 2, STEEL);
+    Panel(s, 63, 85, 62, 28, 6, BACKGROUND);
+    if (battery_charge > 0)
+        Panel(s, 65, 87, (58 * battery_charge + 99) / 100, 24, 4, battery_charge <= 15 ? CORAL : MINT);
+    static const uint32_t colors[MEMORY_COUNT] = {MINT, GOLD, LILAC};
+    for (unsigned i = 0; i < MEMORY_COUNT; ++i) {
+        int y = 170 + 25 * i;
+        Panel(s, 129, y, 85, 7, 3, CARD);
+        unsigned fill = (memory_percent[i] * 85 + 50) / 100;
+        if (fill)
+            Panel(s, 129, y, fill, 7, 3, colors[i]);
+    }
+}
+
+void DeviceArt_Update(lv_obj_t *screen, int charge, const unsigned free_percent[MEMORY_COUNT])
+{
+    if (charge != battery_charge)
+        RefreshArea(screen, 60, 81, 229, 132);
+    if (memcmp(memory_percent, free_percent, sizeof(memory_percent)) != 0)
+        RefreshArea(screen, 128, 169, 216, 229);
+    battery_charge = charge;
+    memcpy(memory_percent, free_percent, sizeof(memory_percent));
+}
+
+void UtilityArt_Attach(lv_obj_t *screen, UtilityArt_t kind)
+{
+    static const lv_event_cb_t draw[] = { [ART_TIMER] = DrawTimer, [ART_RECORDER] = DrawRecorder,
+        [ART_PLAYER] = DrawPlayer, [ART_SETTINGS] = DrawSettings, [ART_DEVICE] = DrawDevice };
+    lv_obj_add_event_cb(screen, draw[kind], LV_EVENT_DRAW_MAIN_END, NULL);
+}

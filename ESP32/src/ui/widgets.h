@@ -13,3 +13,13 @@ enum { BACKGROUND = 0x142932, CARD = 0x254652, MINT = 0x9fe5cd, INK = 0x142d35,
 /* Общая палитра и текстовые элементы круглого экрана */
 void Ui_Text(Label_t *label, const char *format, ...);
 lv_obj_t *Ui_Label(lv_obj_t *parent, int center_y, int width, const char *caption);
+void Ui_DigitalTime(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, unsigned second, uint32_t accent);
+
+typedef enum { TRANSPORT_PLAY, TRANSPORT_PAUSE, TRANSPORT_STOP, TRANSPORT_RECORD } TransportGlyph_t;
+typedef struct {
+    lv_obj_t *button;           // Полная область касания
+    TransportGlyph_t glyph;     // Знак доступного действия
+} TransportButton_t;
+
+void Ui_TransportAttach(TransportButton_t *control, lv_obj_t *label, TransportGlyph_t glyph);
+void Ui_TransportUpdate(TransportButton_t *control, TransportGlyph_t glyph);

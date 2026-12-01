@@ -238,7 +238,7 @@ void Face_Build(lv_obj_t *root, App_t *device)
     lv_obj_add_flag(charge_icon, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(face_charge.object, LV_OBJ_FLAG_HIDDEN);
 
-    menu_hint = Ui_Label(face_root, 284, 252, "Влево - игры\nВправо - часы");
+    menu_hint = Ui_Label(face_root, 284, 252, "Влево - игры\nВправо - утилиты");
     hint_until_ms = App_Now() + 4000;
 }
 

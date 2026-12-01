@@ -4,6 +4,7 @@
 #include "pet/face.h"
 #include "widgets.h"
 #include "clock_face.h"
+#include "utility_art.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -18,8 +19,8 @@ LV_FONT_DECLARE(petbox_font);
 /* Основные утилиты идут подряд в порядке вертикального листания */
 typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDITOR, PALETTE,
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, PAGE_COUNT } Page_t;
-typedef enum { GO_FACE, GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_GAMES,
-    LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PALETTE_RESET } Action_t;
+typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE,
+    LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF, DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PALETTE_RESET } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *root;         // Постоянный экран
@@ -40,6 +41,7 @@ static SoundBearing_t ring_projection = BEARING_UNKNOWN;
 
 static int64_t startup_profile_until_ms;
 static Page_t page, target;
+static Page_t last_utility = CLOCK;
 static bool profile, setting_clock;
 /* Скрытые замеры остаются совместимыми с сохраненными данными версии 5 */
 enum { SETTINGS_PAGES = SET_COUNT };
@@ -52,7 +54,12 @@ static const char *const pace_names[PACE_COUNT] = {
 static DateField_t date_field;
 static struct tm editor;
 static int64_t next_frame;
-static Label_t clock_power;
+static Label_t clock_power, replay_action, device_voltage, device_version;
+static bool device_expanded;
+static TransportButton_t timer_control, player_control, record_control, replay_control;
+static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по MemoryKind_t
+static lv_obj_t *device_details, *volume_minus, *volume_plus;
+static Label_t free_memory[MEMORY_COUNT]; // Свободные КБ по MemoryKind_t
 
 static bool IsUtility(Page_t id)
 {
@@ -87,6 +94,7 @@ static void EditDate(int step)
         editor.tm_mday = days;
 }
 
+static void ApplyUtilityStyle(Page_t id);
 static void ShowPalette(void);
 static void SavePalette(void);
 
@@ -96,8 +104,8 @@ static void Click(lv_event_t *event)
     if (screen_loading || touch.skip_click || target != page)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
-    static const Page_t destination[] = { FACE, SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, GAME_LIST };
-    if (action <= GO_GAMES) {
+    static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER };
+    if (action <= GO_MEASURE) {
         target = destination[action];
         return;
     }
@@ -133,7 +141,14 @@ static void Click(lv_event_t *event)
             int amount = setting_field == SET_SLEEP || setting_field == SET_SOUNDS || setting_field == SET_MIC_FLIP ? 1 : 5;
             if (setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV)
                 amount = 10;
+            if (setting_field == SET_DETAIL)
+                amount = 1;
             App_Adjust(app, setting_field, step * amount);
+            if (setting_field == SET_DETAIL) {
+                device_expanded = false;
+                ApplyUtilityStyle(page);
+                next_frame = 0;
+            }
         }
     }
     else if (page == PALETTE) {
@@ -157,10 +172,16 @@ static void Click(lv_event_t *event)
         else
             EditDate(step);
     }
+    else if (page == DIAGNOSTICS && action == DEVICE_DETAILS) {
+        device_expanded = !device_expanded;
+        ApplyUtilityStyle(page);
+        next_frame = 0;
+    }
     else if (page == DIAGNOSTICS && action == PERF) {
         startup_profile_until_ms = 0;
         profile = !profile;
         Performance_Enable(profile);
+        next_frame = 0;
     }
 }
 
@@ -180,6 +201,17 @@ static lv_obj_t *Button(View_t *view, int x, int y, int width, const char *capti
     lv_label_set_text_static(label, caption);
     lv_obj_set_style_text_color(label, lv_color_hex(MINT), 0);
     lv_obj_center(label);
+    return label;
+}
+
+/* Цвет основной кнопки совпадает с цветом показаний утилиты */
+static lv_obj_t *AccentButton(View_t *view, int x, int y, int width, const char *caption, Action_t action, uint32_t color)
+{
+    lv_obj_t *label = Button(view, x, y, width, caption, action);
+    lv_obj_t *button = lv_obj_get_parent(label);
+    lv_obj_set_style_bg_color(button, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(WHITE), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(label, lv_color_hex(INK), 0);
     return label;
 }
 
@@ -282,7 +314,6 @@ static void Build(Page_t id)
     }
     if (id == GAME_PLAY) {
         GameScreen_Build(view->root);
-        Button(view, 180, 300, 140, "К играм", GO_GAMES);
         return;
     }
     if (id == PALETTE) {
@@ -304,7 +335,6 @@ static void Build(Page_t id)
         Ui_Label(view->root, 73, 230, "Источник звука");
         view->value.object = Ui_Label(view->root, 161, 284, "");
         view->detail.object = Ui_Label(view->root, 201, 202, "");
-        Button(view, 180, 277, 170, "К настройкам", GO_SETTINGS);
         return;
     }
     if (id == CLOCK) {
@@ -317,49 +347,125 @@ static void Build(Page_t id)
         lv_obj_set_style_text_color(clock_power.object, lv_color_hex(0x9ab4b7), 0);
         return;
     }
-    Ui_Label(view->root, 48, 210, titles[id]);
-    if (id == EDITOR)
-        Button(view, 180, 307, 132, "К питомцу", GO_FACE);
-    view->value.object = Ui_Label(view->root, 94, 270, "");
-    if (id == SETTINGS) {
-        view->detail.object = Ui_Label(view->root, 135, 156, "");
-        setting_minus = lv_obj_get_parent(Button(view, 74, 135, 48, "-", LESS));
-        setting_plus = lv_obj_get_parent(Button(view, 286, 135, 48, "+", MORE));
-        measure_button = lv_obj_get_parent(Button(view, 285, 135, 86, "Замер", GO_MEASURE));
-        lv_obj_add_flag(measure_button, LV_OBJ_FLAG_HIDDEN);
-        view->action.object = Ui_Label(view->root, 169, 236, "");
-        Button(view, 113, 207, 114, "Пред.", PREVIOUS);
-        Button(view, 247, 207, 114, "Далее", NEXT);
-        Button(view, 91, 256, 108, "Палитра", GO_PALETTE);
-        Button(view, 237, 256, 164, "Откуда звук", GO_LOCATOR);
-        return;
-    }
-    view->detail.object = Ui_Label(view->root, 137, 304, "");
-    if (id == PLAYER)
-        lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    if (id == DIAGNOSTICS) {
-        view->action.object = Button(view, 180, 247, 215, "Замеры", PERF);
-        return;
-    }
-    if (id == RECORDER) {
-        view->action.object = Button(view, 180, 207, 220, "Запись", ACTION);
-        Button(view, 180, 259, 172, "Прослушка", SECONDARY);
-        return;
-    }
-    Button(view, 81, 197, 58, "-", LESS);
-    Button(view, 279, 197, 58, "+", MORE);
+    Ui_Label(view->root, 40, 210, titles[id]);
     if (id == TIMER) {
-        view->action.object = Button(view, 180, 197, 124, "Старт", ACTION);
-        Button(view, 180, 251, 140, "Сброс", SECONDARY);
+        UtilityArt_Attach(view->root, ART_TIMER);
+        view->detail.object = Ui_Label(view->root, 193, 270, "");
+        Button(view, 77, 233, 54, "-", LESS);
+        Button(view, 283, 233, 54, "+", MORE);
+        view->action.object = AccentButton(view, 180, 233, 128, "Старт", ACTION, 0xffba70);
+        Ui_TransportAttach(&timer_control, view->action.object, TRANSPORT_PLAY);
+        Button(view, 180, 287, 128, "Сброс", SECONDARY);
+    }
+    else if (id == RECORDER) {
+        UtilityArt_Attach(view->root, ART_RECORDER);
+        view->value.object = Ui_Label(view->root, 190, 270, "");
+        view->detail.object = Ui_Label(view->root, 217, 300, "");
+        view->action.object = AccentButton(view, 180, 262, 180, "Запись", ACTION, 0x4c3035);
+        lv_obj_set_style_text_color(view->action.object, lv_color_hex(WHITE), 0);
+        lv_obj_set_style_bg_color(lv_obj_get_parent(view->action.object), lv_color_hex(0x71404a), LV_STATE_PRESSED);
+        Ui_TransportAttach(&record_control, view->action.object, TRANSPORT_RECORD);
+        replay_action.object = Button(view, 180, 310, 154, "Прослушка", SECONDARY);
+        Ui_TransportAttach(&replay_control, replay_action.object, TRANSPORT_PLAY);
     }
     else if (id == PLAYER) {
-        view->action.object = Button(view, 180, 197, 124, "Пуск", ACTION);
-        Button(view, 180, 251, 175, "Другая песня", NEXT);
+        UtilityArt_Attach(view->root, ART_PLAYER);
+        view->value.object = Ui_Label(view->root, 198, 280, "");
+        lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_SCROLL_CIRCULAR);
+        view->detail.object = Ui_Label(view->root, 226, 270, "");
+        volume_minus = lv_obj_get_parent(Button(view, 78, 261, 52, "-", LESS));
+        volume_plus = lv_obj_get_parent(Button(view, 282, 261, 52, "+", MORE));
+        view->action.object = AccentButton(view, 180, 261, 126, "Пуск", ACTION, 0xd4b9f4);
+        Ui_TransportAttach(&player_control, view->action.object, TRANSPORT_PLAY);
+        Button(view, 180, 309, 164, "Другая песня", NEXT);
+    }
+    else if (id == SETTINGS) {
+        UtilityArt_Attach(view->root, ART_SETTINGS);
+        view->value.object = Ui_Label(view->root, 108, 252, "");
+        view->detail.object = Ui_Label(view->root, 143, 166, "");
+        lv_obj_set_style_text_color(view->detail.object, lv_color_hex(MINT), 0);
+        setting_minus = lv_obj_get_parent(Button(view, 60, 153, 48, "-", LESS));
+        setting_plus = lv_obj_get_parent(Button(view, 300, 153, 48, "+", MORE));
+        measure_button = lv_obj_get_parent(Button(view, 294, 153, 86, "Замер", GO_MEASURE));
+        lv_obj_add_flag(measure_button, LV_OBJ_FLAG_HIDDEN);
+        view->action.object = Ui_Label(view->root, 181, 240, "");
+        Button(view, 113, 221, 110, "Пред.", PREVIOUS);
+        Button(view, 247, 221, 110, "Далее", NEXT);
+        Button(view, 99, 269, 108, "Палитра", GO_PALETTE);
+        Button(view, 237, 269, 154, "Откуда звук", GO_LOCATOR);
+    }
+    else if (id == DIAGNOSTICS) {
+        UtilityArt_Attach(view->root, ART_DEVICE);
+        view->value.object = Ui_Label(view->root, 85, 172, "");
+        lv_obj_set_x(view->value.object, 44);
+        device_voltage.object = Ui_Label(view->root, 112, 165, "");
+        lv_obj_set_x(device_voltage.object, 44);
+        view->detail.object = Ui_Label(view->root, 138, 282, "");
+        static const char *const groups[MEMORY_COUNT] = {"SRAM", "DMA", "PSRAM"};
+        for (unsigned group = 0; group < MEMORY_COUNT; ++group) {
+            int y = 173 + 25 * group;
+            memory_names[group] = Ui_Label(view->root, y, 92, groups[group]);
+            lv_obj_set_x(memory_names[group], -97);
+            free_memory[group].object = Ui_Label(view->root, y, 108, "");
+            lv_obj_set_x(free_memory[group].object, 87);
+        }
+        device_version.object = Ui_Label(view->root, 249, 235, "");
+        view->action.object = Button(view, 180, 296, 190, "Замеры", PERF);
+        device_details = Button(view, 180, 296, 170, "Подробнее", DEVICE_DETAILS);
     }
     else if (id == EDITOR) {
+        view->value.object = Ui_Label(view->root, 94, 270, "");
+        view->detail.object = Ui_Label(view->root, 137, 304, "");
+        Button(view, 81, 197, 58, "-", LESS);
+        Button(view, 279, 197, 58, "+", MORE);
         Button(view, 180, 197, 124, "Поле", NEXT);
         Button(view, 180, 251, 175, "Готово", ACTION);
     }
+}
+
+static void Visible(lv_obj_t *object, bool visible)
+{
+    if (visible)
+        lv_obj_clear_flag(object, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* Оба вида используют одни кнопки, команды и значения. Флаг экрана выбирает его графику */
+static void ApplyUtilityStyle(Page_t id)
+{
+    View_t *view = &pages[id];
+    bool detailed = app->settings.values[SET_DETAIL] != 0;
+    bool show_details = detailed || id == SETTINGS || (id == DIAGNOSTICS && device_expanded);
+    if (show_details)
+        lv_obj_add_state(view->root, LV_STATE_USER_1);
+    else
+        lv_obj_clear_state(view->root, LV_STATE_USER_1);
+
+    if (id == CLOCK)
+        Visible(clock_power.object, detailed);
+    else if (id == PLAYER) {
+        lv_obj_set_pos(volume_minus, detailed ? 52 : 39, detailed ? 240 : 205);
+        lv_obj_set_pos(volume_plus, detailed ? 256 : 269, detailed ? 240 : 205);
+    }
+
+
+    if (id == DIAGNOSTICS) {
+        for (unsigned group = 0; group < MEMORY_COUNT; ++group) {
+            Visible(memory_names[group], show_details);
+            Visible(free_memory[group].object, show_details);
+        }
+        Visible(device_version.object, show_details);
+        Visible(lv_obj_get_parent(view->action.object), show_details);
+        Visible(lv_obj_get_parent(device_details), !detailed);
+        lv_label_set_text_static(device_details, device_expanded ? "Кратко" : "Подробнее");
+        lv_obj_align(view->value.object, LV_ALIGN_TOP_MID, show_details ? 44 : 0, show_details ? 72 : 145);
+        lv_obj_align(device_voltage.object, LV_ALIGN_TOP_MID, show_details ? 44 : 0, show_details ? 99 : 175);
+        lv_obj_set_y(view->detail.object, show_details ? 125 : 217);
+        lv_obj_set_y(device_version.object, detailed ? 236 : 47);
+        lv_obj_set_y(lv_obj_get_parent(view->action.object), detailed ? 275 : 231);
+    }
+    lv_obj_invalidate(view->root);
 }
 
 /* Обновление рабочей палитры заканчивает одно изменение в NVS */
@@ -464,8 +570,7 @@ static void BuildPalette(View_t *view)
         lv_obj_set_style_bg_color(slider, lv_color_hex(tint[channel]), LV_PART_KNOB);
         lv_obj_add_event_cb(slider, PaletteSlider, LV_EVENT_ALL, (void *)(uintptr_t)(16 - 8 * channel));
     }
-    Button(view, 118, 291, 126, "Исходная", PALETTE_RESET);
-    Button(view, 247, 291, 110, "Готово", GO_SETTINGS);
+    Button(view, 180, 291, 140, "Исходная", PALETTE_RESET);
 }
 
 void Ui_Init(App_t *device)
@@ -521,7 +626,9 @@ void Ui_Touch(bool down, int x, int y)
     if (face && (released || action == TOUCH_TRACK))
         Pet_Release(&app->pet, now, action == TOUCH_TRACK || now - touch.start_ms >= TOUCH_SETTLE_MS);
     if (page == GAME_PLAY) {
-        if (started)
+        if (action == TOUCH_SWIPE_RIGHT)
+            target = GAME_LIST;
+        else if (started)
             GameScreen_Touch(x, y, now);
         return;
     }
@@ -533,11 +640,21 @@ void Ui_Touch(bool down, int x, int y)
         return;
     }
     if (face && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
-        target = action == TOUCH_SWIPE_LEFT ? GAME_LIST : CLOCK;
+        target = action == TOUCH_SWIPE_LEFT ? GAME_LIST : last_utility;
         app->pet.tracking = false;
         return;
     }
-    if (!face && page != PALETTE && action == TOUCH_SWIPE_LEFT) {
+    if (page == PALETTE && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
+        lv_point_t origin = {touch.origin_x, touch.origin_y};
+        for (unsigned channel = 0; channel < 3; ++channel)
+            if (lv_obj_hit_test(channels[channel], &origin))
+                return;
+    }
+    if (action == TOUCH_SWIPE_RIGHT && (page == PALETTE || page == SOUND_LOCATOR || page == EDITOR)) {
+        target = page == EDITOR ? CLOCK : SETTINGS;
+        return;
+    }
+    if (!face && action == TOUCH_SWIPE_LEFT) {
         target = FACE;
         return;
     }
@@ -583,7 +700,8 @@ static void Refresh(View_t *view)
     static const char *const fields[] = { "Год", "Месяц", "День", "Часы", "Минуты" };
     static const char *const settings[SET_COUNT] = { [SET_LIGHT] = "Яркость", [SET_VOLUME] = "Громкость",
         [SET_SOUNDS] = "Звуки питомца", [SET_SENSE] = "Чувствительность", [SET_SLEEP] = "Сон через",
-        [SET_EMPTY_MV] = "Батарея 0%", [SET_FULL_MV] = "Батарея 100%", [SET_MIC_FLIP] = "Стороны звука" };
+        [SET_EMPTY_MV] = "Батарея 0%", [SET_FULL_MV] = "Батарея 100%", [SET_MIC_FLIP] = "Стороны звука",
+        [SET_DETAIL] = "Вид утилит" };
     struct tm *date = &app->sensors.date;
     unsigned seconds = (app->left_ms + 999) / 1000;
     char battery_text[48];
@@ -621,23 +739,42 @@ static void Refresh(View_t *view)
         Ui_Text(&view->detail, "%s", fields[date_field]);
         break;
     case TIMER:
-        Ui_Text(&view->value, "%02u:%02u", seconds / 60, seconds % 60);
-        Ui_Text(&view->detail, app->finished ? "Время вышло" : "Длительность %u мин", app->duration_min);
+        TimerArt_Update(view->root, seconds, app->duration_min, app->running);
+        if (app->finished)
+            Ui_Text(&view->detail, "Время вышло");
+        else if (!app->settings.values[SET_DETAIL] && (app->running || seconds == app->duration_min * 60u))
+            Ui_Text(&view->detail, "");
+        else if (app->running)
+            Ui_Text(&view->detail, "Идет отсчет");
+        else if (seconds < app->duration_min * 60u)
+            Ui_Text(&view->detail, "На паузе");
+        else
+            Ui_Text(&view->detail, "Длительность %u мин", app->duration_min);
+        Ui_TransportUpdate(&timer_control, app->running ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
         Ui_Text(&view->action, "%s", app->running ? "Пауза" : "Старт");
         break;
     case PLAYER:
+        PlayerArt_Update(view->root, app->audio.mode == AUDIO_MUSIC, app->settings.values[SET_VOLUME], App_Now());
         Ui_Text(&view->value, "%s", app->audio.title);
-        Ui_Text(&view->detail, "%s  %u%%", app->audio.error ? "Ошибка" : !app->audio.ready ? "Нет звука" :
-            app->audio.mode == AUDIO_MUSIC ? "Играет" : "Готово", app->settings.values[SET_VOLUME]);
+        if (!app->settings.values[SET_DETAIL] && app->audio.ready && !app->audio.error)
+            Ui_Text(&view->detail, "Громкость %u%%", app->settings.values[SET_VOLUME]);
+        else
+            Ui_Text(&view->detail, "%s  %u%%", app->audio.error ? "Ошибка" : !app->audio.ready ? "Нет звука" :
+                app->audio.mode == AUDIO_MUSIC ? "Играет" : "Готово", app->settings.values[SET_VOLUME]);
+        Ui_TransportUpdate(&player_control, app->audio.mode == AUDIO_MUSIC ? TRANSPORT_STOP : TRANSPORT_PLAY);
         Ui_Text(&view->action, "%s", app->audio.mode == AUDIO_MUSIC ? "Стоп" : "Пуск");
         break;
     case RECORDER:
+        RecorderArt_Update(view->root, app->audio.level, app->audio.ready &&
+            (app->audio.mode == AUDIO_QUIET || app->audio.mode == AUDIO_RECORD), app->audio.mode == AUDIO_RECORD, App_Now());
+        Ui_TransportUpdate(&replay_control, app->audio.mode == AUDIO_REPLAY ? TRANSPORT_STOP : TRANSPORT_PLAY);
+        Ui_TransportUpdate(&record_control, app->audio.mode == AUDIO_RECORD ? TRANSPORT_STOP : TRANSPORT_RECORD);
+        Ui_Text(&replay_action, "%s", app->audio.mode == AUDIO_REPLAY ? "Стоп" : "Прослушка");
         Ui_Text(&view->value, "%s  %u:%02u", app->audio.mode == AUDIO_RECORD ? "Запись" :
-            app->audio.mode == AUDIO_REPLAY ? "Прослушка" : "Диктофон",
+            app->audio.mode == AUDIO_REPLAY ? "Прослушка" : "Длительность",
             app->audio.recorded_ms / 60000, app->audio.recorded_ms / 1000 % 60);
-        Ui_Text(&view->detail, "%s\nУровень %u%%", app->audio.error ? "Ошибка записи или чтения" :
-            !app->audio.ready ? "Звук недоступен" : app->audio.card ? "Карта SD" : "Память до 30 с",
-            app->audio.level);
+        Ui_Text(&view->detail, "%s", app->audio.error ? "Ошибка записи или чтения" :
+            !app->audio.ready ? "Звук недоступен" : app->audio.card ? "Карта SD" : "Память до 30 с");
         Ui_Text(&view->action, "%s", app->audio.mode == AUDIO_RECORD ? "Стоп" : "Запись");
         break;
     case SETTINGS:
@@ -660,6 +797,7 @@ static void Refresh(View_t *view)
                 Ui_Text(&view->action, sample == PACE_FOLLOW ? "Ориентир %u пикс/с" : "Вход от %u пикс/с", threshold[sample]);
             break;
         }
+        SettingsArt_Update(view->root, setting_field, app->settings.values[setting_field]);
         lv_obj_clear_flag(setting_minus, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(setting_plus, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(measure_button, LV_OBJ_FLAG_HIDDEN);
@@ -668,6 +806,8 @@ static void Refresh(View_t *view)
             unsigned mv = app->settings.values[setting_field];
             Ui_Text(&view->detail, "%u,%02u В", mv / 1000, mv % 1000 / 10);
         }
+        else if (setting_field == SET_DETAIL)
+            Ui_Text(&view->detail, "%s", app->settings.values[SET_DETAIL] ? "Подробный" : "Простой");
         else if (setting_field == SET_MIC_FLIP)
             Ui_Text(&view->detail, "%s", app->settings.values[SET_MIC_FLIP] ? "Зеркально" : "Обычно");
         else if (setting_field == SET_SOUNDS)
@@ -688,12 +828,28 @@ static void Refresh(View_t *view)
         if (isfinite(app->sensors.chip_c))
             snprintf(temperature, sizeof(temperature), "%.1f", app->sensors.chip_c);
         Ui_Text(&view->value, "%s", battery_text);
-        Ui_Text(&view->detail, "BAT %s В   Чип %s C\nSD %s   ПО %s\nSRAM %u КБ   DMA %u КБ\nPSRAM %u КБ",
-            voltage, temperature,
-            app->audio.card ? "есть" : "нет", esp_app_get_description()->version,
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024,
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) / 1024,
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);
+        Ui_Text(&device_voltage, "%s В", voltage);
+        Ui_Text(&view->detail, "SD %s    Чип %s C", app->audio.card ? "есть" : "нет", temperature);
+        Ui_Text(&device_version, "ПО %s", esp_app_get_description()->version);
+        if (!lv_obj_has_state(view->root, LV_STATE_USER_1)) {
+            const unsigned hidden_memory[MEMORY_COUNT] = {0};
+            DeviceArt_Update(view->root, app->sensors.battery.mode == BAT_CONNECTED ? app->sensors.battery.percent : -1,
+                hidden_memory);
+            break;
+        }
+        static const unsigned caps[MEMORY_COUNT] = {MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT,
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA, MALLOC_CAP_SPIRAM};
+        unsigned percent[MEMORY_COUNT];
+        for (unsigned group = 0; group < MEMORY_COUNT; ++group) {
+            unsigned available = heap_caps_get_free_size(caps[group]);
+            unsigned total = heap_caps_get_total_size(caps[group]);
+            percent[group] = total ? available * 100u / total : 0;
+            if (total)
+                Ui_Text(&free_memory[group], "%u КБ", available / 1024);
+            else
+                Ui_Text(&free_memory[group], "---");
+        }
+        DeviceArt_Update(view->root, app->sensors.battery.mode == BAT_CONNECTED ? app->sensors.battery.percent : -1, percent);
         Ui_Text(&view->action, "Замеры %s", profile ? "вкл" : "выкл");
         break;
     }
@@ -701,7 +857,7 @@ static void Refresh(View_t *view)
     }
 }
 
-/* Анимация лица использует время, статические страницы обновляют только текст */
+/* Лицо, приборы и диагностика получают снимки с разными периодами */
 void Ui_Update(void)
 {
     int64_t now = App_Now();
@@ -722,7 +878,7 @@ void Ui_Update(void)
         Gesture_Reset(&touch, true);
         Pet_Release(&app->pet, now, true);
         lv_scr_load_anim_t transition = LV_SCR_LOAD_ANIM_FADE_ON;
-        if ((page == FACE && target == CLOCK) || (page == GAME_LIST && target == FACE))
+        if ((page == FACE && IsUtility(target)) || (page == GAME_LIST && target == FACE))
             transition = LV_SCR_LOAD_ANIM_MOVE_RIGHT;
         else if (target == FACE || (page == FACE && target == GAME_LIST))
             transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
@@ -732,10 +888,14 @@ void Ui_Update(void)
         if (discard)
             pages[page].root = NULL;
         page = target;
+        if (IsUtility(page))
+            last_utility = page;
         if (!pages[page].root) {
             pages[page] = (View_t){0};
             Build(page);
         }
+        if (IsUtility(page))
+            ApplyUtilityStyle(page);
         if (page == PALETTE) {
             memcpy(draft_colors, app->settings.colors, sizeof(draft_colors));
             ShowPalette();
@@ -762,5 +922,5 @@ void Ui_Update(void)
         Face_Draw();
     else
         Refresh(&pages[page]);
-    next_frame = now + (page == FACE ? 16 : 80);
+    next_frame = now + (page == FACE ? 16 : page == DIAGNOSTICS ? 500 : 80);
 }

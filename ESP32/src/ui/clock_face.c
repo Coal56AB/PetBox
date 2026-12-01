@@ -12,22 +12,6 @@ static lv_point_t DialPoint(lv_point_t center, int second, int radius)
         center.y - lv_trigo_cos(angle) * radius / 32768 };
 }
 
-static void Digit(lv_draw_ctx_t *ctx, int x, int y, unsigned digit, lv_draw_line_dsc_t *pen)
-{
-    static const uint8_t masks[] = { 0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f };
-    static const uint8_t segments[7][4] = { // Сегмент и координаты концов x1, y1, x2, y2 в пикселях
-        {8,0,34,0}, {42,8,42,29}, {42,45,42,66}, {8,74,34,74},
-        {0,45,0,66}, {0,8,0,29}, {8,37,34,37}
-    };
-    for (unsigned i = 0; i < 7; ++i) {
-        if (!(masks[digit] & (1u << i)))
-            continue;
-        lv_point_t from = { x + segments[i][0], y + segments[i][1] };
-        lv_point_t to = { x + segments[i][2], y + segments[i][3] };
-        lv_draw_line(ctx, pen, &from, &to);
-    }
-}
-
 /* Штрихи и цифры рисуются в координатах экрана с учетом анимации перехода */
 static void DrawDial(lv_event_t *event)
 {
@@ -38,7 +22,8 @@ static void DrawDial(lv_event_t *event)
     lv_draw_line_dsc_t pen;
     lv_draw_line_dsc_init(&pen);
     pen.round_start = pen.round_end = 1;
-    for (int tick = 0; tick < 60; ++tick) {
+    int marks = lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1) ? 60 : 0;
+    for (int tick = 0; tick < marks; ++tick) {
         bool major = tick % 5 == 0;
         bool active = tick == shown_second;
         lv_point_t from = DialPoint(center, tick, RIM - (active ? 16 : major ? 11 : 4));
@@ -50,18 +35,7 @@ static void DrawDial(lv_event_t *event)
     if (shown_minute < 0)
         return;
 
-    int hour = shown_minute / 60, minute = shown_minute % 60;
-    pen.width = 8;
-    pen.color = lv_color_hex(WHITE);
-    Digit(ctx, center.x - 112, center.y - 43, hour / 10, &pen);
-    Digit(ctx, center.x - 59, center.y - 43, hour % 10, &pen);
-    Digit(ctx, center.x + 17, center.y - 43, minute / 10, &pen);
-    Digit(ctx, center.x + 70, center.y - 43, minute % 10, &pen);
-    pen.color = lv_color_hex(AMBER);
-    for (int y = -21; y <= 9; y += 30) {
-        lv_point_t from = { center.x, center.y + y }, to = { center.x, center.y + y + 2 };
-        lv_draw_line(ctx, &pen, &from, &to);
-    }
+    Ui_DigitalTime(ctx, center.x, center.y - 43, shown_minute / 60, shown_minute % 60, AMBER);
 }
 
 void ClockFace_Build(lv_obj_t *screen)
@@ -72,7 +46,7 @@ void ClockFace_Build(lv_obj_t *screen)
 void ClockFace_Update(lv_obj_t *screen, const struct tm *date, bool valid)
 {
     int minute = valid ? date->tm_hour * 60 + date->tm_min : -1;
-    int second = valid ? date->tm_sec : -1;
+    int second = valid && lv_obj_has_state(screen, LV_STATE_USER_1) ? date->tm_sec : -1;
     if (shown_minute == minute && shown_second == second)
         return;
 
