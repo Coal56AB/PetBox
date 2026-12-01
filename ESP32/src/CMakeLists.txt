@@ -14,3 +14,7 @@ idf_component_register(
     EMBED_FILES "audio/pet_voice.pcm"
     REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format
              esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi wifi_provisioning)
+
+idf_component_get_property(petbox_lvgl lvgl__lvgl COMPONENT_LIB)
+target_compile_definitions(${petbox_lvgl} PRIVATE LV_MEM_POOL_ALLOC=Display_LvglPool
+    "LV_MEM_POOL_INCLUDE=\"${CMAKE_CURRENT_LIST_DIR}/display/lvgl_pool.h\"")

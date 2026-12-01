@@ -1,4 +1,5 @@
 #include "display_port.h"
+#include "lvgl_pool.h"
 #include "sensors/services.h"
 #include "diagnostics/performance.h"
 
@@ -17,6 +18,7 @@ static esp_lcd_panel_io_handle_t pixel_io;
 static lv_disp_drv_t display;
 static lv_indev_drv_t pointer;
 static lv_disp_draw_buf_t draw_buffer;
+static void *lvgl_pool;
 static TouchSample_t touch_sample;
 static TaskHandle_t graphics_task;
 
@@ -119,16 +121,42 @@ static void WaitFlush(lv_disp_drv_t *driver)
     Performance_Wait(false);
 }
 
-/* Два буфера полосы занимают 34560 байт внутренней DMA памяти */
+/* Подсветка остается выключенной до готовности графики */
+static esp_err_t InitBacklight(void)
+{
+    ledc_timer_config_t timer = { .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_12_BIT,
+        .timer_num = LEDC_TIMER_0, .freq_hz = 5000, .clk_cfg = LEDC_AUTO_CLK };
+    ledc_channel_config_t light = { .gpio_num = 5, .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0 };
+    ESP_RETURN_ON_ERROR(ledc_timer_config(&timer), "lcd", "PWM");
+    return ledc_channel_config(&light);
+}
+
+void *Display_LvglPool(size_t size)
+{
+    return size == LV_MEM_SIZE ? lvgl_pool : NULL;
+}
+
+/* Пул объектов находится в PSRAM, обе полосы передачи находятся во внутренней DMA памяти */
 esp_err_t Display_Init(TouchSample_t sample)
 {
     graphics_task = xTaskGetCurrentTaskHandle();
     touch_sample = sample;
-    lv_init();
-    ESP_RETURN_ON_ERROR(InitPanel(), "lcd", "ST77916");
+
+    lvgl_pool = heap_caps_malloc(LV_MEM_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ESP_RETURN_ON_FALSE(lvgl_pool, ESP_ERR_NO_MEM, "lcd", "LVGL PSRAM");
     lv_color_t *pixels = heap_caps_malloc(WIDTH * STRIPE * sizeof(*pixels), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    lv_color_t *next = heap_caps_malloc(WIDTH * STRIPE * sizeof(*pixels), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    ESP_RETURN_ON_FALSE(pixels && next, ESP_ERR_NO_MEM, "lcd", "DMA");
+    lv_color_t *next = heap_caps_malloc(WIDTH * STRIPE * sizeof(*next), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    esp_err_t result = ESP_ERR_NO_MEM;
+    if (!pixels || !next)
+        goto failed;
+    result = InitPanel();
+    if (result == ESP_OK)
+        result = InitBacklight();
+    if (result != ESP_OK)
+        goto failed;
+
+    lv_init();
     lv_disp_draw_buf_init(&draw_buffer, pixels, next, WIDTH * STRIPE);
     lv_disp_drv_init(&display);
     display.hor_res = WIDTH;
@@ -137,19 +165,25 @@ esp_err_t Display_Init(TouchSample_t sample)
     display.flush_cb = Flush;
     display.wait_cb = WaitFlush;
     display.render_start_cb = Performance_Start;
-    ESP_RETURN_ON_FALSE(lv_disp_drv_register(&display), ESP_ERR_NO_MEM, "lcd", "LVGL");
+    if (!lv_disp_drv_register(&display))
+        goto lvgl_failed;
 
     lv_indev_drv_init(&pointer);
     pointer.type = LV_INDEV_TYPE_POINTER;
     pointer.read_cb = ReadTouch;
-    ESP_RETURN_ON_FALSE(lv_indev_drv_register(&pointer), ESP_ERR_NO_MEM, "lcd", "CST816");
+    if (lv_indev_drv_register(&pointer))
+        return ESP_OK;
 
-    ledc_timer_config_t timer = { .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_12_BIT,
-        .timer_num = LEDC_TIMER_0, .freq_hz = 5000, .clk_cfg = LEDC_AUTO_CLK };
-    ledc_channel_config_t light = { .gpio_num = 5, .speed_mode = LEDC_LOW_SPEED_MODE,
-        .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0 };
-    ESP_RETURN_ON_ERROR(ledc_timer_config(&timer), "lcd", "PWM");
-    return ledc_channel_config(&light);
+lvgl_failed:
+    /* Драйверы еще не обслуживают события, LVGL освобождает ссылки до возврата пула */
+    lv_deinit();
+    result = ESP_ERR_NO_MEM;
+failed:
+    heap_caps_free(next);
+    heap_caps_free(pixels);
+    heap_caps_free(lvgl_pool);
+    lvgl_pool = NULL;
+    return result;
 }
 
 /* Уровень в процентах ограничен физическим диапазоном ШИМ */
