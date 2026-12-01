@@ -135,12 +135,12 @@ static void HideSetup(void)
 static void EndSetup(void)
 {
     HideSetup();
+    SetupPortal_Stop();
     setup_until = 0;
     if (manager_ready) {
         manager_ready = false;
         wifi_prov_mgr_deinit();
     }
-    SetupPortal_Stop();
     setup_info = (NetworkSetupInfo_t){0};
     esp_netif_destroy_default_wifi(access_point);
     access_point = NULL;
@@ -241,13 +241,12 @@ static void BeginSetup(void)
         .wifi_prov_conn_cfg = { .wifi_conn_attempts = 2 }
     };
     manager_ready = wifi_prov_mgr_init(config) == ESP_OK;
-    if (manager_ready)
-        SetupPortal_Start(access_point, setup_info.proof, setup_info.host);
     if (!manager_ready || wifi_prov_mgr_start_provisioning(WIFI_PROV_SECURITY_1,
         setup_info.proof, setup_info.ssid, setup_info.key) != ESP_OK) {
         Fail();
         return;
     }
+    SetupPortal_Start(access_point, setup_info.key, setup_info.host);
     setup_until = Now() + SETUP_MS;
     status.phase = NETWORK_SETUP;
     SetupPortal_Visible(setup_info.host[0] != '\0');
@@ -323,6 +322,7 @@ static void SetupMessage(Message_t message)
             return;
         }
         HideSetup();
+        SetupPortal_Stop();
         status.phase = NETWORK_ONLINE;
     }
     else if (message.type == SETUP_FAILED && !status.configured) {

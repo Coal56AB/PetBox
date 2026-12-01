@@ -2,7 +2,7 @@
 
 #include <stdbool.h>
 
-enum { NETWORK_SETUP_HOST_BYTES = 16 }; // Адрес временной точки IPv4 в точечной записи
+enum { NETWORK_SETUP_HOST_BYTES = 22 }; // Адрес страницы IPv4 с портом, завершающий ноль включен
 
 typedef enum {
     NETWORK_ENABLE, NETWORK_DISABLE, NETWORK_BEGIN_SETUP, NETWORK_CANCEL_SETUP, NETWORK_FORGET

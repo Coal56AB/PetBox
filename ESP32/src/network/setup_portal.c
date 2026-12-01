@@ -10,9 +10,9 @@
 #include "mbedtls/constant_time.h"
 #include "mbedtls/platform_util.h"
 #include "sensors/services.h"
-#include "wifi_provisioning/scheme_softap.h"
 
 enum { AUTH_BYTES = 48 }; // Размер заголовка Basic вместе с завершающим нулем, байты
+enum { PORTAL_PORT = 8080, PORTAL_CONTROL_PORT = 32769 }; // Порты страницы и ее внутреннего сигнала
 
 static httpd_handle_t server;
 static atomic_bool visible;
@@ -52,7 +52,7 @@ static esp_err_t AcceptLocal(httpd_handle_t instance, int socket)
     return ESP_OK;
 }
 
-/* Подтверждение использует одноразовый код с экрана PetBox. */
+/* Страница принимает ключ временной точки. */
 static bool Authorized(httpd_req_t *request)
 {
     size_t length = strlen(authorization);
@@ -106,12 +106,12 @@ static esp_err_t ShowStatus(httpd_req_t *request)
     return httpd_resp_send(request, body, bytes);
 }
 
-bool SetupPortal_Start(esp_netif_t *access_point, const char *proof, char host[NETWORK_SETUP_HOST_BYTES])
+bool SetupPortal_Start(esp_netif_t *access_point, const char *key, char host[NETWORK_SETUP_HOST_BYTES])
 {
     if (server || esp_netif_get_ip_info(access_point, &local) != ESP_OK || !local.ip.addr)
         return false;
     char pair[24];
-    int bytes = snprintf(pair, sizeof(pair), "petbox:%s", proof);
+    int bytes = snprintf(pair, sizeof(pair), "petbox:%s", key);
     if (bytes < 0 || bytes >= (int)sizeof(pair))
         return false;
     memcpy(authorization, "Basic ", 6);
@@ -123,6 +123,8 @@ bool SetupPortal_Start(esp_netif_t *access_point, const char *proof, char host[N
         return false;
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.server_port = PORTAL_PORT;
+    config.ctrl_port = PORTAL_CONTROL_PORT;
     config.open_fn = AcceptLocal;
     config.max_open_sockets = 1;
     config.lru_purge_enable = true;
@@ -132,8 +134,7 @@ bool SetupPortal_Start(esp_netif_t *access_point, const char *proof, char host[N
         SetupPortal_Stop();
         return false;
     }
-    wifi_prov_scheme_softap_set_httpd_handle(&server);
-    snprintf(host, NETWORK_SETUP_HOST_BYTES, IPSTR, IP2STR(&local.ip));
+    snprintf(host, NETWORK_SETUP_HOST_BYTES, IPSTR ":%u", IP2STR(&local.ip), (unsigned)PORTAL_PORT);
     return true;
 }
 
@@ -145,7 +146,6 @@ void SetupPortal_Visible(bool enabled)
 void SetupPortal_Stop(void)
 {
     SetupPortal_Visible(false);
-    wifi_prov_scheme_softap_set_httpd_handle(NULL);
     if (server) {
         if (httpd_stop(server) != ESP_OK)
             return;
