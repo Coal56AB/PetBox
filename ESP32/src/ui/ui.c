@@ -616,11 +616,11 @@ static void Build(Page_t id)
         view->value.object = Ui_Label(view->root, 108, 252, "");
         view->detail.object = Ui_Label(view->root, 143, 166, "");
         lv_obj_set_style_text_color(view->detail.object, lv_color_hex(MINT), 0);
-        setting_minus = lv_obj_get_parent(Button(view, 60, 153, 48, "-", LESS));
-        setting_plus = lv_obj_get_parent(Button(view, 300, 153, 48, "+", MORE));
+        setting_minus = lv_obj_get_parent(Button(view, 60, 148, 48, "-", LESS));
+        setting_plus = lv_obj_get_parent(Button(view, 300, 148, 48, "+", MORE));
         measure_button = lv_obj_get_parent(Button(view, 294, 153, 86, "Замер", GO_MEASURE));
         lv_obj_add_flag(measure_button, LV_OBJ_FLAG_HIDDEN);
-        view->action.object = Ui_Label(view->root, 181, 240, "");
+        view->action.object = Ui_Label(view->root, 181, 310, "");
         pet_name_button = lv_obj_get_parent(Button(view, 180, 179, 104, "Имя", GO_PET_NAME));
         lv_obj_set_height(pet_name_button, 35);
         lv_obj_add_flag(pet_name_button, LV_OBJ_FLAG_HIDDEN);
@@ -651,11 +651,11 @@ static void Build(Page_t id)
             free_memory[group].object = Ui_Label(view->root, y, 108, "");
             lv_obj_set_x(free_memory[group].object, 87);
         }
-        device_version.object = Ui_Label(view->root, 249, 235, "");
-        view->action.object = Button(view, 122, 289, 96, "FPS USB", PERF);
+        device_version.object = Ui_Label(view->root, 60, 235, "");
+        view->action.object = Button(view, 122, 258, 96, "FPS USB", PERF);
         lv_obj_set_style_bg_color(lv_obj_get_parent(view->action.object), lv_color_hex(0x416765), LV_STATE_CHECKED);
-        device_details = Button(view, 122, 289, 96, "Детали", DEVICE_DETAILS);
-        lv_obj_t *backup = Button(view, 238, 289, 96, "Копия", GO_BACKUP);
+        device_details = Button(view, 122, 258, 96, "Детали", DEVICE_DETAILS);
+        lv_obj_t *backup = Button(view, 238, 258, 96, "Копия", GO_BACKUP);
         // Низкие кнопки разделяют два ряда внутри нижней хорды экрана.
         lv_obj_set_height(lv_obj_get_parent(view->action.object), 36);
         lv_obj_set_height(lv_obj_get_parent(device_details), 36);
@@ -705,13 +705,10 @@ static void ApplyUtilityStyle(Page_t id)
             Visible(memory_names[group], show_details);
             Visible(free_memory[group].object, show_details);
         }
-        Visible(device_version.object, show_details);
         Visible(lv_obj_get_parent(view->action.object), show_details);
         Visible(lv_obj_get_parent(device_details), !detailed);
         lv_label_set_text_static(device_details, device_expanded ? "Кратко" : "Детали");
-        lv_obj_set_width(device_version.object, detailed ? 235 : 134);
-        lv_obj_align(device_version.object, LV_ALIGN_TOP_MID, detailed ? 0 : 58, 236);
-        lv_obj_set_y(lv_obj_get_parent(view->action.object), detailed ? 268 : 230);
+        lv_obj_set_pos(lv_obj_get_parent(device_details), device_expanded ? 132 : 74, device_expanded ? 282 : 237);
     }
     lv_obj_invalidate(view->root);
 }
@@ -1155,8 +1152,11 @@ static void Refresh(View_t *view)
         else
             Ui_Text(&view->detail, "%u %s", Setting_Value(&app->settings, setting_field), setting_field == SET_SLEEP ? "мин" : "%");
         if (setting_field == SET_SENSE && app->settings.values[SET_SENSE] && app->audio.ready) {
-            unsigned threshold = app->audio.voice_gate;
-            Ui_Text(&view->action, "Порог %u,%u%%", threshold / 10, threshold % 10);
+            unsigned noise = app->audio.voice_level;
+            if (gate)
+                Ui_Text(&view->action, "Шум %u,%u%%   Порог %u,%u%%", noise / 10, noise % 10, gate / 10, gate % 10);
+            else
+                Ui_Text(&view->action, "Замер на паузе");
         }
         else if ((setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV) && app->sensors.battery_mv >= 0)
             Ui_Text(&view->action, "BAT %.2f В", app->sensors.battery_mv / 1000.0);

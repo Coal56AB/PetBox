@@ -15,7 +15,7 @@ static unsigned disc_phase, disc_volume;
 static bool spinning;
 static unsigned scale_degrees, scale_field;
 static unsigned noise_width; // Заполненная часть шкалы микрофона, пиксели
-static bool noise_visible;
+static bool noise_visible, noise_above_gate;
 static unsigned memory_percent[MEMORY_COUNT]; // Свободная память по MemoryKind_t, проценты
 static int battery_charge = -1, battery_voltage_mv = -1;
 
@@ -201,7 +201,7 @@ static void DrawSettings(lv_event_t *event)
         int x = 180 - NOISE_BAR_WIDTH / 2;
         Panel(s, x, 193, NOISE_BAR_WIDTH, 5, 2, CARD);
         if (noise_width)
-            Panel(s, x, 193, noise_width, 5, 2, noise_width > NOISE_BAR_WIDTH / 2 ? CORAL : MINT);
+            Panel(s, x, 193, noise_width, 5, 2, noise_above_gate ? CORAL : MINT);
         Panel(s, 179, 193, 2, 5, 0, WHITE);
     }
     for (unsigned i = 0; i < SET_COUNT; ++i) {
@@ -224,10 +224,12 @@ void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value, unsig
     /* Середина соответствует порогу, край шкалы удвоенной амплитуде. */
     bool visible = field == SET_SENSE && value && gate;
     unsigned width = visible ? LV_MIN(NOISE_BAR_WIDTH, noise * (NOISE_BAR_WIDTH / 2) / gate) : 0;
-    if (noise_visible != visible || noise_width != width)
+    bool above = visible && noise > gate;
+    if (noise_visible != visible || noise_width != width || noise_above_gate != above)
         RefreshArea(screen, 127, 193, 232, 197);
     noise_width = width;
     noise_visible = visible;
+    noise_above_gate = above;
     scale_degrees = degrees;
     scale_field = field;
 }
