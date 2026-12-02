@@ -26,11 +26,11 @@
 
 LV_FONT_DECLARE(petbox_font);
 /* Основные утилиты идут подряд в порядке вертикального листания */
-typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
+typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, CONNECTIONS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, WEATHER_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
     SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
-    GO_TRACKS, GO_SPEECH, GO_PET_NAME, GO_NIGHT, GO_BACKUP, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
+    GO_TRACKS, GO_SPEECH, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_WEATHER, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
     DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO, SEEK_BACK, SEEK_FORWARD } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
@@ -75,7 +75,7 @@ static int editor_zone;        // Смещение UTC в четвертях ч�
 static bool editor_auto, editor_time_changed;
 static lv_obj_t *clock_auto_button;
 static int64_t next_frame;
-static Label_t clock_power, replay_action, device_voltage, device_version;
+static Label_t clock_power, replay_action, device_version;
 static bool device_expanded;
 static TransportButton_t timer_control, player_control, player_stop, record_control, replay_control;
 static Label_t timer_mode;
@@ -93,13 +93,13 @@ static Label_t free_memory[MEMORY_COUNT]; // Свободные КБ по Memory
 
 static bool IsUtility(Page_t id)
 {
-    return id >= CLOCK && id <= DIAGNOSTICS;
+    return id >= CLOCK && id <= CONNECTIONS;
 }
 
 /* Кольцевой порядок дает доступ к настройкам и системе также от часов вниз */
 static Page_t NextUtility(Page_t id, int step)
 {
-    int count = DIAGNOSTICS - CLOCK + 1;
+    int count = CONNECTIONS - CLOCK + 1;
     return (Page_t)(CLOCK + (id - CLOCK + count + step) % count);
 }
 
@@ -140,11 +140,6 @@ static void CloseClockEditor(void)
     target = CLOCK;
 }
 
-static void OpenWeather(void)
-{
-    target = WEATHER_PAGE;
-}
-
 /* Редактор меняет поле при нажатии и каждом такте удержания */
 static void DateStep(lv_event_t *event)
 {
@@ -161,8 +156,8 @@ static void Click(lv_event_t *event)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
     static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE,
-        ARCHIVE_PAGE, TRACKS_PAGE, SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE };
-    if (action <= GO_BACKUP) {
+        ARCHIVE_PAGE, TRACKS_PAGE, SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, DIAGNOSTICS, WEATHER_PAGE };
+    if (action <= GO_WEATHER) {
         target = destination[action];
         return;
     }
@@ -488,7 +483,7 @@ static void Build(Page_t id)
     if (id == FACE)
         return;
     static const char *const titles[] = { [TIMER] = "Таймер", [RECORDER] = "Диктофон", [PLAYER] = "Музыка",
-        [SETTINGS] = "Настройки", [EDITOR] = "Дата и время", [DIAGNOSTICS] = "Устройство" };
+        [SETTINGS] = "Настройки", [CONNECTIONS] = "Связь", [EDITOR] = "Дата и время", [DIAGNOSTICS] = "Устройство" };
     if (id == GAME_LIST) {
         GameList_Build(view->root);
         return;
@@ -506,7 +501,7 @@ static void Build(Page_t id)
         return;
     }
     if (id == NETWORK_PAGE) {
-        NetworkScreen_Build(view->root, OpenWeather);
+        NetworkScreen_Build(view->root);
         return;
     }
     if (id == WEATHER_PAGE) {
@@ -636,13 +631,17 @@ static void Build(Page_t id)
         Button(view, 247, 221, 110, "Далее", NEXT);
         Button(view, 99, 269, 108, "Палитра", GO_PALETTE);
         Button(view, 237, 269, 154, "Откуда звук", GO_LOCATOR);
+        lv_obj_t *device = Button(view, 180, 335, 134, "Устройство", GO_DEVICE);
+        lv_obj_set_height(lv_obj_get_parent(device), 30);
+    }
+    else if (id == CONNECTIONS) {
+        NetworkScreen_StyleLink(Button(view, 180, 134, 218, "Wi-Fi", GO_NETWORK), false);
+        NetworkScreen_StyleLink(Button(view, 180, 207, 218, "Погода", GO_WEATHER), true);
     }
     else if (id == DIAGNOSTICS) {
         UtilityArt_Attach(view->root, ART_DEVICE);
-        view->value.object = Ui_Label(view->root, 85, 172, "");
-        lv_obj_set_x(view->value.object, 44);
-        device_voltage.object = Ui_Label(view->root, 112, 165, "");
-        lv_obj_set_x(device_voltage.object, 44);
+        view->value.object = Ui_Label(view->root, 105, 72, "");
+        lv_obj_set_x(view->value.object, 67);
         view->detail.object = Ui_Label(view->root, 138, 282, "");
         static const char *const groups[MEMORY_COUNT] = {"SRAM", "DMA", "PSRAM"};
         for (unsigned group = 0; group < MEMORY_COUNT; ++group) {
@@ -653,15 +652,13 @@ static void Build(Page_t id)
             lv_obj_set_x(free_memory[group].object, 87);
         }
         device_version.object = Ui_Label(view->root, 249, 235, "");
-        view->action.object = Button(view, 100, 289, 90, "FPS USB", PERF);
+        view->action.object = Button(view, 122, 289, 96, "FPS USB", PERF);
         lv_obj_set_style_bg_color(lv_obj_get_parent(view->action.object), lv_color_hex(0x416765), LV_STATE_CHECKED);
-        device_details = Button(view, 100, 289, 90, "Детали", DEVICE_DETAILS);
-        lv_obj_t *wifi = Button(view, 180, 289, 64, "Wi-Fi", GO_NETWORK);
-        lv_obj_t *backup = Button(view, 260, 289, 86, "Копия", GO_BACKUP);
+        device_details = Button(view, 122, 289, 96, "Детали", DEVICE_DETAILS);
+        lv_obj_t *backup = Button(view, 238, 289, 96, "Копия", GO_BACKUP);
         // Низкие кнопки разделяют два ряда внутри нижней хорды экрана.
         lv_obj_set_height(lv_obj_get_parent(view->action.object), 36);
         lv_obj_set_height(lv_obj_get_parent(device_details), 36);
-        lv_obj_set_height(lv_obj_get_parent(wifi), 36);
         lv_obj_set_height(lv_obj_get_parent(backup), 36);
     }
     else if (id == EDITOR) {
@@ -712,10 +709,8 @@ static void ApplyUtilityStyle(Page_t id)
         Visible(lv_obj_get_parent(view->action.object), show_details);
         Visible(lv_obj_get_parent(device_details), !detailed);
         lv_label_set_text_static(device_details, device_expanded ? "Кратко" : "Детали");
-        lv_obj_align(view->value.object, LV_ALIGN_TOP_MID, show_details ? 44 : 0, show_details ? 72 : 145);
-        lv_obj_align(device_voltage.object, LV_ALIGN_TOP_MID, show_details ? 44 : 0, show_details ? 99 : 175);
-        lv_obj_set_y(view->detail.object, show_details ? 125 : 217);
-        lv_obj_set_y(device_version.object, detailed ? 236 : 47);
+        lv_obj_set_width(device_version.object, detailed ? 235 : 134);
+        lv_obj_align(device_version.object, LV_ALIGN_TOP_MID, detailed ? 0 : 58, 236);
         lv_obj_set_y(lv_obj_get_parent(view->action.object), detailed ? 268 : 230);
     }
     lv_obj_invalidate(view->root);
@@ -906,12 +901,12 @@ void Ui_Touch(bool down, int x, int y)
                 return;
     }
     if (action == TOUCH_SWIPE_RIGHT && page == NETWORK_PAGE) {
-        target = DIAGNOSTICS;
+        target = CONNECTIONS;
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && page == WEATHER_PAGE) {
         if (!WeatherScreen_Back())
-            target = NETWORK_PAGE;
+            target = CONNECTIONS;
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == ARCHIVE_PAGE || page == SPEECH_PAGE)) {
@@ -927,7 +922,7 @@ void Ui_Touch(bool down, int x, int y)
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == PALETTE || page == SOUND_LOCATOR || page == EDITOR || page == ALARMS ||
-        page == PET_NAME_PAGE || page == NIGHT_PAGE)) {
+        page == PET_NAME_PAGE || page == NIGHT_PAGE || page == DIAGNOSTICS)) {
         target = page == EDITOR || page == ALARMS ? CLOCK : SETTINGS;
         return;
     }
@@ -1169,18 +1164,18 @@ static void Refresh(View_t *view)
             Ui_Text(&view->action, "");
         break;
     case DIAGNOSTICS: {
-        char voltage[16] = "---", temperature[16] = "---";
-        if (app->sensors.battery_mv >= 0)
-            snprintf(voltage, sizeof(voltage), "%.2f", app->sensors.battery_mv / 1000.0);
+        char temperature[16] = "---";
         if (isfinite(app->sensors.chip_c))
             snprintf(temperature, sizeof(temperature), "%.1f", app->sensors.chip_c);
-        Ui_Text(&view->value, "%s", battery_text);
-        Ui_Text(&device_voltage, "%s В", voltage);
+        if (app->sensors.battery.mode == BAT_CONNECTED)
+            Ui_Text(&view->value, "%d%%", app->sensors.battery.percent);
+        else
+            Ui_Text(&view->value, "%s", app->sensors.battery.mode == BAT_USB_ONLY ? "USB" : "—");
         Ui_Text(&view->detail, "SD %s    Чип %s C", app->audio.card ? "есть" : "нет", temperature);
         Ui_Text(&device_version, "ПО %s", esp_app_get_description()->version);
         if (!lv_obj_has_state(view->root, LV_STATE_USER_1)) {
             const unsigned hidden_memory[MEMORY_COUNT] = {0};
-            DeviceArt_Update(view->root, app->sensors.battery.mode == BAT_CONNECTED ? app->sensors.battery.percent : -1,
+            DeviceArt_Update(view->root, app->sensors.battery.mode == BAT_CONNECTED ? app->sensors.battery.percent : -1, app->sensors.battery_mv,
                 hidden_memory);
             break;
         }
@@ -1196,7 +1191,8 @@ static void Refresh(View_t *view)
             else
                 Ui_Text(&free_memory[group], "---");
         }
-        DeviceArt_Update(view->root, app->sensors.battery.mode == BAT_CONNECTED ? app->sensors.battery.percent : -1, percent);
+        DeviceArt_Update(view->root, app->sensors.battery.mode == BAT_CONNECTED ? app->sensors.battery.percent : -1,
+            app->sensors.battery_mv, percent);
         if (profile)
             lv_obj_add_state(lv_obj_get_parent(view->action.object), LV_STATE_CHECKED);
         else
@@ -1264,7 +1260,7 @@ void Ui_Update(void)
             pages[page] = (View_t){0};
             Build(page);
         }
-        if (IsUtility(page))
+        if (IsUtility(page) || page == DIAGNOSTICS)
             ApplyUtilityStyle(page);
         if (page == PALETTE) {
             memcpy(draft_colors, app->settings.colors, sizeof(draft_colors));

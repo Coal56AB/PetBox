@@ -1,6 +1,7 @@
 #include "utility_art.h"
 #include "widgets.h"
 
+#include <stdio.h>
 #include <string.h>
 
 enum { GOLD = 0xffba70, LILAC = 0xd4b9f4, STEEL = 0x42616a, LEVEL_SAMPLES = 33, NOISE_BAR_WIDTH = 106 };
@@ -16,7 +17,7 @@ static unsigned scale_degrees, scale_field;
 static unsigned noise_width; // Заполненная часть шкалы микрофона, пиксели
 static bool noise_visible;
 static unsigned memory_percent[MEMORY_COUNT]; // Свободная память по MemoryKind_t, проценты
-static int battery_charge = -1;
+static int battery_charge = -1, battery_voltage_mv = -1;
 
 typedef struct {
     lv_draw_ctx_t *ctx;     // Контекст текущей полосы отрисовки
@@ -231,23 +232,51 @@ void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value, unsig
     scale_field = field;
 }
 
+/* Цифры меняют цвет на границе заливки батареи. */
+static void DrawBatteryVoltage(Surface_t s, lv_obj_t *screen, int fill)
+{
+    char text[16] = "---";
+    if (battery_voltage_mv >= 0)
+        snprintf(text, sizeof(text), "%.2f В", battery_voltage_mv / 1000.0);
+    lv_draw_label_dsc_t label;
+    lv_draw_label_dsc_init(&label);
+    label.font = lv_obj_get_style_text_font(screen, 0);
+    label.align = LV_TEXT_ALIGN_CENTER;
+    lv_area_t bounds = {s.origin.x + 106, s.origin.y + 104 - label.font->line_height / 2,
+                        s.origin.x + 197, s.origin.y + 125};
+    const lv_area_t *previous = s.ctx->clip_area;
+    lv_area_t part = *previous;
+    int right = s.origin.x + 108 + fill - 1;
+    if (fill && part.x1 <= right) {
+        part.x2 = LV_MIN(part.x2, right);
+        s.ctx->clip_area = &part;
+        label.color = lv_color_hex(INK);
+        lv_draw_label(s.ctx, &label, &bounds, text, NULL);
+    }
+    part = *previous;
+    if (part.x2 > right) {
+        part.x1 = LV_MAX(part.x1, right + 1);
+        s.ctx->clip_area = &part;
+        label.color = lv_color_hex(WHITE);
+        lv_draw_label(s.ctx, &label, &bounds, text, NULL);
+    }
+    s.ctx->clip_area = previous;
+}
+
 /* Полосы отражают свободную долю каждого пула, рядом экран показывает свободные КБ */
 static void DrawDevice(lv_event_t *event)
 {
     Surface_t s = Surface(event);
-    if (!lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1)) {
-        Panel(s, 133, 89, 88, 42, 10, STEEL);
-        Panel(s, 221, 100, 6, 18, 3, STEEL);
-        Panel(s, 137, 93, 80, 34, 7, BACKGROUND);
-        if (battery_charge > 0)
-            Panel(s, 140, 96, (74 * battery_charge + 99) / 100, 28, 4, battery_charge <= 15 ? CORAL : MINT);
+    lv_obj_t *screen = lv_event_get_target(event);
+    Panel(s, 102, 82, 100, 44, 9, STEEL);
+    Panel(s, 202, 97, 6, 14, 3, STEEL);
+    Panel(s, 105, 85, 94, 38, 6, BACKGROUND);
+    int fill = battery_charge > 0 ? (88 * battery_charge + 99) / 100 : 0;
+    if (fill)
+        Panel(s, 108, 88, fill, 32, 4, battery_charge <= 15 ? CORAL : MINT);
+    DrawBatteryVoltage(s, screen, fill);
+    if (!lv_obj_has_state(screen, LV_STATE_USER_1))
         return;
-    }
-    Panel(s, 60, 82, 68, 34, 8, STEEL);
-    Panel(s, 128, 92, 5, 14, 2, STEEL);
-    Panel(s, 63, 85, 62, 28, 6, BACKGROUND);
-    if (battery_charge > 0)
-        Panel(s, 65, 87, (58 * battery_charge + 99) / 100, 24, 4, battery_charge <= 15 ? CORAL : MINT);
     static const uint32_t colors[MEMORY_COUNT] = {MINT, GOLD, LILAC};
     for (unsigned i = 0; i < MEMORY_COUNT; ++i) {
         int y = 170 + 25 * i;
@@ -258,13 +287,14 @@ static void DrawDevice(lv_event_t *event)
     }
 }
 
-void DeviceArt_Update(lv_obj_t *screen, int charge, const unsigned free_percent[MEMORY_COUNT])
+void DeviceArt_Update(lv_obj_t *screen, int charge, int voltage_mv, const unsigned free_percent[MEMORY_COUNT])
 {
-    if (charge != battery_charge)
-        RefreshArea(screen, 60, 81, 229, 132);
+    if (charge != battery_charge || voltage_mv != battery_voltage_mv)
+        RefreshArea(screen, 102, 82, 208, 126);
     if (memcmp(memory_percent, free_percent, sizeof(memory_percent)) != 0)
         RefreshArea(screen, 128, 169, 216, 229);
     battery_charge = charge;
+    battery_voltage_mv = voltage_mv;
     memcpy(memory_percent, free_percent, sizeof(memory_percent));
 }
 

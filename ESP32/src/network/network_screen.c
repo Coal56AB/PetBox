@@ -11,34 +11,89 @@ typedef enum { WIFI_ON, WIFI_OFF, WIFI_SETUP, WIFI_CANCEL, WIFI_FORGET } WifiAct
 
 static NetworkStatus_t network_state;
 static lv_obj_t *symbol, *primary_button, *secondary_button;
-static lv_obj_t *weather_button;
-static void (*open_weather)(void);
 static Label_t state_label, ssid_label, key_label, proof_label, portal_label, primary_label, secondary_label;
 static WifiAction_t primary_action, secondary_action;
 static uint32_t forget_started_ms;
 static bool forget_armed, setup_owned, setup_started, cancel_pending;
 
 /* Пиктограмма состоит из волн и точки, цвет отмечает подключение */
-static void DrawWifi(lv_event_t *event)
+static void WifiSymbol(lv_draw_ctx_t *context, lv_point_t center, unsigned size, uint32_t color)
 {
-    lv_area_t box;
-    lv_obj_get_coords(lv_event_get_target(event), &box);
-    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
-    lv_point_t center = {box.x1 + 60, box.y1 + 55};
-    uint32_t color = network_state.phase == NETWORK_ONLINE ? MINT : WIFI_MUTED;
     lv_draw_arc_dsc_t wave;
     lv_draw_arc_dsc_init(&wave);
-    wave.width = 7;
+    wave.width = size < 30 ? 3 : 7;
     wave.rounded = true;
     wave.color = lv_color_hex(color);
-    for (unsigned radius = 19; radius <= 51; radius += 16)
-        lv_draw_arc(context, &wave, &center, radius, 229, 311);
+    unsigned gap = (size * 16 + 25) / 51;
+    for (unsigned level = 0; level < 3; ++level)
+        lv_draw_arc(context, &wave, &center, size - level * gap, 229, 311);
     lv_draw_rect_dsc_t dot;
     lv_draw_rect_dsc_init(&dot);
     dot.bg_color = wave.color;
     dot.radius = LV_RADIUS_CIRCLE;
-    lv_area_t bounds = {center.x - 4, center.y - 4, center.x + 4, center.y + 4};
+    int half = size < 30 ? 2 : 4;
+    lv_area_t bounds = {center.x - half, center.y - half, center.x + half, center.y + half};
     lv_draw_rect(context, &dot, &bounds);
+}
+
+static void DrawWifi(lv_event_t *event)
+{
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_point_t center = {box.x1 + 60, box.y1 + 55};
+    WifiSymbol(lv_event_get_draw_ctx(event), center, 51, network_state.phase == NETWORK_ONLINE ? MINT : WIFI_MUTED);
+}
+
+/* Карточка показывает назначение и направление перехода. */
+static void DrawLink(lv_event_t *event)
+{
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
+    lv_point_t center = {box.x1 + 35, box.y1 + 28};
+    lv_draw_line_dsc_t line;
+    lv_draw_line_dsc_init(&line);
+    line.width = 2;
+    line.round_start = true;
+    line.round_end = true;
+    if (lv_event_get_user_data(event)) {
+        static const int rays[][4] = { // Начало и конец луча относительно центра, пиксели
+            {-16, 0, -12, 0}, {12, 0, 16, 0}, {0, -16, 0, -12}, {0, 12, 0, 16},
+            {-11, -11, -8, -8}, {8, 8, 11, 11}, {-11, 11, -8, 8}, {8, -8, 11, -11}
+        };
+        line.color = lv_color_hex(0xffba70);
+        lv_draw_arc_dsc_t disk;
+        lv_draw_arc_dsc_init(&disk);
+        disk.color = line.color;
+        disk.width = 2;
+        lv_draw_arc(context, &disk, &center, 9, 0, 360);
+        for (unsigned i = 0; i < sizeof(rays) / sizeof(*rays); ++i) {
+            lv_point_t start = {center.x + rays[i][0], center.y + rays[i][1]};
+            lv_point_t end = {center.x + rays[i][2], center.y + rays[i][3]};
+            lv_draw_line(context, &line, &start, &end);
+        }
+    }
+    else {
+        center.y += 8;
+        WifiSymbol(context, center, 20, MINT);
+    }
+
+    line.color = lv_color_hex(MINT);
+    int y = box.y1 + 28;
+    lv_point_t upper = {box.x2 - 25, y - 5};
+    lv_point_t tip = {box.x2 - 20, y};
+    lv_point_t lower = {box.x2 - 25, y + 5};
+    lv_draw_line(context, &line, &upper, &tip);
+    lv_draw_line(context, &line, &tip, &lower);
+}
+
+void NetworkScreen_StyleLink(lv_obj_t *label, bool weather)
+{
+    lv_obj_t *button = lv_obj_get_parent(label);
+    lv_obj_set_height(button, 57);
+    lv_obj_align(label, LV_ALIGN_LEFT_MID, 65, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(WHITE), 0);
+    lv_obj_add_event_cb(button, DrawLink, LV_EVENT_DRAW_MAIN_END, weather ? (void *)1 : NULL);
 }
 
 /* Стертые строки LVGL остаются пустыми при повторном входе */
@@ -116,14 +171,8 @@ static void ClickWifi(lv_event_t *event)
     NetworkScreen_Refresh();
 }
 
-static void ClickWeather(lv_event_t *event)
+void NetworkScreen_Build(lv_obj_t *screen)
 {
-    open_weather();
-}
-
-void NetworkScreen_Build(lv_obj_t *screen, void (*weather)(void))
-{
-    open_weather = weather;
     Ui_Label(screen, 39, 170, "Wi-Fi");
     symbol = lv_obj_create(screen);
     lv_obj_remove_style_all(symbol);
@@ -144,8 +193,6 @@ void NetworkScreen_Build(lv_obj_t *screen, void (*weather)(void))
     secondary_label.object = Ui_Button(screen, 180, 274, 180, "");
     secondary_button = lv_obj_get_parent(secondary_label.object);
     lv_obj_add_event_cb(secondary_button, ClickWifi, LV_EVENT_CLICKED, (void *)1);
-    weather_button = lv_obj_get_parent(Ui_Button(screen, 180, 321, 128, "Погода"));
-    lv_obj_add_event_cb(weather_button, ClickWeather, LV_EVENT_CLICKED, NULL);
 }
 
 void NetworkScreen_Refresh(void)
@@ -170,7 +217,6 @@ void NetworkScreen_Refresh(void)
         Ui_Text(&primary_label, "Отмена");
         primary_action = WIFI_CANCEL;
         lv_obj_add_flag(secondary_button, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(weather_button, LV_OBJ_FLAG_HIDDEN);
         NetworkSetupInfo_t info;
         if (setup_owned && network_state.phase == NETWORK_SETUP && Network_SetupInfo(&info)) {
             Ui_Text(&ssid_label, "%s", info.ssid);
@@ -184,7 +230,6 @@ void NetworkScreen_Refresh(void)
     }
 
     ClearSetup();
-    lv_obj_clear_flag(weather_button, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(symbol, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_y(state_label.object, 164 - 13);
     lv_obj_set_y(primary_button, 218 - 21);
