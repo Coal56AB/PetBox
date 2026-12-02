@@ -107,6 +107,7 @@ static PetVoice_t voice;
 static atomic_int pet_state;
 static int observed_pet_state;
 static Sound_t pending_held;
+static bool pending_wink;
 static int64_t pet_allowed_us;
 static int16_t mono[BLOCK], input[BLOCK * MIC_FRAME_WORDS];
 static int32_t output[BLOCK * 2];
@@ -286,6 +287,7 @@ static void Stop(void)
         quiet_until = Now() + 350000;
     alarm_left = 0;
     voice = (PetVoice_t){0};
+    pending_wink = false;
     replay_peak = 0;
     state.mode = AUDIO_QUIET;
     state.voice_level = 0;
@@ -511,6 +513,33 @@ static bool PlaybackBlocked(void)
     return state.mode == AUDIO_RECORD || state.mode == AUDIO_REPLAY || state.mode == AUDIO_SPEECH ||
         (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER) ||
         atomic_load_explicit(&ring_volume, memory_order_relaxed);
+}
+
+static void RequestPet(Sound_t effect, int64_t queued_us)
+{
+    int64_t now = Now();
+    if (atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED ||
+        now - queued_us > PET_EVENT_MAX_US)
+        return;
+
+    if (effect == SOUND_WINK) {
+        if (PlaybackBlocked())
+            return;
+
+        /* Тычок в глаз получает следующий блок после короткого затухания. */
+        if (voice.pcm && sound != SOUND_WINK) {
+            PetVoice_End(&voice, true);
+            pending_wink = true;
+            return;
+        }
+    }
+    else if (now < pet_allowed_us)
+        return;
+
+    if (state.mode == AUDIO_QUIET) {
+        state.error = false;
+        StartPet(effect, false);
+    }
 }
 
 /* Касание открывает одну ограниченную сессию в тихом тракте. */
@@ -766,8 +795,14 @@ static unsigned ShuffleMusic(void)
 static void FinishPlayback(bool error)
 {
     bool advance = !error && state.mode == AUDIO_MUSIC && !music.radio && state.play_order != PLAY_ORDER_SINGLE;
+    bool wink = pending_wink && !error && !PlaybackBlocked() &&
+        atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
     state.error = error;
     Stop();
+    if (wink) {
+        StartPet(SOUND_WINK, false);
+        return;
+    }
     if (!advance)
         return;
     if (state.play_order == PLAY_ORDER_SHUFFLE)
@@ -921,14 +956,7 @@ static void Command(Request_t request)
     }
     if (request.command == AUDIO_CHIME) {
         if (request.value != SOUND_TIMER) {
-            int64_t now = Now();
-            if (atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED ||
-                now - request.queued_us > PET_EVENT_MAX_US)
-                return;
-            if (state.mode == AUDIO_QUIET && now >= pet_allowed_us) {
-                state.error = false;
-                StartPet(request.value, false);
-            }
+            RequestPet(request.value, request.queued_us);
             return;
         }
         if (state.mode == AUDIO_RECORD) {
@@ -1307,6 +1335,8 @@ static void AudioTask(void *context)
         unsigned ring_level = atomic_load_explicit(&ring_volume, memory_order_relaxed);
         bool timer_signal = alarm_left || (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER);
         bool ringing = ring_level && !timer_signal;
+        if (ringing)
+            pending_wink = false;
         if ((state.mode == AUDIO_SPEECH || state.speech_reply) && (ringing || timer_signal))
             Stop();
         if (state.speech_reply && (!volume || observed_pet_state == PET_MUTED))
