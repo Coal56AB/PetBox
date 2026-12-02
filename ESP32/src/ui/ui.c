@@ -25,6 +25,7 @@
 #include "diagnostics/performance.h"
 
 LV_FONT_DECLARE(petbox_font);
+LV_FONT_DECLARE(lv_font_montserrat_48);
 /* Основные утилиты идут подряд в порядке вертикального листания */
 typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, WEATHER_PAGE, SETTINGS, CONNECTIONS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, NETWORK_SETUP_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
@@ -55,7 +56,7 @@ static int64_t startup_profile_until_ms;
 static Page_t page, target;
 static Page_t last_utility = CLOCK, prefs_owner = CLOCK;
 static Label_t prefs_title, prefs_primary, prefs_second, prefs_value;
-static lv_obj_t *prefs_minus, *prefs_plus;
+static lv_obj_t *prefs_minus, *prefs_plus, *prefs_volume;
 
 bool Ui_FaceVisible(void)
 {
@@ -508,6 +509,105 @@ static void RefreshTracks(void)
         TracksScreen_Selected(app->audio.track_number);
 }
 
+static void PrefsMark(lv_draw_ctx_t *context, int x, int y, int width, int height, int radius, uint32_t color)
+{
+    lv_draw_rect_dsc_t fill;
+    lv_draw_rect_dsc_init(&fill);
+    fill.bg_color = lv_color_hex(color);
+    fill.radius = radius;
+    lv_area_t box = {x, y, x + width - 1, y + height - 1};
+    lv_draw_rect(context, &fill, &box);
+}
+
+static void PrefsStroke(lv_draw_ctx_t *context, lv_point_t from, lv_point_t to, uint32_t color)
+{
+    lv_draw_line_dsc_t line;
+    lv_draw_line_dsc_init(&line);
+    line.width = 2;
+    line.round_start = line.round_end = true;
+    line.color = lv_color_hex(color);
+    lv_draw_line(context, &line, &from, &to);
+}
+
+/* Образец сегментного шрифта в размере кнопки. */
+static void PrefsClockSample(lv_draw_ctx_t *context, int x, int y)
+{
+    static const uint8_t masks[] = {0x06, 0x5b, 0x4f, 0x66};
+    static const int ends[][4] = { // Координаты концов по номеру сегмента, пиксели
+        {2, 0, 13, 0}, {15, 2, 15, 13}, {15, 17, 15, 28}, {2, 30, 13, 30},
+        {0, 17, 0, 28}, {0, 2, 0, 13}, {2, 15, 13, 15}
+    };
+    for (unsigned digit = 0; digit < sizeof(masks); ++digit) {
+        int left = x + (int)digit * 24 + (digit >= 2 ? 8 : 0);
+        for (unsigned segment = 0; segment < sizeof(ends) / sizeof(*ends); ++segment) {
+            if (masks[digit] & (1u << segment)) {
+                lv_point_t from = {left + ends[segment][0], y + ends[segment][1]};
+                lv_point_t to = {left + ends[segment][2], y + ends[segment][3]};
+                PrefsStroke(context, from, to, WHITE);
+            }
+        }
+    }
+
+    PrefsMark(context, x + 45, y + 8, 4, 4, 2, 0xffba70);
+    PrefsMark(context, x + 45, y + 18, 4, 4, 2, 0xffba70);
+}
+
+/* Положение движка передает состояние двоичного параметра. */
+static void PrefsSwitch(lv_draw_ctx_t *context, int x, int y, bool enabled)
+{
+    PrefsMark(context, x, y - 10, 42, 20, 10, enabled ? 0x477867 : 0x375661);
+    PrefsMark(context, x + (enabled ? 24 : 4), y - 7, 14, 14, 7, enabled ? MINT : 0x9ab4b7);
+}
+
+static void DrawPreference(lv_event_t *event)
+{
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
+    int x = box.x1 + 33, y = (box.y1 + box.y2 + 1) / 2;
+    uint16_t flags = app->settings.utility_flags;
+    if (prefs_owner == CLOCK) {
+        if (lv_event_get_user_data(event)) {
+            lv_point_t center = {x, y};
+            WeatherScreen_DrawIcon(context, center, 2, 43);
+            PrefsSwitch(context, box.x2 - 61, y, !(flags & UTILITY_CLOCK_NO_WEATHER));
+        }
+        else if (!(flags & UTILITY_CLOCK_TEXT))
+            PrefsClockSample(context, (box.x1 + box.x2 + 1) / 2 - 55, y - 15);
+    }
+    else if (prefs_owner == RECORDER) {
+        static const int heights[] = {10, 18, 26, 15, 8}; // Высота полос по порядку, пиксели
+        for (unsigned bar = 0; bar < sizeof(heights) / sizeof(*heights); ++bar)
+            PrefsMark(context, x - 15 + (int)bar * 7, y - heights[bar] / 2, 3, heights[bar], 2, MINT);
+        PrefsSwitch(context, box.x2 - 61, y, !(flags & UTILITY_RECORDER_NO_METER));
+    }
+    else if (prefs_owner == WEATHER_PAGE) {
+        PrefsMark(context, x - 11, y - 10, 22, 4, 2, MINT);
+        PrefsMark(context, x - 11, y - 2, 16, 3, 1, MINT);
+        if (!(flags & UTILITY_WEATHER_COMPACT))
+            PrefsMark(context, x - 11, y + 6, 20, 3, 1, MINT);
+    }
+    else if (prefs_owner == TIMER || prefs_owner == CONNECTIONS) {
+        lv_draw_arc_dsc_t outline;
+        lv_draw_arc_dsc_init(&outline);
+        outline.color = lv_color_hex(prefs_owner == CONNECTIONS ? 0x608887 : MINT);
+        outline.width = 2;
+        lv_point_t center = {x, y};
+        lv_draw_arc(context, &outline, &center, 12, 0, 360);
+        if (prefs_owner == CONNECTIONS) {
+            PrefsMark(context, x + 5, y - 11, 6, 6, 3, MINT);
+            PrefsSwitch(context, box.x2 - 61, y, !(flags & UTILITY_CONNECTION_STATIC));
+        }
+        else {
+            unsigned mode = (flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT;
+            lv_point_t top = {x, y - 6};
+            lv_point_t end = {x + (mode == TIMER_POMODORO ? -5 : 6), y + (mode == TIMER_STOPWATCH ? 3 : 0)};
+            PrefsStroke(context, top, center, MINT);
+            PrefsStroke(context, center, end, MINT);
+        }
+    }
+}
+
 /* Статические страницы появляются при первом входе и затем используются повторно */
 static void Build(Page_t id)
 {
@@ -541,11 +641,26 @@ static void Build(Page_t id)
     }
     if (id == UTILITY_PREFS) {
         prefs_title.object = Ui_Label(view->root, 59, 260, "");
-        prefs_primary.object = Button(view, 180, 138, 220, "", ACTION);
-        prefs_second.object = Button(view, 180, 193, 220, "", NEXT);
+        prefs_primary.object = Button(view, 180, 133, 220, "", ACTION);
+        lv_obj_t *primary = lv_obj_get_parent(prefs_primary.object);
+        lv_obj_set_height(primary, 55);
+        lv_obj_add_event_cb(primary, DrawPreference, LV_EVENT_DRAW_MAIN_END, NULL);
+        prefs_second.object = Button(view, 180, 201, 220, "", NEXT);
+        lv_obj_add_event_cb(lv_obj_get_parent(prefs_second.object), DrawPreference, LV_EVENT_DRAW_MAIN_END, (void *)1);
         prefs_value.object = Ui_Label(view->root, 139, 120, "");
         prefs_minus = lv_obj_get_parent(Button(view, 93, 139, 48, "-", LESS));
         prefs_plus = lv_obj_get_parent(Button(view, 267, 139, 48, "+", MORE));
+        prefs_volume = lv_bar_create(view->root);
+        lv_obj_remove_style_all(prefs_volume);
+        lv_obj_set_size(prefs_volume, 128, 7);
+        lv_obj_set_pos(prefs_volume, 116, 182);
+        lv_obj_set_style_bg_opa(prefs_volume, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(prefs_volume, LV_OPA_COVER, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(prefs_volume, lv_color_hex(CARD), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(prefs_volume, lv_color_hex(MINT), LV_PART_INDICATOR);
+        lv_obj_set_style_radius(prefs_volume, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+        lv_obj_set_style_radius(prefs_volume, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+        lv_obj_clear_flag(prefs_volume, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         Button(view, 180, 278, 148, "Готово", SECONDARY);
         return;
     }
@@ -732,45 +847,53 @@ static void Visible(lv_obj_t *object, bool visible)
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
 
-/* Оба вида используют одни кнопки, команды и значения. Флаг экрана выбирает его графику */
-/* Подписи показывают текущее значение каждого доступного параметра. */
+/* Образцы и переключатели показывают текущее значение параметра. */
 static void RefreshUtilityPrefs(void)
 {
     static const char *const titles[] = {
         [CLOCK] = "Часы", [TIMER] = "Таймер", [RECORDER] = "Диктофон", [PLAYER] = "Музыка",
         [WEATHER_PAGE] = "Погода", [CONNECTIONS] = "Связь"
     };
-    static const char *const modes[] = { "таймер", "секундомер", "Помодоро" };
+    static const char *const modes[] = { "Отсчет", "Секундомер", "Помодоро" };
     uint16_t flags = app->settings.utility_flags;
     Ui_Text(&prefs_title, "%s", titles[prefs_owner]);
-    Visible(lv_obj_get_parent(prefs_primary.object), prefs_owner != PLAYER);
-    Visible(lv_obj_get_parent(prefs_second.object), prefs_owner == CLOCK);
+    lv_obj_t *primary = lv_obj_get_parent(prefs_primary.object);
+    lv_obj_t *second = lv_obj_get_parent(prefs_second.object);
+    Visible(primary, prefs_owner != PLAYER);
+    Visible(second, prefs_owner == CLOCK);
     Visible(prefs_value.object, prefs_owner == PLAYER);
     Visible(prefs_minus, prefs_owner == PLAYER);
     Visible(prefs_plus, prefs_owner == PLAYER);
+    Visible(prefs_volume, prefs_owner == PLAYER);
+    lv_obj_set_style_text_font(prefs_primary.object, prefs_owner == CLOCK ? &lv_font_montserrat_48 : &petbox_font, 0);
+    lv_obj_set_style_text_color(prefs_primary.object, lv_color_hex(prefs_owner == CLOCK ? WHITE : MINT), 0);
+    if (prefs_owner == TIMER || prefs_owner == WEATHER_PAGE)
+        lv_obj_align(prefs_primary.object, LV_ALIGN_LEFT_MID, 59, 0);
+    else
+        lv_obj_center(prefs_primary.object);
+
     switch (prefs_owner) {
     case CLOCK:
-        Ui_Text(&prefs_primary, "%s", flags & UTILITY_CLOCK_TEXT ? "Шрифт: обычный" : "Шрифт: цифровой");
-        Ui_Text(&prefs_second, "%s", flags & UTILITY_CLOCK_NO_WEATHER ? "Погода: нет" : "Погода: да");
+        Ui_Text(&prefs_primary, flags & UTILITY_CLOCK_TEXT ? "12:34" : "");
         break;
     case WEATHER_PAGE:
-        Ui_Text(&prefs_primary, "%s", flags & UTILITY_WEATHER_COMPACT ? "Вид: краткий" : "Вид: полный");
+        Ui_Text(&prefs_primary, flags & UTILITY_WEATHER_COMPACT ? "Кратко" : "Подробно");
         break;
     case TIMER:
-        Ui_Text(&prefs_primary, "Режим: %s", modes[(flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT]);
+        Ui_Text(&prefs_primary, "%s", modes[(flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT]);
         break;
-    case RECORDER:
-        Ui_Text(&prefs_primary, "%s", flags & UTILITY_RECORDER_NO_METER ? "Уровень: нет" : "Уровень: да");
-        break;
-    case CONNECTIONS:
-        Ui_Text(&prefs_primary, "%s", flags & UTILITY_CONNECTION_STATIC ? "Подсветка: нет" : "Подсветка: да");
-        break;
-    case PLAYER:
-        Ui_Text(&prefs_value, "%u%%", Setting_Value(&app->settings, SET_VOLUME));
-        break;
-    default:
+    case PLAYER: {
+        unsigned volume = Setting_Value(&app->settings, SET_VOLUME);
+        Ui_Text(&prefs_value, "%u%%", volume);
+        lv_bar_set_value(prefs_volume, volume, LV_ANIM_OFF);
         break;
     }
+    default:
+        Ui_Text(&prefs_primary, "");
+        break;
+    }
+    lv_obj_invalidate(primary);
+    lv_obj_invalidate(second);
 }
 
 static void ApplyUtilityStyle(Page_t id)
@@ -956,9 +1079,9 @@ void Ui_Touch(bool down, int x, int y)
     if (touch.skip_click && (down || released))
         lv_indev_wait_release(lv_indev_get_act());
 
-    /* Удержание вверху утилиты принадлежит странице ее параметров. */
+    /* Удержание на экране утилиты открывает ее параметры. */
     if (down && touch.down && !touch.skip_click && IsUtility(page) && page != SETTINGS &&
-        touch.origin_y <= 114 && abs(touch.origin_x - 180) <= 45 && now - touch.start_ms >= TOUCH_HOLD_MS) {
+        now - touch.start_ms >= TOUCH_HOLD_MS && (page != WEATHER_PAGE || !WeatherScreen_Editing())) {
         prefs_owner = page;
         target = UTILITY_PREFS;
         lv_indev_wait_release(lv_indev_get_act());

@@ -10,6 +10,8 @@ void WeatherScreen_SetCompact(bool compact);
 void WeatherScreen_DrawIcon(lv_draw_ctx_t *context, lv_point_t center, unsigned code, int scale);
 /* Обновляет открытый экран по согласованному снимку */
 void WeatherScreen_Refresh(void);
+/* Возвращает состояние вложенного редактора координат. */
+bool WeatherScreen_Editing(void);
 /* Закрывает редактор без сохранения и возвращает признак обработки */
 bool WeatherScreen_Back(void);
 /* Сбрасывает черновик перед уходом с экрана */

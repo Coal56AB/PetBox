@@ -151,6 +151,11 @@ static void SetEditing(bool open)
     Ui_Text(&editor_message, "");
 }
 
+bool WeatherScreen_Editing(void)
+{
+    return editing;
+}
+
 bool WeatherScreen_Back(void)
 {
     if (!editing)
