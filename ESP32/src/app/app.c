@@ -662,8 +662,10 @@ void App_Update(App_t *app, bool face_visible)
         else if (app->audio.noise == NOISE_VOICE)
             Pet_React(&app->pet, PET_LISTEN, now, true);
         else if (app->audio.noise == NOISE_CLAP) {
-            if (!app->alarms.ringing && Pet_Clap(&app->pet, now))
+            if (!app->alarms.ringing) {
+                Pet_React(&app->pet, PET_SURPRISED, now, true);
                 Effect(app, SOUND_SURPRISE);
+            }
         }
         else
             Contact(app, PET_LOUD, SOUND_STARTLE, false);

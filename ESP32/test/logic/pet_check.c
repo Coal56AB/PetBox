@@ -81,25 +81,14 @@ static void Activity(void)
     assert(calm.mood == PET_SLEEP && lively.mood == PET_SLEEP);
 }
 
-/* Окно отсчитывается от последнего хлопка, обычные реакции не расходуют серию. */
-static void Claps(void)
+/* Отдельные хлопки заново начинают удивление и обновляют контакт. */
+static void RepeatedSurprise(void)
 {
     Pet_t pet = {0};
-    assert(Pet_Clap(&pet, 0));
-    assert(pet.mood == PET_SURPRISED && pet.contact_ms == 0 && pet.since_ms == 0);
-    Pet_React(&pet, PET_LOUD, 1200, true);
-    assert(!Pet_Clap(&pet, 2800));
-    assert(pet.mood == PET_CURIOUS && pet.contact_ms == 2800 && pet.since_ms == 2800);
-
-    int64_t glance = pet.glance_ms;
-    assert(!Pet_Clap(&pet, 8799));
-    assert(pet.mood == PET_CURIOUS && pet.contact_ms == 2800 && pet.since_ms == 2800 && pet.glance_ms == glance);
-    Pet_React(&pet, PET_LISTEN, 9000, true);
-    assert(!Pet_Clap(&pet, 14798));
-    assert(pet.mood == PET_LISTEN && pet.contact_ms == 9000 && pet.since_ms == 9000);
-    assert(Pet_Clap(&pet, 20798));
-    assert(pet.mood == PET_SURPRISED && pet.contact_ms == 20798 && pet.since_ms == 20798);
-    assert(!Pet_Clap(&pet, 21998) && pet.mood == PET_CURIOUS);
+    for (int64_t now = 100; now <= 1100; now += 250) {
+        Pet_React(&pet, PET_SURPRISED, now, true);
+        assert(pet.mood == PET_SURPRISED && pet.since_ms == now && pet.contact_ms == now);
+    }
 }
 
 /* Проверяет переходы между автономным поведением и реакцией на музыку */
@@ -108,7 +97,7 @@ int main(void)
     Behaviour();
     Glances();
     Activity();
-    Claps();
+    RepeatedSurprise();
     Pet_t pet = {0};
     Face_t pose = {0};
     Pet_React(&pet, PET_GIGGLE, 100, true);

@@ -2,7 +2,7 @@
 
 #include <math.h>
 
-enum { ACTIVITY_NORMAL = 100, CLAP_REPEAT_MS = 6000 };
+enum { ACTIVITY_NORMAL = 100 };
 
 /* Повторное событие продлевает контакт */
 void Pet_React(Pet_t *pet, PetMood_t mood, int64_t now_ms, bool contact)
@@ -15,23 +15,6 @@ void Pet_React(Pet_t *pet, PetMood_t mood, int64_t now_ms, bool contact)
     pet->touch_expression = PET_TOUCH_NONE;
     pet->mood = mood;
     pet->since_ms = now_ms;
-}
-
-/* Повтор ослабляет реакцию, а продолжительная серия оставляет мимику и контакт в прежней фазе. */
-bool Pet_Clap(Pet_t *pet, int64_t now_ms)
-{
-    uint64_t gap = (uint64_t)now_ms - (uint64_t)pet->last_clap_ms;
-    pet->last_clap_ms = now_ms;
-    if (!pet->clap_count || gap >= CLAP_REPEAT_MS) {
-        pet->clap_count = 1;
-        Pet_React(pet, PET_SURPRISED, now_ms, true);
-        return true;
-    }
-    if (pet->clap_count == 1) {
-        pet->clap_count = 2;
-        Pet_React(pet, PET_CURIOUS, now_ms, true);
-    }
-    return false;
 }
 
 bool Pet_LongRest(const Pet_t *pet, int64_t now_ms)
