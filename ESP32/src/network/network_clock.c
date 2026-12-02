@@ -3,7 +3,9 @@
 #include <stdatomic.h>
 #include "esp_netif_sntp.h"
 
-static bool was_online, sntp_ready;
+enum { SNTP_INIT_RETRY_MS = 5000 };
+static bool sntp_ready;
+static int64_t retry_at_ms;
 static atomic_bool receiving;
 static _Atomic uint32_t published_serial;
 static uint32_t last_serial;
@@ -30,28 +32,30 @@ static void SyncTime(struct timeval *value)
     atomic_store_explicit(&published_serial, last_serial, memory_order_release);
 }
 
-/* Повторный запуск следует за новым IP, ожидание ответа находится внутри lwIP */
-void NetworkClock_Update(bool online)
+/* Сбой выделения службы оставляет повтор владельцу сети. Ответы обслуживает lwIP. */
+int64_t NetworkClock_Update(bool online, int64_t now_ms)
 {
-    if (online == was_online)
-        return;
-    was_online = online;
     if (!online) {
+        retry_at_ms = 0;
         atomic_store_explicit(&receiving, false, memory_order_relaxed);
         if (sntp_ready) {
             esp_netif_sntp_deinit();
             sntp_ready = false;
         }
-        return;
+        return 0;
     }
+    if (sntp_ready || now_ms < retry_at_ms)
+        return retry_at_ms;
 
     esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     config.wait_for_sync = false;
     config.sync_cb = SyncTime;
     atomic_store_explicit(&receiving, true, memory_order_relaxed);
     sntp_ready = esp_netif_sntp_init(&config) == ESP_OK;
+    retry_at_ms = sntp_ready ? 0 : now_ms + SNTP_INIT_RETRY_MS;
     if (!sntp_ready)
         atomic_store_explicit(&receiving, false, memory_order_relaxed);
+    return retry_at_ms;
 }
 
 /* После разрыва связи системные часы продолжают отсчет от принятого времени */

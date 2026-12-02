@@ -569,7 +569,7 @@ static void NetworkTask(void *unused)
         StartStation();
     for (;;) {
         UpdateWifiPower();
-        NetworkClock_Update(status.phase == NETWORK_ONLINE);
+        int64_t clock_retry_at = NetworkClock_Update(status.phase == NETWORK_ONLINE, Now());
         status.home_ssid[0] = '\0';
         status.home_ip[0] = '\0';
         if (status.configured && station_record_ready)
@@ -586,6 +586,8 @@ static void NetworkTask(void *unused)
         }
         xQueueOverwrite(snapshots, &status);
         int64_t deadline = setup_until && (!connect_at || setup_until < connect_at) ? setup_until : connect_at;
+        if (clock_retry_at && (!deadline || clock_retry_at < deadline))
+            deadline = clock_retry_at;
         int64_t remaining = deadline - Now();
         TickType_t wait = !deadline ? portMAX_DELAY : remaining <= 0 ? 0 : pdMS_TO_TICKS(remaining);
         Message_t message;
