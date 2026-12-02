@@ -4,7 +4,7 @@
 
 #include "ui/widgets.h"
 
-enum { TRACK_WIDTH = 254, TRACK_TEXT_WIDTH = 222, TRACK_SELECTED = 0x416765 };
+enum { TRACK_WIDTH = 254, TRACK_TEXT_WIDTH = 222 };
 
 static Label_t rows[AUDIO_TRACK_PAGE_SIZE]; // Подпись по номеру строки страницы
 static lv_obj_t *track_buttons[AUDIO_TRACK_PAGE_SIZE]; // Кнопка по номеру строки страницы
@@ -42,7 +42,7 @@ static lv_obj_t *PageButton(lv_obj_t *root, int x, const char *caption, int step
 {
     lv_obj_t *label = Ui_Button(root, x, 303, 52, caption);
     lv_obj_t *button = lv_obj_get_parent(label);
-    lv_obj_set_style_bg_color(button, lv_color_hex(BACKGROUND), LV_STATE_DISABLED);
+    Ui_ThemeStyle(button, UI_TONE_SCREEN, LV_STATE_DISABLED);
     lv_obj_set_style_text_color(label, lv_color_hex(0x7d969c), LV_STATE_DISABLED);
     lv_obj_add_event_cb(button, Step, LV_EVENT_CLICKED, (void *)(intptr_t)step);
     return button;
@@ -60,7 +60,6 @@ void TracksScreen_Build(lv_obj_t *root, void (*page_step)(int step), void (*choo
     lv_obj_t *order_button = lv_obj_get_parent(order_label.object);
     lv_obj_set_height(order_button, 34);
     lv_obj_set_y(order_button, 33);
-    lv_obj_set_style_bg_color(order_button, lv_color_hex(TRACK_SELECTED), LV_STATE_CHECKED);
     lv_obj_add_event_cb(order_button, CycleOrder, LV_EVENT_CLICKED, NULL);
     for (unsigned row = 0; row < AUDIO_TRACK_PAGE_SIZE; ++row) {
         lv_obj_t *label = Ui_Button(root, 180, 95 + (int)row * 51, TRACK_WIDTH, "");
@@ -68,7 +67,6 @@ void TracksScreen_Build(lv_obj_t *root, void (*page_step)(int step), void (*choo
         lv_obj_set_width(label, TRACK_TEXT_WIDTH);
         lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
         lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
-        lv_obj_set_style_bg_color(button, lv_color_hex(TRACK_SELECTED), LV_STATE_CHECKED);
         lv_obj_add_event_cb(button, Select, LV_EVENT_CLICKED, (void *)(uintptr_t)row);
         rows[row].object = label;
         track_buttons[row] = button;

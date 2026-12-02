@@ -261,13 +261,12 @@ void WeatherScreen_Build(lv_obj_t *screen)
     lv_obj_add_event_cb(icon, DrawWeather, LV_EVENT_DRAW_MAIN_END, NULL);
     temperature.object = Ui_Label(forecast_panel, 154, 200, "");
     lv_obj_set_style_text_font(temperature.object, &weather_font, 0);
-    lv_obj_set_style_text_color(temperature.object, lv_color_hex(MINT), 0);
     daily_range.object = Ui_Label(forecast_panel, 184, 310, "");
     summary.object = Ui_Label(forecast_panel, 217, 320, "");
     refresh_button = WeatherButton(forecast_panel, 110, 266, 136, "Обновить", WEATHER_UPDATE);
     place_button = WeatherButton(forecast_panel, 248, 266, 112, "Место", WEATHER_LOCATION);
     source = Ui_Label(forecast_panel, 310, 184, "Open-Meteo");
-    lv_obj_set_style_text_color(source, lv_color_hex(0x9ab4b7), 0);
+    Ui_ThemeStyle(source, UI_TONE_MUTED, LV_PART_MAIN);
 
     editor_panel = Panel(screen);
     Ui_Label(editor_panel, 40, 190, "Место");
@@ -277,7 +276,6 @@ void WeatherScreen_Build(lv_obj_t *screen)
         Ui_Label(editor_panel, y - 32, 180, names[axis]);
         location_values[axis].object = Ui_Label(editor_panel, y, 162, "");
         lv_obj_set_style_text_font(location_values[axis].object, &weather_font, 0);
-        lv_obj_set_style_text_color(location_values[axis].object, lv_color_hex(MINT), 0);
         CoordinateButton(77, y, "-", -(int)(axis + 1));
         CoordinateButton(283, y, "+", (int)(axis + 1));
     }

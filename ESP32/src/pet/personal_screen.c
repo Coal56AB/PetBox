@@ -35,7 +35,7 @@ void PersonalScreen_Build(lv_obj_t *root, bool (*input_allowed)(void), void (*pl
     lv_obj_remove_style_all(card);
     lv_obj_set_size(card, NOTE_WIDTH, NOTE_HEIGHT);
     lv_obj_align(card, LV_ALIGN_TOP_MID, 0, NOTE_TOP);
-    lv_obj_set_style_bg_color(card, lv_color_hex(CARD), 0);
+    Ui_ThemeStyle(card, UI_TONE_CARD, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(card, 18, 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
@@ -52,7 +52,7 @@ void PersonalScreen_Build(lv_obj_t *root, bool (*input_allowed)(void), void (*pl
     lv_obj_set_style_width(viewport, 3, LV_PART_SCROLLBAR);
     lv_obj_set_style_pad_right(viewport, 6, LV_PART_SCROLLBAR);
     lv_obj_set_style_radius(viewport, 2, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_color(viewport, lv_color_hex(MINT), LV_PART_SCROLLBAR);
+    Ui_ThemeStyle(viewport, UI_TONE_ACCENT, LV_PART_SCROLLBAR);
     lv_obj_set_style_bg_opa(viewport, LV_OPA_70, LV_PART_SCROLLBAR);
 
     text = lv_label_create(viewport);

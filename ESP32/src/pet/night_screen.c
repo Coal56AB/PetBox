@@ -58,8 +58,6 @@ static lv_obj_t *Button(lv_obj_t *root, int x, int y, int width, const char *cap
     }
     else
         lv_obj_add_event_cb(button, Edit, LV_EVENT_CLICKED, argument);
-    if (action < FIELD_COUNT)
-        lv_obj_set_style_bg_color(button, lv_color_hex(0x416765), LV_STATE_CHECKED);
     return label;
 }
 
@@ -70,7 +68,7 @@ void NightScreen_Build(lv_obj_t *root, bool (*input_allowed)(void), void (*save)
     save_draft = save;
     Ui_Label(root, 34, 196, "Ночной режим");
     disabled.object = Ui_Label(root, 62, 120, "");
-    lv_obj_set_style_text_color(disabled.object, lv_color_hex(MINT), 0);
+    Ui_ThemeStyle(disabled.object, UI_TONE_MUTED, LV_PART_MAIN);
     for (unsigned row = 0; row < 2; ++row) {
         int y = 110 + 56 * (int)row;
         lv_obj_t *label = Ui_Label(root, y, 56, row ? "До" : "С");

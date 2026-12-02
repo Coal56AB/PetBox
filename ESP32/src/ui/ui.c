@@ -411,9 +411,9 @@ static void DrawSoundRing(lv_event_t *event)
     lv_draw_arc_dsc_t pen;
     lv_draw_arc_dsc_init(&pen);
     pen.width = 8;
-    pen.color = lv_color_hex(CARD);
+    pen.color = Ui_ThemeColor(CARD);
     lv_draw_arc(ctx, &pen, &center, 172, 0, 360);
-    pen.color = lv_color_hex(MINT);
+    pen.color = Ui_ThemeColor(MINT);
     if (ring_projection == BEARING_UNKNOWN)
         return;
 
@@ -581,7 +581,7 @@ static void PrefsMark(lv_draw_ctx_t *context, int x, int y, int width, int heigh
 {
     lv_draw_rect_dsc_t fill;
     lv_draw_rect_dsc_init(&fill);
-    fill.bg_color = lv_color_hex(color);
+    fill.bg_color = Ui_ThemeColor(color);
     fill.radius = radius;
     lv_area_t box = {x, y, x + width - 1, y + height - 1};
     lv_draw_rect(context, &fill, &box);
@@ -593,7 +593,7 @@ static void PrefsStroke(lv_draw_ctx_t *context, lv_point_t from, lv_point_t to, 
     lv_draw_line_dsc_init(&line);
     line.width = 2;
     line.round_start = line.round_end = true;
-    line.color = lv_color_hex(color);
+    line.color = Ui_ThemeColor(color);
     lv_draw_line(context, &line, &from, &to);
 }
 
@@ -657,7 +657,7 @@ static void DrawPreference(lv_event_t *event)
     else if (prefs_owner == TIMER || prefs_owner == CONNECTIONS) {
         lv_draw_arc_dsc_t outline;
         lv_draw_arc_dsc_init(&outline);
-        outline.color = lv_color_hex(prefs_owner == CONNECTIONS ? 0x608887 : MINT);
+        outline.color = Ui_ThemeColor(prefs_owner == CONNECTIONS ? 0x608887 : MINT);
         outline.width = 2;
         lv_point_t center = {x, y};
         lv_draw_arc(context, &outline, &center, 12, 0, 360);
@@ -682,7 +682,7 @@ static void Build(Page_t id)
     view->root = lv_obj_create(NULL);
     lv_obj_add_event_cb(view->root, ScreenLoaded, LV_EVENT_SCREEN_LOADED, NULL);
     lv_obj_remove_style_all(view->root);
-    lv_obj_set_style_bg_color(view->root, lv_color_hex(BACKGROUND), 0);
+    Ui_ThemeStyle(view->root, UI_TONE_SCREEN, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(view->root, LV_OPA_COVER, 0);
     lv_obj_set_style_text_font(view->root, &petbox_font, 0);
     lv_obj_clear_flag(view->root, LV_OBJ_FLAG_SCROLLABLE);
@@ -727,8 +727,8 @@ static void Build(Page_t id)
         lv_obj_set_pos(prefs_volume, 116, 182);
         lv_obj_set_style_bg_opa(prefs_volume, LV_OPA_COVER, LV_PART_MAIN);
         lv_obj_set_style_bg_opa(prefs_volume, LV_OPA_COVER, LV_PART_INDICATOR);
-        lv_obj_set_style_bg_color(prefs_volume, lv_color_hex(CARD), LV_PART_MAIN);
-        lv_obj_set_style_bg_color(prefs_volume, lv_color_hex(MINT), LV_PART_INDICATOR);
+        Ui_ThemeStyle(prefs_volume, UI_TONE_CARD, LV_PART_MAIN);
+        Ui_ThemeStyle(prefs_volume, UI_TONE_ACCENT, LV_PART_INDICATOR);
         lv_obj_set_style_radius(prefs_volume, LV_RADIUS_CIRCLE, LV_PART_MAIN);
         lv_obj_set_style_radius(prefs_volume, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
         lv_obj_clear_flag(prefs_volume, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
@@ -796,12 +796,11 @@ static void Build(Page_t id)
     if (id == CLOCK) {
         ClockFace_Build(view->root);
         view->detail.object = Ui_Label(view->root, 90, 230, "");
-        lv_obj_set_style_text_color(view->detail.object, lv_color_hex(MINT), 0);
         view->value.object = Ui_Label(view->root, 174, 280, "");
         view->action.object = Button(view, 105, 253, 146, "Дата и время", GO_EDIT);
         clock_alarm_button = lv_obj_get_parent(Button(view, 255, 253, 146, "Будильники", GO_ALARMS));
         clock_power.object = Ui_Label(view->root, 297, 178, "");
-        lv_obj_set_style_text_color(clock_power.object, lv_color_hex(0x9ab4b7), 0);
+        Ui_ThemeStyle(clock_power.object, UI_TONE_MUTED, LV_PART_MAIN);
         return;
     }
     if (id == TIMER) {
@@ -856,7 +855,6 @@ static void Build(Page_t id)
         lv_obj_set_style_text_color(title, lv_color_hex(CORAL), LV_STATE_USER_1);
         view->value.object = Ui_Label(view->root, 108, 252, "");
         view->detail.object = Ui_Label(view->root, 143, 166, "");
-        lv_obj_set_style_text_color(view->detail.object, lv_color_hex(MINT), 0);
         setting_minus = lv_obj_get_parent(Button(view, 60, 148, 48, "-", LESS));
         setting_plus = lv_obj_get_parent(Button(view, 300, 148, 48, "+", MORE));
         measure_button = lv_obj_get_parent(Button(view, 294, 153, 86, "Замер", GO_MEASURE));
@@ -894,7 +892,6 @@ static void Build(Page_t id)
         }
         device_version.object = Ui_Label(view->root, 60, 235, "");
         view->action.object = Button(view, 122, 258, 96, "FPS USB", PERF);
-        lv_obj_set_style_bg_color(lv_obj_get_parent(view->action.object), lv_color_hex(0x416765), LV_STATE_CHECKED);
         device_details = Button(view, 122, 258, 96, "Детали", DEVICE_DETAILS);
         device_backup = Button(view, 238, 258, 96, "Копия", GO_BACKUP);
         device_personal = lv_obj_get_parent(Button(view, 180, 304, 128, "Записка", GO_PERSONAL));
@@ -914,9 +911,6 @@ static void Build(Page_t id)
         clock_auto_button = lv_obj_get_parent(Button(view, 180, 300, 150, "Автовремя", CLOCK_AUTO));
         clock_city_button = lv_obj_get_parent(Button(view, 106, 146, 132, "По городу", CLOCK_ZONE_CITY));
         clock_manual_button = lv_obj_get_parent(Button(view, 254, 146, 132, "Вручную", CLOCK_ZONE_MANUAL));
-        lv_obj_set_style_bg_color(clock_auto_button, lv_color_hex(0x416765), LV_STATE_CHECKED);
-        lv_obj_set_style_bg_color(clock_city_button, lv_color_hex(0x416765), LV_STATE_CHECKED);
-        lv_obj_set_style_bg_color(clock_manual_button, lv_color_hex(0x416765), LV_STATE_CHECKED);
     }
 }
 
@@ -953,7 +947,6 @@ static void RefreshUtilityPrefs(void)
     Visible(prefs_plus, prefs_owner == PLAYER);
     Visible(prefs_volume, prefs_owner == PLAYER);
     lv_obj_set_style_text_font(prefs_primary.object, prefs_owner == CLOCK ? &lv_font_montserrat_48 : &petbox_font, 0);
-    lv_obj_set_style_text_color(prefs_primary.object, lv_color_hex(prefs_owner == CLOCK ? WHITE : MINT), 0);
     if (prefs_owner == TIMER || prefs_owner == WEATHER_PAGE)
         lv_obj_align(prefs_primary.object, LV_ALIGN_LEFT_MID, 59, 0);
     else
@@ -1050,41 +1043,12 @@ static void ApplyUtilityStyle(Page_t id)
     lv_obj_invalidate(view->root);
 }
 
-/* Настройки и палитра используют фон лица и его оттенки для элементов управления. */
-static void ApplySettingsBackground(Page_t id)
-{
-    if (id != SETTINGS && id != PALETTE)
-        return;
-    View_t *view = &pages[id];
-    lv_color_t background = lv_color_hex(Settings_Color(&app->settings, COLOR_BACKGROUND));
-    lv_color_t foreground = Ui_PaletteAccent(background);
-    lv_color_t button = lv_color_mix(foreground, background, 40);
-    lv_color_t pressed = lv_color_mix(foreground, background, 70);
-    lv_color_t caption = Ui_PaletteAccent(button);
-    lv_color_t pressed_caption = Ui_PaletteAccent(pressed);
-    lv_obj_set_style_bg_color(view->root, background, LV_PART_MAIN);
-    for (uint32_t index = 0; index < lv_obj_get_child_cnt(view->root); ++index) {
-        lv_obj_t *child = lv_obj_get_child(view->root, (int32_t)index);
-        if (lv_obj_check_type(child, &lv_label_class))
-            lv_obj_set_style_text_color(child, foreground, LV_PART_MAIN);
-        else if (lv_obj_check_type(child, &lv_btn_class)) {
-            lv_obj_set_style_bg_color(child, button, LV_PART_MAIN);
-            lv_obj_set_style_bg_color(child, pressed, LV_STATE_PRESSED);
-            lv_obj_set_style_border_color(child, caption, LV_PART_MAIN);
-            lv_obj_t *label = lv_obj_get_child(child, 0);
-            lv_obj_remove_local_style_prop(label, LV_STYLE_TEXT_COLOR, LV_PART_MAIN);
-            lv_obj_set_style_text_color(child, caption, LV_PART_MAIN);
-            lv_obj_set_style_text_color(child, pressed_caption, LV_STATE_PRESSED);
-        }
-    }
-}
-
 /* Обновление рабочей палитры заканчивает одно изменение в NVS */
 static void SavePalette(void)
 {
     App_SetPalette(app, draft_colors);
+    Ui_ThemeSet(Settings_Color(&app->settings, COLOR_BACKGROUND));
     Face_Palette();
-    ApplySettingsBackground(PALETTE);
 }
 
 /* У каждой детали миниатюры те же назначение цвета и порядок слоев, что у лица */
@@ -1167,6 +1131,7 @@ static void BuildPalette(View_t *view)
 void Ui_Init(App_t *device)
 {
     app = device;
+    Ui_ThemeSet(Settings_Color(&app->settings, COLOR_BACKGROUND));
     timer_view = (app->settings.utility_flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT;
     NetworkScreen_AnimationEnabled((app->settings.utility_flags & UTILITY_CONNECTION_STATIC) == 0);
     Build(FACE);
@@ -1695,7 +1660,6 @@ void Ui_Update(void)
             pages[page] = (View_t){0};
             Build(page);
         }
-        ApplySettingsBackground(page);
         if (IsUtility(page) || page == DIAGNOSTICS)
             ApplyUtilityStyle(page);
         if (page == UTILITY_PREFS)

@@ -35,7 +35,7 @@ static void Panel(Surface_t s, int x, int y, int w, int h, int radius, uint32_t 
 {
     lv_draw_rect_dsc_t rect;
     lv_draw_rect_dsc_init(&rect);
-    rect.bg_color = lv_color_hex(color);
+    rect.bg_color = Ui_ThemeColor(color);
     rect.radius = radius;
     lv_area_t area = { s.origin.x + x, s.origin.y + y, s.origin.x + x + w - 1, s.origin.y + y + h - 1 };
     lv_draw_rect(s.ctx, &rect, &area);
@@ -50,7 +50,7 @@ static void Arc(Surface_t s, int x, int y, int radius, int width, int start, int
     lv_draw_arc_dsc_init(&pen);
     pen.width = width;
     pen.rounded = true;
-    pen.color = lv_color_hex(color);
+    pen.color = Ui_ThemeColor(color);
     lv_point_t center = { s.origin.x + x, s.origin.y + y };
     lv_draw_arc(s.ctx, &pen, &center, radius, start % 360, (start + span) % 360);
 }
@@ -61,7 +61,7 @@ static void Stroke(Surface_t s, int x1, int y1, int x2, int y2, int width, uint3
     lv_draw_line_dsc_init(&pen);
     pen.round_start = pen.round_end = 1;
     pen.width = width;
-    pen.color = lv_color_hex(color);
+    pen.color = Ui_ThemeColor(color);
     lv_point_t a = {s.origin.x + x1, s.origin.y + y1}, b = {s.origin.x + x2, s.origin.y + y2};
     lv_draw_line(s.ctx, &pen, &a, &b);
 }
@@ -112,7 +112,7 @@ static void DrawRecorder(lv_event_t *event)
         Stroke(s, 161, 167, 199, 167, 5, color);
         return;
     }
-    Panel(s, 43, 76, 274, 95, 35, 0x1d3943);
+    Panel(s, 43, 76, 274, 95, 35, CARD);
     for (unsigned i = 0; i < LEVEL_SAMPLES; ++i) {
         int half = 1 + levels[i] * 38 / 100;
         int x = 68 + 7 * i;
@@ -159,11 +159,11 @@ static void DrawPlayer(lv_event_t *event)
         Panel(s, 186, 131, 33, 22, 11, color);
         return;
     }
-    Panel(s, 62, 70, 236, 111, 32, 0x233640);
-    Panel(s, 96, 74, 104, 104, 52, 0x11232a);
+    Panel(s, 62, 70, 236, 111, 32, CARD);
+    Panel(s, 96, 74, 104, 104, 52, BACKGROUND);
     for (int r = 30; r <= 47; r += 6) {
-        Arc(s, 148, 126, r, 2, 0, 359, 0x304550);
-        Arc(s, 148, 126, r, 2, disc_phase + 195, 40, 0x677780);
+        Arc(s, 148, 126, r, 2, 0, 359, CARD);
+        Arc(s, 148, 126, r, 2, disc_phase + 195, 40, STEEL);
     }
     Panel(s, 128, 106, 40, 40, 20, LILAC);
     int angle = (int)disc_phase;
@@ -235,7 +235,7 @@ void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value, unsig
 }
 
 /* Цифры меняют цвет на границе заливки батареи. */
-static void DrawBatteryVoltage(Surface_t s, lv_obj_t *screen, const lv_area_t *inner, int fill)
+static void DrawBatteryVoltage(Surface_t s, lv_obj_t *screen, const lv_area_t *inner, int fill, uint32_t color)
 {
     char text[16] = "---";
     if (battery_voltage_mv >= 0)
@@ -253,14 +253,14 @@ static void DrawBatteryVoltage(Surface_t s, lv_obj_t *screen, const lv_area_t *i
     if (fill && part.x1 <= right) {
         part.x2 = LV_MIN(part.x2, right);
         s.ctx->clip_area = &part;
-        label.color = lv_color_hex(INK);
+        label.color = Ui_PaletteAccent(Ui_ThemeColor(color));
         lv_draw_label(s.ctx, &label, &bounds, text, NULL);
     }
     part = *previous;
     if (part.x2 > right) {
         part.x1 = LV_MAX(part.x1, right + 1);
         s.ctx->clip_area = &part;
-        label.color = lv_color_hex(WHITE);
+        label.color = Ui_ThemeColor(WHITE);
         lv_draw_label(s.ctx, &label, &bounds, text, NULL);
     }
     s.ctx->clip_area = previous;
@@ -280,9 +280,10 @@ static void DrawDevice(lv_event_t *event)
     Panel(s, x + width, y + (height - terminal) / 2, detailed ? 6 : 8, terminal, 3, STEEL);
     Panel(s, x + 3, y + 3, width - 6, height - 6, detailed ? 6 : 10, BACKGROUND);
     int fill = battery_charge > 0 ? ((width - 12) * battery_charge + 99) / 100 : 0;
+    uint32_t fill_color = battery_charge <= 15 ? CORAL : MINT;
     if (fill)
-        Panel(s, inner.x1, inner.y1, fill, height - 12, detailed ? 4 : 7, battery_charge <= 15 ? CORAL : MINT);
-    DrawBatteryVoltage(s, screen, &inner, fill);
+        Panel(s, inner.x1, inner.y1, fill, height - 12, detailed ? 4 : 7, fill_color);
+    DrawBatteryVoltage(s, screen, &inner, fill, fill_color);
     if (!detailed)
         return;
     static const uint32_t colors[MEMORY_COUNT] = {MINT, GOLD, LILAC};

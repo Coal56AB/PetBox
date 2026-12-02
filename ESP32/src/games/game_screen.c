@@ -29,7 +29,7 @@ static lv_obj_t *GameBox(lv_obj_t *parent, int x, int y, int width, int height, 
     lv_obj_set_size(box, width, height);
     lv_obj_set_pos(box, x, y);
     lv_obj_set_style_radius(box, radius, 0);
-    lv_obj_set_style_bg_color(box, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_color(box, Ui_ThemeColor(color), 0);
     lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
     return box;
 }
@@ -45,7 +45,7 @@ static void SelectGame(int index, bool animate)
     if (index >= 0 && index < GAME_COUNT)
         selected_game = (GameKind_t)index;
     for (unsigned i = 0; i < GAME_COUNT; ++i)
-        lv_obj_set_style_bg_color(game_cards[i], lv_color_hex(i == (unsigned)selected_game ? 0x346661 : CARD), 0);
+        lv_obj_set_style_bg_color(game_cards[i], Ui_ThemeColor(i == (unsigned)selected_game ? 0x416765 : CARD), 0);
 
     int y = STRIP_CENTER - (int)selected_game * CARD_STEP;
     lv_anim_del(game_strip, StripPosition);
@@ -70,8 +70,7 @@ void GameList_Build(lv_obj_t *root)
     for (unsigned i = 0; i < GAME_COUNT; ++i) {
         game_cards[i] = GameBox(game_strip, 0, i * CARD_STEP, CARD_DIAMETER, CARD_DIAMETER, LV_RADIUS_CIRCLE, CARD);
         Ui_Label(game_cards[i], CARD_DIAMETER / 2 - 18, 268, game_titles[i]);
-        lv_obj_t *hint = Ui_Label(game_cards[i], CARD_DIAMETER / 2 + 18, 268, game_hints[i]);
-        lv_obj_set_style_text_color(hint, lv_color_hex(MINT), 0);
+        Ui_Label(game_cards[i], CARD_DIAMETER / 2 + 18, 268, game_hints[i]);
     }
     SelectGame(selected_game, false);
 }
@@ -130,7 +129,7 @@ static void DrawLightsProgress(lv_event_t *event)
     for (unsigned index = 0; index < LIGHT_COUNT; ++index) {
         int x = box.x1 + (int)index * LIGHT_DOT_STEP;
         lv_area_t area = {x, box.y1, x + LIGHT_DOT_SIZE - 1, box.y2};
-        dot.bg_color = lv_color_hex(index < round_state.hits ? LIGHT_COLOR : CARD);
+        dot.bg_color = Ui_ThemeColor(index < round_state.hits ? LIGHT_COLOR : CARD);
         lv_draw_rect(lv_event_get_draw_ctx(event), &dot, &area);
     }
 }
@@ -218,7 +217,7 @@ static void PaintRound(void)
         lv_obj_set_size(key, size, size);
         lv_obj_set_pos(key, x - size / 2, y - size / 2);
         lv_obj_set_style_radius(key, size / 2, 0);
-        lv_obj_set_style_bg_color(key, lv_color_hex(color), 0);
+        lv_obj_set_style_bg_color(key, Ui_ThemeColor(color), 0);
         lv_obj_set_width(key_text[i].object, size);
         lv_obj_center(key_text[i].object);
     }

@@ -112,7 +112,6 @@ void AlarmScreen_Build(lv_obj_t *screen, App_t *app, void (*close)(void))
     EditorButton(screen, 96, 86, 62, "<", ALARM_PREVIOUS);
     EditorButton(screen, 264, 86, 62, ">", ALARM_NEXT);
     time_label.object = Ui_Label(screen, 133, 100, "");
-    lv_obj_set_style_text_color(time_label.object, lv_color_hex(MINT), 0);
     volume_label.object = Ui_Label(screen, 133, 120, "");
     lv_obj_set_x(volume_label.object, 94);
     EditorButton(screen, 77, 171, 53, "-", ALARM_MINUS);
@@ -124,7 +123,6 @@ void AlarmScreen_Build(lv_obj_t *screen, App_t *app, void (*close)(void))
         unsigned day = (index + 1) % ALARM_DAYS;
         lv_obj_t *label = EditorButton(screen, 51 + 43 * index, 223, 40, days[day], ALARM_FIRST_DAY + day);
         day_buttons[day] = lv_obj_get_parent(label);
-        lv_obj_set_style_bg_color(day_buttons[day], lv_color_hex(0x416765), LV_STATE_CHECKED);
         lv_obj_set_style_text_color(label, lv_color_hex(WHITE), 0);
     }
     repeat_label.object = Ui_Label(screen, 262, 200, "");
@@ -155,7 +153,7 @@ void AlarmScreen_BuildNotice(lv_obj_t *face, App_t *app)
     lv_obj_set_size(notice, 240, 84);
     lv_obj_set_pos(notice, 60, 236);
     lv_obj_set_style_radius(notice, 18, 0);
-    lv_obj_set_style_bg_color(notice, lv_color_hex(BACKGROUND), 0);
+    Ui_ThemeStyle(notice, UI_TONE_SCREEN, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(notice, LV_OPA_COVER, 0);
     lv_obj_clear_flag(notice, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(notice, LV_OBJ_FLAG_HIDDEN);
@@ -185,7 +183,7 @@ void AlarmScreen_BuildReminder(lv_obj_t *layer)
     lv_obj_set_size(reminder_notice, 186, 43);
     lv_obj_align(reminder_notice, LV_ALIGN_TOP_MID, 0, 21);
     lv_obj_set_style_radius(reminder_notice, 17, 0);
-    lv_obj_set_style_bg_color(reminder_notice, lv_color_hex(CARD), 0);
+    Ui_ThemeStyle(reminder_notice, UI_TONE_CARD, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(reminder_notice, LV_OPA_COVER, 0);
     lv_obj_set_style_text_font(reminder_notice, &petbox_font, 0);
     lv_obj_clear_flag(reminder_notice, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE | LV_OBJ_FLAG_SCROLLABLE);

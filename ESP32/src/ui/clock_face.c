@@ -52,7 +52,7 @@ static void DrawDial(lv_event_t *event)
         lv_point_t from = DialPoint(center, tick, RIM - (active ? 16 : major ? 11 : 4));
         lv_point_t to = DialPoint(center, tick, RIM);
         pen.width = active ? 5 : major ? 4 : 2;
-        pen.color = lv_color_hex(active ? AMBER : tick < shown_second ? MINT : TICK_DIM);
+        pen.color = Ui_ThemeColor(active ? AMBER : tick < shown_second ? MINT : TICK_DIM);
         lv_draw_line(ctx, &pen, &from, &to);
     }
     if (shown_minute < 0 || shown_text_font)
@@ -143,11 +143,9 @@ void ClockFace_Build(lv_obj_t *screen)
 
     weather_numbers = petbox_font;
     weather_numbers.fallback = &lv_font_montserrat_14;
-    weather_temperature.object = lv_label_create(screen);
-    lv_obj_set_style_text_align(weather_temperature.object, LV_TEXT_ALIGN_CENTER, 0);
+    weather_temperature.object = Ui_Label(screen, WEATHER_Y, LV_SIZE_CONTENT, "");
     lv_obj_set_style_text_font(weather_temperature.object, &weather_numbers, 0);
-    lv_obj_set_style_text_color(weather_temperature.object, lv_color_hex(MINT), 0);
-    lv_obj_set_y(weather_temperature.object, WEATHER_Y - 13);
+    lv_obj_align(weather_temperature.object, LV_ALIGN_TOP_LEFT, 0, WEATHER_Y - 13);
     lv_obj_add_flag(weather_temperature.object, LV_OBJ_FLAG_HIDDEN);
 
     weather_icon = lv_obj_create(screen);

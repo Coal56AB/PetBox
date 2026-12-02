@@ -3,7 +3,7 @@
 #include "ui/widgets.h"
 
 enum { DELETE_CONFIRM_MS = 8000, DELETE_COLOR = 0x643a43, DELETE_ARMED_COLOR = 0x874c54,
-    DELETE_TEXT_COLOR = 0xffb39f, CONTROL_MUTED = 0x7d969c };
+    DELETE_TEXT_COLOR = 0xffb39f };
 typedef enum { RECORDINGS_PREVIOUS, RECORDINGS_NEXT, RECORDINGS_PLAY, RECORDINGS_DELETE } RecordingsAction_t;
 
 static App_t *device;
@@ -100,8 +100,7 @@ static lv_obj_t *Arrow(lv_obj_t *screen, int x, const char *caption, RecordingsA
 {
     lv_obj_t *label = Button(screen, x, 120, 52, caption, action);
     lv_obj_t *button = lv_obj_get_parent(label);
-    lv_obj_set_style_bg_color(button, lv_color_hex(0x1b3741), LV_STATE_DISABLED);
-    lv_obj_set_style_text_color(label, lv_color_hex(CONTROL_MUTED), LV_STATE_DISABLED);
+    Ui_ThemeStyle(button, UI_TONE_SCREEN, LV_STATE_DISABLED);
     return button;
 }
 
@@ -110,17 +109,15 @@ void RecordingsScreen_Build(lv_obj_t *screen, App_t *app)
     device = app;
     Ui_Label(screen, 40, 190, "Записи");
     selection_label.object = Ui_Label(screen, 120, 198, "");
-    lv_obj_set_style_text_color(selection_label.object, lv_color_hex(MINT), 0);
     duration_label.object = Ui_Label(screen, 159, 160, "");
     status_label.object = Ui_Label(screen, 190, 242, "");
     previous_button = Arrow(screen, 66, "<", RECORDINGS_PREVIOUS);
     next_button = Arrow(screen, 294, ">", RECORDINGS_NEXT);
     play_label.object = Button(screen, 180, 236, 132, "Пуск", RECORDINGS_PLAY);
     Ui_TransportAttach(&transport, play_label.object, TRANSPORT_PLAY);
-    lv_obj_set_style_bg_color(transport.button, lv_color_hex(MINT), 0);
-    lv_obj_set_style_bg_color(transport.button, lv_color_hex(WHITE), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_color(transport.button, lv_color_hex(CARD), LV_STATE_DISABLED);
-    lv_obj_set_style_text_color(play_label.object, lv_color_hex(INK), 0);
+    Ui_ThemeStyle(transport.button, UI_TONE_ACCENT, LV_PART_MAIN);
+    Ui_ThemeStyle(transport.button, UI_TONE_ACTIVE, LV_STATE_PRESSED);
+    Ui_ThemeStyle(transport.button, UI_TONE_CARD, LV_STATE_DISABLED);
 
     delete_label.object = Button(screen, 180, 289, 164, "Удалить", RECORDINGS_DELETE);
     delete_button = lv_obj_get_parent(delete_label.object);
@@ -153,7 +150,6 @@ void RecordingsScreen_Refresh(void)
     Enable(lv_obj_get_child(next_button, 0), usable);
     Show(transport.button, selected || audio->archive_playing);
     Enable(transport.button, usable || audio->archive_playing);
-    lv_obj_set_style_text_color(play_label.object, lv_color_hex(usable || audio->archive_playing ? INK : CONTROL_MUTED), 0);
     Ui_TransportUpdate(&transport, audio->archive_playing ? TRANSPORT_STOP : TRANSPORT_PLAY);
     Ui_Text(&play_label, "%s", audio->archive_playing ? "Стоп" : "Пуск");
     Show(delete_button, selected && usable);

@@ -150,7 +150,6 @@ void PetNameScreen_Build(lv_obj_t *root, bool (*input_allowed)(void), bool (*sav
         letters[index] = Button(root, 84 + 48 * (index % KEY_COLUMNS), 100 + 44 * (index / KEY_COLUMNS),
             43, "", Letter);
     case_button = lv_obj_get_parent(Button(root, 84, 276, 43, "Аа", ChangeCase));
-    lv_obj_set_style_bg_color(case_button, lv_color_hex(0x416765), LV_STATE_CHECKED);
     page_label = (Label_t){.object = Button(root, 158, 276, 86, "", ChangePage)};
     Button(root, 251, 276, 88, "Пробел", Space);
     Button(root, 126, 321, 55, "<-", Erase);

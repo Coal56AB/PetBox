@@ -28,7 +28,7 @@ static void DrawSpeech(lv_event_t *event)
 
     lv_draw_rect_dsc_t capsule;
     lv_draw_rect_dsc_init(&capsule);
-    capsule.bg_color = lv_color_hex(MINT);
+    capsule.bg_color = Ui_ThemeColor(MINT);
     capsule.radius = LV_RADIUS_CIRCLE;
     if (reply_mouth >= 0) {
         y += 12;
@@ -105,8 +105,8 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     lv_obj_align(meter, LV_ALIGN_TOP_MID, 0, 176);
     lv_obj_set_style_radius(meter, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_style_radius(meter, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(meter, lv_color_hex(CARD), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(meter, lv_color_hex(MINT), LV_PART_INDICATOR);
+    Ui_ThemeStyle(meter, UI_TONE_CARD, LV_PART_MAIN);
+    Ui_ThemeStyle(meter, UI_TONE_ACCENT, LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(meter, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(meter, LV_OPA_COVER, LV_PART_INDICATOR);
 
@@ -115,7 +115,7 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     lv_obj_set_size(answer_panel, 254, ANSWER_HEIGHT);
     lv_obj_align(answer_panel, LV_ALIGN_CENTER, 0, -25);
     lv_obj_set_style_radius(answer_panel, 18, 0);
-    lv_obj_set_style_bg_color(answer_panel, lv_color_hex(CARD), 0);
+    Ui_ThemeStyle(answer_panel, UI_TONE_CARD, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(answer_panel, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_bottom(answer_panel, 12, 0);
     lv_obj_set_scroll_dir(answer_panel, LV_DIR_VER);

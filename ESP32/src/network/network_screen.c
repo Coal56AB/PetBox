@@ -49,7 +49,7 @@ static void BuildConnectionLight(ConnectionLight_t *light, lv_obj_t *screen)
         lv_obj_remove_style_all(mark);
         lv_obj_set_size(mark, LIGHT_HEAD_SIZE - 2 * dot, LIGHT_HEAD_SIZE - 2 * dot);
         lv_obj_set_style_radius(mark, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(mark, lv_color_hex(MINT), 0);
+        Ui_ThemeStyle(mark, UI_TONE_ACCENT, LV_PART_MAIN);
         lv_obj_set_style_bg_opa(mark, opacity[dot], 0);
         lv_obj_clear_flag(mark, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(mark, LV_OBJ_FLAG_HIDDEN);
@@ -96,7 +96,7 @@ static void WifiSymbol(lv_draw_ctx_t *context, lv_point_t center, unsigned size,
     lv_draw_arc_dsc_init(&wave);
     wave.width = size < 30 ? 3 : 7;
     wave.rounded = true;
-    wave.color = lv_color_hex(color);
+    wave.color = Ui_ThemeColor(color);
     unsigned gap = (size * 16 + 25) / 51;
     for (unsigned level = 0; level < 3; ++level)
         lv_draw_arc(context, &wave, &center, size - level * gap, 229, 311);
@@ -132,7 +132,7 @@ static void DrawLink(lv_event_t *event)
     ConnectionLink_t link = (ConnectionLink_t)(uintptr_t)lv_event_get_user_data(event);
     if (link == CONNECTION_SETUP) {
         static const int handles[] = {-5, 6, -2}; // Смещение переключателя по ряду, пиксели
-        line.color = lv_color_hex(MINT);
+        line.color = Ui_ThemeColor(MINT);
         lv_draw_rect_dsc_t handle;
         lv_draw_rect_dsc_init(&handle);
         handle.bg_color = line.color;
@@ -151,7 +151,7 @@ static void DrawLink(lv_event_t *event)
         WifiSymbol(context, center, 20, MINT);
     }
 
-    line.color = lv_color_hex(MINT);
+    line.color = Ui_ThemeColor(MINT);
     int y = box.y1 + 28;
     lv_point_t upper = {box.x2 - 25, y - 5};
     lv_point_t tip = {box.x2 - 20, y};
@@ -165,7 +165,6 @@ void NetworkScreen_StyleLink(lv_obj_t *label, ConnectionLink_t link)
     lv_obj_t *button = lv_obj_get_parent(label);
     lv_obj_set_height(button, 57);
     lv_obj_align(label, LV_ALIGN_LEFT_MID, 65, 0);
-    lv_obj_set_style_text_color(label, lv_color_hex(WHITE), 0);
     lv_obj_add_event_cb(button, DrawLink, LV_EVENT_DRAW_MAIN_END, (void *)(uintptr_t)link);
 }
 
@@ -297,7 +296,10 @@ void NetworkScreen_Refresh(void)
             forget = saved > 1 ? "Удалить все" : "Удалить сеть";
         Ui_Text(&toggle_label, next.enabled ? "Выключить" : "Включить");
         Ui_Text(&forget_label, "%s", forget);
-        lv_obj_set_style_text_color(forget_label.object, lv_color_hex(forget_armed ? WIFI_ALERT : MINT), 0);
+        if (forget_armed)
+            lv_obj_set_style_text_color(forget_label.object, lv_color_hex(WIFI_ALERT), 0);
+        else
+            lv_obj_remove_local_style_prop(forget_label.object, LV_STYLE_TEXT_COLOR, LV_PART_MAIN);
         lv_obj_clear_flag(wifi_toggle, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(wifi_forget, LV_OBJ_FLAG_HIDDEN);
     }
@@ -314,7 +316,6 @@ void NetworkSetupScreen_Build(lv_obj_t *screen)
     ssid_label.object = Ui_Label(screen, 135, 320, "");
     key_label.object = Ui_Label(screen, 175, 320, "");
     portal_label.object = Ui_Label(screen, 215, 260, "");
-    lv_obj_set_style_text_color(portal_label.object, lv_color_hex(MINT), 0);
 
     ap_button = lv_obj_get_parent(Ui_Button(screen, 180, USB_SETUP_AVAILABLE ? 137 : 166, 166, "Wi-Fi"));
     lv_obj_add_event_cb(ap_button, ClickSetup, LV_EVENT_CLICKED, NULL);

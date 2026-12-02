@@ -4,10 +4,72 @@
 #include <stdio.h>
 #include <string.h>
 
+static lv_style_t theme[UI_TONE_COUNT]; // Общие стили по UiTone_t
+static lv_color_t colors[UI_TONE_COUNT]; // Цвета отрисовки по UiTone_t
+static bool theme_ready;
+
 lv_color_t Ui_PaletteAccent(lv_color_t background)
 {
-    lv_color_t contrast = lv_color_brightness(background) > 128 ? lv_color_black() : lv_color_white();
-    return lv_color_mix(contrast, background, 225);
+    lv_color_hsv_t hue = lv_color_to_hsv(background);
+    unsigned saturation = hue.s ? LV_CLAMP(34, hue.s, 55) : 0;
+    lv_color_t light = lv_color_hsv_to_rgb(hue.h, saturation, 98);
+    lv_color_t dark = lv_color_hsv_to_rgb(hue.h, hue.s ? LV_MAX(45, hue.s) : 0, 27);
+    int brightness = lv_color_brightness(background);
+    return lv_color_brightness(light) - brightness > brightness - lv_color_brightness(dark) ? light : dark;
+}
+
+/* Построенные страницы сохраняют ссылки на общие стили при смене палитры. */
+void Ui_ThemeSet(uint32_t rgb)
+{
+    lv_color_t background = lv_color_hex(rgb);
+    if (theme_ready && colors[UI_TONE_SCREEN].full == background.full)
+        return;
+    if (!theme_ready) {
+        for (unsigned index = 0; index < UI_TONE_COUNT; ++index)
+            lv_style_init(&theme[index]);
+        theme_ready = true;
+    }
+
+    lv_color_t foreground = Ui_PaletteAccent(background);
+    colors[UI_TONE_SCREEN] = background;
+    colors[UI_TONE_CARD] = lv_color_mix(foreground, background, 40);
+    colors[UI_TONE_ACTIVE] = lv_color_mix(foreground, background, 70);
+    colors[UI_TONE_ACCENT] = foreground;
+    colors[UI_TONE_MUTED] = lv_color_mix(foreground, background, 185);
+    for (unsigned index = 0; index < UI_TONE_MUTED; ++index) {
+        lv_color_t text = Ui_PaletteAccent(colors[index]);
+        lv_style_set_bg_color(&theme[index], colors[index]);
+        lv_style_set_border_color(&theme[index], text);
+        lv_style_set_text_color(&theme[index], text);
+    }
+    lv_style_set_text_color(&theme[UI_TONE_MUTED], colors[UI_TONE_MUTED]);
+    lv_obj_report_style_change(NULL);
+}
+
+void Ui_ThemeStyle(lv_obj_t *object, UiTone_t tone, lv_style_selector_t selector)
+{
+    if (!theme_ready)
+        Ui_ThemeSet(BACKGROUND);
+    lv_obj_add_style(object, &theme[tone], selector);
+}
+
+/* Необычные акценты обозначают прикладное состояние и сохраняют свой цвет. */
+lv_color_t Ui_ThemeColor(uint32_t color)
+{
+    if (!theme_ready)
+        return lv_color_hex(color);
+    switch (color) {
+    case BACKGROUND: return colors[UI_TONE_SCREEN];
+    case CARD: return colors[UI_TONE_CARD];
+    case 0x416765:
+    case 0x42616a:
+    case 0x608887: return colors[UI_TONE_ACTIVE];
+    case 0x9ab4b7: return colors[UI_TONE_MUTED];
+    case INK: return lv_color_black();
+    case MINT:
+    case WHITE: return colors[UI_TONE_ACCENT];
+    default: return lv_color_hex(color);
+    }
 }
 
 /* Одно и то же значение сохраняет текущую область экрана чистой */
@@ -32,7 +94,6 @@ lv_obj_t *Ui_Label(lv_obj_t *parent, int center_y, int width, const char *captio
     lv_obj_t *label = lv_label_create(parent);
     lv_obj_set_width(label, width);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(label, lv_color_hex(WHITE), 0);
     lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
     lv_label_set_text_static(label, caption);
     lv_obj_align(label, LV_ALIGN_TOP_MID, 0, center_y - 13);
@@ -47,12 +108,12 @@ lv_obj_t *Ui_Button(lv_obj_t *parent, int x, int y, int width, const char *capti
     lv_obj_set_size(button, width, 43);
     lv_obj_set_pos(button, x - width / 2, y - 21);
     lv_obj_set_style_radius(button, 17, 0);
-    lv_obj_set_style_bg_color(button, lv_color_hex(CARD), 0);
+    Ui_ThemeStyle(button, UI_TONE_CARD, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(button, lv_color_hex(0x416765), LV_STATE_PRESSED);
+    Ui_ThemeStyle(button, UI_TONE_ACTIVE, LV_STATE_PRESSED);
+    Ui_ThemeStyle(button, UI_TONE_ACTIVE, LV_STATE_CHECKED);
     lv_obj_t *label = lv_label_create(button);
     lv_label_set_text_static(label, caption);
-    lv_obj_set_style_text_color(label, lv_color_hex(MINT), 0);
     lv_obj_center(label);
     return label;
 }
@@ -81,7 +142,7 @@ void Ui_DigitalTimeScaled(lv_draw_ctx_t *ctx, int center_x, int top, unsigned fi
     lv_draw_line_dsc_init(&pen);
     pen.round_start = pen.round_end = 1;
     pen.width = 8 * scale / 100;
-    pen.color = lv_color_hex(WHITE);
+    pen.color = Ui_ThemeColor(WHITE);
     if (first >= 100) {
         center_x += 26 * scale / 100;
         Digit(ctx, center_x - 165 * scale / 100, top, first / 100, &pen, scale);
@@ -90,7 +151,7 @@ void Ui_DigitalTimeScaled(lv_draw_ctx_t *ctx, int center_x, int top, unsigned fi
     Digit(ctx, center_x - 59 * scale / 100, top, first % 10, &pen, scale);
     Digit(ctx, center_x + 17 * scale / 100, top, second / 10, &pen, scale);
     Digit(ctx, center_x + 70 * scale / 100, top, second % 10, &pen, scale);
-    pen.color = lv_color_hex(accent);
+    pen.color = Ui_ThemeColor(accent);
     for (int y = 22; y <= 52; y += 30) {
         lv_point_t from = { center_x, top + y * scale / 100 }, to = { center_x, top + (y + 2) * scale / 100 };
         lv_draw_line(ctx, &pen, &from, &to);
