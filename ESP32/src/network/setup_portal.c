@@ -140,6 +140,25 @@ static bool AddSettings(cJSON *root)
     return true;
 }
 
+static bool AddMusic(cJSON *root, const AudioStatus_t *audio)
+{
+    const char *state = "stopped";
+    if (!audio->ready)
+        state = "unavailable";
+    else if (audio->mode == AUDIO_MUSIC)
+        state = audio->music_seeking || audio->music_buffering ? "loading" : "playing";
+    else if (audio->mode == AUDIO_RECORD || audio->mode == AUDIO_REPLAY || audio->mode == AUDIO_SPEECH)
+        state = "occupied";
+    else if (audio->music_paused)
+        state = "paused";
+
+    cJSON *music = cJSON_AddObjectToObject(root, "music");
+    return music && cJSON_AddStringToObject(music, "title", audio->title) &&
+        cJSON_AddStringToObject(music, "state", state) &&
+        cJSON_AddBoolToObject(music, "paused", audio->music_paused) &&
+        cJSON_AddBoolToObject(music, "multiple", audio->track_total > 1);
+}
+
 static esp_err_t ShowState(httpd_req_t *request)
 {
     if (!Allow(request))
@@ -177,8 +196,8 @@ static esp_err_t ShowState(httpd_req_t *request)
     if (ok && weather.configured)
         ok = cJSON_AddNumberToObject(root, "latitude", weather.latitude_cdeg) &&
             cJSON_AddNumberToObject(root, "longitude", weather.longitude_cdeg);
-    ok = ok && AddSettings(root);
-    char body[1180];
+    ok = ok && AddSettings(root) && AddMusic(root, &audio);
+    char body[1180 + 6 * AUDIO_TRACK_TITLE_BYTES + 96];
     ok = ok && cJSON_PrintPreallocated(root, body, sizeof(body), false);
     cJSON_Delete(root);
     return ok ? Json(request, "200 OK", body) : Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
@@ -308,6 +327,33 @@ static esp_err_t SetDeviceSetting(httpd_req_t *request)
     return Json(request, "202 Accepted", body);
 }
 
+/* Портал передает только штатные команды плеера. */
+static esp_err_t SetMusic(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+
+    char form[FORM_BYTES], action[12];
+    if (!ReceiveForm(request, form) || !Field(form, "action", action, sizeof(action)))
+        return InvalidForm(request);
+
+    AudioCommand_t command;
+    if (!strcmp(action, "toggle"))
+        command = AUDIO_MUSIC_TOGGLE;
+    else if (!strcmp(action, "stop"))
+        command = AUDIO_MUSIC_STOP;
+    else if (!strcmp(action, "previous"))
+        command = AUDIO_PREVIOUS;
+    else if (!strcmp(action, "next"))
+        command = AUDIO_NEXT;
+    else
+        return InvalidForm(request);
+
+    if (!Audio_Command(command, 0))
+        return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
+    return Json(request, "202 Accepted", "{\"queued\":true}");
+}
+
 static esp_err_t SetWifi(httpd_req_t *request)
 {
     if (!Allow(request))
@@ -394,7 +440,8 @@ bool SetupPortal_Start(esp_netif_t *transport, char host[NETWORK_SETUP_HOST_BYTE
         { .uri = "/api/places", .method = HTTP_GET, .handler = FindPlaces },
         { .uri = "/api/weather", .method = HTTP_POST, .handler = SetWeather },
         { .uri = "/api/settings", .method = HTTP_GET, .handler = ShowSettingResult },
-        { .uri = "/api/settings", .method = HTTP_POST, .handler = SetDeviceSetting }
+        { .uri = "/api/settings", .method = HTTP_POST, .handler = SetDeviceSetting },
+        { .uri = "/api/music", .method = HTTP_POST, .handler = SetMusic }
     };
     if (httpd_start(&server, &config) != ESP_OK)
         return false;

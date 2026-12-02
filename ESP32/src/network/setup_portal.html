@@ -101,6 +101,12 @@
         .home dt { color: var(--muted); }
         .home dd { margin: 0; overflow-wrap: anywhere; }
         .settings-panel { margin-top: 14px; }
+        .music-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
+        .music-summary { min-width: 0; overflow-wrap: anywhere; }
+        .music-summary .note { margin: 0; }
+        .music-controls { display: flex; gap: .45rem; }
+        .music-controls button { display: grid; width: 44px; height: 44px; place-items: center; padding: 0; }
+        .music-controls svg { width: 22px; height: 22px; fill: currentColor; }
         .setting-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
         .setting-grid label { display: grid; align-content: space-between; gap: .26rem; margin: 0; }
         .device-state { display: flex; flex-wrap: wrap; gap: .45rem .9rem; margin: 17px 5px 0; color: var(--muted); font-size: .79rem; }
@@ -188,6 +194,30 @@
             <button type="button" class="primary save" id="save" hidden>Сохранить</button>
         </section>
     </div>
+    <section class="panel settings-panel" aria-labelledby="music-title">
+        <header class="head"><h2 id="music-title">Музыка</h2></header>
+        <div class="music-row">
+            <div class="music-summary">
+                <strong id="music-track"></strong>
+                <p class="note" id="music-state" role="status"></p>
+            </div>
+            <div class="music-controls" id="music-controls">
+                <button class="secondary" type="button" data-action="previous" aria-label="Предыдущий трек" title="Предыдущий трек" disabled>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h2v14H5zM19 5v14L8 12z"/></svg>
+                </button>
+                <button class="primary" type="button" data-action="toggle" aria-label="Воспроизведение" title="Воспроизведение" disabled>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path id="music-play-icon" d="M7 4v16l13-8z"/><path id="music-pause-icon" d="M7 5h4v14H7zM14 5h4v14h-4z" hidden/></svg>
+                </button>
+                <button class="secondary" type="button" data-action="stop" aria-label="Стоп" title="Стоп" disabled>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6z"/></svg>
+                </button>
+                <button class="secondary" type="button" data-action="next" aria-label="Следующий трек" title="Следующий трек" disabled>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14l11-7zM17 5h2v14h-2z"/></svg>
+                </button>
+            </div>
+        </div>
+        <p class="note" id="music-note" role="status"></p>
+    </section>
     <section class="panel settings-panel" aria-labelledby="settings-title">
         <header class="head"><h2 id="settings-title">Устройство</h2></header>
         <div class="setting-grid" id="device-settings">
@@ -213,6 +243,8 @@
     const wifi = element('wifi');
     const settings = element('device-settings');
     const settingFields = [...settings.querySelectorAll('input, select')];
+    const music = element('music-controls');
+    const musicButtons = [...music.querySelectorAll('button')];
     const place = element('place');
     const country = element('country');
     const city = element('city');
@@ -224,6 +256,7 @@
     let searching = false;
     let saving = false;
     let settingsBusy = false;
+    let musicCommand = '';
     let latest = {};
     let selected;
 
@@ -273,6 +306,23 @@
         search.disabled = !ready || searching || saving;
         save.disabled = !ready || saving;
         for (const field of settingFields) field.disabled = settingsBusy || !latest.settings?.[field.name];
+        const playback = latest.music;
+        const state = playback?.state;
+        const running = state === 'playing' || state === 'loading';
+        for (const button of musicButtons) {
+            const action = button.dataset.action;
+            button.disabled = !!musicCommand || !state || state === 'unavailable' ||
+                (action === 'toggle' && state === 'occupied') ||
+                (action === 'stop' && !running && !playback?.paused) ||
+                ((action === 'previous' || action === 'next') && !playback?.multiple);
+            if (action === 'toggle') {
+                const label = running ? 'Пауза' : 'Воспроизведение';
+                button.setAttribute('aria-label', label);
+                button.title = label;
+            }
+        }
+        element('music-play-icon').toggleAttribute('hidden', running);
+        element('music-pause-icon').toggleAttribute('hidden', !running);
     }
 
     function showSettings() {
@@ -299,6 +349,11 @@
         element('home-ip-label').hidden = element('home-ip').hidden = !state.homeIp;
         element('home-ip').textContent = state.homeIp || '';
         showSettings();
+        const playback = state.music;
+        const musicStates = {stopped: 'Остановлено', playing: 'Воспроизведение', loading: 'Ожидание',
+            paused: 'Пауза', occupied: 'Аудиотракт занят', unavailable: 'Звук недоступен'};
+        element('music-track').textContent = playback?.title || '';
+        note('music-state', musicStates[playback?.state] || '');
         note('saved-place', state.place || '', 'success');
         if (typeof state.battery === 'string') {
             element('device-state').hidden = false;
@@ -318,11 +373,38 @@
 
     async function poll() {
         if (!active && !saving && !settingsBusy) {
-            try { showState(await request('/api/state')); }
+            const queuedMusic = musicCommand === 'queued';
+            try {
+                showState(await request('/api/state'));
+                if (queuedMusic) {
+                    musicCommand = '';
+                    controls();
+                    note('music-note', '');
+                }
+            }
             catch { note('wifi-note', 'Связь с PetBox прервана', 'error'); }
         }
         setTimeout(poll, 1700);
     }
+
+    music.addEventListener('click', async event => {
+        const button = event.target.closest('button');
+        if (!button || button.disabled || musicCommand) return;
+
+        musicCommand = 'sending';
+        controls();
+        note('music-note', '');
+        try {
+            await request('/api/music', {action: button.dataset.action});
+            musicCommand = 'queued';
+            note('music-note', 'Команда принята', 'success');
+        } catch (error) {
+            musicCommand = '';
+            note('music-note', error.name === 'AbortError' ? 'Ответ не получен' : error.message, 'error');
+        } finally {
+            controls();
+        }
+    });
 
     settings.addEventListener('change', async event => {
         const field = event.target;
