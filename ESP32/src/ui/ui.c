@@ -27,7 +27,7 @@
 LV_FONT_DECLARE(petbox_font);
 LV_FONT_DECLARE(lv_font_montserrat_48);
 /* Основные утилиты идут подряд в порядке вертикального листания */
-typedef enum { FACE, TIMER, RECORDER, PLAYER, WEATHER_PAGE, CLOCK, CONNECTIONS, SETTINGS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
+typedef enum { FACE, WEATHER_PAGE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, CONNECTIONS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, NETWORK_SETUP_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
     SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, UTILITY_PREFS, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
@@ -101,14 +101,14 @@ static Label_t free_memory[MEMORY_COUNT]; // Свободные КБ по Memory
 
 static bool IsUtility(Page_t id)
 {
-    return id >= TIMER && id <= SETTINGS;
+    return id >= WEATHER_PAGE && id <= CONNECTIONS;
 }
 
 /* Кольцевой порядок дает доступ к настройкам и системе также от часов вниз */
 static Page_t NextUtility(Page_t id, int step)
 {
-    int count = SETTINGS - TIMER + 1;
-    return (Page_t)(TIMER + (id - TIMER + count + step) % count);
+    int count = CONNECTIONS - WEATHER_PAGE + 1;
+    return (Page_t)(WEATHER_PAGE + (id - WEATHER_PAGE + count + step) % count);
 }
 
 /* Календарное поле остается в допустимом диапазоне после изменения месяца */
