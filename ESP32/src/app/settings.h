@@ -20,8 +20,10 @@ enum {
     UTILITY_CONNECTION_STATIC = 1u << 4,
     UTILITY_TIMER_MODE_SHIFT = 5,
     UTILITY_TIMER_MODE_MASK = 3u << UTILITY_TIMER_MODE_SHIFT,
+    UTILITY_CLOCK_MANUAL_ZONE = 1u << 7,
     UTILITY_MASK = UTILITY_CLOCK_TEXT | UTILITY_CLOCK_NO_WEATHER | UTILITY_WEATHER_COMPACT |
-        UTILITY_RECORDER_NO_METER | UTILITY_CONNECTION_STATIC | UTILITY_TIMER_MODE_MASK
+        UTILITY_RECORDER_NO_METER | UTILITY_CONNECTION_STATIC | UTILITY_TIMER_MODE_MASK |
+        UTILITY_CLOCK_MANUAL_ZONE
 };
 extern const uint32_t pet_default_colors[PET_COLOR_COUNT]; // Исходный RGB888 по детали лица
 
@@ -55,5 +57,7 @@ unsigned Setting_Value(const Settings_t *settings, Setting_t setting);
 int Setting_ClockZone(const Settings_t *settings);
 /* Возвращает разрешение сетевой синхронизации часов */
 bool Setting_ClockAuto(const Settings_t *settings);
+/* Возвращает выбор часового пояса по городу прогноза. */
+bool Setting_ClockZoneByCity(const Settings_t *settings);
 unsigned Setting_Min(Setting_t setting);
 unsigned Setting_Max(Setting_t setting);

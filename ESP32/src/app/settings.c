@@ -25,6 +25,11 @@ bool Setting_ClockAuto(const Settings_t *settings)
     return (settings->clock_zone & CLOCK_ZONE_AUTO) != 0;
 }
 
+bool Setting_ClockZoneByCity(const Settings_t *settings)
+{
+    return !(settings->utility_flags & UTILITY_CLOCK_MANUAL_ZONE);
+}
+
 /* Непересекающиеся диапазоны сохраняют положительную ширину шкалы */
 unsigned Setting_Min(Setting_t setting)
 {

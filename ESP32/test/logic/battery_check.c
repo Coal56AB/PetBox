@@ -167,19 +167,27 @@ static void ClockStorage(void)
     Settings_Decode(&settings, NULL, 0);
     assert(settings.version == 14 && sizeof(settings) == 104);
     assert(!Setting_ClockZone(&settings) && Setting_ClockAuto(&settings));
+    assert(Setting_ClockZoneByCity(&settings));
     settings.version = 13;
     settings.clock_zone = CLOCK_ZONE_ZERO + 12;
     settings.night_end = 450;
+    settings.utility_flags = UTILITY_CLOCK_MANUAL_ZONE;
     Settings_Decode(&restored, &settings, sizeof(settings));
     assert(restored.version == 14 && restored.night_end == 450);
     assert(Setting_ClockAuto(&restored) && Setting_ClockZone(&restored) == 12);
+    assert(Setting_ClockZoneByCity(&restored));
     settings = restored;
+    settings.utility_flags = UTILITY_CLOCK_TEXT;
+    Settings_Decode(&restored, &settings, sizeof(settings));
+    assert(Setting_ClockZoneByCity(&restored) && restored.utility_flags == UTILITY_CLOCK_TEXT);
+    settings.utility_flags |= UTILITY_CLOCK_MANUAL_ZONE;
     settings.dnd = 1;
     for (unsigned encoded = 0; encoded <= UINT8_MAX; ++encoded) {
         settings.clock_zone = encoded;
         Settings_Decode(&restored, &settings, sizeof(settings));
         unsigned shifted = encoded & (CLOCK_ZONE_AUTO - 1);
         assert(Setting_Value(&restored, SET_DND) == 1);
+        assert(!Setting_ClockZoneByCity(&restored));
         if (shifted <= CLOCK_ZONE_MAX) {
             assert(Setting_ClockZone(&restored) == (int)shifted - CLOCK_ZONE_ZERO);
             assert(Setting_ClockAuto(&restored) == ((encoded & CLOCK_ZONE_AUTO) != 0));

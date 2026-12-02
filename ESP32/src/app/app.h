@@ -24,6 +24,7 @@ typedef struct {
     int64_t reminder_until_ms; // Монотонный срок показа напоминания, мс
     uint8_t reminder_notice;   // Биты показанных напоминаний по номеру
     uint32_t clock_sync_used;  // Последняя обработанная сетевая отметка времени
+    int clock_offset_used;     // Смещение последней записи RTC, секунды
     int64_t clock_check_ms;    // Монотонный срок проверки новых данных, мс
     Stopwatch_t stopwatch;     // Независимый отсчет секундомера
     Pomodoro_t pomodoro;       // Рабочие интервалы и перерывы
@@ -68,7 +69,9 @@ void App_TimerToggle(App_t *app);
 /* Возвращает таймер к выбранной длительности */
 void App_TimerReset(App_t *app);
 /* Сохраняет смещение UTC в четвертях часа и выбор автовремени */
-void App_ClockZone(App_t *app, int quarters, bool automatic);
+void App_ClockZone(App_t *app, int quarters, bool automatic, bool by_city);
+/* Возвращает смещение из прогноза для выбранного места, секунды. */
+bool App_ClockCityOffset(int *seconds);
 /* Запускает, приостанавливает или продолжает текущий интервал */
 void App_PomodoroToggle(App_t *app);
 /* Сохраняет расписание выбранного будильника или напоминания */

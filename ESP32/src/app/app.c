@@ -6,6 +6,7 @@
 #include "input/gesture.h"
 #include "network/network_clock.h"
 #include "network/speech_gateway.h"
+#include "network/weather_service.h"
 #include "voice_command.h"
 #include "esp_timer.h"
 
@@ -162,18 +163,35 @@ void App_SetNightSchedule(App_t *app, unsigned start, unsigned end)
     Services_Save(&app->settings);
 }
 
-void App_ClockZone(App_t *app, int quarters, bool automatic)
+void App_ClockZone(App_t *app, int quarters, bool automatic, bool by_city)
 {
     int slot = CLOCK_ZONE_ZERO + quarters;
     if (slot < 0 || slot > CLOCK_ZONE_MAX)
         return;
     uint8_t zone = (uint8_t)(slot | (automatic ? CLOCK_ZONE_AUTO : 0));
-    if (app->settings.clock_zone == zone)
+    if (app->settings.clock_zone == zone && Setting_ClockZoneByCity(&app->settings) == by_city)
         return;
     app->settings.clock_zone = zone;
+    if (by_city)
+        app->settings.utility_flags &= ~UTILITY_CLOCK_MANUAL_ZONE;
+    else
+        app->settings.utility_flags |= UTILITY_CLOCK_MANUAL_ZONE;
     app->clock_sync_used = 0;
     app->clock_check_ms = 0;
     Services_Save(&app->settings);
+}
+
+bool App_ClockCityOffset(int *seconds)
+{
+    WeatherStatus_t weather;
+    Weather_Status(&weather);
+    int offset = weather.forecast.utc_offset_seconds;
+    if (!weather.configured || !weather.available ||
+        offset < -CLOCK_ZONE_ZERO * CLOCK_ZONE_STEP_MIN * 60 ||
+        offset > (CLOCK_ZONE_MAX - CLOCK_ZONE_ZERO) * CLOCK_ZONE_STEP_MIN * 60)
+        return false;
+    *seconds = offset;
+    return true;
 }
 
 /* Только выбранное автовремя переносит подтвержденный UTC в календарь RTC */
@@ -185,16 +203,22 @@ static void SyncClock(App_t *app, int64_t now)
 
     time_t utc;
     uint32_t serial;
-    if (!NetworkClock_Now(&utc, &serial) || serial == app->clock_sync_used)
+    if (!NetworkClock_Now(&utc, &serial))
         return;
-    time_t local = utc + Setting_ClockZone(&app->settings) * CLOCK_ZONE_STEP_MIN * 60;
+
+    int offset = Setting_ClockZone(&app->settings) * CLOCK_ZONE_STEP_MIN * 60;
+    if (Setting_ClockZoneByCity(&app->settings))
+        App_ClockCityOffset(&offset);
+    if (serial == app->clock_sync_used && offset == app->clock_offset_used)
+        return;
+
+    time_t local = utc + offset;
     struct tm date;
-    if (!gmtime_r(&local, &date) || date.tm_year < 100 || date.tm_year > 199) {
-        app->clock_sync_used = serial;
+    bool valid = gmtime_r(&local, &date) && date.tm_year >= 100 && date.tm_year <= 199;
+    if (valid && !Services_SetClock(date))
         return;
-    }
-    if (Services_SetClock(date))
-        app->clock_sync_used = serial;
+    app->clock_sync_used = serial;
+    app->clock_offset_used = offset;
 }
 
 /* Остановленный таймер принимает длительность от минуты до трех часов */
