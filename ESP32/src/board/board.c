@@ -5,6 +5,7 @@
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_check.h"
+#include "esp_memory_utils.h"
 #include "esp_vfs_fat.h"
 #include "driver/sdmmc_host.h"
 #include "sdmmc_cmd.h"
@@ -71,10 +72,17 @@ esp_err_t Board_Init(Board_t *board)
     return err;
 }
 
+/* Буфер из Flash или PSRAM проходит через промежуточный буфер драйвера SDMMC. */
+static bool CardBufferAligned(int slot, const void *buffer, size_t size)
+{
+    return esp_ptr_dma_capable(buffer) && sdmmc_host_check_buffer_alignment(slot, buffer, size);
+}
+
 /* Однобитный SDMMC оставляет остальные линии карты свободными */
 bool Board_MountCard(void)
 {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.check_buffer_alignment = CardBufferAligned;
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = 1;
     slot.clk = 14;
