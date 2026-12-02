@@ -83,15 +83,15 @@ static NetworkHttpsResult_t PrepareIo(esp_http_client_handle_t client, int64_t d
     return result;
 }
 
-/* После заполнения буфера отдельный байт отличает точный размер от превышения */
+/* Объявленная длина ограничивает чтение. Для потока без длины переполнение проверяет отдельный байт. */
 static NetworkHttpsResult_t ReadBody(esp_http_client_handle_t client, char *body,
-    size_t capacity, size_t *received, int64_t deadline, const NetworkHttpsPayload_t *payload)
+    size_t capacity, size_t expected, size_t *received, int64_t deadline, const NetworkHttpsPayload_t *payload)
 {
-    for (;;) {
+    while (!expected || *received < expected) {
         NetworkHttpsResult_t result = PrepareIo(client, deadline, payload);
         if (result != NETWORK_HTTPS_OK)
             return result;
-        size_t remaining = capacity - 1 - *received;
+        size_t remaining = (expected ? expected : capacity - 1) - *received;
         char extra;
         int length = remaining > READ_BYTES ? READ_BYTES : remaining ? (int)remaining : 1;
         int read = esp_http_client_read(client, remaining ? body + *received : &extra, length);
@@ -103,12 +103,13 @@ static NetworkHttpsResult_t ReadBody(esp_http_client_handle_t client, char *body
         if (read < 0)
             return NETWORK_HTTPS_TRANSPORT_ERROR;
         if (!read)
-            return esp_http_client_is_complete_data_received(client) ?
-                NETWORK_HTTPS_OK : NETWORK_HTTPS_TRANSPORT_ERROR;
+            break;
         if ((size_t)read > remaining)
             return NETWORK_HTTPS_BODY_TOO_LARGE;
         *received += (size_t)read;
     }
+    return (!expected || *received == expected) && esp_http_client_is_complete_data_received(client) ?
+        NETWORK_HTTPS_OK : NETWORK_HTTPS_TRANSPORT_ERROR;
 }
 
 /* Положительная короткая запись продвигает только проверенную часть участка. */
@@ -186,7 +187,7 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         return NETWORK_HTTPS_HTTP_ERROR;
     if ((uint64_t)length >= capacity)
         return NETWORK_HTTPS_BODY_TOO_LARGE;
-    return ReadBody(client, body, capacity, received, deadline, payload);
+    return ReadBody(client, body, capacity, (size_t)length, received, deadline, payload);
 }
 
 /* GET и POST используют одинаковые проверки TLS, чтение и освобождение клиента. */
