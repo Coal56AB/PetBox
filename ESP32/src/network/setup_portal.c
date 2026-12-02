@@ -371,7 +371,7 @@ static esp_err_t StageBackup(httpd_req_t *request)
     uint8_t bytes[SETTINGS_BACKUP_BYTES]; // Переносимый снимок по смещению байта
     Settings_t snapshot;
     size_t size = request->content_len;
-    if ((size != SETTINGS_BACKUP_LEGACY_BYTES && size != SETTINGS_BACKUP_BYTES) ||
+    if ((size != SETTINGS_BACKUP_LEGACY_BYTES && size != SETTINGS_BACKUP_V2_BYTES && size != SETTINGS_BACKUP_BYTES) ||
         httpd_req_get_hdr_value_str(request, "Content-Type", type, sizeof(type)) != ESP_OK ||
         strcmp(type, "application/octet-stream") || !ReceiveBody(request, (char *)bytes) ||
         !SettingsBackup_Decode(&snapshot, bytes, size)) {

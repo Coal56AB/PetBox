@@ -192,13 +192,13 @@ static void HintGear(lv_draw_ctx_t *context, lv_point_t center, lv_color_t color
     lv_area_t body = {x - 16, y - 16, x + 16, y + 16};
     lv_area_t hub = {x - 7, y - 7, x + 7, y + 7};
     HintShape(context, body, LV_RADIUS_CIRCLE, color);
-    HintShape(context, hub, LV_RADIUS_CIRCLE, lv_color_hex(BACKGROUND));
+    HintShape(context, hub, LV_RADIUS_CIRCLE, lv_color_hex(Settings_Color(&app->settings, COLOR_BACKGROUND)));
 }
 
 static void HintGamepad(lv_draw_ctx_t *context, lv_point_t center, lv_color_t color)
 {
     int x = center.x, y = center.y;
-    lv_color_t cut = lv_color_hex(BACKGROUND);
+    lv_color_t cut = lv_color_hex(Settings_Color(&app->settings, COLOR_BACKGROUND));
     lv_area_t body = {x - 21, y - 14, x + 21, y + 14};
     lv_area_t grip_gap = {x - 9, y + 9, x + 9, y + 19};
     lv_area_t pad_horizontal = {x - 15, y - 2, x - 5, y + 2};
@@ -222,7 +222,8 @@ static void DrawMenuHint(lv_event_t *event)
     bool games = lv_event_get_user_data(event) != NULL;
     int edge = games ? box.x2 : box.x1, direction = games ? -1 : 1;
     int center_y = box.y1 + HINT_HEIGHT / 2;
-    lv_color_t color = lv_color_hex(games ? 0xffba70 : MINT);
+    lv_color_t background = lv_color_hex(Settings_Color(&app->settings, COLOR_BACKGROUND));
+    lv_color_t color = lv_color_brightness(background) > 145 ? lv_color_hex(INK) : lv_color_hex(games ? 0xffba70 : MINT);
     lv_draw_arc_dsc_t divider;
     lv_draw_arc_dsc_init(&divider);
     divider.color = color;
@@ -234,7 +235,7 @@ static void DrawMenuHint(lv_event_t *event)
 
     lv_point_t center = {edge + direction * hint_inset, center_y};
     /* Один цвет заливки исключает швы на стыках деталей при затухании. */
-    color = lv_color_mix(color, lv_color_hex(BACKGROUND), hint_opacity);
+    color = lv_color_mix(color, background, hint_opacity);
     if (games)
         HintGamepad(context, center, color);
     else
@@ -313,16 +314,18 @@ void Face_Build(lv_obj_t *root, App_t *device)
 {
     app = device;
     face_root = root;
+    uint32_t background = Settings_Color(&app->settings, COLOR_BACKGROUND);
+    lv_obj_set_style_bg_color(face_root, lv_color_hex(background), LV_PART_MAIN);
     for (unsigned side = 0; side < 2; ++side) {
         InitShape(&cheeks[side], app->settings.colors[COLOR_CHEEKS]);
-        InitShape(&brows[side], app->settings.colors[COLOR_EXPRESSION]);
+        InitShape(&brows[side], Settings_Color(&app->settings, COLOR_BROWS));
         InitShape(&eyes[side], app->settings.colors[COLOR_EYES]);
         lv_obj_add_event_cb(eyes[side].object, DrawEye, LV_EVENT_DRAW_MAIN_END, (void *)(uintptr_t)side);
         InitShape(&pupils[side], INK);
         InitShape(&glints[side], app->settings.colors[COLOR_EYES]);
     }
     InitShape(&mouth, app->settings.colors[COLOR_EXPRESSION]);
-    InitShape(&mouth_cover, BACKGROUND);
+    InitShape(&mouth_cover, background);
     InitShape(&tongue, app->settings.colors[COLOR_CHEEKS]);
     charge_icon = lv_obj_create(face_root);
     lv_obj_remove_style_all(charge_icon);
@@ -355,6 +358,7 @@ void Face_Build(lv_obj_t *root, App_t *device)
     hint_opacity = HINT_INITIAL_OPACITY;
     hint_inset = HINT_INITIAL_INSET;
     hint_until_ms = App_Now() + HINT_LIFETIME_MS;
+    Face_Palette();
 }
 
 /* Попадание проверяется по текущим видимым границам каждого глаза */
@@ -381,10 +385,17 @@ void Face_Wink(bool right)
 
 void Face_Palette(void)
 {
+    lv_color_t background = lv_color_hex(Settings_Color(&app->settings, COLOR_BACKGROUND));
+    lv_obj_set_style_bg_color(face_root, background, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(mouth_cover.object, background, LV_PART_MAIN);
+    lv_color_t charge = lv_color_hex(lv_color_brightness(background) > 145 ? INK : MINT);
+    lv_obj_set_style_border_color(charge_icon, charge, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(charge_fill, charge, LV_PART_MAIN);
+    lv_obj_set_style_text_color(face_charge.object, charge, LV_PART_MAIN);
     for (unsigned side = 0; side < 2; ++side) {
         lv_obj_set_style_bg_color(eyes[side].object, lv_color_hex(app->settings.colors[COLOR_EYES]), 0);
         lv_obj_set_style_bg_color(glints[side].object, lv_color_hex(app->settings.colors[COLOR_EYES]), 0);
-        lv_obj_set_style_bg_color(brows[side].object, lv_color_hex(app->settings.colors[COLOR_EXPRESSION]), 0);
+        lv_obj_set_style_bg_color(brows[side].object, lv_color_hex(Settings_Color(&app->settings, COLOR_BROWS)), 0);
         lv_obj_set_style_bg_color(cheeks[side].object, lv_color_hex(app->settings.colors[COLOR_CHEEKS]), 0);
     }
     lv_obj_set_style_bg_color(mouth.object, lv_color_hex(app->settings.colors[COLOR_EXPRESSION]), 0);

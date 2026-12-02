@@ -95,14 +95,14 @@ static void Storage(void)
     settings.colors[COLOR_CHEEKS] = 0x8f04ac;
     settings.values[SET_FULL_MV] = 4100;
     settings.values[SET_EMPTY_MV] = 3200;
-    Settings_Decode(&restored, &settings, sizeof(settings));
+    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(restored.values[SET_FULL_MV] == 4100 && restored.values[SET_EMPTY_MV] == 3200);
     assert(restored.values[SET_MIC_FLIP] == 1);
     assert(restored.pace[PACE_FOLLOW] == 168 && restored.pace[PACE_STROKE] == 591 && restored.pace[PACE_TICKLE] == 812);
     assert(restored.colors[COLOR_EYES] == 0x071325 && restored.colors[COLOR_CHEEKS] == 0x8f04ac);
     assert(restored.values[SET_DETAIL] == 0);
     settings.values[SET_DETAIL] = 1;
-    Settings_Decode(&restored, &settings, sizeof(settings));
+    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(restored.values[SET_DETAIL] == 1);
     settings.version = 6;
     Settings_Decode(&restored, &settings, offsetof(Settings_t, alarms));
@@ -165,26 +165,26 @@ static void ClockStorage(void)
 {
     Settings_t settings, restored;
     Settings_Decode(&settings, NULL, 0);
-    assert(settings.version == 14 && sizeof(settings) == 104);
+    assert(settings.version == 14 && SETTINGS_NVS_BYTES == 104);
     assert(!Setting_ClockZone(&settings) && Setting_ClockAuto(&settings));
     assert(Setting_ClockZoneByCity(&settings));
     settings.version = 13;
     settings.clock_zone = CLOCK_ZONE_ZERO + 12;
     settings.night_end = 450;
     settings.utility_flags = UTILITY_CLOCK_MANUAL_ZONE;
-    Settings_Decode(&restored, &settings, sizeof(settings));
+    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(restored.version == 14 && restored.night_end == 450);
     assert(Setting_ClockAuto(&restored) && Setting_ClockZone(&restored) == 12);
     assert(Setting_ClockZoneByCity(&restored));
     settings = restored;
     settings.utility_flags = UTILITY_CLOCK_TEXT;
-    Settings_Decode(&restored, &settings, sizeof(settings));
+    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(Setting_ClockZoneByCity(&restored) && restored.utility_flags == UTILITY_CLOCK_TEXT);
     settings.utility_flags |= UTILITY_CLOCK_MANUAL_ZONE;
     settings.dnd = 1;
     for (unsigned encoded = 0; encoded <= UINT8_MAX; ++encoded) {
         settings.clock_zone = encoded;
-        Settings_Decode(&restored, &settings, sizeof(settings));
+        Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
         unsigned shifted = encoded & (CLOCK_ZONE_AUTO - 1);
         assert(Setting_Value(&restored, SET_DND) == 1);
         assert(!Setting_ClockZoneByCity(&restored));
@@ -206,13 +206,13 @@ static void UtilityStorage(void)
     const uint16_t flags = UTILITY_MASK & ~UTILITY_TIMER_MODE_MASK;
     for (unsigned mode = 0; mode < 4; ++mode) {
         settings.utility_flags = flags | (mode << UTILITY_TIMER_MODE_SHIFT) | UINT16_C(0x8000);
-        Settings_Decode(&restored, &settings, sizeof(settings));
+        Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
         unsigned expected_mode = mode == 3 ? 0 : mode;
         assert(restored.utility_flags == (flags | (expected_mode << UTILITY_TIMER_MODE_SHIFT)));
     }
 
     settings.version = 13;
-    Settings_Decode(&restored, &settings, sizeof(settings));
+    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(!restored.utility_flags);
 }
 
@@ -228,7 +228,7 @@ static void TemperamentStorage(void)
     settings.values[SET_SLEEP] = 9;
     for (unsigned profile = 0; profile <= TEMPERAMENT_COUNT; ++profile) {
         settings.temperament = profile;
-        Settings_Decode(&restored, &settings, sizeof(settings));
+        Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
         assert(Setting_Value(&restored, SET_TEMPERAMENT) ==
             (profile < TEMPERAMENT_COUNT ? profile : TEMPERAMENT_NORMAL));
         assert(Setting_Value(&restored, SET_DND) == 1 && Setting_ClockZone(&restored) == 1);
@@ -242,7 +242,7 @@ static void TemperamentStorage(void)
     assert(Setting_Value(&restored, SET_TEMPERAMENT) == TEMPERAMENT_NORMAL);
     assert(Setting_Value(&restored, SET_DND) == 1 && Setting_Value(&restored, SET_SLEEP) == 9);
     assert(Setting_ClockZone(&restored) == 1 && Setting_ClockAuto(&restored));
-    Settings_Decode(&restored, &settings, sizeof(settings));
+    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(!Setting_Value(&restored, SET_DND) && Setting_ClockAuto(&restored));
 }
 
@@ -269,7 +269,7 @@ static void PetNameStorage(void)
     settings.values[SET_SLEEP] = 9;
     strcpy(settings.pet_name, "ЁёЯяннРсКвЮя");
     assert(strlen(settings.pet_name) == PET_NAME_BYTES - 1);
-    Settings_Decode(&restored, &settings, sizeof(settings));
+    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(strcmp(restored.pet_name, settings.pet_name) == 0);
     assert(restored.temperament == TEMPERAMENT_LIVELY && restored.dnd == 1);
 
@@ -277,7 +277,7 @@ static void PetNameStorage(void)
     Settings_Decode(&restored, &settings, 76);
     assert(strcmp(restored.pet_name, "Петбокс") == 0);
     assert(restored.temperament == TEMPERAMENT_LIVELY && restored.dnd == 1 && restored.alarms[0].hour == 12);
-    Settings_Decode(&restored, &settings, sizeof(settings));
+    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(restored.temperament == TEMPERAMENT_NORMAL && !restored.dnd && restored.alarms[0].hour == 7);
 
     settings.version = 12;
@@ -312,19 +312,53 @@ static void NightStorage(void)
     assert(strcmp(restored.pet_name, "Лютик") == 0);
     assert(restored.night_start == NIGHT_DEFAULT_START && restored.night_end == NIGHT_DEFAULT_END);
 
-    Settings_Decode(&restored, &stored, sizeof(stored));
+    Settings_Decode(&restored, &stored, SETTINGS_NVS_BYTES);
     assert(restored.night_start == 999 && restored.night_end == 333);
     stored.night_end = NIGHT_DAY_MINUTES;
-    Settings_Decode(&restored, &stored, sizeof(stored));
+    Settings_Decode(&restored, &stored, SETTINGS_NVS_BYTES);
     assert(restored.night_start == NIGHT_DEFAULT_START && restored.night_end == NIGHT_DEFAULT_END);
     assert(restored.dnd == 1 && strcmp(restored.pet_name, "Лютик") == 0);
     stored.night_start = NIGHT_DAY_MINUTES;
     stored.night_end = 333;
-    Settings_Decode(&restored, &stored, sizeof(stored));
+    Settings_Decode(&restored, &stored, SETTINGS_NVS_BYTES);
     assert(restored.night_start == NIGHT_DEFAULT_START && restored.night_end == NIGHT_DEFAULT_END);
     stored.night_start = stored.night_end = 0;
-    Settings_Decode(&restored, &stored, sizeof(stored));
+    Settings_Decode(&restored, &stored, SETTINGS_NVS_BYTES);
     assert(restored.night_start == 0 && restored.night_end == 0);
+}
+
+/* Основной блок версии 14 сохраняет прежние цвета, дополнение восстанавливает фон и брови. */
+static void PaletteStorage(void)
+{
+    Settings_t settings, restored;
+    Settings_Decode(&settings, NULL, 0);
+    uint32_t colors[PET_COLOR_COUNT]; // RGB888 по роли палитры
+    Settings_GetPalette(&settings, colors);
+    assert(!memcmp(colors, pet_default_colors, sizeof(colors)));
+    assert(colors[COLOR_BACKGROUND] == 0x142932);
+    assert(colors[COLOR_BROWS] == colors[COLOR_EXPRESSION]);
+    colors[COLOR_EYES] = 0xffeedd;
+    colors[COLOR_EXPRESSION] = 0x135724;
+    colors[COLOR_BACKGROUND] = 0x123456;
+    colors[COLOR_BROWS] = 0x654321;
+    Settings_SetPalette(&settings, colors);
+    assert(Settings_Color(&settings, COLOR_EYES) == colors[COLOR_EYES]);
+    assert(Settings_Color(&settings, COLOR_BACKGROUND) == colors[COLOR_BACKGROUND]);
+
+    uint8_t bytes[SETTINGS_NVS_BYTES]; // Основные настройки NVS по смещению байта
+    Settings_EncodeNvs(&settings, bytes);
+    assert(bytes[102] == 0 && bytes[103] == 0);
+    Settings_Decode(&restored, bytes, sizeof(bytes));
+    assert(Settings_Color(&restored, COLOR_EYES) == colors[COLOR_EYES]);
+    assert(Settings_Color(&restored, COLOR_BACKGROUND) == pet_default_colors[COLOR_BACKGROUND]);
+    assert(Settings_Color(&restored, COLOR_BROWS) == colors[COLOR_EXPRESSION]);
+
+    uint8_t extra[SETTINGS_EXTRA_COLOR_BYTES]; // Дополнительные цвета по смещению байта
+    Settings_EncodeExtraColors(&settings, extra);
+    Settings_DecodeExtraColors(&restored, extra);
+    uint32_t restored_colors[PET_COLOR_COUNT]; // Восстановленный RGB888 по роли палитры
+    Settings_GetPalette(&restored, restored_colors);
+    assert(!memcmp(colors, restored_colors, sizeof(colors)));
 }
 
 /* Полусутки, полночь и одинаковые границы проверяются на всех минутах суток. */
@@ -358,6 +392,7 @@ int main(void)
     TemperamentStorage();
     PetNameStorage();
     NightStorage();
+    PaletteStorage();
     NightBounds();
     puts("battery, settings: OK");
     return 0;

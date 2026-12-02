@@ -3,8 +3,34 @@
 #include <string.h>
 
 const uint32_t pet_default_colors[PET_COLOR_COUNT] = {
-    [COLOR_EYES] = 0xf3f2db, [COLOR_EXPRESSION] = 0x9fe5cd, [COLOR_CHEEKS] = 0xe7a49b
+    [COLOR_EYES] = 0xf3f2db, [COLOR_EXPRESSION] = 0x9fe5cd, [COLOR_CHEEKS] = 0xe7a49b,
+    [COLOR_BACKGROUND] = 0x142932, [COLOR_BROWS] = 0x9fe5cd
 };
+_Static_assert(SETTINGS_EXTRA_COLOR_BYTES == 3 * (PET_COLOR_COUNT - COLOR_BACKGROUND), "Extra colors layout");
+
+/* Фон и брови дополняют прежние три цвета в прикладной палитре. */
+uint32_t Settings_Color(const Settings_t *settings, PetColor_t role)
+{
+    if (role == COLOR_BACKGROUND)
+        return settings->background;
+    if (role == COLOR_BROWS)
+        return settings->brows;
+    return settings->colors[role];
+}
+
+void Settings_GetPalette(const Settings_t *settings, uint32_t colors[PET_COLOR_COUNT])
+{
+    memcpy(colors, settings->colors, sizeof(settings->colors));
+    colors[COLOR_BACKGROUND] = settings->background;
+    colors[COLOR_BROWS] = settings->brows;
+}
+
+void Settings_SetPalette(Settings_t *settings, const uint32_t colors[PET_COLOR_COUNT])
+{
+    memcpy(settings->colors, colors, sizeof(settings->colors));
+    settings->background = colors[COLOR_BACKGROUND];
+    settings->brows = colors[COLOR_BROWS];
+}
 
 unsigned Setting_Value(const Settings_t *settings, Setting_t setting)
 {
@@ -114,7 +140,7 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
         .temperament = TEMPERAMENT_NORMAL, .values = {
         [SET_LIGHT] = 65, [SET_VOLUME] = 45, [SET_SOUNDS] = 1, [SET_SENSE] = 50,
         [SET_SLEEP] = 5, [SET_EMPTY_MV] = 3310, [SET_FULL_MV] = 4070 } };
-    memcpy(settings->colors, pet_default_colors, sizeof(settings->colors));
+    Settings_SetPalette(settings, pet_default_colors);
     for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
         settings->alarms[slot] = (AlarmConfig_t){ .hour = 7, .volume = 65 };
         settings->reminders[slot] = (AlarmConfig_t){ .hour = 12, .volume = 35 };
@@ -126,14 +152,15 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
         offsetof(Settings_t, alarms) == 40 && offsetof(Settings_t, reminders) == 55 && offsetof(Settings_t, dnd) == 70 &&
         offsetof(Settings_t, clock_zone) == 71 && offsetof(Settings_t, temperament) == LEGACY_V8_TO_V10_SIZE &&
         offsetof(Settings_t, pet_name) == 73 && offsetof(Settings_t, night_start) == 98 &&
-        offsetof(Settings_t, night_end) == 100 && sizeof(AlarmConfig_t) == 5 && sizeof(Settings_t) == 104, "NVS layout");
+        offsetof(Settings_t, night_end) == 100 && sizeof(AlarmConfig_t) == 5 &&
+        offsetof(Settings_t, background) == SETTINGS_NVS_BYTES, "NVS layout");
     Settings_t stored = {0};
     unsigned fields = 0;
-    if (blob && (size == sizeof(stored) || size == LEGACY_V12_SIZE || size == LEGACY_V11_SIZE ||
+    if (blob && (size == SETTINGS_NVS_BYTES || size == LEGACY_V12_SIZE || size == LEGACY_V11_SIZE ||
         size == LEGACY_V8_TO_V10_SIZE || size == LEGACY_V7_SIZE)) {
         memcpy(&stored, blob, size);
-        bool current = size == sizeof(stored) && stored.version == settings->version;
-        bool has_night = current || (size == sizeof(stored) && stored.version == 13);
+        bool current = size == SETTINGS_NVS_BYTES && stored.version == settings->version;
+        bool has_night = current || (size == SETTINGS_NVS_BYTES && stored.version == 13);
         bool has_pet_name = has_night || (size == LEGACY_V12_SIZE && stored.version == 12);
         bool has_temperament = has_pet_name || (size == LEGACY_V11_SIZE && stored.version == 11);
         bool legacy = size == LEGACY_V8_TO_V10_SIZE;
@@ -206,7 +233,7 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
     }
 
     if (fields && stored.version >= 3) {
-        for (unsigned role = 0; role < PET_COLOR_COUNT; ++role) {
+        for (unsigned role = 0; role < COLOR_BACKGROUND; ++role) {
             if (stored.colors[role] <= 0xffffff)
                 settings->colors[role] = stored.colors[role];
         }
@@ -216,4 +243,30 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
         if (value >= Setting_Min(field) && value <= Setting_Max(field))
             settings->values[field] = value;
     }
+    settings->brows = settings->colors[COLOR_EXPRESSION];
+}
+
+/* Выравнивание версии 14 заполняют нули, новые цвета остаются за пределами блока. */
+void Settings_EncodeNvs(const Settings_t *settings, uint8_t bytes[SETTINGS_NVS_BYTES])
+{
+    const size_t fields_end = offsetof(Settings_t, night_end) + sizeof(settings->night_end);
+    memcpy(bytes, settings, fields_end);
+    memset(bytes + fields_end, 0, SETTINGS_NVS_BYTES - fields_end);
+}
+
+/* Каждый цвет занимает три байта от младшего к старшему, фон предшествует бровям. */
+void Settings_EncodeExtraColors(const Settings_t *settings, uint8_t bytes[SETTINGS_EXTRA_COLOR_BYTES])
+{
+    for (unsigned role = COLOR_BACKGROUND; role < PET_COLOR_COUNT; ++role) {
+        uint32_t color = Settings_Color(settings, role);
+        *bytes++ = (uint8_t)color;
+        *bytes++ = (uint8_t)(color >> 8);
+        *bytes++ = (uint8_t)(color >> 16);
+    }
+}
+
+void Settings_DecodeExtraColors(Settings_t *settings, const uint8_t bytes[SETTINGS_EXTRA_COLOR_BYTES])
+{
+    settings->background = (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16;
+    settings->brows = (uint32_t)bytes[3] | (uint32_t)bytes[4] << 8 | (uint32_t)bytes[5] << 16;
 }

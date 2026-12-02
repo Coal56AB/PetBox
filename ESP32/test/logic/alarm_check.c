@@ -52,7 +52,7 @@ static void Storage(void)
     AlarmConfig_t saved = { .hour = 23, .minute = 59, .days = 1u << 3, .volume = 75, .enabled = 1 };
     stored.alarms[1] = saved;
     stored.alarms[2] = (AlarmConfig_t){ .minute = 60, .enabled = 1 };
-    Settings_Decode(&restored, &stored, sizeof(stored));
+    Settings_Decode(&restored, &stored, SETTINGS_NVS_BYTES);
     assert(!memcmp(&restored.alarms[1], &saved, sizeof(saved)));
     assert(restored.alarms[2].hour == 7 && !restored.alarms[2].enabled);
 

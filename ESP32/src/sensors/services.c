@@ -86,10 +86,17 @@ static void PollTouch(Board_t *board)
     }
 }
 
-/* Настройки занимают один ключ независимо от источника снимка. */
+/* Очередь передает один снимок. Основной ключ сохраняет формат предыдущей прошивки. */
 static bool StoreSettings(const Settings_t *settings)
 {
-    return storage_ready && nvs_set_blob(nvs, "settings", settings, sizeof(*settings)) == ESP_OK &&
+    if (!storage_ready || settings->background > 0xffffffu || settings->brows > 0xffffffu)
+        return false;
+    uint8_t blob[SETTINGS_NVS_BYTES]; // Основные настройки NVS по смещению байта
+    uint8_t colors[SETTINGS_EXTRA_COLOR_BYTES]; // Фон и брови RGB888 по смещению байта
+    Settings_EncodeNvs(settings, blob);
+    Settings_EncodeExtraColors(settings, colors);
+    return nvs_set_blob(nvs, "settings", blob, sizeof(blob)) == ESP_OK &&
+        nvs_set_blob(nvs, "face_colors", colors, sizeof(colors)) == ESP_OK &&
         nvs_commit(nvs) == ESP_OK;
 }
 
@@ -145,13 +152,22 @@ static void ServiceTask(void *context)
 /* Старые или поврежденные настройки уступают заводским значениям приложения */
 bool Services_LoadSettings(Settings_t *settings)
 {
-    uint8_t blob[sizeof(Settings_t)];
+    uint8_t blob[SETTINGS_NVS_BYTES]; // Основные настройки NVS по смещению байта
     size_t size = sizeof(blob);
     storage_ready = nvs_flash_init() == ESP_OK && nvs_open("petbox", NVS_READWRITE, &nvs) == ESP_OK;
     esp_err_t read = storage_ready ? nvs_get_blob(nvs, "settings", blob, &size) : ESP_FAIL;
     if (read != ESP_OK)
         size = 0;
     Settings_Decode(settings, blob, size);
+    if (read == ESP_OK) {
+        uint8_t colors[SETTINGS_EXTRA_COLOR_BYTES]; // Фон и брови RGB888 по смещению байта
+        size_t colors_size = sizeof(colors);
+        esp_err_t palette = nvs_get_blob(nvs, "face_colors", colors, &colors_size);
+        if (palette == ESP_OK && colors_size == sizeof(colors))
+            Settings_DecodeExtraColors(settings, colors);
+        if (palette != ESP_ERR_NVS_NOT_FOUND && (palette != ESP_OK || colors_size != sizeof(colors)))
+            read = palette == ESP_OK ? ESP_ERR_NVS_INVALID_LENGTH : palette;
+    }
     board_settings = *settings;
     return read == ESP_OK || read == ESP_ERR_NVS_NOT_FOUND;
 }

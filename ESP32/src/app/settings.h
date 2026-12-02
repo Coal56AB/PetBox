@@ -8,7 +8,8 @@ typedef enum { SET_LIGHT, SET_VOLUME, SET_SOUNDS, SET_SENSE, SET_SLEEP,
     SET_EMPTY_MV, SET_FULL_MV, SET_MIC_FLIP, SET_DETAIL, SET_DND, SET_TEMPERAMENT, SET_COUNT } Setting_t;
 typedef enum { TEMPERAMENT_CALM, TEMPERAMENT_NORMAL, TEMPERAMENT_LIVELY, TEMPERAMENT_COUNT } Temperament_t;
 typedef enum { PACE_FOLLOW, PACE_STROKE, PACE_TICKLE, PACE_COUNT } PaceSample_t;
-typedef enum { COLOR_EYES, COLOR_EXPRESSION, COLOR_CHEEKS, PET_COLOR_COUNT } PetColor_t;
+typedef enum { COLOR_EYES, COLOR_EXPRESSION, COLOR_CHEEKS, COLOR_BACKGROUND, COLOR_BROWS, PET_COLOR_COUNT } PetColor_t;
+enum { SETTINGS_NVS_BYTES = 104, SETTINGS_EXTRA_COLOR_BYTES = 6 };
 enum { CLOCK_ZONE_ZERO = 48, CLOCK_ZONE_MAX = 104, CLOCK_ZONE_AUTO = 128, CLOCK_ZONE_STEP_MIN = 15 };
 enum { PET_NAME_BYTES = 25, PET_NAME_CHARS = 12 };
 enum { NIGHT_DAY_MINUTES = 24 * 60, NIGHT_DEFAULT_START = 22 * 60, NIGHT_DEFAULT_END = 7 * 60 };
@@ -28,12 +29,12 @@ enum {
         UTILITY_RECORDER_NO_METER | UTILITY_CONNECTION_STATIC | UTILITY_TIMER_MODE_MASK |
         UTILITY_CLOCK_MANUAL_ZONE | UTILITY_CLOCK_SLIDESHOW | UTILITY_CLOCK_PERIOD_MASK
 };
-extern const uint32_t pet_default_colors[PET_COLOR_COUNT]; // Исходный RGB888 по детали лица
+extern const uint32_t pet_default_colors[PET_COLOR_COUNT]; // Исходный RGB888 по роли палитры
 
 typedef struct {
     uint16_t version;            // Версия формата NVS
     uint16_t values[SET_DND];    // По Setting_t до SET_DND, пороги в мВ, сон в мин, переключатели 0/1, шкалы в процентах
-    uint32_t colors[PET_COLOR_COUNT]; // Цвет RGB888 по детали лица PetColor_t
+    uint32_t colors[COLOR_BACKGROUND]; // Цвет RGB888 по детали лица до COLOR_BACKGROUND
     uint16_t pace[PACE_COUNT];    // Последний замер по типу движения, пиксели/с, 0 до первого замера
     uint16_t utility_flags;      // Вид утилит по UTILITY_*, режим таймера 0-2
     AlarmConfig_t alarms[ALARM_COUNT]; // Расписания по номеру будильника
@@ -44,10 +45,20 @@ typedef struct {
     char pet_name[PET_NAME_BYTES]; // Имя питомца UTF-8 по индексу байта
     uint16_t night_start;        // Начало ночи, минуты от полуночи
     uint16_t night_end;          // Конец ночи, минуты от полуночи
+    uint32_t background;         // Фон лица RGB888, дополнение NVS
+    uint32_t brows;              // Цвет бровей RGB888, дополнение NVS
 } Settings_t;
 
 /* Восстанавливает действующие поля версий 1-14 поверх начальных настроек */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size);
+/* Записывает основной снимок версии 14 для обеих версий прошивки. */
+void Settings_EncodeNvs(const Settings_t *settings, uint8_t bytes[SETTINGS_NVS_BYTES]);
+/* Общий порядок дополнительных цветов RGB888 в NVS и файле копии. */
+void Settings_EncodeExtraColors(const Settings_t *settings, uint8_t bytes[SETTINGS_EXTRA_COLOR_BYTES]);
+void Settings_DecodeExtraColors(Settings_t *settings, const uint8_t bytes[SETTINGS_EXTRA_COLOR_BYTES]);
+uint32_t Settings_Color(const Settings_t *settings, PetColor_t role);
+void Settings_GetPalette(const Settings_t *settings, uint32_t colors[PET_COLOR_COUNT]);
+void Settings_SetPalette(Settings_t *settings, const uint32_t colors[PET_COLOR_COUNT]);
 /* Возвращает допустимые флаги, недопустимый режим таймера сбрасывается в 0. */
 uint16_t Settings_UtilityFlags(uint16_t flags);
 /* Определяет ночной режим по локальным часам и минутам. */

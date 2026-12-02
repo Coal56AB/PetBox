@@ -4,7 +4,8 @@
 
 enum {
     LEGACY_VERSION = 1,
-    BACKUP_VERSION = 2,
+    UTILITY_VERSION = 2,
+    BACKUP_VERSION = 3,
     VERSION_OFFSET = 4,
     LENGTH_OFFSET = 6,
     CRC_OFFSET = 8,
@@ -14,8 +15,9 @@ enum {
 
 static const uint8_t magic[] = { 'P', 'B', 'K', '1' };
 
-_Static_assert(SET_DND == 9 && PET_COLOR_COUNT == 3 && PACE_COUNT == 3 &&
-    ALARM_COUNT == 3 && PET_NAME_BYTES == 25 && SETTINGS_BACKUP_BYTES == SETTINGS_BACKUP_LEGACY_BYTES + 2, "Backup fields");
+_Static_assert(SET_DND == 9 && COLOR_BACKGROUND == 3 && COLOR_BROWS == 4 && PET_COLOR_COUNT == 5 && PACE_COUNT == 3 &&
+    ALARM_COUNT == 3 && PET_NAME_BYTES == 25 && SETTINGS_BACKUP_V2_BYTES == SETTINGS_BACKUP_LEGACY_BYTES + 2 &&
+    SETTINGS_BACKUP_BYTES == 118, "Backup fields");
 
 static void PutLe(uint8_t *bytes, uint32_t value, unsigned size)
 {
@@ -54,7 +56,7 @@ static bool Valid(const Settings_t *settings)
             return false;
     }
     for (unsigned index = 0; index < PET_COLOR_COUNT; ++index)
-        if (settings->colors[index] > 0xffffffu)
+        if (Settings_Color(settings, index) > 0xffffffu)
             return false;
     for (unsigned index = 0; index < ALARM_COUNT; ++index)
         if (!Alarm_Valid(settings->alarms[index]) || !Alarm_Valid(settings->reminders[index]))
@@ -101,7 +103,7 @@ bool SettingsBackup_Encode(const Settings_t *settings, uint8_t bytes[SETTINGS_BA
     uint8_t *next = bytes + PAYLOAD_OFFSET;
     for (unsigned field = 0; field < SET_DND; ++field, next += 2)
         PutLe(next, settings->values[field], 2);
-    for (unsigned index = 0; index < PET_COLOR_COUNT; ++index, next += 4)
+    for (unsigned index = 0; index < COLOR_BACKGROUND; ++index, next += 4)
         PutLe(next, settings->colors[index], 4);
     for (unsigned index = 0; index < PACE_COUNT; ++index, next += 2)
         PutLe(next, settings->pace[index], 2);
@@ -117,17 +119,20 @@ bool SettingsBackup_Encode(const Settings_t *settings, uint8_t bytes[SETTINGS_BA
     PutLe(next, settings->night_start, 2);
     PutLe(next + 2, settings->night_end, 2);
     PutLe(next + 4, settings->utility_flags, 2);
+    Settings_EncodeExtraColors(settings, bytes + SETTINGS_BACKUP_V2_BYTES);
     PutLe(bytes + CRC_OFFSET, BackupCrc(bytes, SETTINGS_BACKUP_BYTES), 4);
     return true;
 }
 
 bool SettingsBackup_Decode(Settings_t *settings, const uint8_t *bytes, size_t size)
 {
-    if (!settings || !bytes || (size != SETTINGS_BACKUP_BYTES && size != SETTINGS_BACKUP_LEGACY_BYTES) ||
+    if (!settings || !bytes ||
+        (size != SETTINGS_BACKUP_BYTES && size != SETTINGS_BACKUP_V2_BYTES && size != SETTINGS_BACKUP_LEGACY_BYTES) ||
         memcmp(bytes, magic, sizeof(magic)))
         return false;
-    bool legacy = size == SETTINGS_BACKUP_LEGACY_BYTES;
-    if (GetLe(bytes + VERSION_OFFSET, 2) != (legacy ? LEGACY_VERSION : BACKUP_VERSION) ||
+    unsigned version = size == SETTINGS_BACKUP_BYTES ? BACKUP_VERSION :
+        (size == SETTINGS_BACKUP_V2_BYTES ? UTILITY_VERSION : LEGACY_VERSION);
+    if (GetLe(bytes + VERSION_OFFSET, 2) != version ||
         GetLe(bytes + LENGTH_OFFSET, 2) != size - PAYLOAD_OFFSET ||
         GetLe(bytes + CRC_OFFSET, 4) != BackupCrc(bytes, size))
         return false;
@@ -138,7 +143,7 @@ bool SettingsBackup_Decode(Settings_t *settings, const uint8_t *bytes, size_t si
     const uint8_t *next = bytes + PAYLOAD_OFFSET;
     for (unsigned field = 0; field < SET_DND; ++field, next += 2)
         candidate.values[field] = (uint16_t)GetLe(next, 2);
-    for (unsigned index = 0; index < PET_COLOR_COUNT; ++index, next += 4)
+    for (unsigned index = 0; index < COLOR_BACKGROUND; ++index, next += 4)
         candidate.colors[index] = GetLe(next, 4);
     for (unsigned index = 0; index < PACE_COUNT; ++index, next += 2)
         candidate.pace[index] = (uint16_t)GetLe(next, 2);
@@ -151,8 +156,12 @@ bool SettingsBackup_Decode(Settings_t *settings, const uint8_t *bytes, size_t si
     next += PET_NAME_BYTES;
     candidate.night_start = (uint16_t)GetLe(next, 2);
     candidate.night_end = (uint16_t)GetLe(next + 2, 2);
-    if (!legacy)
+    if (version >= UTILITY_VERSION)
         candidate.utility_flags = (uint16_t)GetLe(next + 4, 2);
+    if (version == BACKUP_VERSION)
+        Settings_DecodeExtraColors(&candidate, bytes + SETTINGS_BACKUP_V2_BYTES);
+    else
+        candidate.brows = candidate.colors[COLOR_EXPRESSION];
     if (!Valid(&candidate))
         return false;
     /* Все байты имени после завершающего нуля определены форматом. */

@@ -168,9 +168,11 @@ void App_SetPace(App_t *app, PaceSample_t field, uint16_t speed)
 
 void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT])
 {
-    if (memcmp(app->settings.colors, colors, sizeof(app->settings.colors)) == 0)
+    uint32_t previous[PET_COLOR_COUNT]; // RGB888 по детали лица
+    Settings_GetPalette(&app->settings, previous);
+    if (memcmp(previous, colors, sizeof(previous)) == 0)
         return;
-    memcpy(app->settings.colors, colors, sizeof(app->settings.colors));
+    Settings_SetPalette(&app->settings, colors);
     Services_Save(&app->settings);
 }
 

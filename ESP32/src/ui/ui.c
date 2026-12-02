@@ -33,7 +33,7 @@ typedef enum { FACE, WEATHER_PAGE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, CON
     SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, UTILITY_PREFS, PERSONAL_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
     GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, GO_PERSONAL, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
-    DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
+    DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PICK_BACKGROUND, PICK_BROWS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO, CLOCK_ZONE_CITY, CLOCK_ZONE_MANUAL, SEEK_BACK, SEEK_FORWARD } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
@@ -1038,8 +1038,6 @@ static void ApplyUtilityStyle(Page_t id)
 /* Обновление рабочей палитры заканчивает одно изменение в NVS */
 static void SavePalette(void)
 {
-    if (memcmp(app->settings.colors, draft_colors, sizeof(draft_colors)) == 0)
-        return;
     App_SetPalette(app, draft_colors);
     Face_Palette();
 }
@@ -1062,16 +1060,17 @@ static void DrawPreview(lv_event_t *event)
     lv_obj_get_coords(lv_event_get_target(event), &area);
     lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(event);
     int x = area.x1, y = area.y1;
+    PreviewPart(ctx, x, y, lv_area_get_width(&area), lv_area_get_height(&area), draft_colors[COLOR_BACKGROUND]);
     for (int side = 0; side < 2; ++side) {
         int eye_x = x + 24 + 59 * side;
-        PreviewPart(ctx, eye_x + 2, y + 1, 21, 4, draft_colors[COLOR_EXPRESSION]);
+        PreviewPart(ctx, eye_x + 2, y + 1, 21, 4, draft_colors[COLOR_BROWS]);
         PreviewPart(ctx, eye_x, y + 9, 25, 28, draft_colors[COLOR_EYES]);
         PreviewPart(ctx, eye_x + 6, y + 16, 13, 14, INK);
         PreviewPart(ctx, eye_x + 8, y + 17, 4, 4, draft_colors[COLOR_EYES]);
         PreviewPart(ctx, eye_x - 7 + 12 * side, y + 38, 21, 6, draft_colors[COLOR_CHEEKS]);
     }
     PreviewPart(ctx, x + 53, y + 36, 26, 13, draft_colors[COLOR_EXPRESSION]);
-    PreviewPart(ctx, x + 51, y + 32, 30, 11, BACKGROUND);
+    PreviewPart(ctx, x + 51, y + 32, 30, 11, draft_colors[COLOR_BACKGROUND]);
 }
 
 /* Шкала получает конечную координату только после проверки жеста */
@@ -1121,16 +1120,20 @@ static void BuildPalette(View_t *view)
     lv_obj_clear_flag(palette_preview, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(palette_preview, DrawPreview, LV_EVENT_DRAW_MAIN_END, NULL);
 
-    role_buttons[COLOR_EYES] = lv_obj_get_parent(Button(view, 74, 128, 77, "Глаза", PICK_EYES));
-    role_buttons[COLOR_EXPRESSION] = lv_obj_get_parent(Button(view, 180, 128, 126, "Брови и рот", PICK_EXPRESSION));
-    role_buttons[COLOR_CHEEKS] = lv_obj_get_parent(Button(view, 286, 128, 77, "Щеки", PICK_CHEEKS));
-    for (unsigned role = 0; role < PET_COLOR_COUNT; ++role)
+    role_buttons[COLOR_EYES] = lv_obj_get_parent(Button(view, 85, 125, 83, "Глаза", PICK_EYES));
+    role_buttons[COLOR_BROWS] = lv_obj_get_parent(Button(view, 180, 125, 83, "Брови", PICK_BROWS));
+    role_buttons[COLOR_EXPRESSION] = lv_obj_get_parent(Button(view, 275, 125, 83, "Рот", PICK_EXPRESSION));
+    role_buttons[COLOR_CHEEKS] = lv_obj_get_parent(Button(view, 123, 167, 100, "Щёки", PICK_CHEEKS));
+    role_buttons[COLOR_BACKGROUND] = lv_obj_get_parent(Button(view, 237, 167, 100, "Фон", PICK_BACKGROUND));
+    for (unsigned role = 0; role < PET_COLOR_COUNT; ++role) {
+        lv_obj_set_height(role_buttons[role], 34);
         lv_obj_set_style_border_color(role_buttons[role], lv_color_hex(MINT), 0);
+    }
 
     static const char *const names[] = {"R", "G", "B"};
     static const unsigned tint[] = {0xef847c, 0x7ad59c, 0x79aee5};
     for (unsigned channel = 0; channel < 3; ++channel) {
-        int y = 174 + 35 * channel;
+        int y = 199 + 32 * channel;
         lv_obj_t *label = Ui_Label(view->root, y, 35, names[channel]);
         lv_obj_set_x(label, -118);
         lv_obj_t *slider = lv_slider_create(view->root);
@@ -1144,7 +1147,7 @@ static void BuildPalette(View_t *view)
         lv_obj_set_style_bg_color(slider, lv_color_hex(tint[channel]), LV_PART_INDICATOR);
         lv_obj_set_style_bg_color(slider, lv_color_hex(tint[channel]), LV_PART_KNOB);
     }
-    Button(view, 180, 291, 140, "Исходная", PALETTE_RESET);
+    lv_obj_set_height(lv_obj_get_parent(Button(view, 180, 312, 140, "Исходная", PALETTE_RESET)), 36);
 }
 
 void Ui_Init(App_t *device)
@@ -1665,7 +1668,7 @@ void Ui_Update(void)
         if (page == WEATHER_PAGE)
             WeatherScreen_SetCompact((app->settings.utility_flags & UTILITY_WEATHER_COMPACT) != 0);
         if (page == PALETTE) {
-            memcpy(draft_colors, app->settings.colors, sizeof(draft_colors));
+            Settings_GetPalette(&app->settings, draft_colors);
             ShowPalette();
         }
         if (page == GAME_PLAY)
