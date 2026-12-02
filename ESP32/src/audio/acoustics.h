@@ -12,6 +12,11 @@ enum { BEARING_UNKNOWN = -128, BEARING_FIRST = -100, BEARING_CENTER = 0, BEARING
     MIC_SPACING_MM = 43, MIC_RATE_HZ = 16000, MIC_AXIS_DEG = -19 }; // Геометрия V2 по фото, USB снизу
 
 typedef struct {
+    float background;        // Фоновый средний модуль разности отсчетов PCM16
+    unsigned warmup;         // Число блоков начальной оценки фона
+} AcousticDirection_t;
+
+typedef struct {
     SoundBearing_t candidate; // Сглаженная проекция по согласованным блокам, проценты
     unsigned blocks;          // Число блоков подряд с общей стороной
     int64_t last_ms;          // Последнее подтверждение, мс
@@ -49,5 +54,8 @@ Noise_t Acoustics_Update(AcousticState_t *state, AcousticBlock_t block,
 
 /* Сравнивает две микрофонные дорожки одного блока RMNM, результат относительно первой и второй дорожек */
 SoundBearing_t Acoustics_Bearing(const int16_t *frames, unsigned count);
+/* Оценивает направление с отдельным порогом фона двух микрофонов. */
+SoundBearing_t Acoustics_Locate(AcousticDirection_t *direction, const int16_t *frames,
+    unsigned count, unsigned sensitivity, bool strong);
 /* Короткий хлопок получает направление своего фронта, длительный звук требует трех блоков */
 SoundBearing_t Acoustics_Focus(AcousticFocus_t *focus, SoundBearing_t bearing, Noise_t event, int64_t now_ms);

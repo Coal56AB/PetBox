@@ -104,6 +104,70 @@ static void Bearings(void)
     assert(Acoustics_Focus(&focus, BEARING_SECOND, NO_NOISE, 1340) == BEARING_UNKNOWN);
 }
 
+static int Sample(uint32_t *random, unsigned amplitude)
+{
+    *random = *random * 1664525u + 1013904223u;
+    return (int)((*random >> 16) % (2 * amplitude + 1)) - (int)amplitude;
+}
+
+/* Тихий источник с задержкой одного отсчета поверх раздельного шума микрофонов. */
+static void DirectionFrames(int16_t input[160 * MIC_FRAME_WORDS], uint32_t *random, unsigned source, unsigned noise)
+{
+    int previous = Sample(random, source);
+    for (unsigned index = 0; index < 160; ++index) {
+        int next = Sample(random, source);
+        input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] = (int16_t)(next + Sample(random, noise));
+        input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT] = (int16_t)(previous + Sample(random, noise));
+        previous = next;
+    }
+}
+
+static void WeakDirection(void)
+{
+    const unsigned sensitivity = 20;
+    int16_t input[160 * MIC_FRAME_WORDS] = {0};
+    uint32_t random = 101;
+    AcousticDirection_t direction = {0};
+    AcousticFocus_t focus = {0};
+    for (unsigned index = 0; index < 80; ++index) {
+        DirectionFrames(input, &random, 0, 8);
+        assert(Acoustics_Locate(&direction, input, 160, sensitivity, false) == BEARING_UNKNOWN);
+    }
+    float background = direction.background;
+    assert(background > 0);
+
+    /* Слабый источник сохраняет направление после долгого непрерывного звучания. */
+    for (int index = 0; index < 200; ++index) {
+        DirectionFrames(input, &random, 52, 8);
+        SoundBearing_t bearing = Acoustics_Locate(&direction, input, 160, sensitivity, false);
+        assert(abs(bearing + 50) <= 5);
+        SoundBearing_t confirmed = Acoustics_Focus(&focus, bearing, NO_NOISE, 800 + index * 10);
+        if (index < 2)
+            assert(confirmed == BEARING_UNKNOWN);
+        if (index == 2)
+            assert(abs(confirmed + 50) <= 5);
+    }
+    assert(direction.background == background);
+    assert(Acoustics_Locate(&direction, input, 160, 0, true) == BEARING_UNKNOWN);
+    assert(direction.background == background);
+
+    /* Затухший источник и пауза перестают подтверждать прежний угол. */
+    for (int index = 0; index < 8; ++index) {
+        DirectionFrames(input, &random, index < 4 ? 8 : 0, 8);
+        SoundBearing_t bearing = Acoustics_Locate(&direction, input, 160, sensitivity, false);
+        assert(bearing == BEARING_UNKNOWN);
+        assert(Acoustics_Focus(&focus, bearing, NO_NOISE, 2800 + index * 10) == BEARING_UNKNOWN);
+    }
+    assert(focus.blocks == 0);
+
+    for (unsigned index = 0; index < 20; ++index) {
+        DirectionFrames(input, &random, 0, 1500);
+        assert(Acoustics_Locate(&direction, input, 160, sensitivity, true) == BEARING_UNKNOWN);
+    }
+    DirectionFrames(input, &random, 3500, 40);
+    assert(abs(Acoustics_Locate(&direction, input, 160, sensitivity, true) + 50) <= 5);
+}
+
 /* Нажатие подавляет стук, сохраняя различимость сильного внешнего импульса */
 static void NearPress(void)
 {
@@ -154,6 +218,7 @@ int main(void)
         assert(Acoustics_Update(&state, (AcousticBlock_t){5000, 19000, 5000, 11}, 50, false, false, 5000 + block * 10) == NO_NOISE);
     QuietRoom();
     Bearings();
+    WeakDirection();
     NearPress();
     puts("acoustics: OK");
     return 0;

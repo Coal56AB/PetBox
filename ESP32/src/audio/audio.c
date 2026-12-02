@@ -47,7 +47,7 @@ typedef struct {
 typedef struct {
     AcousticBlock_t block;   // Уровень и спектральные признаки
     SoundBearing_t bearing;  // Оценка для того же блока
-    bool signal;             // Уровень выше порога направления
+    bool signal;             // Громкий сигнал, в том числе без известного направления
     int64_t time_ms;         // Время приема блока, мс
 } ListenBlock_t;
 
@@ -118,6 +118,7 @@ static int16_t mono[BLOCK], input[BLOCK * MIC_FRAME_WORDS];
 static int32_t output[BLOCK * 2];
 static int64_t quiet_until;
 static AcousticState_t acoustics;
+static AcousticDirection_t direction;
 static AcousticFocus_t focus;
 static ListenBlock_t listen_blocks[PRESS_LOOKAHEAD_BLOCKS]; // Соседние блоки по порядку приема
 static unsigned listen_index, listen_count;
@@ -1166,10 +1167,11 @@ static void Analyze(AcousticBlock_t block, bool listen)
         return;
     }
 
-    /* Оценка ждет опроса касания, сырой PCM и звуковой вывод не задерживаются */
+    /* Громкий сигнал отмечается и без направления, слабый требует подтвержденного угла. */
     float gate = acoustics.background * 1.65f + 150 + (100 - sensitivity) * 4;
     bool signal = block.mean > gate;
-    ListenBlock_t next = { block, signal ? Acoustics_Bearing(input, BLOCK) : BEARING_UNKNOWN, signal, now_ms };
+    ListenBlock_t next = { block, Acoustics_Locate(&direction, input, BLOCK, sensitivity, signal), signal, now_ms };
+    /* Оценка ждет опроса касания, сырой PCM и звуковой вывод не задерживаются. */
     ListenBlock_t ready = listen_blocks[listen_index];
     listen_blocks[listen_index] = next;
     listen_index = (listen_index + 1) % PRESS_LOOKAHEAD_BLOCKS;
@@ -1182,9 +1184,9 @@ static void Analyze(AcousticBlock_t block, bool listen)
         Services_PressNear((uint32_t)ready.time_ms), ready.time_ms);
     state.locating = acoustics.warmup >= 25;
     if (state.locating) {
-        if (ready.signal)
-            state.signal_ms = ready.time_ms;
         SoundBearing_t bearing = Acoustics_Focus(&focus, ready.bearing, event, ready.time_ms);
+        if (ready.signal || bearing != BEARING_UNKNOWN)
+            state.signal_ms = ready.time_ms;
         if (bearing != BEARING_UNKNOWN) {
             state.bearing = bearing;
             state.bearing_ms = ready.time_ms;

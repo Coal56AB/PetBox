@@ -168,6 +168,36 @@ SoundBearing_t Acoustics_Bearing(const int16_t *frames, unsigned count)
     return (SoundBearing_t)lroundf(100 * fmaxf(-1, fminf(1, projection)));
 }
 
+/* Фон оценивается по разностям в более тихом канале, без влияния постоянного смещения. */
+SoundBearing_t Acoustics_Locate(AcousticDirection_t *direction, const int16_t *frames,
+    unsigned count, unsigned sensitivity, bool strong)
+{
+    if (!sensitivity || count < 24)
+        return BEARING_UNKNOWN;
+
+    unsigned first = 0, second = 0;
+    for (unsigned index = MIC_FRAME_WORDS; index < count * MIC_FRAME_WORDS; index += MIC_FRAME_WORDS) {
+        first += abs((int)frames[index + MIC_FIRST_SLOT] - frames[index - MIC_FRAME_WORDS + MIC_FIRST_SLOT]);
+        second += abs((int)frames[index + MIC_SECOND_SLOT] - frames[index - MIC_FRAME_WORDS + MIC_SECOND_SLOT]);
+    }
+    float level = (float)(first < second ? first : second) / (count - 1);
+    if (direction->warmup < 25) {
+        ++direction->warmup;
+        direction->background += (level - direction->background) / direction->warmup;
+        return BEARING_UNKNOWN;
+    }
+
+    float gate = direction->background * 1.30f + 7 + (100 - sensitivity) * 0.14f;
+    SoundBearing_t bearing = strong || level > gate ? Acoustics_Bearing(frames, count) : BEARING_UNKNOWN;
+    /* Согласованный источник не поднимает порог, фоновый всплеск ограничен. */
+    if (bearing == BEARING_UNKNOWN) {
+        float noise = fminf(level, gate * 2);
+        direction->background += (noise - direction->background) *
+            (noise > direction->background ? 0.015f : 0.07f);
+    }
+    return bearing;
+}
+
 SoundBearing_t Acoustics_Focus(AcousticFocus_t *focus, SoundBearing_t bearing, Noise_t event, int64_t now_ms)
 {
     if (now_ms - focus->last_ms > 35) {
