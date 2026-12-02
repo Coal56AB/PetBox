@@ -129,7 +129,9 @@
         .alarm-days input:disabled + span { opacity: .56; }
         .device-state { display: flex; flex-wrap: wrap; gap: .45rem .9rem; margin: 17px 5px 0; color: var(--muted); font-size: .79rem; }
         .device-state span + span::before { content: '/'; color: #647d77; margin-right: .9rem; }
+        .backup-actions { display: flex; flex-wrap: wrap; gap: .45rem .9rem; }
         .backup-link { color: var(--mint); }
+        button.backup-link { padding: 0; border: 0; background: none; text-decoration: underline; }
         .backup-link[aria-disabled="true"] { opacity: .56; }
         #backup-note { flex-basis: 100%; margin: 0; }
         .diagnostics summary { cursor: pointer; color: var(--mint); }
@@ -292,7 +294,11 @@
     </details>
     <footer class="device-state" id="device-state" aria-label="Состояние PetBox" hidden>
         <span id="battery"></span><span id="audio"></span><span id="card"></span>
-        <a class="backup-link" id="backup-link" href="/api/backup" download="SETTINGS.BAK">Копия настроек</a>
+        <div class="backup-actions">
+            <a class="backup-link" id="backup-link" href="/api/backup" download="SETTINGS.BAK">Копия настроек</a>
+            <button type="button" class="backup-link" id="backup-import">Импорт копии</button>
+            <input id="backup-file" type="file" accept=".bak,application/octet-stream" hidden>
+        </div>
         <details class="diagnostics" id="diagnostics" hidden>
             <summary>Диагностика</summary>
             <dl>
@@ -326,6 +332,8 @@
     const alarmDays = [...element('alarm-days').querySelectorAll('input')];
     const alarmDrafts = new Map();
     const backupLink = element('backup-link');
+    const backupImport = element('backup-import');
+    const backupFile = element('backup-file');
     const place = element('place');
     const country = element('country');
     const city = element('city');
@@ -363,7 +371,12 @@
             if (data) {
                 options.method = 'POST';
                 options.headers = {'X-PetBox-Setup': '1'};
-                options.body = new URLSearchParams(data);
+                if (data instanceof Blob) {
+                    options.headers['Content-Type'] = 'application/octet-stream';
+                    options.body = data;
+                } else {
+                    options.body = new URLSearchParams(data);
+                }
             }
             const response = await fetch(url, options);
             if (response.ok && binary) return await response.blob();
@@ -371,7 +384,7 @@
             if (!response.ok) {
                 const errors = {wifi: 'Проверьте имя и пароль сети', search: 'Поиск недоступен',
                     busy: 'Попробуйте ещё раз', form: 'Проверьте введённые данные', closed: 'Сеанс настройки закрыт',
-                    backup: 'Копия недоступна'};
+                    backup: 'Копия недоступна', invalid: 'Неверный файл копии'};
                 const error = new Error(errors[payload.error] || 'Запрос не выполнен');
                 error.code = payload.error;
                 throw error;
@@ -383,11 +396,17 @@
         }
     }
 
+    function backupBusy(busy) {
+        backupImport.disabled = busy;
+        if (busy) backupLink.setAttribute('aria-disabled', 'true');
+        else backupLink.removeAttribute('aria-disabled');
+    }
+
     backupLink.addEventListener('click', async event => {
         event.preventDefault();
-        if (backupLink.getAttribute('aria-disabled') === 'true') return;
+        if (backupImport.disabled) return;
 
-        backupLink.setAttribute('aria-disabled', 'true');
+        backupBusy(true);
         note('backup-note', '');
         try {
             const blob = await request(backupLink.href, null, 15000, true);
@@ -402,7 +421,31 @@
         } catch (error) {
             note('backup-note', error.code === 'closed' ? error.message : 'Копия недоступна', 'error');
         } finally {
-            backupLink.removeAttribute('aria-disabled');
+            backupBusy(false);
+        }
+    });
+
+    backupImport.addEventListener('click', () => backupFile.click());
+
+    backupFile.addEventListener('change', async () => {
+        const file = backupFile.files[0];
+        backupFile.value = '';
+        if (!file || backupImport.disabled) return;
+        if (file.size !== 110 && file.size !== 112) {
+            note('backup-note', 'Неверный файл копии', 'error');
+            return;
+        }
+
+        backupBusy(true);
+        note('backup-note', '');
+        try {
+            await request(backupLink.href, file);
+            note('backup-note', 'Подтверждение на PetBox - Настройки > Устройство > Копия', 'success');
+        } catch (error) {
+            const text = error.code ? error.message : 'Копия не принята';
+            note('backup-note', text, 'error');
+        } finally {
+            backupBusy(false);
         }
     });
 

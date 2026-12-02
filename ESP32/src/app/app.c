@@ -508,8 +508,10 @@ static bool BackupBusy(const App_t *app)
 
 void App_BackupOpen(App_t *app)
 {
-    if (!BackupBusy(app))
-        app->backup_status = BACKUP_IDLE;
+    if (BackupBusy(app))
+        return;
+
+    app->backup_status = SettingsBrowser_TakeBackup(&app->backup_settings) ? BACKUP_BROWSER_FOUND : BACKUP_IDLE;
 }
 
 void App_BackupRequest(App_t *app, bool load)
@@ -526,7 +528,7 @@ void App_BackupRequest(App_t *app, bool load)
 
 void App_BackupApply(App_t *app)
 {
-    if (app->backup_status != BACKUP_FOUND)
+    if (app->backup_status != BACKUP_FOUND && app->backup_status != BACKUP_BROWSER_FOUND)
         return;
     if (app->audio.mode != AUDIO_QUIET || app->alarms.ringing) {
         app->backup_status = BACKUP_BUSY;

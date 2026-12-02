@@ -37,7 +37,7 @@ typedef struct {
     BrowserResult_t entries[BROWSER_RESULTS]; // Результаты по остатку номера запроса
 } BrowserResults_t;
 
-static QueueHandle_t snapshots, commands, results;
+static QueueHandle_t snapshots, commands, results, backups;
 static BrowserResults_t completed;
 static atomic_bool busy;
 static uint32_t next_serial, pending_write;
@@ -50,6 +50,7 @@ void SettingsBrowser_Init(void)
     snapshots = xQueueCreate(1, sizeof(Settings_t));
     commands = xQueueCreate(1, sizeof(BrowserChange_t));
     results = xQueueCreate(1, sizeof(BrowserResults_t));
+    backups = xQueueCreate(1, sizeof(Settings_t));
 }
 
 bool SettingsBrowser_Snapshot(Settings_t *snapshot)
@@ -100,6 +101,16 @@ bool SettingsBrowser_RequestPetName(const char *name, uint32_t *serial)
     BrowserChange_t change = { .kind = BROWSER_PET_NAME };
     memcpy(change.change.name, name, strlen(name) + 1);
     return Request(change, serial);
+}
+
+bool SettingsBrowser_StageBackup(const Settings_t *snapshot)
+{
+    return backups && snapshot && xQueueSend(backups, snapshot, 0) == pdTRUE;
+}
+
+bool SettingsBrowser_TakeBackup(Settings_t *snapshot)
+{
+    return backups && snapshot && xQueueReceive(backups, snapshot, 0) == pdTRUE;
 }
 
 bool SettingsBrowser_Result(uint32_t serial, bool *saved)

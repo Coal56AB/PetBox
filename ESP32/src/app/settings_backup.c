@@ -4,7 +4,6 @@
 
 enum {
     LEGACY_VERSION = 1,
-    LEGACY_BYTES = 110,
     BACKUP_VERSION = 2,
     VERSION_OFFSET = 4,
     LENGTH_OFFSET = 6,
@@ -16,7 +15,7 @@ enum {
 static const uint8_t magic[] = { 'P', 'B', 'K', '1' };
 
 _Static_assert(SET_DND == 9 && PET_COLOR_COUNT == 3 && PACE_COUNT == 3 &&
-    ALARM_COUNT == 3 && PET_NAME_BYTES == 25 && SETTINGS_BACKUP_BYTES == LEGACY_BYTES + 2, "Backup fields");
+    ALARM_COUNT == 3 && PET_NAME_BYTES == 25 && SETTINGS_BACKUP_BYTES == SETTINGS_BACKUP_LEGACY_BYTES + 2, "Backup fields");
 
 static void PutLe(uint8_t *bytes, uint32_t value, unsigned size)
 {
@@ -124,10 +123,10 @@ bool SettingsBackup_Encode(const Settings_t *settings, uint8_t bytes[SETTINGS_BA
 
 bool SettingsBackup_Decode(Settings_t *settings, const uint8_t *bytes, size_t size)
 {
-    if (!settings || !bytes || (size != SETTINGS_BACKUP_BYTES && size != LEGACY_BYTES) ||
+    if (!settings || !bytes || (size != SETTINGS_BACKUP_BYTES && size != SETTINGS_BACKUP_LEGACY_BYTES) ||
         memcmp(bytes, magic, sizeof(magic)))
         return false;
-    bool legacy = size == LEGACY_BYTES;
+    bool legacy = size == SETTINGS_BACKUP_LEGACY_BYTES;
     if (GetLe(bytes + VERSION_OFFSET, 2) != (legacy ? LEGACY_VERSION : BACKUP_VERSION) ||
         GetLe(bytes + LENGTH_OFFSET, 2) != size - PAYLOAD_OFFSET ||
         GetLe(bytes + CRC_OFFSET, 4) != BackupCrc(bytes, size))

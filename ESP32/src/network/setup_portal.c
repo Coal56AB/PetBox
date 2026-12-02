@@ -303,25 +303,53 @@ static bool Field(const char *form, const char *key, char *out, size_t capacity)
     return ok;
 }
 
-static bool ReceiveForm(httpd_req_t *request, char form[FORM_BYTES])
+static bool ReceiveBody(httpd_req_t *request, char *body)
 {
-    char type[48];
-    if (!request->content_len || request->content_len >= FORM_BYTES ||
-        httpd_req_get_hdr_value_str(request, "Content-Type", type, sizeof(type)) != ESP_OK ||
-        strncmp(type, "application/x-www-form-urlencoded", 33) != 0)
-        return false;
     int64_t deadline = esp_timer_get_time() + BODY_US;
     size_t used = 0;
     while (used < request->content_len) {
         if (esp_timer_get_time() >= deadline)
             return false;
-        int bytes = httpd_req_recv(request, form + used, request->content_len - used);
+        int bytes = httpd_req_recv(request, body + used, request->content_len - used);
         if (bytes <= 0)
             return false;
         used += bytes;
     }
-    form[used] = '\0';
-    return !memchr(form, '\0', used);
+    return esp_timer_get_time() < deadline;
+}
+
+static bool ReceiveForm(httpd_req_t *request, char form[FORM_BYTES])
+{
+    char type[48];
+    if (!request->content_len || request->content_len >= FORM_BYTES ||
+        httpd_req_get_hdr_value_str(request, "Content-Type", type, sizeof(type)) != ESP_OK ||
+        strncmp(type, "application/x-www-form-urlencoded", 33) != 0 || !ReceiveBody(request, form))
+        return false;
+    form[request->content_len] = '\0';
+    return !memchr(form, '\0', request->content_len);
+}
+
+/* Портал проверяет файл, владелец подтверждает применение на дисплее. */
+static esp_err_t StageBackup(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+
+    char type[32];
+    uint8_t bytes[SETTINGS_BACKUP_BYTES]; // Переносимый снимок по смещению байта
+    Settings_t snapshot;
+    size_t size = request->content_len;
+    if ((size != SETTINGS_BACKUP_LEGACY_BYTES && size != SETTINGS_BACKUP_BYTES) ||
+        httpd_req_get_hdr_value_str(request, "Content-Type", type, sizeof(type)) != ESP_OK ||
+        strcmp(type, "application/octet-stream") || !ReceiveBody(request, (char *)bytes) ||
+        !SettingsBackup_Decode(&snapshot, bytes, size)) {
+        Json(request, "400 Bad Request", "{\"error\":\"invalid\"}");
+        return ESP_FAIL;
+    }
+
+    if (!SettingsBrowser_StageBackup(&snapshot))
+        return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
+    return Json(request, "202 Accepted", "{\"staged\":true}");
 }
 
 static esp_err_t InvalidForm(httpd_req_t *request)
@@ -542,6 +570,7 @@ bool SetupPortal_Start(esp_netif_t *transport, char host[NETWORK_SETUP_HOST_BYTE
         { .uri = "/", .method = HTTP_GET, .handler = ShowPage },
         { .uri = "/api/state", .method = HTTP_GET, .handler = ShowState },
         { .uri = "/api/backup", .method = HTTP_GET, .handler = DownloadBackup },
+        { .uri = "/api/backup", .method = HTTP_POST, .handler = StageBackup },
         { .uri = "/api/wifi", .method = HTTP_POST, .handler = SetWifi },
         { .uri = "/api/places", .method = HTTP_GET, .handler = FindPlaces },
         { .uri = "/api/weather", .method = HTTP_POST, .handler = SetWeather },

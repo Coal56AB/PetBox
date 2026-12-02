@@ -2,7 +2,7 @@
 
 #include "ui/widgets.h"
 
-static Label_t caption, restore_label;
+static Label_t caption, restart_label, restore_label;
 static lv_obj_t *save_button, *restore_button;
 static SettingsBackupStatus_t shown;
 static bool (*allowed)(void);
@@ -40,7 +40,7 @@ static void Restore(lv_event_t *event)
     (void)event;
     if (!allowed())
         return;
-    if (shown == BACKUP_FOUND)
+    if (shown == BACKUP_FOUND || shown == BACKUP_BROWSER_FOUND)
         apply_action();
     else
         load_action();
@@ -62,6 +62,7 @@ void SettingsBackupScreen_Build(lv_obj_t *root, bool (*input_allowed)(void),
     lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 94);
     lv_obj_add_event_cb(card, DrawCard, LV_EVENT_DRAW_MAIN, NULL);
     caption.object = Ui_Label(root, 193, 230, "");
+    restart_label.object = Ui_Label(root, 207, 220, "С перезапуском");
     save_button = lv_obj_get_parent(Ui_Button(root, 180, 246, 170, "Сохранить"));
     lv_obj_add_event_cb(save_button, Save, LV_EVENT_CLICKED, NULL);
     restore_label.object = Ui_Button(root, 180, 298, 184, "");
@@ -79,17 +80,25 @@ void SettingsBackupScreen_Show(SettingsBackupStatus_t status, bool card)
         [BACKUP_SAVED] = "Копия сохранена", [BACKUP_FOUND] = "С перезапуском",
         [BACKUP_APPLYING] = "Восстановление", [BACKUP_BUSY] = "Устройство занято",
         [BACKUP_NO_CARD] = "Нет microSD", [BACKUP_MISSING] = "Копия не найдена",
-        [BACKUP_INVALID] = "Копия повреждена", [BACKUP_ERROR] = "Ошибка копии"
+        [BACKUP_INVALID] = "Копия повреждена", [BACKUP_ERROR] = "Ошибка копии",
+        [BACKUP_BROWSER_FOUND] = "Из браузера"
     };
     Ui_Text(&caption, "%s", labels[shown]);
+    lv_obj_set_y(caption.object, (shown == BACKUP_BROWSER_FOUND ? 180 : 193) - 13);
+    if (shown == BACKUP_BROWSER_FOUND)
+        lv_obj_clear_flag(restart_label.object, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(restart_label.object, LV_OBJ_FLAG_HIDDEN);
+
+    bool found = status == BACKUP_FOUND || status == BACKUP_BROWSER_FOUND;
     bool busy = status == BACKUP_SAVING || status == BACKUP_READING || status == BACKUP_APPLYING;
-    if (card && !busy && status != BACKUP_FOUND)
+    if (card && !busy && !found)
         lv_obj_clear_flag(save_button, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(save_button, LV_OBJ_FLAG_HIDDEN);
-    if (!busy && (card || status == BACKUP_FOUND)) {
-        Ui_Text(&restore_label, "%s", status == BACKUP_FOUND ? "Применить" : "Восстановить");
-        lv_obj_set_y(restore_button, (status == BACKUP_FOUND ? 246 : 298) - 21);
+    if (!busy && (card || found)) {
+        Ui_Text(&restore_label, "%s", found ? "Применить" : "Восстановить");
+        lv_obj_set_y(restore_button, (found ? 246 : 298) - 21);
         lv_obj_clear_flag(restore_button, LV_OBJ_FLAG_HIDDEN);
     }
     else
