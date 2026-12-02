@@ -30,7 +30,7 @@ typedef struct {
 } StationRecord_t;
 
 typedef enum {
-    COMMAND, IP_READY, DISCONNECTED, CREDENTIALS
+    COMMAND, IP_READY, DISCONNECTED, CREDENTIALS, RADIO_WAKE
 } MessageType_t;
 
 typedef struct {
@@ -39,7 +39,7 @@ typedef struct {
 } Message_t;
 
 static QueueHandle_t messages, snapshots, setup_snapshots;
-static atomic_bool overflow, credentials_pending;
+static atomic_bool overflow, credentials_pending, radio_active;
 static NetworkStatus_t status;
 static NetworkSetupInfo_t setup_info;
 static nvs_handle_t settings;
@@ -47,6 +47,8 @@ static StationRecord_t saved_station;
 static bool station_record_ready;
 static esp_netif_t *station, *access_point;
 static bool stack_ready, driver_ready, local_disconnect;
+static bool radio_power_applied;
+static wifi_ps_type_t saved_power_save;
 static wifi_config_t prior_config; // Подтвержденные данные до проверки новой сети
 static wifi_config_t candidate;    // Временные данные станции до DHCP
 static unsigned failures, auth_failures;
@@ -194,9 +196,36 @@ static void EndSetup(void)
     }
 }
 
+/* Режим драйвера принадлежит сетевой задаче и живет до освобождения потока. */
+static void RestoreWifiPower(void)
+{
+    if (radio_power_applied &&
+        (saved_power_save == WIFI_PS_NONE || esp_wifi_set_ps(saved_power_save) == ESP_OK))
+        radio_power_applied = false;
+}
+
+static void UpdateWifiPower(void)
+{
+    if (!driver_ready)
+        return;
+    if (status.phase != NETWORK_ONLINE || !atomic_load(&radio_active)) {
+        RestoreWifiPower();
+        return;
+    }
+
+    wifi_ps_type_t mode;
+    if (!radio_power_applied && esp_wifi_get_ps(&mode) == ESP_OK &&
+        (mode == WIFI_PS_NONE || esp_wifi_set_ps(WIFI_PS_NONE) == ESP_OK)) {
+        saved_power_save = mode;
+        radio_power_applied = true;
+    }
+}
+
 /* Отключение освобождает драйвер и интерфейсы, общая служба lwIP остается */
 static bool StopRadio(bool forget)
 {
+    if (driver_ready)
+        RestoreWifiPower();
     EndSetup();
     local_disconnect = false;
     connect_at = 0;
@@ -208,6 +237,8 @@ static bool StopRadio(bool forget)
     esp_netif_destroy_default_wifi(station);
     station = NULL;
     driver_ready = esp_wifi_deinit() != ESP_OK;
+    if (!driver_ready)
+        radio_power_applied = false;
     return stopped == ESP_OK && erased && !driver_ready;
 }
 
@@ -473,6 +504,8 @@ static void Command(NetworkCommand_t command)
 
 static void HandleMessage(Message_t message)
 {
+    if (message.type == RADIO_WAKE)
+        return;
     if (message.type == DISCONNECTED) {
         bool expected = local_disconnect && message.value == WIFI_REASON_ASSOC_LEAVE;
         local_disconnect = false;
@@ -535,6 +568,7 @@ static void NetworkTask(void *unused)
     if (status.enabled)
         StartStation();
     for (;;) {
+        UpdateWifiPower();
         NetworkClock_Update(status.phase == NETWORK_ONLINE);
         status.home_ssid[0] = '\0';
         status.home_ip[0] = '\0';
@@ -598,6 +632,16 @@ bool Network_Request(NetworkCommand_t command)
 {
     Message_t message = {COMMAND, (uintptr_t)command};
     return messages && xQueueSend(messages, &message, 0) == pdTRUE;
+}
+
+void Network_RadioActive(bool active)
+{
+    if (atomic_exchange(&radio_active, active) == active || !messages)
+        return;
+
+    /* Заполненная очередь уже будит владельца, последнее значение хранится отдельно. */
+    const Message_t wake = {RADIO_WAKE, 0};
+    xQueueSend(messages, &wake, 0);
 }
 
 /* SSID и пароль передаются ровно один раз и освобождаются сетевой задачей. */

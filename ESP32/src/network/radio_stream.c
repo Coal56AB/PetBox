@@ -18,6 +18,7 @@ enum {
     SETUP_TIMEOUT_MS = 6000,
     QUIET_TIMEOUT_MS = 8000,
     ROOM_WAIT_MS = 10,
+    RADIO_IDLE_MS = 2000,
 };
 
 typedef enum { RADIO_STOPPED, RADIO_OPEN, RADIO_EOF, RADIO_FAILED } RadioState_t;
@@ -222,20 +223,31 @@ static RadioState_t Receive(esp_http_client_handle_t client, uint32_t generation
     uint8_t data[READ_BYTES];
     int64_t received = 0;
     int64_t deadline = Now() + QUIET_TIMEOUT_MS;
-    bool paused = false;
+    int64_t full_since = -1;
+    bool idle = false;
     for (;;) {
         int room = Room(generation);
         if (room < 0 || !Online())
             return RADIO_FAILED;
         if (!room) {
-            paused = true;
+            int64_t now = Now();
+            if (full_since < 0)
+                full_since = now;
+            if (!idle && now - full_since >= RADIO_IDLE_MS) {
+                idle = true;
+                Network_RadioActive(false);
+            }
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ROOM_WAIT_MS));
             continue;
         }
         /* Заполненное кольцо не расходует срок ожидания сетевых данных. */
-        if (paused) {
-            paused = false;
+        if (full_since >= 0) {
+            full_since = -1;
             deadline = Now() + QUIET_TIMEOUT_MS;
+            if (idle) {
+                idle = false;
+                Network_RadioActive(true);
+            }
         }
         if (!PrepareIo(client, generation, deadline, IO_TIMEOUT_MS))
             return RADIO_FAILED;
@@ -328,7 +340,9 @@ static void RadioTask(void *context)
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
+        Network_RadioActive(true);
         RadioState_t result = Run(url, generation);
+        Network_RadioActive(false);
         portENTER_CRITICAL(&guard);
         if (shared.generation == generation)
             shared.state = result;
