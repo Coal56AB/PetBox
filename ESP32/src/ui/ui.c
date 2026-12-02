@@ -30,7 +30,7 @@ typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, CONNECTIONS, DIAG
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, WEATHER_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
     SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
-    GO_TRACKS, GO_SPEECH, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_WEATHER, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
+    GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_WEATHER, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
     DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO, SEEK_BACK, SEEK_FORWARD } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
@@ -156,7 +156,7 @@ static void Click(lv_event_t *event)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
     static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE,
-        ARCHIVE_PAGE, TRACKS_PAGE, SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, DIAGNOSTICS, WEATHER_PAGE };
+        ARCHIVE_PAGE, TRACKS_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, DIAGNOSTICS, WEATHER_PAGE };
     if (action <= GO_WEATHER) {
         target = destination[action];
         return;
@@ -575,9 +575,6 @@ static void Build(Page_t id)
     lv_obj_t *title = Ui_Label(view->root, id == PLAYER || id == RECORDER ? 50 : 40,
         id == RECORDER ? 150 : 210, titles[id]);
     if (id == RECORDER) {
-        lv_obj_set_x(title, -55);
-        lv_obj_t *speech = lv_obj_get_parent(Button(view, 245, 53, 78, "Речь", GO_SPEECH));
-        lv_obj_set_height(speech, 36);
         UtilityArt_Attach(view->root, ART_RECORDER);
         view->value.object = Ui_Label(view->root, 190, 270, "");
         view->detail.object = Ui_Label(view->root, 217, 300, "");
