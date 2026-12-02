@@ -749,22 +749,29 @@ static void DrawPreview(lv_event_t *event)
     PreviewPart(ctx, x + 51, y + 32, 30, 11, BACKGROUND);
 }
 
-/* Предпросмотр обновляется при движении, запись следует после отпускания */
-static void PaletteSlider(lv_event_t *event)
+/* Шкала получает конечную координату только после проверки жеста */
+static void PaletteRelease(int x)
 {
-    lv_event_code_t code = lv_event_get_code(event);
-    if (screen_loading || page != PALETTE || touch.blocked)
-        return;
-    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+    for (unsigned channel = 0; channel < 3; ++channel) {
+        lv_obj_t *slider = channels[channel];
+        lv_area_t area;
+        lv_obj_get_click_area(slider, &area);
+        if (touch.origin_x < area.x1 || touch.origin_x > area.x2 ||
+            touch.origin_y < area.y1 || touch.origin_y > area.y2)
+            continue;
+
+        lv_obj_get_coords(slider, &area);
+        int left = area.x1 + lv_obj_get_style_pad_left(slider, LV_PART_MAIN);
+        int width = lv_area_get_width(&area) - (left - area.x1) -
+            lv_obj_get_style_pad_right(slider, LV_PART_MAIN);
+        uint32_t value = LV_CLAMP(0, ((x - left) * 255 + width / 2) / width, 255);
+        unsigned shift = 16 - 8 * channel;
+        draft_colors[color_role] = (draft_colors[color_role] & ~(0xffu << shift)) | (value << shift);
+        lv_slider_set_value(slider, value, LV_ANIM_OFF);
+        lv_obj_invalidate(palette_preview);
         SavePalette();
         return;
     }
-    if (code != LV_EVENT_VALUE_CHANGED)
-        return;
-    unsigned shift = (unsigned)(uintptr_t)lv_event_get_user_data(event);
-    uint32_t value = lv_slider_get_value(lv_event_get_target(event));
-    draft_colors[color_role] = (draft_colors[color_role] & ~(0xffu << shift)) | (value << shift);
-    lv_obj_invalidate(palette_preview);
 }
 
 /* Выбранная деталь получает обводку, компоненты RGB следуют за ее цветом */
@@ -803,6 +810,7 @@ static void BuildPalette(View_t *view)
         lv_obj_set_x(label, -118);
         lv_obj_t *slider = lv_slider_create(view->root);
         channels[channel] = slider;
+        lv_obj_clear_flag(slider, LV_OBJ_FLAG_CLICKABLE);
         lv_slider_set_range(slider, 0, 255);
         lv_obj_set_pos(slider, 96, y - 5);
         lv_obj_set_size(slider, 188, 10);
@@ -810,7 +818,6 @@ static void BuildPalette(View_t *view)
         lv_obj_set_style_bg_color(slider, lv_color_hex(CARD), LV_PART_MAIN);
         lv_obj_set_style_bg_color(slider, lv_color_hex(tint[channel]), LV_PART_INDICATOR);
         lv_obj_set_style_bg_color(slider, lv_color_hex(tint[channel]), LV_PART_KNOB);
-        lv_obj_add_event_cb(slider, PaletteSlider, LV_EVENT_ALL, (void *)(uintptr_t)(16 - 8 * channel));
     }
     Button(view, 180, 291, 140, "Исходная", PALETTE_RESET);
 }
@@ -888,11 +895,14 @@ void Ui_Touch(bool down, int x, int y)
         app->pet.tracking = false;
         return;
     }
-    if (page == PALETTE && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
-        lv_point_t origin = {touch.origin_x, touch.origin_y};
-        for (unsigned channel = 0; channel < 3; ++channel)
-            if (lv_obj_hit_test(channels[channel], &origin))
-                return;
+    if (page == PALETTE && released) {
+        if (action == TOUCH_SWIPE_LEFT)
+            target = FACE;
+        else if (action == TOUCH_SWIPE_RIGHT)
+            target = SETTINGS;
+        else
+            PaletteRelease(x);
+        return;
     }
     if (action == TOUCH_SWIPE_RIGHT && page == NETWORK_PAGE) {
         target = CONNECTIONS;
@@ -915,7 +925,7 @@ void Ui_Touch(bool down, int x, int y)
         target = DIAGNOSTICS;
         return;
     }
-    if (action == TOUCH_SWIPE_RIGHT && (page == PALETTE || page == SOUND_LOCATOR || page == EDITOR || page == ALARMS ||
+    if (action == TOUCH_SWIPE_RIGHT && (page == SOUND_LOCATOR || page == EDITOR || page == ALARMS ||
         page == PET_NAME_PAGE || page == NIGHT_PAGE || page == DIAGNOSTICS)) {
         target = page == EDITOR || page == ALARMS ? CLOCK : SETTINGS;
         return;
@@ -1227,8 +1237,6 @@ void Ui_Update(void)
         was_ringing = ringing;
     }
     if (target != page) {
-        if (page == PALETTE)
-            SavePalette();
         if (page == NETWORK_PAGE)
             NetworkScreen_Leave();
         if (page == WEATHER_PAGE)
