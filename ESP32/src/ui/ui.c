@@ -27,11 +27,11 @@
 LV_FONT_DECLARE(petbox_font);
 LV_FONT_DECLARE(lv_font_montserrat_48);
 /* Основные утилиты идут подряд в порядке вертикального листания */
-typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, WEATHER_PAGE, SETTINGS, CONNECTIONS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
+typedef enum { FACE, TIMER, RECORDER, PLAYER, WEATHER_PAGE, CLOCK, CONNECTIONS, SETTINGS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, NETWORK_SETUP_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
     SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, UTILITY_PREFS, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
-    GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_WEATHER, GO_NETWORK_SETUP, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
+    GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
     DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO, CLOCK_ZONE_CITY, CLOCK_ZONE_MANUAL, SEEK_BACK, SEEK_FORWARD } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
@@ -57,6 +57,11 @@ static Page_t page, target;
 static Page_t last_utility = CLOCK, prefs_owner = CLOCK;
 static Label_t prefs_title, prefs_primary, prefs_second, prefs_value;
 static lv_obj_t *prefs_minus, *prefs_plus, *prefs_volume;
+static lv_obj_t *clock_period_minus, *clock_period_plus, *clock_alarm_button;
+static Label_t clock_period_value;
+static const unsigned clock_period_seconds[] = {5, 10, 15, 20, 30, 45, 60, 120}; // Период по индексу поля, с
+static int64_t clock_slide_started_ms; // Вход на экран часов, мс
+static bool clock_weather_focus; // Действующий вид прогноза
 
 bool Ui_FaceVisible(void)
 {
@@ -96,14 +101,14 @@ static Label_t free_memory[MEMORY_COUNT]; // Свободные КБ по Memory
 
 static bool IsUtility(Page_t id)
 {
-    return id >= CLOCK && id <= CONNECTIONS;
+    return id >= TIMER && id <= SETTINGS;
 }
 
 /* Кольцевой порядок дает доступ к настройкам и системе также от часов вниз */
 static Page_t NextUtility(Page_t id, int step)
 {
-    int count = CONNECTIONS - CLOCK + 1;
-    return (Page_t)(CLOCK + (id - CLOCK + count + step) % count);
+    int count = SETTINGS - TIMER + 1;
+    return (Page_t)(TIMER + (id - TIMER + count + step) % count);
 }
 
 /* Календарное поле остается в допустимом диапазоне после изменения месяца */
@@ -148,6 +153,23 @@ static void ChangeUtilityPrefs(Action_t action)
         if (action == LESS || action == MORE)
             App_Adjust(app, SET_VOLUME, action == LESS ? -5 : 5);
     }
+    else if (prefs_owner == CLOCK && action != ACTION) {
+        if (action == NEXT) {
+            if (*flags & UTILITY_CLOCK_SLIDESHOW)
+                *flags = (*flags & ~UTILITY_CLOCK_SLIDESHOW) | UTILITY_CLOCK_NO_WEATHER;
+            else if (*flags & UTILITY_CLOCK_NO_WEATHER)
+                *flags &= ~UTILITY_CLOCK_NO_WEATHER;
+            else
+                *flags |= UTILITY_CLOCK_SLIDESHOW;
+        }
+        else if (*flags & UTILITY_CLOCK_SLIDESHOW) {
+            int index = (*flags & UTILITY_CLOCK_PERIOD_MASK) >> UTILITY_CLOCK_PERIOD_SHIFT;
+            int last = sizeof(clock_period_seconds) / sizeof(*clock_period_seconds) - 1;
+            index = action == MORE ? LV_MIN(index + 1, last) : LV_MAX(index - 1, 0);
+            *flags = (*flags & ~UTILITY_CLOCK_PERIOD_MASK) | (index << UTILITY_CLOCK_PERIOD_SHIFT);
+        }
+        Services_Save(&app->settings);
+    }
     else if (prefs_owner == TIMER && action == ACTION) {
         unsigned mode = ((*flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT) + 1;
         timer_view = mode % TIMER_MODE_COUNT;
@@ -159,7 +181,7 @@ static void ChangeUtilityPrefs(Action_t action)
             [CLOCK] = UTILITY_CLOCK_TEXT, [WEATHER_PAGE] = UTILITY_WEATHER_COMPACT,
             [RECORDER] = UTILITY_RECORDER_NO_METER, [CONNECTIONS] = UTILITY_CONNECTION_STATIC
         };
-        *flags ^= action == NEXT ? UTILITY_CLOCK_NO_WEATHER : toggles[prefs_owner];
+        *flags ^= toggles[prefs_owner];
         if (prefs_owner == CONNECTIONS)
             NetworkScreen_AnimationEnabled((*flags & UTILITY_CONNECTION_STATIC) == 0);
         Services_Save(&app->settings);
@@ -197,7 +219,7 @@ static void Click(lv_event_t *event)
         return;
     }
     static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE,
-        ARCHIVE_PAGE, TRACKS_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, DIAGNOSTICS, WEATHER_PAGE, NETWORK_SETUP_PAGE };
+        ARCHIVE_PAGE, TRACKS_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, DIAGNOSTICS, NETWORK_SETUP_PAGE };
     if (action <= GO_NETWORK_SETUP) {
         target = destination[action];
         return;
@@ -573,7 +595,6 @@ static void DrawPreference(lv_event_t *event)
         if (lv_event_get_user_data(event)) {
             lv_point_t center = {x, y};
             WeatherScreen_DrawIcon(context, center, 2, 43);
-            PrefsSwitch(context, box.x2 - 61, y, !(flags & UTILITY_CLOCK_NO_WEATHER));
         }
         else if (!(flags & UTILITY_CLOCK_TEXT))
             PrefsClockSample(context, (box.x1 + box.x2 + 1) / 2 - 55, y - 15);
@@ -644,11 +665,15 @@ static void Build(Page_t id)
     }
     if (id == UTILITY_PREFS) {
         prefs_title.object = Ui_Label(view->root, 59, 260, "");
-        prefs_primary.object = Button(view, 180, 133, 220, "", ACTION);
+        prefs_primary.object = Button(view, 180, 121, 220, "", ACTION);
         lv_obj_t *primary = lv_obj_get_parent(prefs_primary.object);
         lv_obj_set_height(primary, 55);
         lv_obj_add_event_cb(primary, DrawPreference, LV_EVENT_DRAW_MAIN_END, NULL);
-        prefs_second.object = Button(view, 180, 201, 220, "", NEXT);
+        prefs_second.object = Button(view, 180, 183, 220, "", NEXT);
+        lv_obj_align(prefs_second.object, LV_ALIGN_LEFT_MID, 59, 0);
+        clock_period_minus = lv_obj_get_parent(Button(view, 94, 242, 48, "-", LESS));
+        clock_period_plus = lv_obj_get_parent(Button(view, 266, 242, 48, "+", MORE));
+        clock_period_value.object = Ui_Label(view->root, 243, 100, "");
         lv_obj_add_event_cb(lv_obj_get_parent(prefs_second.object), DrawPreference, LV_EVENT_DRAW_MAIN_END, (void *)1);
         prefs_value.object = Ui_Label(view->root, 139, 120, "");
         prefs_minus = lv_obj_get_parent(Button(view, 93, 139, 48, "-", LESS));
@@ -664,7 +689,7 @@ static void Build(Page_t id)
         lv_obj_set_style_radius(prefs_volume, LV_RADIUS_CIRCLE, LV_PART_MAIN);
         lv_obj_set_style_radius(prefs_volume, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
         lv_obj_clear_flag(prefs_volume, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        Button(view, 180, 278, 148, "Готово", SECONDARY);
+        Button(view, 180, 302, 148, "Готово", SECONDARY);
         return;
     }
     if (id == NETWORK_PAGE) {
@@ -726,7 +751,7 @@ static void Build(Page_t id)
         lv_obj_set_style_text_color(view->detail.object, lv_color_hex(MINT), 0);
         view->value.object = Ui_Label(view->root, 174, 280, "");
         view->action.object = Button(view, 105, 253, 146, "Дата и время", GO_EDIT);
-        Button(view, 255, 253, 146, "Будильники", GO_ALARMS);
+        clock_alarm_button = lv_obj_get_parent(Button(view, 255, 253, 146, "Будильники", GO_ALARMS));
         clock_power.object = Ui_Label(view->root, 297, 178, "");
         lv_obj_set_style_text_color(clock_power.object, lv_color_hex(0x9ab4b7), 0);
         return;
@@ -803,9 +828,8 @@ static void Build(Page_t id)
         lv_obj_set_height(lv_obj_get_parent(device), 30);
     }
     else if (id == CONNECTIONS) {
-        NetworkScreen_StyleLink(Button(view, 180, 104, 244, "Подключение", GO_NETWORK_SETUP), CONNECTION_SETUP);
-        NetworkScreen_StyleLink(Button(view, 180, 180, 244, "Wi-Fi", GO_NETWORK), CONNECTION_WIFI);
-        NetworkScreen_StyleLink(Button(view, 180, 256, 244, "Погода", GO_WEATHER), CONNECTION_WEATHER);
+        NetworkScreen_StyleLink(Button(view, 180, 135, 244, "Подключение", GO_NETWORK_SETUP), CONNECTION_SETUP);
+        NetworkScreen_StyleLink(Button(view, 180, 221, 244, "Wi-Fi", GO_NETWORK), CONNECTION_WIFI);
     }
     else if (id == DIAGNOSTICS) {
         UtilityArt_Attach(view->root, ART_DEVICE);
@@ -848,6 +872,8 @@ static void Build(Page_t id)
 
 static void Visible(lv_obj_t *object, bool visible)
 {
+    if (lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN) == !visible)
+        return;
     if (visible)
         lv_obj_clear_flag(object, LV_OBJ_FLAG_HIDDEN);
     else
@@ -868,6 +894,10 @@ static void RefreshUtilityPrefs(void)
     lv_obj_t *second = lv_obj_get_parent(prefs_second.object);
     Visible(primary, prefs_owner != PLAYER);
     Visible(second, prefs_owner == CLOCK);
+    bool slideshow = prefs_owner == CLOCK && (flags & UTILITY_CLOCK_SLIDESHOW);
+    Visible(clock_period_minus, slideshow);
+    Visible(clock_period_plus, slideshow);
+    Visible(clock_period_value.object, slideshow);
     Visible(prefs_value.object, prefs_owner == PLAYER);
     Visible(prefs_minus, prefs_owner == PLAYER);
     Visible(prefs_plus, prefs_owner == PLAYER);
@@ -882,6 +912,11 @@ static void RefreshUtilityPrefs(void)
     switch (prefs_owner) {
     case CLOCK:
         Ui_Text(&prefs_primary, flags & UTILITY_CLOCK_TEXT ? "12:34" : "");
+        Ui_Text(&prefs_second, "%s", slideshow ? "Слайд-шоу" :
+            flags & UTILITY_CLOCK_NO_WEATHER ? "Без погоды" : "С погодой");
+        if (slideshow)
+            Ui_Text(&clock_period_value, "%u с", clock_period_seconds[
+                (flags & UTILITY_CLOCK_PERIOD_MASK) >> UTILITY_CLOCK_PERIOD_SHIFT]);
         break;
     case WEATHER_PAGE:
         Ui_Text(&prefs_primary, flags & UTILITY_WEATHER_COMPACT ? "Кратко" : "Подробно");
@@ -1171,7 +1206,7 @@ void Ui_Touch(bool down, int x, int y)
     }
     if (action == TOUCH_SWIPE_RIGHT && page == WEATHER_PAGE) {
         if (!WeatherScreen_Back())
-            target = CONNECTIONS;
+            target = FACE;
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == ARCHIVE_PAGE || page == SPEECH_PAGE)) {
@@ -1267,7 +1302,7 @@ static void RefreshClockEditor(View_t *view)
 }
 
 /* Измененные значения служебного экрана используют постоянные строки */
-static void Refresh(View_t *view)
+static void Refresh(View_t *view, int64_t now)
 {
     static const char *const weekdays[] = { "Воскресенье", "Понедельник", "Вторник", "Среда",
         "Четверг", "Пятница", "Суббота" };
@@ -1294,10 +1329,19 @@ static void Refresh(View_t *view)
     case SOUND_LOCATOR:
         RefreshLocator(view);
         break;
-    case CLOCK:
-        ClockFace_Update(view->root, date, app->sensors.clock_valid,
-            (app->settings.utility_flags & UTILITY_CLOCK_TEXT) != 0,
-            (app->settings.utility_flags & UTILITY_CLOCK_NO_WEATHER) == 0);
+    case CLOCK: {
+        uint16_t flags = app->settings.utility_flags;
+        unsigned period_ms = 1000 * clock_period_seconds[(flags & UTILITY_CLOCK_PERIOD_MASK) >> UTILITY_CLOCK_PERIOD_SHIFT];
+        bool weather_focus = clock_weather_focus;
+        if (!touch.down)
+            weather_focus = (flags & UTILITY_CLOCK_SLIDESHOW) && ((now - clock_slide_started_ms) / period_ms) % 2;
+        clock_weather_focus = ClockFace_Update(view->root, date, app->sensors.clock_valid,
+            (flags & UTILITY_CLOCK_TEXT) != 0, (flags & UTILITY_CLOCK_NO_WEATHER) == 0, weather_focus);
+        Visible(clock_power.object, !clock_weather_focus && Setting_Value(&app->settings, SET_DETAIL));
+        Visible(view->value.object, !clock_weather_focus);
+        Visible(view->detail.object, !clock_weather_focus);
+        Visible(lv_obj_get_parent(view->action.object), !clock_weather_focus);
+        Visible(clock_alarm_button, !clock_weather_focus);
         Ui_Text(&clock_power, "%s", battery_text);
         Ui_Text(&view->value, "%s", app->sensors.clock_valid ? "" : "Время неизвестно");
         if (app->sensors.clock_valid)
@@ -1309,6 +1353,7 @@ static void Refresh(View_t *view)
         else
             Ui_Text(&view->detail, "%s", app->sensors.clock_valid ? weekdays[date->tm_wday] : "");
         break;
+    }
     case EDITOR:
         RefreshClockEditor(view);
         break;
@@ -1559,6 +1604,10 @@ void Ui_Update(void)
             ApplyUtilityStyle(page);
         if (page == UTILITY_PREFS)
             RefreshUtilityPrefs();
+        if (page == CLOCK) {
+            clock_slide_started_ms = now;
+            clock_weather_focus = false;
+        }
         if (page == WEATHER_PAGE)
             WeatherScreen_SetCompact((app->settings.utility_flags & UTILITY_WEATHER_COMPACT) != 0);
         if (page == PALETTE) {
@@ -1621,6 +1670,6 @@ void Ui_Update(void)
             app->audio.speech_playing, app->audio.speech_gateway && app->audio.speech_status == SPEECH_STATUS_READY &&
             !app->audio.speech_playing, app->audio.speech_reply, app->speech_answer);
     else
-        Refresh(&pages[page]);
+        Refresh(&pages[page], now);
     next_frame = now + (page == FACE ? 16 : page == DIAGNOSTICS ? 500 : 80);
 }

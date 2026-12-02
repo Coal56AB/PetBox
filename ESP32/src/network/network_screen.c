@@ -130,24 +130,7 @@ static void DrawLink(lv_event_t *event)
     line.round_start = true;
     line.round_end = true;
     ConnectionLink_t link = (ConnectionLink_t)(uintptr_t)lv_event_get_user_data(event);
-    if (link == CONNECTION_WEATHER) {
-        static const int rays[][4] = { // Начало и конец луча относительно центра, пиксели
-            {-16, 0, -12, 0}, {12, 0, 16, 0}, {0, -16, 0, -12}, {0, 12, 0, 16},
-            {-11, -11, -8, -8}, {8, 8, 11, 11}, {-11, 11, -8, 8}, {8, -8, 11, -11}
-        };
-        line.color = lv_color_hex(0xffba70);
-        lv_draw_arc_dsc_t disk;
-        lv_draw_arc_dsc_init(&disk);
-        disk.color = line.color;
-        disk.width = 2;
-        lv_draw_arc(context, &disk, &center, 9, 0, 360);
-        for (unsigned i = 0; i < sizeof(rays) / sizeof(*rays); ++i) {
-            lv_point_t start = {center.x + rays[i][0], center.y + rays[i][1]};
-            lv_point_t end = {center.x + rays[i][2], center.y + rays[i][3]};
-            lv_draw_line(context, &line, &start, &end);
-        }
-    }
-    else if (link == CONNECTION_SETUP) {
+    if (link == CONNECTION_SETUP) {
         static const int handles[] = {-5, 6, -2}; // Смещение переключателя по ряду, пиксели
         line.color = lv_color_hex(MINT);
         lv_draw_rect_dsc_t handle;
