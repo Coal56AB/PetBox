@@ -109,6 +109,10 @@
         .music-controls svg { width: 22px; height: 22px; fill: currentColor; }
         .setting-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
         .setting-grid label { display: grid; align-content: space-between; gap: .26rem; margin: 0; }
+        .pet-settings { display: grid; gap: .65rem; margin-top: .65rem; }
+        .pet-settings label { display: grid; align-content: space-between; gap: .26rem; margin: 0; }
+        .pet-name-form { grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .45rem; }
+        .pet-name-form button { padding: 0 .75rem; }
         .alarm-panel summary { cursor: pointer; font-size: 1.2rem; font-weight: 720; }
         .alarm-panel form { margin-top: .8rem; }
         .alarm-panel fieldset { display: grid; min-width: 0; gap: .65rem; margin: 0; padding: 0; border: 0; }
@@ -150,6 +154,7 @@
             .settings-panel { margin-top: 18px; }
             .panel { padding: 22px; }
             .setting-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+            .pet-settings { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
         }
     </style>
 </head>
@@ -241,13 +246,22 @@
     </section>
     <section class="panel settings-panel" aria-labelledby="settings-title">
         <header class="head"><h2 id="settings-title">Устройство</h2></header>
-        <div class="setting-grid" id="device-settings">
-            <label>Яркость, %<input type="number" step="1" inputmode="numeric" name="brightness" disabled></label>
-            <label>Громкость, %<input type="number" step="1" inputmode="numeric" name="volume" disabled></label>
-            <label>Чувствительность, %<input type="number" step="1" inputmode="numeric" name="sensitivity" disabled></label>
-            <label>Сон, мин<input type="number" step="1" inputmode="numeric" name="sleep" disabled></label>
-            <label>Звуки<select name="sounds" disabled><option value="0">Выкл.</option><option value="1">Вкл.</option></select></label>
-            <label>Не беспокоить<select name="dnd" disabled><option value="0">Выкл.</option><option value="1">Вкл.</option></select></label>
+        <div id="device-settings">
+            <div class="setting-grid">
+                <label>Яркость, %<input type="number" step="1" inputmode="numeric" name="brightness" disabled></label>
+                <label>Громкость, %<input type="number" step="1" inputmode="numeric" name="volume" disabled></label>
+                <label>Чувствительность, %<input type="number" step="1" inputmode="numeric" name="sensitivity" disabled></label>
+                <label>Сон, мин<input type="number" step="1" inputmode="numeric" name="sleep" disabled></label>
+                <label>Звуки<select name="sounds" disabled><option value="0">Выкл.</option><option value="1">Вкл.</option></select></label>
+                <label>Не беспокоить<select name="dnd" disabled><option value="0">Выкл.</option><option value="1">Вкл.</option></select></label>
+            </div>
+            <div class="pet-settings">
+                <label>Характер<select name="temperament" disabled><option value="0">Спокойный</option><option value="1">Обычный</option><option value="2">Живой</option></select></label>
+                <form class="pet-name-form" id="pet-name-form">
+                    <label>Имя питомца<input id="pet-name" maxlength="12" pattern="[A-Za-zА-Яа-яЁё0-9]+(?: [A-Za-zА-Яа-яЁё0-9]+)*" autocomplete="off" spellcheck="false" required disabled></label>
+                    <button class="secondary" id="pet-name-save" type="submit" disabled>Готово</button>
+                </form>
+            </div>
         </div>
         <p class="note" id="settings-note" role="status"></p>
     </section>
@@ -300,7 +314,8 @@
     const element = id => document.getElementById(id);
     const wifi = element('wifi');
     const settings = element('device-settings');
-    const settingFields = [...settings.querySelectorAll('input, select')];
+    const settingFields = [...settings.querySelectorAll('input[name], select[name]')];
+    const petName = element('pet-name');
     const music = element('music-controls');
     const musicButtons = [...music.querySelectorAll('button')];
     const alarm = element('alarm');
@@ -322,6 +337,7 @@
     let searching = false;
     let saving = false;
     let settingsBusy = false;
+    let nameDrafted = false;
     let musicCommand = '';
     let latest = {};
     let selected;
@@ -397,6 +413,8 @@
         search.disabled = !ready || searching || saving;
         save.disabled = !ready || saving;
         for (const field of settingFields) field.disabled = settingsBusy || !latest.settings?.[field.name];
+        petName.disabled = settingsBusy || typeof latest.petName !== 'string';
+        element('pet-name-save').disabled = petName.disabled || !nameDrafted;
         element('alarm-fields').disabled = settingsBusy || !latest.alarms?.[Number(alarmSlot.value)];
         element('alarm-save').disabled = !alarmDrafts.has(Number(alarmSlot.value));
         const playback = latest.music;
@@ -428,6 +446,7 @@
             }
             if (!settingsBusy && document.activeElement !== field) field.value = setting.value;
         }
+        if (!nameDrafted && !settingsBusy) petName.value = latest.petName || '';
     }
 
     function showAlarm() {
@@ -592,6 +611,48 @@
         }
     });
 
+    async function saveSetting(key, value) {
+        settingsBusy = true;
+        controls();
+        note('settings-note', 'Сохранение');
+        try {
+            const submitted = await request('/api/settings', {key, value});
+            const result = await waitForSettings(submitted.serial);
+            if (result.pending) {
+                note('settings-note', 'Нет подтверждения записи', 'error');
+            } else if (result.saved) {
+                note('settings-note', 'Сохранено', 'success');
+                return true;
+            } else {
+                note('settings-note', 'Ошибка записи', 'error');
+            }
+        } catch (error) {
+            note('settings-note', error.name === 'AbortError' ? 'Ответ не получен' : error.message, 'error');
+        } finally {
+            settingsBusy = false;
+            controls();
+        }
+        return false;
+    }
+
+    petName.addEventListener('input', () => {
+        nameDrafted = petName.value !== latest.petName;
+        note('settings-note', '');
+        controls();
+    });
+
+    element('pet-name-form').addEventListener('submit', async event => {
+        event.preventDefault();
+        if (petName.disabled || !nameDrafted) return;
+
+        const name = petName.value;
+        if (await saveSetting('petName', name)) {
+            latest.petName = name;
+            nameDrafted = false;
+            controls();
+        }
+    });
+
     settings.addEventListener('change', async event => {
         const field = event.target;
         const setting = latest.settings?.[field.name];
@@ -603,28 +664,9 @@
             return;
         }
         if (value === setting.value) return;
-
-        settingsBusy = true;
-        controls();
-        note('settings-note', 'Сохранение');
-        try {
-            const submitted = await request('/api/settings', {key: field.name, value});
-            const result = await waitForSettings(submitted.serial);
-            if (result.pending) {
-                note('settings-note', 'Нет подтверждения записи', 'error');
-            } else if (result.saved) {
-                latest.settings[field.name].value = value;
-                note('settings-note', 'Сохранено', 'success');
-            } else {
-                note('settings-note', 'Ошибка записи', 'error');
-            }
-        } catch (error) {
-            note('settings-note', error.name === 'AbortError' ? 'Ответ не получен' : error.message, 'error');
-        } finally {
-            field.value = latest.settings?.[field.name]?.value ?? setting.value;
-            settingsBusy = false;
-            controls();
-        }
+        if (await saveSetting(field.name, value))
+            latest.settings[field.name].value = value;
+        field.value = latest.settings?.[field.name]?.value ?? setting.value;
     });
 
     element('reveal').addEventListener('click', event => {

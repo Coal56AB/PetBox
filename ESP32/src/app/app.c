@@ -140,15 +140,18 @@ void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT])
     Services_Save(&app->settings);
 }
 
-bool App_SetPetName(App_t *app, const char *name)
+bool App_SetPetName(App_t *app, const char *name, uint32_t *write_serial)
 {
     if (!Settings_PetNameValid(name))
         return false;
+    uint32_t written = 0;
     if (strcmp(app->settings.pet_name, name)) {
         memset(app->settings.pet_name, 0, sizeof(app->settings.pet_name));
         memcpy(app->settings.pet_name, name, strlen(name) + 1);
-        Services_Save(&app->settings);
+        written = Services_Save(&app->settings);
     }
+    if (write_serial)
+        *write_serial = written;
     return true;
 }
 

@@ -482,7 +482,7 @@ static bool NameInputAllowed(void)
 
 static bool SavePetName(const char *name)
 {
-    if (!NameInputAllowed() || !App_SetPetName(app, name))
+    if (!NameInputAllowed() || !App_SetPetName(app, name, NULL))
         return false;
     target = SETTINGS;
     return true;

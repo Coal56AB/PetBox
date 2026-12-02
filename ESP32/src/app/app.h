@@ -59,7 +59,7 @@ void App_SetPace(App_t *app, PaceSample_t field, uint16_t speed);
 /* Сохраняет палитру после завершенного изменения */
 void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT]);
 /* Сохраняет подтвержденное имя питомца. */
-bool App_SetPetName(App_t *app, const char *name);
+bool App_SetPetName(App_t *app, const char *name, uint32_t *write_serial);
 /* Сохраняет границы ночного режима в минутах от полуночи. */
 void App_SetNightSchedule(App_t *app, unsigned start, unsigned end);
 /* Меняет длительность остановленного таймера */

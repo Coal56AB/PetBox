@@ -134,7 +134,8 @@ static const struct {
     { SET_SOUNDS, "sounds" },
     { SET_SENSE, "sensitivity" },
     { SET_SLEEP, "sleep" },
-    { SET_DND, "dnd" }
+    { SET_DND, "dnd" },
+    { SET_TEMPERAMENT, "temperament" }
 };
 
 static bool AddAlarms(cJSON *root, const AlarmConfig_t alarms[ALARM_COUNT])
@@ -167,7 +168,7 @@ static bool AddSettings(cJSON *root)
         return true;
 
     cJSON *settings = cJSON_AddObjectToObject(root, "settings");
-    if (!settings)
+    if (!settings || !cJSON_AddStringToObject(root, "petName", snapshot.pet_name))
         return false;
     for (unsigned index = 0; index < sizeof(portal_settings) / sizeof(*portal_settings); ++index) {
         Setting_t setting = portal_settings[index].setting;
@@ -255,7 +256,7 @@ static esp_err_t ShowState(httpd_req_t *request)
         ok = cJSON_AddNumberToObject(root, "latitude", weather.latitude_cdeg) &&
             cJSON_AddNumberToObject(root, "longitude", weather.longitude_cdeg);
     ok = ok && AddSettings(root) && AddMusic(root, &audio) && AddDiagnostics(root, sensors.battery_mv);
-    char body[1180 + 6 * AUDIO_TRACK_TITLE_BYTES + 640];
+    char body[1180 + 6 * AUDIO_TRACK_TITLE_BYTES + 768];
     ok = ok && cJSON_PrintPreallocated(root, body, sizeof(body), false);
     cJSON_Delete(root);
     return ok ? Json(request, "200 OK", body) : Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
@@ -375,11 +376,22 @@ static esp_err_t SetDeviceSetting(httpd_req_t *request)
     if (!Allow(request))
         return ESP_FAIL;
     char form[FORM_BYTES], key[16];
-    uint32_t value;
-    if (!ReceiveForm(request, form) || !Field(form, "key", key, sizeof(key)) ||
-        !UnsignedField(form, "value", &value))
+    if (!ReceiveForm(request, form) || !Field(form, "key", key, sizeof(key)))
         return InvalidForm(request);
 
+    uint32_t serial;
+    if (!strcmp(key, "petName")) {
+        char name[PET_NAME_BYTES];
+        if (!Field(form, "value", name, sizeof(name)) || !Settings_PetNameValid(name))
+            return InvalidForm(request);
+        if (!SettingsBrowser_RequestPetName(name, &serial))
+            return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
+        return SettingAccepted(request, serial);
+    }
+
+    uint32_t value;
+    if (!UnsignedField(form, "value", &value))
+        return InvalidForm(request);
     Setting_t setting = SET_COUNT;
     for (unsigned index = 0; index < sizeof(portal_settings) / sizeof(*portal_settings); ++index) {
         if (!strcmp(key, portal_settings[index].key)) {
@@ -390,7 +402,6 @@ static esp_err_t SetDeviceSetting(httpd_req_t *request)
     if (setting == SET_COUNT || value < Setting_Min(setting) || value > Setting_Max(setting))
         return InvalidForm(request);
 
-    uint32_t serial;
     if (!SettingsBrowser_Request(setting, value, &serial))
         return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
     return SettingAccepted(request, serial);

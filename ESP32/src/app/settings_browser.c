@@ -5,7 +5,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
-typedef enum { BROWSER_SETTING, BROWSER_ALARM } BrowserChangeKind_t;
+typedef enum { BROWSER_SETTING, BROWSER_ALARM, BROWSER_PET_NAME } BrowserChangeKind_t;
 
 typedef struct {
     Setting_t field; // Параметр запроса
@@ -18,11 +18,12 @@ typedef struct {
 } BrowserAlarm_t;
 
 typedef struct {
-    BrowserChangeKind_t kind; // Домашняя настройка или будильник
+    BrowserChangeKind_t kind; // Вид запроса браузера
     uint32_t serial;          // Номер запроса браузера
     union {
         BrowserSetting_t setting; // Поля настройки при BROWSER_SETTING
         BrowserAlarm_t alarm;     // Поля расписания при BROWSER_ALARM
+        char name[PET_NAME_BYTES]; // UTF-8 по индексу байта при BROWSER_PET_NAME
     } change; // Данные по виду команды
 } BrowserChange_t;
 
@@ -76,7 +77,7 @@ static bool Request(BrowserChange_t change, uint32_t *serial)
 bool SettingsBrowser_Request(Setting_t setting, unsigned value, uint32_t *serial)
 {
     if (setting != SET_LIGHT && setting != SET_VOLUME && setting != SET_SOUNDS &&
-        setting != SET_SENSE && setting != SET_SLEEP && setting != SET_DND)
+        setting != SET_SENSE && setting != SET_SLEEP && setting != SET_DND && setting != SET_TEMPERAMENT)
         return false;
     if (value < Setting_Min(setting) || value > Setting_Max(setting))
         return false;
@@ -89,6 +90,15 @@ bool SettingsBrowser_RequestAlarm(unsigned slot, AlarmConfig_t config, uint32_t 
     if (slot >= ALARM_COUNT || !Alarm_Valid(config))
         return false;
     BrowserChange_t change = { .kind = BROWSER_ALARM, .change.alarm = {slot, config} };
+    return Request(change, serial);
+}
+
+bool SettingsBrowser_RequestPetName(const char *name, uint32_t *serial)
+{
+    if (!Settings_PetNameValid(name))
+        return false;
+    BrowserChange_t change = { .kind = BROWSER_PET_NAME };
+    memcpy(change.change.name, name, strlen(name) + 1);
     return Request(change, serial);
 }
 
@@ -109,6 +119,8 @@ static bool Matches(const Settings_t *settings, const BrowserChange_t *request)
 {
     if (request->kind == BROWSER_SETTING)
         return Setting_Value(settings, request->change.setting.field) == request->change.setting.value;
+    if (request->kind == BROWSER_PET_NAME)
+        return strcmp(settings->pet_name, request->change.name) == 0;
     const BrowserAlarm_t *alarm = &request->change.alarm;
     return memcmp(&settings->alarms[alarm->slot], &alarm->config, sizeof(alarm->config)) == 0;
 }
@@ -121,6 +133,8 @@ void SettingsBrowser_Update(App_t *app)
             const BrowserAlarm_t *alarm = &pending.change.alarm;
             App_ScheduleSave(app, false, alarm->slot, alarm->config, &pending_write);
         }
+        else if (pending.kind == BROWSER_PET_NAME)
+            App_SetPetName(app, pending.change.name, &pending_write);
         else {
             const BrowserSetting_t *setting = &pending.change.setting;
             int delta = (int)setting->value - (int)Setting_Value(&app->settings, setting->field);
