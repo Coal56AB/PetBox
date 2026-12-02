@@ -1,6 +1,7 @@
 #include "network.h"
 #include "network_clock.h"
 #include "setup_portal.h"
+#include "usb_setup.h"
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -180,6 +181,8 @@ static void EndSetup(void)
 {
     HideSetup();
     SetupPortal_Stop();
+    if (setup_info.usb)
+        UsbSetup_Stop();
     setup_until = 0;
     mbedtls_platform_zeroize(&setup_info, sizeof(setup_info));
     mbedtls_platform_zeroize(&candidate, sizeof(candidate));
@@ -269,21 +272,12 @@ static void StartStation(void)
     Connect();
 }
 
-static void BeginSetup(void)
+/* Временная сеть Wi-Fi использует общий радиоканал со станцией. */
+static esp_netif_t *StartSetupAp(void)
 {
-    if (status.setup_active || !settings)
-        return;
-    if (driver_ready && !StopRadio(false)) {
-        status.phase = NETWORK_ERROR;
-        status.setup_failed = true;
-        return;
-    }
-    if (!InitDriver() || !(station = CreateNetif(false)) || !(access_point = CreateNetif(true)) ||
-        esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_start() != ESP_OK) {
-        Fail();
-        status.setup_failed = true;
-        return;
-    }
+    access_point = CreateNetif(true);
+    if (!access_point)
+        return NULL;
 
     /* Активное радио дает энтропию без вмешательства в измерительный АЦП */
     snprintf(setup_info.ssid, sizeof(setup_info.ssid), "PetBox-%04X", (unsigned)(esp_random() & 0xffff));
@@ -294,8 +288,30 @@ static void BeginSetup(void)
     memcpy(ap.ap.password, setup_info.key, sizeof(setup_info.key));
     bool started = esp_wifi_stop() == ESP_OK && esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK &&
         esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK && esp_wifi_set_config(WIFI_IF_AP, &ap) == ESP_OK &&
-        RestoreStation() && esp_wifi_start() == ESP_OK && SetupPortal_Start(access_point, setup_info.host);
+        esp_wifi_start() == ESP_OK;
     mbedtls_platform_zeroize(&ap, sizeof(ap));
+    return started ? access_point : NULL;
+}
+
+static void BeginSetup(bool over_usb)
+{
+    if (status.setup_active || !settings)
+        return;
+    if (driver_ready && !StopRadio(false)) {
+        status.phase = NETWORK_ERROR;
+        status.setup_failed = true;
+        return;
+    }
+    if (!InitDriver() || !(station = CreateNetif(false)) ||
+        esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || !RestoreStation() || esp_wifi_start() != ESP_OK) {
+        Fail();
+        status.setup_failed = true;
+        return;
+    }
+
+    setup_info.usb = over_usb;
+    esp_netif_t *transport = over_usb ? UsbSetup_Start() : StartSetupAp();
+    bool started = transport && SetupPortal_Start(transport, setup_info.host);
     if (!started) {
         Fail();
         if (status.enabled)
@@ -433,7 +449,10 @@ static void Command(NetworkCommand_t command)
         break;
     }
     case NETWORK_BEGIN_SETUP:
-        BeginSetup();
+        BeginSetup(false);
+        break;
+    case NETWORK_BEGIN_USB_SETUP:
+        BeginSetup(true);
         break;
     case NETWORK_CANCEL_SETUP:
         CancelSetup();

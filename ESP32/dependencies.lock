@@ -19,6 +19,41 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.5.4
+  espressif/esp_tinyusb:
+    component_hash: a8558cc89dae68552cb7a20123ffcb8db81a8a25bd560bc4d5b2f60a12bd6afb
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    - name: espressif/tinyusb
+      registry_url: https://components.espressif.com
+      require: public
+      version: '>=0.17.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    targets:
+    - esp32s2
+    - esp32s3
+    - esp32p4
+    - esp32h4
+    version: 2.0.1
+  espressif/tinyusb:
+    component_hash: 95e10bf67a64897daadb95681c032cfbbdc77240931fc23f47709a254a3db290
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    targets:
+    - esp32s2
+    - esp32s3
+    - esp32p4
+    - esp32h4
+    - esp32s31
+    version: 0.21.0~6
   idf:
     source:
       type: idf
@@ -33,7 +68,8 @@ dependencies:
 direct_dependencies:
 - espressif/esp_audio_codec
 - espressif/esp_codec_dev
+- espressif/esp_tinyusb
 - lvgl/lvgl
-manifest_hash: 93d2d2d4128320e2c3687af67b0c85ae45a5967ea41edaf8e3f89ad4af80bd05
+manifest_hash: 92d12f9136bd0dc0f3fba806ee0481f1d11f89f9093d4d03c5af9d8413fc904f
 target: esp32s3
 version: 2.0.0

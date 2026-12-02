@@ -5,7 +5,7 @@
 #include "network.h"
 
 /* Запускает страницу настроек во временной сети. */
-bool SetupPortal_Start(esp_netif_t *access_point, char host[NETWORK_SETUP_HOST_BYTES]);
+bool SetupPortal_Start(esp_netif_t *transport, char host[NETWORK_SETUP_HOST_BYTES]);
 /* Доступ к странице следует за активным сеансом настройки. */
 void SetupPortal_Visible(bool visible);
 /* Закрывает сервер настроек. */

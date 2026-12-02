@@ -22,6 +22,7 @@ extern const char setup_html[] asm("_binary_setup_portal_html_start");
 static httpd_handle_t server;
 static atomic_bool visible;
 static esp_netif_ip_info_t local;
+static esp_netif_t *portal_transport;
 static char portal_host[NETWORK_SETUP_HOST_BYTES]; // Адрес из заголовка Host
 
 /* Два семейства сокетов lwIP представляют тот же IPv4-адрес. */
@@ -41,9 +42,11 @@ static bool SocketIpv4(const struct sockaddr_storage *endpoint, uint32_t *addres
     return false;
 }
 
-/* HTTP-сервер слушает все адреса, но принимает сокеты временной подсети. */
+/* HTTP-сеанс ограничен интерфейсом и подсетью настройки. */
 static esp_err_t AcceptLocal(httpd_handle_t instance, int socket)
 {
+    if (!atomic_load_explicit(&visible, memory_order_acquire))
+        return ESP_FAIL;
     struct sockaddr_storage endpoint;
     socklen_t size = sizeof(endpoint);
     uint32_t address;
@@ -54,7 +57,11 @@ static esp_err_t AcceptLocal(httpd_handle_t instance, int socket)
     if (getpeername(socket, (struct sockaddr *)&endpoint, &size) != 0 ||
         !SocketIpv4(&endpoint, &address) || ((address ^ local.ip.addr) & local.netmask.addr))
         return ESP_FAIL;
-    return ESP_OK;
+    struct ifreq binding = {0};
+    if (esp_netif_get_netif_impl_name(portal_transport, binding.ifr_name) != ESP_OK || !binding.ifr_name[0])
+        return ESP_FAIL;
+    return setsockopt(socket, SOL_SOCKET, SO_BINDTODEVICE, &binding, sizeof(binding)) == 0 ?
+        ESP_OK : ESP_FAIL;
 }
 
 static esp_err_t Json(httpd_req_t *request, const char *status, const char *body)
@@ -64,7 +71,7 @@ static esp_err_t Json(httpd_req_t *request, const char *status, const char *body
     return httpd_resp_sendstr(request, body);
 }
 
-/* Сеть защищает WPA2. Числовой Host и заголовки POST привязывают браузер к этой странице. */
+/* Числовой Host и заголовки POST привязывают браузер к странице настройки. */
 static bool Allow(httpd_req_t *request)
 {
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
@@ -268,10 +275,11 @@ static esp_err_t SetWeather(httpd_req_t *request)
     return Json(request, "202 Accepted", body);
 }
 
-bool SetupPortal_Start(esp_netif_t *access_point, char host[NETWORK_SETUP_HOST_BYTES])
+bool SetupPortal_Start(esp_netif_t *transport, char host[NETWORK_SETUP_HOST_BYTES])
 {
-    if (server || esp_netif_get_ip_info(access_point, &local) != ESP_OK || !local.ip.addr)
+    if (server || esp_netif_get_ip_info(transport, &local) != ESP_OK || !local.ip.addr)
         return false;
+    portal_transport = transport;
     snprintf(portal_host, sizeof(portal_host), IPSTR ":%u", IP2STR(&local.ip), (unsigned)PORTAL_PORT);
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -313,5 +321,6 @@ void SetupPortal_Stop(void)
         if (httpd_stop(server) != ESP_OK)
             return;
         server = NULL;
+        portal_transport = NULL;
     }
 }

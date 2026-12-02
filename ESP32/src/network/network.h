@@ -5,7 +5,8 @@
 enum { NETWORK_SETUP_HOST_BYTES = 22 }; // Адрес страницы IPv4 с портом, завершающий ноль включен
 
 typedef enum {
-    NETWORK_ENABLE, NETWORK_DISABLE, NETWORK_BEGIN_SETUP, NETWORK_CANCEL_SETUP, NETWORK_FORGET
+    NETWORK_ENABLE, NETWORK_DISABLE, NETWORK_BEGIN_SETUP, NETWORK_CANCEL_SETUP, NETWORK_FORGET,
+    NETWORK_BEGIN_USB_SETUP
 } NetworkCommand_t;
 
 typedef enum {
@@ -17,12 +18,13 @@ typedef struct {
     NetworkPhase_t phase; // Состояние радиосвязи
     bool configured;     // Настройка подтвердилась получением адреса
     bool enabled;        // Подтвержденная сеть разрешена после перезапуска
-    bool setup_active;     // Временная точка и страница настройки доступны
+    bool setup_active;     // Страница настройки доступна
     bool setup_connecting; // Владелец сети проверяет данные из браузера
     bool setup_failed;     // Последняя попытка настройки завершилась ошибкой
 } NetworkStatus_t;
 
 typedef struct {
+    bool usb;        // Режим настройки по USB
     char ssid[20];   // Имя временной точки, байты UTF-8 по позиции
     char key[13];    // Ключ временной точки, символы ASCII по позиции
     char host[NETWORK_SETUP_HOST_BYTES]; // Адрес страницы, пустая строка без серверного режима

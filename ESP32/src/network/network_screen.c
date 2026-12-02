@@ -3,18 +3,21 @@
 #include <string.h>
 
 #include "network.h"
+#include "usb_setup.h"
 #include "ui/widgets.h"
 
 enum { FORGET_CONFIRM_MS = 8000, WIFI_MUTED = 0x42616a, WIFI_ALERT = 0xff997f };
 
-typedef enum { WIFI_ON, WIFI_OFF, WIFI_SETUP, WIFI_CANCEL, WIFI_FORGET } WifiAction_t;
+typedef enum {
+    WIFI_ON, WIFI_OFF, WIFI_CHOOSE, WIFI_SETUP, WIFI_USB_SETUP, WIFI_BACK, WIFI_CANCEL, WIFI_FORGET
+} WifiAction_t;
 
 static NetworkStatus_t network_state;
-static lv_obj_t *symbol, *primary_button, *secondary_button, *tertiary_button;
-static Label_t state_label, ssid_label, key_label, portal_label, primary_label, tertiary_label;
+static lv_obj_t *symbol, *primary_button, *secondary_button, *tertiary_button, *boot_hint;
+static Label_t state_label, ssid_label, key_label, portal_label, primary_label, secondary_label, tertiary_label;
 static WifiAction_t primary_action;
 static uint32_t forget_started_ms;
-static bool forget_armed, setup_requested, setup_started, setup_closing, cancel_pending;
+static bool choosing_setup, forget_armed, setup_requested, setup_started, setup_closing, cancel_pending;
 
 /* Пиктограмма состоит из волн и точки, цвет отмечает подключение */
 static void WifiSymbol(lv_draw_ctx_t *context, lv_point_t center, unsigned size, uint32_t color)
@@ -131,6 +134,7 @@ void NetworkScreen_Leave(void)
         CancelSetup();
     else
         ClearSetup();
+    choosing_setup = false;
     forget_armed = false;
 }
 
@@ -138,7 +142,11 @@ void NetworkScreen_Leave(void)
 static void ClickWifi(lv_event_t *event)
 {
     uintptr_t button = (uintptr_t)lv_event_get_user_data(event);
-    WifiAction_t action = button == 1 ? WIFI_SETUP : button == 2 ? WIFI_FORGET : primary_action;
+    WifiAction_t action = primary_action;
+    if (button == 1)
+        action = choosing_setup ? WIFI_USB_SETUP : WIFI_CHOOSE;
+    if (button == 2)
+        action = choosing_setup ? WIFI_BACK : WIFI_FORGET;
     if (action != WIFI_FORGET)
         forget_armed = false;
 
@@ -149,11 +157,21 @@ static void ClickWifi(lv_event_t *event)
     case WIFI_OFF:
         Network_Request(NETWORK_DISABLE);
         break;
+    case WIFI_CHOOSE:
+        choosing_setup = true;
+        break;
     case WIFI_SETUP:
-        if (!cancel_pending && !setup_requested && Network_Request(NETWORK_BEGIN_SETUP)) {
+    case WIFI_USB_SETUP: {
+        NetworkCommand_t command = action == WIFI_SETUP ? NETWORK_BEGIN_SETUP : NETWORK_BEGIN_USB_SETUP;
+        if (!cancel_pending && !setup_requested && Network_Request(command)) {
+            choosing_setup = false;
             setup_requested = true;
             setup_started = true;
         }
+        break;
+    }
+    case WIFI_BACK:
+        choosing_setup = false;
         break;
     case WIFI_CANCEL:
         CancelSetup();
@@ -184,12 +202,15 @@ void NetworkScreen_Build(lv_obj_t *screen)
     ssid_label.object = Ui_Label(screen, 135, 320, "");
     key_label.object = Ui_Label(screen, 175, 320, "");
     portal_label.object = Ui_Label(screen, 215, 260, "");
+    boot_hint = Ui_Label(screen, 273, 240, "Для прошивки\nЗажмите BOOT\nи нажмите RST");
+    lv_obj_add_flag(boot_hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_style_text_color(ssid_label.object, lv_color_hex(MINT), 0);
 
     primary_label.object = Ui_Button(screen, 180, 206, 166, "");
     primary_button = lv_obj_get_parent(primary_label.object);
     lv_obj_add_event_cb(primary_button, ClickWifi, LV_EVENT_CLICKED, NULL);
-    secondary_button = lv_obj_get_parent(Ui_Button(screen, 180, 253, 166, "Настройка"));
+    secondary_label.object = Ui_Button(screen, 180, 253, 166, "");
+    secondary_button = lv_obj_get_parent(secondary_label.object);
     lv_obj_add_event_cb(secondary_button, ClickWifi, LV_EVENT_CLICKED, (void *)1);
     tertiary_label.object = Ui_Button(screen, 180, 300, 166, "Забыть сеть");
     tertiary_button = lv_obj_get_parent(tertiary_label.object);
@@ -212,26 +233,58 @@ void NetworkScreen_Refresh(void)
 
     bool setup = network_state.setup_active || setup_requested;
     if (setup) {
+        lv_obj_add_flag(boot_hint, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(symbol, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_y(state_label.object, 89 - 13);
         lv_obj_set_y(primary_button, 278 - 21);
-        Ui_Text(&state_label, "%s", network_state.setup_active ? "Настройка в браузере" : "Подготовка");
         Ui_Text(&primary_label, "Закрыть");
         primary_action = WIFI_CANCEL;
         lv_obj_add_flag(secondary_button, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(tertiary_button, LV_OBJ_FLAG_HIDDEN);
         NetworkSetupInfo_t info;
         if (network_state.setup_active && !setup_closing && Network_SetupInfo(&info)) {
-            Ui_Text(&ssid_label, "%s", info.ssid);
-            Ui_Text(&key_label, "Ключ %s", info.key);
+            if (info.usb) {
+                Ui_Text(&state_label, "Настройка через USB");
+                Ui_Text(&ssid_label, "Подключите USB к ПК");
+                Ui_Text(&key_label, "Откройте адрес в браузере");
+            }
+            else {
+                Ui_Text(&state_label, "Настройка в браузере");
+                Ui_Text(&ssid_label, "%s", info.ssid);
+                Ui_Text(&key_label, "Ключ %s", info.key);
+            }
             Ui_Text(&portal_label, "%s", info.host);
         }
-        else
+        else {
+            Ui_Text(&state_label, setup_closing ? "Закрытие" : "Подготовка");
             ClearSetup();
+        }
         return;
     }
 
     ClearSetup();
+    if (choosing_setup) {
+        lv_obj_add_flag(symbol, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(boot_hint, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_y(state_label.object, 89 - 13);
+        lv_obj_set_y(primary_button, (USB_SETUP_AVAILABLE ? 137 : 152) - 21);
+        lv_obj_set_y(secondary_button, 184 - 21);
+        lv_obj_set_y(tertiary_button, (USB_SETUP_AVAILABLE ? 231 : 208) - 21);
+        Ui_Text(&state_label, "Способ настройки");
+        Ui_Text(&primary_label, "Через Wi-Fi");
+        Ui_Text(&secondary_label, "Через USB");
+        Ui_Text(&tertiary_label, "Назад");
+        primary_action = WIFI_SETUP;
+        if (USB_SETUP_AVAILABLE)
+            lv_obj_clear_flag(secondary_button, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_add_flag(secondary_button, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(tertiary_button, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_text_color(tertiary_label.object, lv_color_hex(MINT), 0);
+        return;
+    }
+
+    lv_obj_add_flag(boot_hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(symbol, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_y(state_label.object, 164 - 13);
     lv_obj_set_y(primary_button, (network_state.configured ? 206 : 230) - 21);
@@ -245,7 +298,7 @@ void NetworkScreen_Refresh(void)
         bool failed = network_state.phase == NETWORK_ERROR || network_state.setup_failed;
         Ui_Text(&state_label, "%s", failed ? phases[NETWORK_ERROR] : "Нет сети");
         Ui_Text(&primary_label, "Настройка");
-        primary_action = WIFI_SETUP;
+        primary_action = WIFI_CHOOSE;
         lv_obj_add_flag(secondary_button, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(tertiary_button, LV_OBJ_FLAG_HIDDEN);
         return;
@@ -254,7 +307,10 @@ void NetworkScreen_Refresh(void)
     Ui_Text(&state_label, "%s", phases[network_state.phase]);
     Ui_Text(&primary_label, network_state.enabled ? "Выключить" : "Включить");
     primary_action = network_state.enabled ? WIFI_OFF : WIFI_ON;
+    Ui_Text(&secondary_label, "Настройка");
     Ui_Text(&tertiary_label, forget_armed ? "Удалить сеть" : "Забыть сеть");
+    lv_obj_set_y(secondary_button, 253 - 21);
+    lv_obj_set_y(tertiary_button, 300 - 21);
     lv_obj_clear_flag(secondary_button, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(tertiary_button, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_style_text_color(tertiary_label.object, lv_color_hex(forget_armed ? WIFI_ALERT : MINT), 0);
