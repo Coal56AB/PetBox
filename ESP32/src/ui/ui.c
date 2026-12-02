@@ -653,7 +653,7 @@ static void Build(Page_t id)
             lv_obj_set_x(free_memory[group].object, 87);
         }
         device_version.object = Ui_Label(view->root, 249, 235, "");
-        view->action.object = Button(view, 89, 292, 88, "Замеры", PERF);
+        view->action.object = Button(view, 94, 292, 90, "FPS USB", PERF);
         lv_obj_set_style_bg_color(lv_obj_get_parent(view->action.object), lv_color_hex(0x416765), LV_STATE_CHECKED);
         device_details = Button(view, 89, 292, 88, "Детали", DEVICE_DETAILS);
         Button(view, 180, 292, 76, "Wi-Fi", GO_NETWORK);
