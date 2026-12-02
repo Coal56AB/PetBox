@@ -120,49 +120,61 @@ Noise_t Acoustics_Update(AcousticState_t *state, AcousticBlock_t block, unsigned
     return event;
 }
 
-/* Внешние точки окна корреляции окружают физический максимум задержки около двух отсчетов */
-SoundBearing_t Acoustics_Bearing(const int16_t *frames, unsigned count)
+/* Полосовой фильтр ослабляет медленный фон и шум вблизи частоты Найквиста. */
+static float Difference(const int16_t *frames, unsigned index, unsigned slot, bool filter)
 {
-    enum { MAX_LAG = 3 };
-    if (count < 24)
-        return BEARING_UNKNOWN;
+    const int16_t *sample = frames + index * MIC_FRAME_WORDS + slot;
+    if (filter)
+        return 0.25f * (sample[MIC_FRAME_WORDS] + sample[0] -
+            sample[-MIC_FRAME_WORDS] - sample[-2 * MIC_FRAME_WORDS]);
+    return sample[0] - sample[-MIC_FRAME_WORDS];
+}
 
-    float first_energy = 0, second_energy = 0;
-    float scores[2 * MAX_LAG + 1]; // Корреляция по индексу задержка + MAX_LAG
-    int best_lag = 0;
-    for (int lag = -MAX_LAG; lag <= MAX_LAG; ++lag) {
-        float aa = 0, bb = 0, ab = 0;
-        /* Одинаковое окно для всех задержек. Разности ослабляют постоянную составляющую и гул */
-        for (int index = MAX_LAG + 1; index < (int)count - MAX_LAG; ++index) {
-            int first = index * MIC_FRAME_WORDS + MIC_FIRST_SLOT;
-            int second = (index + lag) * MIC_FRAME_WORDS + MIC_SECOND_SLOT;
-            float a = frames[first] - frames[first - MIC_FRAME_WORDS];
-            float b = frames[second] - frames[second - MIC_FRAME_WORDS];
-            aa += a * a;
-            bb += b * b;
-            ab += a * b;
+/* Скользящее окно вычисляет разности второго канала один раз для всех задержек. */
+static bool Profile(const int16_t *frames, unsigned count, bool filter, float scores[ACOUSTIC_LAGS])
+{
+    unsigned first = ACOUSTIC_MAX_LAG + (filter ? 2 : 1);
+    unsigned end = count - ACOUSTIC_MAX_LAG - (filter ? 1 : 0);
+    float aa = 0, bb[ACOUSTIC_LAGS] = {0}, ab[ACOUSTIC_LAGS] = {0};
+    float window[ACOUSTIC_LAGS]; // Разности второго канала по задержке + ACOUSTIC_MAX_LAG
+    for (unsigned lag = 0; lag < ACOUSTIC_LAGS; ++lag)
+        window[lag] = Difference(frames, first - ACOUSTIC_MAX_LAG + lag, MIC_SECOND_SLOT, filter);
+    for (unsigned index = first; index < end; ++index) {
+        float a = Difference(frames, index, MIC_FIRST_SLOT, filter);
+        aa += a * a;
+        for (unsigned lag = 0; lag < ACOUSTIC_LAGS; ++lag) {
+            float b = window[lag];
+            bb[lag] += b * b;
+            ab[lag] += a * b;
         }
-        float score = aa > 0 && bb > 0 ? ab / (sqrtf(aa) * sqrtf(bb)) : 0;
-        scores[lag + MAX_LAG] = score;
-        if (lag == 0) {
-            first_energy = aa;
-            second_energy = bb;
+        if (index + 1 < end) {
+            for (unsigned lag = 0; lag + 1 < ACOUSTIC_LAGS; ++lag)
+                window[lag] = window[lag + 1];
+            window[ACOUSTIC_LAGS - 1] = Difference(frames, index + ACOUSTIC_MAX_LAG + 1, MIC_SECOND_SLOT, filter);
         }
     }
+    if (aa < count * 100.0f || bb[ACOUSTIC_MAX_LAG] < count * 100.0f)
+        return false;
+    for (unsigned lag = 0; lag < ACOUSTIC_LAGS; ++lag)
+        scores[lag] = bb[lag] > 0 ? ab[lag] / sqrtf(aa * bb[lag]) : 0;
+    return true;
+}
 
-    for (int lag = -MAX_LAG; lag <= MAX_LAG; ++lag) {
-        if (scores[lag + MAX_LAG] > scores[best_lag + MAX_LAG])
+/* Выбирает единственный физически допустимый пик, включая дробный сдвиг. */
+static SoundBearing_t Peak(const float scores[ACOUSTIC_LAGS], float threshold, float separation)
+{
+    int best_lag = 0;
+    for (int lag = -ACOUSTIC_MAX_LAG; lag <= ACOUSTIC_MAX_LAG; ++lag) {
+        if (scores[lag + ACOUSTIC_MAX_LAG] > scores[best_lag + ACOUSTIC_MAX_LAG])
             best_lag = lag;
     }
-    int peak = best_lag + MAX_LAG;
-    // Умеренная корреляция проходит только при обособленном пике и физической задержке.
-    if (abs(best_lag) == MAX_LAG || scores[peak] < 0.55f ||
-        first_energy < count * 100.0f || second_energy < count * 100.0f)
+    int peak = best_lag + ACOUSTIC_MAX_LAG;
+    if (abs(best_lag) == ACOUSTIC_MAX_LAG || scores[peak] < threshold)
         return BEARING_UNKNOWN;
 
     /* Сопоставимый дальний пик у периодического звука оставляет угол неизвестным */
-    for (int lag = -MAX_LAG; lag <= MAX_LAG; ++lag) {
-        if (abs(lag - best_lag) > 1 && scores[lag + MAX_LAG] >= scores[peak] - 0.06f)
+    for (int lag = -ACOUSTIC_MAX_LAG; lag <= ACOUSTIC_MAX_LAG; ++lag) {
+        if (abs(lag - best_lag) > 1 && scores[lag + ACOUSTIC_MAX_LAG] >= scores[peak] - separation)
             return BEARING_UNKNOWN;
     }
 
@@ -177,13 +189,51 @@ SoundBearing_t Acoustics_Bearing(const int16_t *frames, unsigned count)
     return (SoundBearing_t)lroundf(100 * fmaxf(-1, fminf(1, projection)));
 }
 
+SoundBearing_t Acoustics_Bearing(const int16_t *frames, unsigned count)
+{
+    float scores[ACOUSTIC_LAGS]; // Профиль по задержке + ACOUSTIC_MAX_LAG
+    return count >= 24 && Profile(frames, count, false, scores) ? Peak(scores, 0.55f, 0.06f) : BEARING_UNKNOWN;
+}
+
+void Acoustics_DirectionReset(AcousticDirection_t *direction)
+{
+    direction->correlation = (AcousticCorrelation_t){0};
+}
+
+/* Пропущенный блок вытесняет прежнюю оценку наравне со следующей записью. */
+static SoundBearing_t Accumulate(AcousticCorrelation_t *history, const float scores[ACOUSTIC_LAGS], bool valid)
+{
+    unsigned slot = history->next;
+    history->count -= history->valid[slot];
+    history->valid[slot] = valid;
+    history->count += valid;
+    history->next = (slot + 1) % ACOUSTIC_WINDOW;
+    for (unsigned lag = 0; lag < ACOUSTIC_LAGS; ++lag) {
+        float score = valid ? scores[lag] : 0;
+        history->sum[lag] += score - history->blocks[slot][lag];
+        history->blocks[slot][lag] = score;
+    }
+    if (history->count < 6)
+        return BEARING_UNKNOWN;
+
+    float mean[ACOUSTIC_LAGS]; // Средний профиль по задержке + ACOUSTIC_MAX_LAG
+    float weight = 1.0f / history->count;
+    for (unsigned lag = 0; lag < ACOUSTIC_LAGS; ++lag)
+        mean[lag] = history->sum[lag] * weight;
+    // У устойчивого направления требуется явное преимущество над дальним пиком.
+    return Peak(mean, 0.40f, 0.12f);
+}
+
 /* Фон оценивается по разностям в более тихом канале, без влияния постоянного смещения. */
 SoundBearing_t Acoustics_Locate(AcousticDirection_t *direction, const int16_t *frames,
-    unsigned count, unsigned sensitivity, bool strong, bool *signal)
+    unsigned count, unsigned sensitivity, bool strong, bool *signal, SoundBearing_t *onset)
 {
     *signal = false;
-    if (!sensitivity || count < 24)
+    *onset = BEARING_UNKNOWN;
+    if (!sensitivity || count < 24) {
+        Acoustics_DirectionReset(direction);
         return BEARING_UNKNOWN;
+    }
 
     unsigned first = 0, second = 0;
     for (unsigned index = MIC_FRAME_WORDS; index < count * MIC_FRAME_WORDS; index += MIC_FRAME_WORDS) {
@@ -199,9 +249,30 @@ SoundBearing_t Acoustics_Locate(AcousticDirection_t *direction, const int16_t *f
 
     float gate = direction->background * 1.20f + 7 + (100 - sensitivity) * 0.12f;
     *signal = level > gate;
-    SoundBearing_t bearing = strong || *signal ? Acoustics_Bearing(frames, count) : BEARING_UNKNOWN;
+    AcousticCorrelation_t *history = &direction->correlation;
+    bool active = strong || *signal;
+    if (active)
+        history->quiet = 0;
+    else if (history->quiet < ACOUSTIC_WINDOW && ++history->quiet == ACOUSTIC_WINDOW) {
+        Acoustics_DirectionReset(direction);
+        history->quiet = ACOUSTIC_WINDOW;
+    }
+
+    /* Между пиками музыки оценка использует достаточно энергичные блоки того же окна. */
+    float scores[ACOUSTIC_LAGS]; // Профиль по задержке + ACOUSTIC_MAX_LAG
+    bool follow = history->count && history->quiet < ACOUSTIC_WINDOW &&
+        level >= fmaxf(10.0f, direction->background * 0.75f);
+    bool valid = (active || follow) && Profile(frames, count, true, scores);
+    if (active && valid)
+        *onset = Peak(scores, 0.55f, 0.06f);
+    if (strong && *onset == BEARING_UNKNOWN)
+        *onset = Acoustics_Bearing(frames, count);
+    SoundBearing_t bearing = Accumulate(history, scores, valid);
+    if (!valid || (*onset != BEARING_UNKNOWN && bearing != BEARING_UNKNOWN && abs(*onset - bearing) > 36))
+        bearing = BEARING_UNKNOWN;
+
     /* Активность без направления поднимает фон медленнее, чем тихий неразличимый фон. */
-    if (bearing == BEARING_UNKNOWN) {
+    if (bearing == BEARING_UNKNOWN && *onset == BEARING_UNKNOWN) {
         float noise = fminf(level, gate * 2);
         direction->background += (noise - direction->background) *
             (noise > direction->background ? (*signal ? 0.003f : 0.015f) : 0.07f);

@@ -685,6 +685,7 @@ void App_Update(App_t *app, bool face_visible)
             Pet_React(&app->pet, clap || sleeping ? PET_SURPRISED : PET_LOUD, now, true);
             Effect(app, clap && !sleeping ? SOUND_SURPRISE : SOUND_STARTLE);
             LookAtSound(app, app->audio.noise_bearing, now, true);
+            app->startle_look_pending = app->audio.noise_bearing == BEARING_UNKNOWN;
             new_startle = true;
         }
     }
@@ -692,8 +693,10 @@ void App_Update(App_t *app, bool face_visible)
     if (listens && !new_startle && previous_look != app->audio.look_serial && app->pet.mood != PET_SLEEP) {
         bool startled = app->pet.mood == PET_SURPRISED || app->pet.mood == PET_LOUD;
         int64_t delay = app->audio.bearing_ms - app->audio.noise_ms;
-        if (!startled || (app->audio.noise_ms && delay >= 0 && delay <= 230))
+        if (!startled || (app->startle_look_pending && app->audio.noise_ms && delay >= 0 && delay <= 230)) {
             LookAtSound(app, app->audio.bearing, now, startled);
+            app->startle_look_pending = false;
+        }
     }
 
     if (!battery_low && app->sensors.battery.mode == BAT_CONNECTED && app->sensors.battery.percent <= 5) {

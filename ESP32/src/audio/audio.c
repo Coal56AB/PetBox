@@ -46,8 +46,9 @@ typedef struct {
 
 typedef struct {
     AcousticBlock_t block;   // Уровень и спектральные признаки
-    SoundBearing_t bearing;  // Оценка для того же блока
-    bool signal;             // Громкий сигнал, в том числе без известного направления
+    SoundBearing_t bearing;  // Сглаженная оценка по последовательности блоков
+    SoundBearing_t onset;    // Быстрая оценка текущего блока для фронта импульса
+    bool signal;             // Звуковой сигнал, в том числе без известного направления
     int64_t time_ms;         // Время приема блока, мс
 } ListenBlock_t;
 
@@ -123,6 +124,7 @@ static int64_t quiet_until;
 static AcousticState_t acoustics;
 static AcousticDirection_t direction;
 static AcousticFocus_t focus;
+static SoundBearing_t impulse_bearing = BEARING_UNKNOWN; // Первая достоверная сторона фронта хлопка
 static ListenBlock_t listen_blocks[PRESS_LOOKAHEAD_BLOCKS]; // Соседние блоки по порядку приема
 static unsigned listen_index, listen_count;
 
@@ -1216,6 +1218,21 @@ static unsigned LevelTenths(float amplitude)
 }
 
 /* Уровень и пересечения нуля различают импульс и продолжительную активность */
+/* Метка сглаживает мелкие отклонения на той же стороне, резкий испуг остается быстрым. */
+static SoundBearing_t FollowBearing(SoundBearing_t bearing, int64_t now_ms)
+{
+    if (bearing >= 97 || bearing <= -97)
+        bearing = bearing > 0 ? BEARING_SECOND : BEARING_FIRST;
+    if (!state.bearing_ms || now_ms - state.bearing_ms > ACOUSTIC_MARK_MS ||
+        !Acoustics_SameBearing(bearing, state.bearing))
+        return bearing;
+
+    int step = bearing - state.bearing;
+    if (abs(step) <= 5)
+        return state.bearing;
+    return state.bearing + step / 3;
+}
+
 static void Analyze(AcousticBlock_t block, bool listen)
 {
     state.level = block.peak * 100 / 32768;
@@ -1223,11 +1240,14 @@ static void Analyze(AcousticBlock_t block, bool listen)
     int64_t now_us = Now();
     int64_t now_ms = now_us / 1000;
     if (!listen || !sensitivity || now_us < quiet_until) {
+        if (listen_count)
+            Acoustics_DirectionReset(&direction);
         listen_count = 0;
         listen_index = 0;
         Acoustics_Update(&acoustics, block, sensitivity, false, false, now_ms);
         state.locating = false;
         focus = (AcousticFocus_t){0};
+        impulse_bearing = BEARING_UNKNOWN;
         /* Собственный отклик не стирает отметку вызвавшего его хлопка */
         if (!sensitivity || (state.mode != AUDIO_QUIET && state.mode != AUDIO_EFFECT)) {
             state.signal_ms = 0;
@@ -1239,8 +1259,9 @@ static void Analyze(AcousticBlock_t block, bool listen)
     /* Наличие сигнала не зависит от того, удалось ли определить сторону. */
     float gate = acoustics.background * 1.65f + 150 + (100 - sensitivity) * 4;
     bool strong = block.mean > gate, stereo_signal;
-    SoundBearing_t candidate = Acoustics_Locate(&direction, input, BLOCK, sensitivity, strong, &stereo_signal);
-    ListenBlock_t next = { block, candidate, strong || stereo_signal, now_ms };
+    SoundBearing_t onset;
+    SoundBearing_t candidate = Acoustics_Locate(&direction, input, BLOCK, sensitivity, strong, &stereo_signal, &onset);
+    ListenBlock_t next = { block, candidate, onset, strong || stereo_signal, now_ms };
     /* Оценка ждет опроса касания, сырой PCM и звуковой вывод не задерживаются. */
     ListenBlock_t ready = listen_blocks[listen_index];
     listen_blocks[listen_index] = next;
@@ -1251,15 +1272,26 @@ static void Analyze(AcousticBlock_t block, bool listen)
     }
 
     Acoustics_Sleep(&acoustics, atomic_load_explicit(&pet_sleeping, memory_order_relaxed));
+    bool was_impulse = acoustics.impulse_blocks != 0;
     Noise_t event = Acoustics_Update(&acoustics, ready.block, sensitivity, true,
         Services_PressNear((uint32_t)ready.time_ms), ready.time_ms);
+    if (!was_impulse)
+        impulse_bearing = BEARING_UNKNOWN;
+    if (acoustics.impulse_blocks && impulse_bearing == BEARING_UNKNOWN)
+        impulse_bearing = ready.onset;
     state.locating = acoustics.warmup >= 25;
     SoundBearing_t bearing = BEARING_UNKNOWN;
     if (state.locating) {
         bearing = Acoustics_Focus(&focus, ready.bearing, event, ready.time_ms);
+        if (event == NOISE_CLAP && impulse_bearing != BEARING_UNKNOWN)
+            bearing = impulse_bearing;
+        else if (event == NOISE_LOUD && bearing == BEARING_UNKNOWN)
+            bearing = ready.onset;
         if (ready.signal || bearing != BEARING_UNKNOWN)
             state.signal_ms = ready.time_ms;
         if (bearing != BEARING_UNKNOWN) {
+            if (event == NO_NOISE)
+                bearing = FollowBearing(bearing, ready.time_ms);
             state.bearing = bearing;
             state.bearing_ms = ready.time_ms;
             ++state.look_serial;
@@ -1539,6 +1571,8 @@ static void AudioTask(void *context)
             state.signal_ms = 0;
             state.bearing_ms = 0;
             focus = (AcousticFocus_t){0};
+            impulse_bearing = BEARING_UNKNOWN;
+            Acoustics_DirectionReset(&direction);
             listen_index = listen_count = 0;
             Stop();
             PublishAudio();

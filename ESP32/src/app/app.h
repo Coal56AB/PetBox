@@ -32,6 +32,7 @@ typedef struct {
     uint32_t touch_motion_ms;  // Последнее движение пальца по лицу, мс
     int64_t tap_laugh_until_ms; // Монотонный срок смеха от серии касаний, мс
     bool laugh_releasing;      // Смех еще ждет первого блока затухания
+    bool startle_look_pending; // Испуг ожидает первую достоверную сторону звука
     unsigned duration_min;     // Заданная длительность таймера, мин
     int64_t left_ms;           // Остаток таймера, мс
     int64_t deadline_ms;       // Монотонный срок окончания, мс

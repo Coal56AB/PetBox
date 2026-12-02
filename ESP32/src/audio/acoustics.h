@@ -11,10 +11,21 @@ typedef int16_t SoundBearing_t;
 enum { BEARING_UNKNOWN = -128, BEARING_FIRST = -100, BEARING_CENTER = 0, BEARING_SECOND = 100,
     MIC_SPACING_MM = 43, MIC_RATE_HZ = 16000, MIC_AXIS_DEG = -19 }; // Геометрия V2 по фото, USB снизу
 enum { ACOUSTIC_MARK_MS = 500 };
+enum { ACOUSTIC_MAX_LAG = 3, ACOUSTIC_LAGS = 2 * ACOUSTIC_MAX_LAG + 1, ACOUSTIC_WINDOW = 12 };
+
+typedef struct {
+    float blocks[ACOUSTIC_WINDOW][ACOUSTIC_LAGS]; // Профиль по блоку кольца и задержке + ACOUSTIC_MAX_LAG
+    float sum[ACOUSTIC_LAGS]; // Сумма профилей по задержке + ACOUSTIC_MAX_LAG
+    bool valid[ACOUSTIC_WINDOW]; // Признак оценки по блоку кольца
+    unsigned next;           // Индекс следующей записи
+    unsigned count;          // Число профилей в окне
+    unsigned quiet;          // Блоки после последнего превышения порога
+} AcousticCorrelation_t;
 
 typedef struct {
     float background;        // Фоновый средний модуль разности отсчетов PCM16
     unsigned warmup;         // Число блоков начальной оценки фона
+    AcousticCorrelation_t correlation; // Кольцо профилей, одно место на входной блок
 } AcousticDirection_t;
 
 typedef struct {
@@ -59,8 +70,10 @@ Noise_t Acoustics_Update(AcousticState_t *state, AcousticBlock_t block,
 /* Сравнивает две микрофонные дорожки одного блока RMNM, результат относительно первой и второй дорожек */
 SoundBearing_t Acoustics_Bearing(const int16_t *frames, unsigned count);
 bool Acoustics_SameBearing(SoundBearing_t first, SoundBearing_t second);
-/* Отдельно оценивает прохождение стереопорога и направление звука. */
+/* Возвращает устойчивый угол и отдельно выдает стереоактивность и угол текущего блока. */
 SoundBearing_t Acoustics_Locate(AcousticDirection_t *direction, const int16_t *frames,
-    unsigned count, unsigned sensitivity, bool strong, bool *signal);
+    unsigned count, unsigned sensitivity, bool strong, bool *signal, SoundBearing_t *onset);
+/* Сбрасывает направление при остановке анализа, сохраняя фоновый порог. */
+void Acoustics_DirectionReset(AcousticDirection_t *direction);
 /* Короткий хлопок получает направление своего фронта, длительный звук требует трех блоков */
 SoundBearing_t Acoustics_Focus(AcousticFocus_t *focus, SoundBearing_t bearing, Noise_t event, int64_t now_ms);
