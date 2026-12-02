@@ -520,6 +520,16 @@ static void ApplyBackup(void)
     App_BackupApply(app);
 }
 
+static void PrepareReset(void)
+{
+    App_BackupPrepareReset(app);
+}
+
+static void CancelReset(void)
+{
+    App_BackupCancelReset(app);
+}
+
 static void RefreshTracks(void)
 {
     AudioTrackPage_t result;
@@ -725,7 +735,8 @@ static void Build(Page_t id)
         return;
     }
     if (id == BACKUP_PAGE) {
-        SettingsBackupScreen_Build(view->root, BackupInputAllowed, SaveBackup, LoadBackup, ApplyBackup);
+        SettingsBackupScreen_Build(view->root, BackupInputAllowed, SaveBackup, LoadBackup, ApplyBackup,
+            PrepareReset, CancelReset);
         return;
     }
     if (id == PACE_METER) {

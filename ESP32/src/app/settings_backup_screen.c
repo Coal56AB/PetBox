@@ -3,10 +3,11 @@
 #include "ui/widgets.h"
 
 static Label_t caption, restart_label, restore_label;
-static lv_obj_t *save_button, *restore_button;
+static lv_obj_t *save_button, *restore_button, *reset_button, *cancel_button;
 static SettingsBackupStatus_t shown;
 static bool (*allowed)(void);
-static void (*save_action)(void), (*load_action)(void), (*apply_action)(void);
+static void (*save_action)(void), (*load_action)(void), (*apply_action)(void), (*prepare_reset_action)(void),
+    (*cancel_action)(void);
 
 /* Карта обозначает место хранения копии. */
 static void DrawCard(lv_event_t *event)
@@ -40,19 +41,35 @@ static void Restore(lv_event_t *event)
     (void)event;
     if (!allowed())
         return;
-    if (shown == BACKUP_FOUND || shown == BACKUP_BROWSER_FOUND)
+    if (shown == BACKUP_FOUND || shown == BACKUP_BROWSER_FOUND || shown == BACKUP_RESET_READY)
         apply_action();
     else
         load_action();
 }
 
+static void PrepareReset(lv_event_t *event)
+{
+    (void)event;
+    if (allowed())
+        prepare_reset_action();
+}
+
+static void Cancel(lv_event_t *event)
+{
+    (void)event;
+    if (allowed())
+        cancel_action();
+}
+
 void SettingsBackupScreen_Build(lv_obj_t *root, bool (*input_allowed)(void),
-    void (*save)(void), void (*load)(void), void (*apply)(void))
+    void (*save)(void), void (*load)(void), void (*apply)(void), void (*prepare_reset)(void), void (*cancel)(void))
 {
     allowed = input_allowed;
     save_action = save;
     load_action = load;
     apply_action = apply;
+    prepare_reset_action = prepare_reset;
+    cancel_action = cancel;
 
     Ui_Label(root, 42, 225, "Копия настроек");
     lv_obj_t *card = lv_obj_create(root);
@@ -68,6 +85,12 @@ void SettingsBackupScreen_Build(lv_obj_t *root, bool (*input_allowed)(void),
     restore_label.object = Ui_Button(root, 180, 298, 184, "");
     restore_button = lv_obj_get_parent(restore_label.object);
     lv_obj_add_event_cb(restore_button, Restore, LV_EVENT_CLICKED, NULL);
+    reset_button = lv_obj_get_parent(Ui_Button(root, 180, 335, 120, "Сброс"));
+    lv_obj_set_y(reset_button, 321);
+    lv_obj_set_height(reset_button, 28);
+    lv_obj_add_event_cb(reset_button, PrepareReset, LV_EVENT_CLICKED, NULL);
+    cancel_button = lv_obj_get_parent(Ui_Button(root, 180, 298, 144, "Отмена"));
+    lv_obj_add_event_cb(cancel_button, Cancel, LV_EVENT_CLICKED, NULL);
     SettingsBackupScreen_Show(BACKUP_IDLE, false);
 }
 
@@ -81,26 +104,36 @@ void SettingsBackupScreen_Show(SettingsBackupStatus_t status, bool card)
         [BACKUP_APPLYING] = "Восстановление", [BACKUP_BUSY] = "Устройство занято",
         [BACKUP_NO_CARD] = "Нет microSD", [BACKUP_MISSING] = "Копия не найдена",
         [BACKUP_INVALID] = "Копия повреждена", [BACKUP_ERROR] = "Ошибка копии",
-        [BACKUP_BROWSER_FOUND] = "Из браузера"
+        [BACKUP_BROWSER_FOUND] = "Из браузера", [BACKUP_RESET_READY] = "Исходные настройки"
     };
     Ui_Text(&caption, "%s", labels[shown]);
-    lv_obj_set_y(caption.object, (shown == BACKUP_BROWSER_FOUND ? 180 : 193) - 13);
-    if (shown == BACKUP_BROWSER_FOUND)
+    bool reset_ready = shown == BACKUP_RESET_READY;
+    bool two_lines = shown == BACKUP_BROWSER_FOUND || reset_ready;
+    lv_obj_set_y(caption.object, (two_lines ? 180 : 193) - 13);
+    if (two_lines)
         lv_obj_clear_flag(restart_label.object, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(restart_label.object, LV_OBJ_FLAG_HIDDEN);
 
-    bool found = status == BACKUP_FOUND || status == BACKUP_BROWSER_FOUND;
+    bool found = status == BACKUP_FOUND || two_lines;
     bool busy = status == BACKUP_SAVING || status == BACKUP_READING || status == BACKUP_APPLYING;
     if (card && !busy && !found)
         lv_obj_clear_flag(save_button, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(save_button, LV_OBJ_FLAG_HIDDEN);
     if (!busy && (card || found)) {
-        Ui_Text(&restore_label, "%s", found ? "Применить" : "Восстановить");
+        Ui_Text(&restore_label, "%s", reset_ready ? "Сброс" : found ? "Применить" : "Восстановить");
         lv_obj_set_y(restore_button, (found ? 246 : 298) - 21);
         lv_obj_clear_flag(restore_button, LV_OBJ_FLAG_HIDDEN);
     }
     else
         lv_obj_add_flag(restore_button, LV_OBJ_FLAG_HIDDEN);
+    if (!busy && !found && status != BACKUP_BUSY)
+        lv_obj_clear_flag(reset_button, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(reset_button, LV_OBJ_FLAG_HIDDEN);
+    if (reset_ready)
+        lv_obj_clear_flag(cancel_button, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(cancel_button, LV_OBJ_FLAG_HIDDEN);
 }

@@ -52,6 +52,9 @@ void App_BackupOpen(App_t *app);
 void App_BackupRequest(App_t *app, bool load);
 /* Подтверждает замену настроек проверенной копией. */
 void App_BackupApply(App_t *app);
+/* Готовит исходные параметры в RAM до отдельного подтверждения. */
+void App_BackupPrepareReset(App_t *app);
+void App_BackupCancelReset(App_t *app);
 /* Применяет параметр к устройству и сохраняет изменение */
 uint32_t App_Adjust(App_t *app, Setting_t field, int delta);
 /* Сохраняет измеренную скорость выбранного движения, пиксели/с */

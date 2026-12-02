@@ -526,9 +526,25 @@ void App_BackupRequest(App_t *app, bool load)
         app->backup_status = load ? BACKUP_READING : BACKUP_SAVING;
 }
 
+void App_BackupPrepareReset(App_t *app)
+{
+    if (BackupBusy(app) || app->backup_status == BACKUP_FOUND || app->backup_status == BACKUP_BROWSER_FOUND)
+        return;
+
+    Settings_Decode(&app->backup_settings, NULL, 0);
+    app->backup_status = BACKUP_RESET_READY;
+}
+
+void App_BackupCancelReset(App_t *app)
+{
+    if (app->backup_status == BACKUP_RESET_READY)
+        app->backup_status = BACKUP_IDLE;
+}
+
 void App_BackupApply(App_t *app)
 {
-    if (app->backup_status != BACKUP_FOUND && app->backup_status != BACKUP_BROWSER_FOUND)
+    if (app->backup_status != BACKUP_FOUND && app->backup_status != BACKUP_BROWSER_FOUND &&
+        app->backup_status != BACKUP_RESET_READY)
         return;
     if (app->audio.mode != AUDIO_QUIET || app->alarms.ringing) {
         app->backup_status = BACKUP_BUSY;
