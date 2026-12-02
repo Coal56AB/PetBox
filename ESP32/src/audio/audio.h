@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <time.h>
 #include "board/board.h"
 #include "acoustics.h"
 #include "speech_status.h"
@@ -69,7 +70,11 @@ void Audio_PetState(Sound_t held, bool enabled);
 void Audio_Alarm(unsigned volume);
 /* Копирует согласованный снимок состояния */
 void Audio_Status(AudioStatus_t *status);
-/* Возвращает записку, прочитанную при запуске, или NULL. Строка неизменна. */
+/* Проверяет условие даты. NULL соответствует недостоверному RTC. */
+bool Audio_PersonalAvailableAt(const struct tm *date);
+/* Публикует достоверную дату RTC аудиозадаче или NULL при отсутствии даты. */
+void Audio_PersonalDate(const struct tm *date);
+/* Возвращает доступную записку, прочитанную при запуске, или NULL. Строка неизменна. */
 const char *Audio_PersonalNote(void);
 /* Копирует последнюю страницу списка по запросу AUDIO_TRACK_PAGE. */
 bool Audio_TrackPage(AudioTrackPage_t *page);

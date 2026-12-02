@@ -212,12 +212,14 @@ static void DateStep(lv_event_t *event)
 
 static bool PersonalAvailable(void)
 {
-    return Audio_PersonalNote() || app->audio.personal_audio;
+    const struct tm *date = app->sensors.clock_valid ? &app->sensors.date : NULL;
+    return Audio_PersonalAvailableAt(date) && (Audio_PersonalNote() || app->audio.personal_audio);
 }
 
 static bool PersonalInputAllowed(void)
 {
-    return !screen_loading && !touch.skip_click && target == PERSONAL_PAGE && !app->alarms.ringing;
+    return !screen_loading && !touch.skip_click && target == PERSONAL_PAGE && !app->alarms.ringing &&
+        PersonalAvailable();
 }
 
 static void TogglePersonalAudio(void)
@@ -1613,6 +1615,11 @@ void Ui_Update(void)
         Gesture_Reset(&touch, Services_Touch(&x, &y, NULL));
         AlarmScreen_Notice();
         was_ringing = ringing;
+    }
+    if (target == PERSONAL_PAGE && !PersonalAvailable()) {
+        if (page == PERSONAL_PAGE)
+            PersonalScreen_Update(&(PersonalScreenSnapshot_t){0});
+        target = DIAGNOSTICS;
     }
     if (target != page) {
         if (page == NETWORK_PAGE)

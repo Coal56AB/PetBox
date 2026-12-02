@@ -82,6 +82,8 @@ static uint32_t speech_overruns; // Счетчик потерь DMA на мом�
 static atomic_bool speech_cancel; // Отмена сессии обходит заполненную очередь
 static atomic_bool personal_stop; // Выход из записки обходит заполненную очередь
 static atomic_bool personal_note_ready; // Признак публикации неизменяемой строки
+static atomic_uint personal_open_day = UINT32_MAX; // ГГГГММДД, 0 без даты, UINT32_MAX при ошибке или до чтения
+static atomic_uint personal_clock_day; // ГГГГММДД по достоверному RTC, 0 при отсутствии даты
 static char personal_note[PERSONAL_NOTE_BYTES + 1]; // Байты UTF-8 по позиции в записке
 static const char personal_audio_path[] = "/sd/PETBOX/NOTE.WAV";
 static char speech_url[RADIO_URL_BYTES]; // Адрес из VOICE.URL, байты UTF-8
@@ -418,9 +420,75 @@ static bool ReadPersonalNote(FILE *file)
     return used != 0;
 }
 
-/* Единственный владелец карты проверяет оба необязательных файла при монтировании. */
+/* Кодирует проверенную календарную дату для сравнения без учета времени суток. */
+static uint32_t PersonalDay(int year, int month, int day)
+{
+    if (year < 1 || year > 9999 || day < 1 || day > Board_MonthDays(year, month))
+        return 0;
+    return (uint32_t)(year * 10000 + month * 100 + day);
+}
+
+static uint32_t PersonalClockDay(const struct tm *date)
+{
+    if (!date || date->tm_year < -1899 || date->tm_year > 8099 || date->tm_mon < 0 || date->tm_mon > 11)
+        return 0;
+    return PersonalDay(date->tm_year + 1900, date->tm_mon + 1, date->tm_mday);
+}
+
+/* Считывает фиксированное поле десятичных цифр. */
+static int PersonalDateField(const char *text, size_t count)
+{
+    int number = 0;
+    for (size_t index = 0; index < count; ++index) {
+        if (text[index] < '0' || text[index] > '9')
+            return -1;
+        number = number * 10 + text[index] - '0';
+    }
+    return number;
+}
+
+/* Отсутствие файла снимает ограничение, ошибка сохраняет материалы закрытыми. */
+static uint32_t LoadPersonalDate(void)
+{
+    const char *path = "/sd/PETBOX/NOTE.DATE";
+    struct stat status;
+    if (stat(path, &status))
+        return errno == ENOENT ? 0 : UINT32_MAX;
+    if (!S_ISREG(status.st_mode))
+        return UINT32_MAX;
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return UINT32_MAX;
+
+    char text[13]; // Байты даты, CRLF и один контрольный байт после допустимого конца
+    size_t size = fread(text, 1, sizeof(text), file);
+    bool ok = !ferror(file);
+    if (fclose(file))
+        ok = false;
+    if (!ok || size < 10 || size > 12 || text[4] != '-' || text[7] != '-' ||
+        (size == 11 && text[10] != '\n') || (size == 12 && (text[10] != '\r' || text[11] != '\n')))
+        return UINT32_MAX;
+
+    uint32_t day = PersonalDay(PersonalDateField(text, 4), PersonalDateField(text + 5, 2),
+        PersonalDateField(text + 8, 2));
+    return day ? day : UINT32_MAX;
+}
+
+static bool PersonalAvailableOn(uint32_t day)
+{
+    uint32_t opening = atomic_load_explicit(&personal_open_day, memory_order_acquire);
+    return opening != UINT32_MAX && day >= opening;
+}
+
+static bool PersonalAvailableNow(void)
+{
+    return PersonalAvailableOn(atomic_load_explicit(&personal_clock_day, memory_order_acquire));
+}
+
+/* Единственный владелец карты проверяет дату, записку и фрагмент при монтировании. */
 static void LoadPersonalMedia(void)
 {
+    atomic_store_explicit(&personal_open_day, LoadPersonalDate(), memory_order_release);
     FILE *file = fopen("/sd/PETBOX/NOTE.TXT", "rb");
     if (file) {
         bool ready = ReadPersonalNote(file);
@@ -441,7 +509,7 @@ static void TogglePersonalAudio(void)
         Stop();
         return;
     }
-    if (!state.personal_audio || !AudioIdle() || cue_left || alarm_left)
+    if (!state.personal_audio || !PersonalAvailableNow() || !AudioIdle() || cue_left || alarm_left)
         return;
     state.personal_playing = StartWavReplay(personal_audio_path, PERSONAL_AUDIO_FRAMES);
     state.error = !state.personal_playing;
@@ -1429,7 +1497,8 @@ static void AudioTask(void *context)
         Request_t request;
         while (xQueueReceive(requests, &request, 0))
             Command(request);
-        if (atomic_exchange_explicit(&personal_stop, false, memory_order_acquire) && state.personal_playing)
+        bool stop_personal = atomic_exchange_explicit(&personal_stop, false, memory_order_acquire);
+        if (state.personal_playing && (stop_personal || !PersonalAvailableNow()))
             Stop();
         if (atomic_exchange_explicit(&speech_cancel, false, memory_order_acquire))
             CancelSpeech();
@@ -1570,13 +1639,25 @@ void Audio_PetState(Sound_t held, bool enabled)
 /* Только рабочая задача меняет исходный снимок */
 void Audio_Status(AudioStatus_t *status)
 {
-    if (snapshots)
-        xQueuePeek(snapshots, status, 0);
+    if (snapshots && xQueuePeek(snapshots, status, 0) == pdTRUE && !PersonalAvailableNow())
+        status->personal_audio = false;
+}
+
+bool Audio_PersonalAvailableAt(const struct tm *date)
+{
+    return PersonalAvailableOn(PersonalClockDay(date));
+}
+
+void Audio_PersonalDate(const struct tm *date)
+{
+    atomic_store_explicit(&personal_clock_day, PersonalClockDay(date), memory_order_release);
 }
 
 const char *Audio_PersonalNote(void)
 {
-    return atomic_load_explicit(&personal_note_ready, memory_order_acquire) ? personal_note : NULL;
+    if (!atomic_load_explicit(&personal_note_ready, memory_order_acquire) || !PersonalAvailableNow())
+        return NULL;
+    return personal_note;
 }
 
 /* Выдача страницы не блокирует обработчик LVGL. */

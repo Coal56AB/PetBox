@@ -632,6 +632,7 @@ void App_Update(App_t *app, bool face_visible)
     Audio_Status(&app->audio);
     UpdateSpeech(app);
     Services_Read(&app->sensors);
+    Audio_PersonalDate(app->sensors.clock_valid ? &app->sensors.date : NULL);
     UpdateBackup(app);
     SyncClock(app, now);
     SettingsBrowser_Update(app);
