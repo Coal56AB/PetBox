@@ -57,7 +57,7 @@ static void UiTask(void *unused)
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
-        App_Update(&app);
+        App_Update(&app, !screen || Ui_FaceVisible());
         int64_t now = App_Now();
         unsigned delay_ms = UI_ACTIVE_PERIOD_MS;
         if (screen) {

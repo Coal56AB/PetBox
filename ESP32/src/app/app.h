@@ -43,8 +43,8 @@ int64_t App_Now(void);
 void App_Init(App_t *app);
 /* Проекция вдоль оси платы с учетом зеркальности, от -100 до 100 процентов */
 int App_SoundProjection(const App_t *app);
-/* Принимает события BOOT, звука, времени и питания */
-void App_Update(App_t *app);
+/* Принимает события BOOT, звука, времени и питания. Мимика от звука доступна на лице. */
+void App_Update(App_t *app, bool face_visible);
 /* Открывает экран копии, сохраняя уже запущенную операцию. */
 void App_BackupOpen(App_t *app);
 /* Передает владельцу карты запись или чтение. */

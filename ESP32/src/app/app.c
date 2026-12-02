@@ -512,7 +512,7 @@ int App_SoundProjection(const App_t *app)
 }
 
 /* Обслуживает все события без ожидания периферии */
-void App_Update(App_t *app)
+void App_Update(App_t *app, bool face_visible)
 {
     int64_t now = App_Now();
     bool ready = app->audio.ready;
@@ -546,7 +546,8 @@ void App_Update(App_t *app)
         }
     }
 
-    if (previous_noise != app->audio.noise_serial && !app->pet.tracking && !app->settings.dnd) {
+    /* Снимок звука обновляется в меню, но события получают реакцию только на лице. */
+    if (face_visible && previous_noise != app->audio.noise_serial && !app->pet.tracking && !app->settings.dnd) {
         if (app->pet.mood == PET_SLEEP)
             Contact(app, PET_WAKE, SOUND_WAKE, false);
         else if (app->audio.noise == NOISE_VOICE)
@@ -559,7 +560,7 @@ void App_Update(App_t *app)
             Contact(app, PET_LOUD, SOUND_STARTLE, false);
     }
     /* Слабый боковой звук ведет взгляд, касание и сон сохраняют приоритет */
-    if (previous_look != app->audio.look_serial && !app->pet.tracking && app->pet.mood != PET_SLEEP &&
+    if (face_visible && previous_look != app->audio.look_serial && !app->pet.tracking && app->pet.mood != PET_SLEEP &&
         !app->settings.dnd) {
         int projection = App_SoundProjection(app);
         app->pet.gaze_x = projection * 21 / 100;
