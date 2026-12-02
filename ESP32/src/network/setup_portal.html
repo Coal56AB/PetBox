@@ -106,6 +106,7 @@
         .device-state { display: flex; flex-wrap: wrap; gap: .45rem .9rem; margin: 17px 5px 0; color: var(--muted); font-size: .79rem; }
         .device-state span + span::before { content: '/'; color: #647d77; margin-right: .9rem; }
         .attribution { display: block; margin: 9px 5px 0; color: var(--muted); font-size: .73rem; }
+        .attribution a { color: inherit; }
 
         @media (max-width: 350px) {
             main { width: min(100% - 24px, 920px); margin-top: 16px; }
@@ -202,7 +203,10 @@
     <footer class="device-state" id="device-state" aria-label="Состояние PetBox" hidden>
         <span id="battery"></span><span id="audio"></span><span id="card"></span>
     </footer>
-    <a class="attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a>
+    <span class="attribution">
+        <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a> /
+        <a href="https://www.geonames.org/" target="_blank" rel="noopener noreferrer">GeoNames</a>
+    </span>
 </main>
 <script>
     const element = id => document.getElementById(id);
@@ -444,7 +448,7 @@
             catch { /* Второй маршрут проходит через PetBox. */ }
         }
         try {
-            const data = await request('/api/places?' + params);
+            const data = await request('/api/places?' + params, undefined, 23000);
             return data.results || [];
         } catch (error) {
             if (latest.usb || error.code !== 'search') throw error;
