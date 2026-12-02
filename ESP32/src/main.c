@@ -2,6 +2,7 @@
 #include "display/display_port.h"
 #include "diagnostics/performance.h"
 #include "diagnostics/audio_probe.h"
+#include "diagnostics/ota_boot.h"
 #include "network/network.h"
 #include "network/weather_service.h"
 #include "ui/ui.h"
@@ -11,6 +12,7 @@
 
 static Board_t board;
 static App_t app;
+static bool startup_ok;
 static int64_t reveal_until_ms;
 enum { SLEEP_VISIBLE_MS = 5000, UI_ACTIVE_PERIOD_MS = 2, UI_DARK_PERIOD_MS = 8 };
 
@@ -64,6 +66,7 @@ static void UiTask(void *unused)
             lv_tick_inc((uint32_t)(now - previous_ms));
             Ui_Update();
             lv_timer_handler();
+            OtaBoot_Check(startup_ok && app.audio.ready && Display_HasTransfer());
             unsigned level = BacklightLevel(now);
             Display_Brightness(level);
             if (!level)
@@ -78,16 +81,20 @@ static void UiTask(void *unused)
 /* Готовит общие ресурсы до запуска их владельцев */
 void app_main(void)
 {
-    if (Board_Init(&board) != ESP_OK)
+    OtaBoot_Begin();
+    bool board_ready = Board_Init(&board) == ESP_OK;
+    if (!board_ready)
         ESP_LOGW("board", "Peripheral reset unavailable");
     App_Init(&app);
-    Services_LoadSettings(&app.settings);
-    if (!Audio_Init(&board, app.settings.values[SET_VOLUME], app.settings.values[SET_SENSE]))
+    bool settings_ready = Services_LoadSettings(&app.settings);
+    bool audio_started = Audio_Init(&board, app.settings.values[SET_VOLUME], app.settings.values[SET_SENSE]);
+    if (!audio_started)
         ESP_LOGE("audio", "Audio task unavailable");
     if (!Services_Init(&board)) {
         ESP_LOGE("board", "Input service unavailable");
         return;
     }
+    startup_ok = board_ready && settings_ready && audio_started;
     if (xTaskCreatePinnedToCore(UiTask, "ui", 8192, NULL, 4, NULL, 1) != pdPASS)
         ESP_LOGE("ui", "UI task unavailable");
     if (!Network_Init())

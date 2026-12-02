@@ -15,6 +15,7 @@
 #include "lwip/sockets.h"
 #include "mbedtls/platform_util.h"
 #include "network_clock.h"
+#include "ota_update.h"
 #include "sensors/services.h"
 #include "weather_places.h"
 #include "weather_service.h"
@@ -233,6 +234,20 @@ static bool AddHomeNetworks(cJSON *root, const NetworkStatus_t *network)
     return true;
 }
 
+static bool AddUpdate(cJSON *root)
+{
+    bool stable = OtaUpdate_Available(OTA_STABLE);
+    bool test = OtaUpdate_Available(OTA_TEST);
+    if (!stable && !test)
+        return true;
+    cJSON *item = cJSON_AddObjectToObject(root, "update");
+    static const char *const phases[] = { // Состояние по фазе обновления
+        [OTA_IDLE] = "idle", [OTA_DOWNLOADING] = "downloading", [OTA_RESTARTING] = "restarting", [OTA_FAILED] = "failed"
+    };
+    return item && cJSON_AddBoolToObject(item, "stable", stable) && cJSON_AddBoolToObject(item, "test", test) &&
+        cJSON_AddStringToObject(item, "phase", phases[OtaUpdate_Status()]);
+}
+
 static esp_err_t ShowState(httpd_req_t *request)
 {
     if (!Allow(request))
@@ -272,8 +287,8 @@ static esp_err_t ShowState(httpd_req_t *request)
     if (ok && weather.configured)
         ok = cJSON_AddNumberToObject(root, "latitude", weather.latitude_cdeg) &&
             cJSON_AddNumberToObject(root, "longitude", weather.longitude_cdeg);
-    ok = ok && AddSettings(root) && AddMusic(root, &audio) && AddDiagnostics(root, sensors.battery_mv);
-    char body[1204 + 6 * AUDIO_TRACK_TITLE_BYTES + 768 + NETWORK_HOME_SLOTS * (6 * 32 + 3) + 18];
+    ok = ok && AddSettings(root) && AddMusic(root, &audio) && AddDiagnostics(root, sensors.battery_mv) && AddUpdate(root);
+    char body[1276 + 6 * AUDIO_TRACK_TITLE_BYTES + 768 + NETWORK_HOME_SLOTS * (6 * 32 + 3) + 18];
     ok = ok && cJSON_PrintPreallocated(root, body, sizeof(body), false);
     cJSON_Delete(root);
     return ok ? Json(request, "200 OK", body) : Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
@@ -564,6 +579,27 @@ static bool Coordinate(const char *form, const char *key, int limit, int *out)
     return true;
 }
 
+static esp_err_t StartUpdate(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+    char form[FORM_BYTES], name[7];
+    if (!ReceiveForm(request, form) || !Field(form, "channel", name, sizeof(name)))
+        return InvalidForm(request);
+    OtaChannel_t channel;
+    if (strcmp(name, "stable") == 0)
+        channel = OTA_STABLE;
+    else if (strcmp(name, "test") == 0)
+        channel = OTA_TEST;
+    else
+        return InvalidForm(request);
+    if (!OtaUpdate_Available(channel))
+        return Json(request, "404 Not Found", "{\"error\":\"update\"}");
+    if (!OtaUpdate_Start(channel))
+        return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
+    return Json(request, "202 Accepted", "{\"started\":true}");
+}
+
 static esp_err_t SetWeather(httpd_req_t *request)
 {
     if (!Allow(request))
@@ -612,7 +648,8 @@ bool SetupPortal_Start(esp_netif_t *transport, char host[NETWORK_SETUP_HOST_BYTE
         { .uri = "/api/settings", .method = HTTP_GET, .handler = ShowSettingResult },
         { .uri = "/api/settings", .method = HTTP_POST, .handler = SetDeviceSetting },
         { .uri = "/api/alarm", .method = HTTP_POST, .handler = SetAlarm },
-        { .uri = "/api/music", .method = HTTP_POST, .handler = SetMusic }
+        { .uri = "/api/music", .method = HTTP_POST, .handler = SetMusic },
+        { .uri = "/api/update", .method = HTTP_POST, .handler = StartUpdate }
     };
     config.max_uri_handlers = sizeof(routes) / sizeof(*routes);
     if (httpd_start(&server, &config) != ESP_OK)

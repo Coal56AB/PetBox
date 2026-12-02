@@ -19,7 +19,7 @@ typedef struct {
 } Sensors_t;
 
 /* Восстанавливает сохраненные настройки до старта рабочих задач */
-void Services_LoadSettings(Settings_t *settings);
+bool Services_LoadSettings(Settings_t *settings);
 /* Готовит опрос кнопки и периферии */
 bool Services_Init(Board_t *board);
 /* Возвращает очередной распознанный жест BOOT */

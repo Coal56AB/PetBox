@@ -16,14 +16,15 @@ idf_component_register(
          "network/usb_setup.c" "network/usb_setup_descriptors.c"
          "network/weather_data.c" "network/weather_service.c" "network/weather_screen.c" "network/weather_places.c"
          "network/radio_stream.c" "network/speech_gateway.c"
+         "network/ota_https.c" "network/ota_image.c" "network/ota_update.c"
          "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c"
-         "diagnostics/audio_probe.c"
+         "diagnostics/audio_probe.c" "diagnostics/ota_boot.c"
     INCLUDE_DIRS "."
     EMBED_FILES "audio/pet_voice.pcm"
     EMBED_TXTFILES "network/setup_portal.html"
     REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format
              esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi hal
-             esp_http_client esp_http_server esp-tls mbedtls json)
+             esp_http_client esp_http_server esp-tls mbedtls json app_update bootloader_support)
 
 idf_component_get_property(petbox_lvgl lvgl__lvgl COMPONENT_LIB)
 target_compile_definitions(${petbox_lvgl} PRIVATE LV_FONT_MONTSERRAT_48=1 LV_MEM_POOL_ALLOC=Display_LvglPool

@@ -3,6 +3,7 @@
 #include "sensors/services.h"
 #include "diagnostics/performance.h"
 
+#include <stdatomic.h>
 #include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "esp_check.h"
@@ -22,15 +23,22 @@ static void *lvgl_pool;
 static TouchSample_t touch_sample;
 static TaskHandle_t graphics_task;
 static bool panel_showing = true; // Состояние выдачи изображения и инвалидирования LVGL
+static atomic_bool transferred;
 
 /* Завершение DMA возвращает буфер библиотеке LVGL */
 static bool TransferDone(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *event, void *ctx)
 {
+    atomic_store_explicit(&transferred, true, memory_order_relaxed);
     Performance_Done();
     lv_disp_flush_ready(&display);
     BaseType_t wake = pdFALSE;
     vTaskNotifyGiveFromISR(graphics_task, &wake);
     return wake == pdTRUE;
+}
+
+bool Display_HasTransfer(void)
+{
+    return atomic_load_explicit(&transferred, memory_order_relaxed);
 }
 
 /* Правый и нижний края окна у ESP-IDF исключены */

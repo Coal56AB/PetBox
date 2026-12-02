@@ -1,0 +1,13 @@
+menu "PetBox updates"
+
+    depends on SECURE_SIGNED_APPS_NO_SECURE_BOOT && SECURE_SIGNED_ON_UPDATE && BOOTLOADER_APP_ROLLBACK_ENABLE
+
+    config PETBOX_OTA_STABLE_URL
+        string "Stable signed image HTTPS URL"
+        default ""
+
+    config PETBOX_OTA_TEST_URL
+        string "Test signed image HTTPS URL"
+        default ""
+
+endmenu

@@ -143,15 +143,17 @@ static void ServiceTask(void *context)
 }
 
 /* Старые или поврежденные настройки уступают заводским значениям приложения */
-void Services_LoadSettings(Settings_t *settings)
+bool Services_LoadSettings(Settings_t *settings)
 {
     uint8_t blob[sizeof(Settings_t)];
     size_t size = sizeof(blob);
     storage_ready = nvs_flash_init() == ESP_OK && nvs_open("petbox", NVS_READWRITE, &nvs) == ESP_OK;
-    if (!storage_ready || nvs_get_blob(nvs, "settings", blob, &size) != ESP_OK)
+    esp_err_t read = storage_ready ? nvs_get_blob(nvs, "settings", blob, &size) : ESP_FAIL;
+    if (read != ESP_OK)
         size = 0;
     Settings_Decode(settings, blob, size);
     board_settings = *settings;
+    return read == ESP_OK || read == ESP_ERR_NVS_NOT_FOUND;
 }
 
 /* Опрос I2C начинается после настройки кодеков на той же шине */

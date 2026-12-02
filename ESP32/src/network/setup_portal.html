@@ -326,6 +326,14 @@
                 <div><dt>PSRAM</dt><dd id="diag-psram"></dd></div>
             </dl>
         </details>
+        <details class="diagnostics" id="updates" hidden>
+            <summary>Обновление</summary>
+            <div class="backup-actions">
+                <button type="button" class="backup-link" data-channel="stable">Стабильная версия</button>
+                <button type="button" class="backup-link" data-channel="test">Тестовая версия</button>
+            </div>
+            <p class="note" id="update-note" role="status"></p>
+        </details>
         <p class="note" id="backup-note" role="status"></p>
     </footer>
     <span class="attribution">
@@ -357,6 +365,8 @@
     const backupUrl = backupLink.href;
     const backupImport = element('backup-import');
     const backupFile = element('backup-file');
+    const updates = element('updates');
+    const updateButtons = [...updates.querySelectorAll('button')];
     const place = element('place');
     const country = element('country');
     const city = element('city');
@@ -369,6 +379,7 @@
     let saving = false;
     let settingsBusy = false;
     let backupPending = false;
+    let updateSending = false;
     let portalAvailable = false;
     let nameDrafted = false;
     let musicSending = false;
@@ -503,6 +514,13 @@
         element('alarm-fields').disabled = !portalAvailable || settingsBusy || !latest.alarms?.[Number(alarmSlot.value)];
         element('alarm-save').disabled = element('alarm-fields').disabled || !alarmDrafts.has(Number(alarmSlot.value));
         backupImport.disabled = !portalAvailable || backupPending;
+        const update = latest.update;
+        updates.hidden = !update;
+        for (const button of updateButtons) {
+            button.hidden = !update?.[button.dataset.channel];
+            button.disabled = !portalAvailable || !latest.searchReady || updateSending ||
+                update?.phase === 'downloading' || update?.phase === 'restarting';
+        }
         if (backupImport.disabled) {
             backupLink.setAttribute('aria-disabled', 'true');
             backupLink.removeAttribute('href');
@@ -597,6 +615,11 @@
             element('card').textContent = state.card ? 'microSD' : 'Без microSD';
         }
         showDiagnostics(state.diagnostics);
+        const phase = state.update?.phase;
+        const updateNotes = {downloading: 'Загрузка и проверка', restarting: 'Перезапуск', failed: 'Обновление не установлено'};
+        if (phase)
+            note('update-note', updateNotes[phase] || (!state.searchReady ? 'Подключите Wi-Fi и дождитесь синхронизации времени' : ''),
+                phase === 'failed' ? 'error' : '');
         const candidateFailed = !connecting && !state.connecting && state.failed;
         const candidateNote = state.online ? 'Новая сеть не подключилась' : 'Проверьте имя сети и пароль';
         note('wifi-candidate-note', candidateFailed ? candidateNote : '', 'error');
@@ -634,6 +657,22 @@
         }
         setTimeout(poll, 1700);
     }
+
+    updates.addEventListener('click', async event => {
+        const button = event.target.closest('button');
+        if (!button || button.disabled) return;
+        updateSending = true;
+        controls();
+        try {
+            await request('/api/update', {channel: button.dataset.channel}, 3000);
+            await readState();
+        } catch {
+            note('update-note', 'Запуск обновления не подтверждён', 'error');
+        } finally {
+            updateSending = false;
+            controls();
+        }
+    });
 
     music.addEventListener('click', async event => {
         const button = event.target.closest('button');

@@ -5,5 +5,6 @@ managed_components/
 sdkconfig
 sdkconfig.petbox
 sdkconfig.petbox_audio_diag
+sdkconfig.petbox_ota
 sdkconfig.old
 __pycache__/
