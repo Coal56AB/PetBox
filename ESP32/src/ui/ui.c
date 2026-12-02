@@ -1151,12 +1151,9 @@ static void Refresh(View_t *view)
             Ui_Text(&view->detail, "%s", temperament[app->settings.temperament]);
         else
             Ui_Text(&view->detail, "%u %s", Setting_Value(&app->settings, setting_field), setting_field == SET_SLEEP ? "мин" : "%");
-        if (setting_field == SET_SENSE && app->settings.values[SET_SENSE] && app->audio.ready) {
+        if (setting_field == SET_SENSE && app->settings.values[SET_SENSE] && gate) {
             unsigned noise = app->audio.voice_level;
-            if (gate)
-                Ui_Text(&view->action, "Шум %u,%u%%   Порог %u,%u%%", noise / 10, noise % 10, gate / 10, gate % 10);
-            else
-                Ui_Text(&view->action, "Замер на паузе");
+            Ui_Text(&view->action, "%u,%u%%", noise / 10, noise % 10);
         }
         else if ((setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV) && app->sensors.battery_mv >= 0)
             Ui_Text(&view->action, "BAT %.2f В", app->sensors.battery_mv / 1000.0);
