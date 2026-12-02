@@ -174,6 +174,7 @@ static void HideSetup(void)
     status.setup_active = false;
     status.setup_connecting = false;
     status.setup_failed = false;
+    status.setup_conflict = false;
     NetworkSetupInfo_t empty = {0};
     xQueueOverwrite(setup_snapshots, &empty);
 }
@@ -328,6 +329,11 @@ static void BeginSetup(bool over_usb)
 {
     if (status.setup_active || !settings)
         return;
+    esp_netif_ip_info_t previous = {0};
+    if (over_usb && station && status.phase == NETWORK_ONLINE)
+        esp_netif_get_ip_info(station, &previous);
+    status.setup_conflict = false;
+
     if (driver_ready && !StopRadio(false)) {
         status.phase = NETWORK_ERROR;
         status.setup_failed = true;
@@ -341,7 +347,7 @@ static void BeginSetup(bool over_usb)
     }
 
     setup_info.usb = over_usb;
-    esp_netif_t *transport = over_usb ? UsbSetup_Start() : StartSetupAp();
+    esp_netif_t *transport = over_usb ? UsbSetup_Start(&previous) : StartSetupAp();
     bool started = transport && SetupPortal_Start(transport, setup_info.host);
     if (!started) {
         Fail();
@@ -539,6 +545,16 @@ static void HandleMessage(Message_t message)
         else if (message.type == DISCONNECTED &&
             (status.phase == NETWORK_CONNECTING || status.phase == NETWORK_ONLINE))
             Retry((unsigned)message.value);
+    }
+
+    /* Новый DHCP меняет сеть станции. Адрес открытого портала остается прежним до закрытия. */
+    if (message.type == IP_READY && station == (esp_netif_t *)message.value && status.phase == NETWORK_ONLINE &&
+        status.setup_active && setup_info.usb) {
+        esp_netif_ip_info_t address;
+        if (esp_netif_get_ip_info(station, &address) == ESP_OK && UsbSetup_Conflicts(&address)) {
+            EndSetup();
+            status.setup_conflict = true;
+        }
     }
 }
 

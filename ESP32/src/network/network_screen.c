@@ -322,7 +322,7 @@ void NetworkSetupScreen_Refresh(void)
 {
     NetworkStatus_t status;
     Network_Status(&status);
-    if (status.setup_active || status.setup_failed)
+    if (status.setup_active || status.setup_failed || status.setup_conflict)
         setup_requested = false;
     if (!status.setup_active && !cancel_pending)
         setup_closing = false;
@@ -357,7 +357,7 @@ void NetworkSetupScreen_Refresh(void)
     }
 
     ClearSetup();
-    Ui_Text(&setup_status, status.setup_failed ? "Ошибка" : "");
+    Ui_Text(&setup_status, status.setup_conflict ? "Повторите USB" : status.setup_failed ? "Ошибка" : "");
     lv_obj_clear_flag(ap_button, LV_OBJ_FLAG_HIDDEN);
     if (usb_button)
         lv_obj_clear_flag(usb_button, LV_OBJ_FLAG_HIDDEN);

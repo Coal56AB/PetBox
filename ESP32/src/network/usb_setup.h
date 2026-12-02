@@ -3,8 +3,6 @@
 
 #include "esp_netif.h"
 
-#define USB_SETUP_IP "192.168.9.1"
-
 #ifdef PETBOX_AUDIO_DIAG
 #define USB_SETUP_AVAILABLE 0
 #else
@@ -12,7 +10,9 @@
 #endif
 
 /* Сетевой поток владеет сеансом USB и останавливает портал до транспорта. */
-esp_netif_t *UsbSetup_Start(void);
+esp_netif_t *UsbSetup_Start(const esp_netif_ip_info_t *station);
+/* Сверяет сегмент действующего USB с адресом и шлюзом станции. */
+bool UsbSetup_Conflicts(const esp_netif_ip_info_t *station);
 void UsbSetup_Stop(void);
 
 #endif

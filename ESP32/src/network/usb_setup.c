@@ -48,12 +48,38 @@ static esp_err_t Receive(void *buffer, uint16_t length, void *context)
     return error;
 }
 
-static esp_err_t StartNetif(uint8_t *host_mac)
+/* Общая маска описывает более широкий из двух сегментов. */
+static bool AddressConflict(const esp_netif_ip_info_t *usb, const esp_netif_ip_info_t *station)
 {
-    esp_netif_ip_info_t address = {
-        .ip = { .addr = esp_ip4addr_aton(USB_SETUP_IP) },
-        .netmask = { .addr = ESP_IP4TOADDR(255, 255, 255, 0) },
-    };
+    uint32_t common_mask = usb->netmask.addr & station->netmask.addr;
+    return (station->ip.addr && !((usb->ip.addr ^ station->ip.addr) & common_mask)) ||
+        (station->gw.addr && !((usb->ip.addr ^ station->gw.addr) & usb->netmask.addr));
+}
+
+static bool SelectAddress(esp_netif_ip_info_t *address, const esp_netif_ip_info_t *station)
+{
+    static const char *const candidates[] = {"192.168.9.1", "172.31.251.1", "10.245.137.1"};
+    *address = (esp_netif_ip_info_t){ .netmask = { .addr = ESP_IP4TOADDR(255, 255, 255, 0) } };
+    for (unsigned index = 0; index < sizeof(candidates) / sizeof(*candidates); ++index) {
+        address->ip.addr = esp_ip4addr_aton(candidates[index]);
+        if (!AddressConflict(address, station))
+            return true;
+    }
+    return false;
+}
+
+bool UsbSetup_Conflicts(const esp_netif_ip_info_t *station)
+{
+    esp_netif_ip_info_t address;
+    return usb_netif && esp_netif_get_ip_info(usb_netif, &address) == ESP_OK &&
+        AddressConflict(&address, station);
+}
+
+static esp_err_t StartNetif(uint8_t *host_mac, const esp_netif_ip_info_t *station)
+{
+    esp_netif_ip_info_t address;
+    ESP_RETURN_ON_FALSE(SelectAddress(&address, station), ESP_ERR_INVALID_STATE, tag, "USB subnet");
+
     esp_netif_inherent_config_t base = {
         .flags = ESP_NETIF_DHCP_SERVER | ESP_NETIF_FLAG_AUTOUP,
         .ip_info = &address,
@@ -92,7 +118,7 @@ static esp_err_t StartNetif(uint8_t *host_mac)
     return status == ESP_NETIF_DHCP_STARTED ? ESP_OK : ESP_FAIL;
 }
 
-esp_netif_t *UsbSetup_Start(void)
+esp_netif_t *UsbSetup_Start(const esp_netif_ip_info_t *station)
 {
     if (usb_netif)
         return usb_netif;
@@ -103,7 +129,7 @@ esp_netif_t *UsbSetup_Start(void)
         return NULL;
 
     tinyusb_net_config_t net = { .on_recv_callback = Receive };
-    esp_err_t error = StartNetif(net.mac_addr);
+    esp_err_t error = StartNetif(net.mac_addr, station);
     if (error == ESP_OK) {
         /* Пауза между отключением Serial/JTAG и появлением адаптера NCM. */
         usb_serial_jtag_ll_phy_enable_pad(false);
@@ -160,9 +186,14 @@ void UsbSetup_Stop(void)
 
 #else
 
-esp_netif_t *UsbSetup_Start(void)
+esp_netif_t *UsbSetup_Start(const esp_netif_ip_info_t *station)
 {
     return NULL;
+}
+
+bool UsbSetup_Conflicts(const esp_netif_ip_info_t *station)
+{
+    return false;
 }
 
 void UsbSetup_Stop(void)

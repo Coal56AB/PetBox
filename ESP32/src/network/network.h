@@ -21,6 +21,7 @@ typedef struct {
     bool setup_active;     // Страница настройки доступна
     bool setup_connecting; // Владелец сети проверяет данные из браузера
     bool setup_failed;     // Последняя попытка настройки завершилась ошибкой
+    bool setup_conflict;   // USB закрыт после совпадения с домашней сетью
     char home_ssid[33];     // Имя сохраненной домашней сети по позиции байта
     char home_ip[16];       // Адрес IPv4 станции по позиции символа
 } NetworkStatus_t;
