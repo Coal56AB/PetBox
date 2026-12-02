@@ -152,7 +152,7 @@ static void ChangeCoordinate(lv_event_t *event)
 {
     int argument = (int)(intptr_t)lv_event_get_user_data(event);
     Coordinate_t axis = abs(argument) - 1;
-    int step = lv_event_get_code(event) == LV_EVENT_PRESSED ? TAP_CDEG : HOLD_CDEG;
+    int step = lv_event_get_code(event) == LV_EVENT_SHORT_CLICKED ? TAP_CDEG : HOLD_CDEG;
     int limit = axis == LATITUDE ? WEATHER_LAT_LIMIT : WEATHER_LON_LIMIT;
     draft[axis] += argument > 0 ? step : -step;
     draft[axis] = LV_CLAMP(-limit, draft[axis], limit);
@@ -211,7 +211,7 @@ static void CoordinateButton(int x, int y, const char *caption, int argument)
 {
     lv_obj_t *button = lv_obj_get_parent(Ui_Button(editor_panel, x, y, 52, caption));
     void *data = (void *)(intptr_t)argument;
-    lv_obj_add_event_cb(button, ChangeCoordinate, LV_EVENT_PRESSED, data);
+    lv_obj_add_event_cb(button, ChangeCoordinate, LV_EVENT_SHORT_CLICKED, data);
     lv_obj_add_event_cb(button, ChangeCoordinate, LV_EVENT_LONG_PRESSED, data);
     lv_obj_add_event_cb(button, ChangeCoordinate, LV_EVENT_LONG_PRESSED_REPEAT, data);
 }

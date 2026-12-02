@@ -140,7 +140,7 @@ static void CloseClockEditor(void)
     target = CLOCK;
 }
 
-/* Редактор меняет поле при нажатии и каждом такте удержания */
+/* Редактор меняет поле при коротком касании и удержании */
 static void DateStep(lv_event_t *event)
 {
     if (page == EDITOR && target == page && !screen_loading && !touch.skip_click && !touch.blocked) {
@@ -269,7 +269,7 @@ static lv_obj_t *Button(View_t *view, int x, int y, int width, const char *capti
     lv_obj_t *label = Ui_Button(view->root, x, y, width, caption);
     lv_obj_t *button = lv_obj_get_parent(label);
     if (view == &pages[EDITOR] && (action == LESS || action == MORE)) {
-        lv_obj_add_event_cb(button, DateStep, LV_EVENT_PRESSED, (void *)(intptr_t)action);
+        lv_obj_add_event_cb(button, DateStep, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)action);
         lv_obj_add_event_cb(button, DateStep, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)action);
         lv_obj_add_event_cb(button, DateStep, LV_EVENT_LONG_PRESSED_REPEAT, (void *)(intptr_t)action);
     }
@@ -855,6 +855,11 @@ void Ui_Touch(bool down, int x, int y)
     bool released = touch.down && !down;
     EyeHit_t eye = face && down && !touch.down ? Face_EyeAt(x, y) : EYE_OUTSIDE;
     TouchAction_t action = Gesture_Sample(&touch, face, down, x, y, eye, now);
+
+    /* Движение отменяет контакт LVGL до событий кнопки. */
+    if (touch.skip_click && (down || released))
+        lv_indev_wait_release(lv_indev_get_act());
+
     if (page == PACE_METER) {
         if (started) {
             lv_area_t cancel;

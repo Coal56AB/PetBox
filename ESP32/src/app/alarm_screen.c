@@ -94,7 +94,7 @@ static lv_obj_t *EditorButton(lv_obj_t *screen, int x, int y, int width, const c
     lv_obj_t *button = lv_obj_get_parent(label);
     void *argument = (void *)(uintptr_t)action;
     if (action == ALARM_MINUS || action == ALARM_PLUS) {
-        lv_obj_add_event_cb(button, Edit, LV_EVENT_PRESSED, argument);
+        lv_obj_add_event_cb(button, Edit, LV_EVENT_SHORT_CLICKED, argument);
         lv_obj_add_event_cb(button, Edit, LV_EVENT_LONG_PRESSED, argument);
         lv_obj_add_event_cb(button, Edit, LV_EVENT_LONG_PRESSED_REPEAT, argument);
     }
