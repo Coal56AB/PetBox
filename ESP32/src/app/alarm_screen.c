@@ -78,7 +78,7 @@ static void Edit(lv_event_t *event)
         for (unsigned group = 0; group < SCHEDULE_BANK_COUNT; ++group) {
             for (unsigned index = 0; index < ALARM_COUNT; ++index) {
                 if (memcmp(&drafts[group][index], &original[group][index], sizeof(AlarmConfig_t)) != 0)
-                    App_ScheduleSave(device, group == SCHEDULE_REMINDERS, index, drafts[group][index]);
+                    App_ScheduleSave(device, group == SCHEDULE_REMINDERS, index, drafts[group][index], NULL);
             }
         }
         close_editor();

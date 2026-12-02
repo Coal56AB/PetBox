@@ -74,8 +74,8 @@ void App_ClockZone(App_t *app, int quarters, bool automatic, bool by_city);
 bool App_ClockCityOffset(int *seconds);
 /* Запускает, приостанавливает или продолжает текущий интервал */
 void App_PomodoroToggle(App_t *app);
-/* Сохраняет расписание выбранного будильника или напоминания */
-bool App_ScheduleSave(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config);
+/* Сохраняет расписание и при необходимости возвращает номер записи, 0 без изменений. */
+bool App_ScheduleSave(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t *write_serial);
 /* Останавливает активные будильники или переносит их на пять минут */
 void App_AlarmAcknowledge(App_t *app, bool snooze);
 /* Реагирует на контакт и выбирает звуковое сопровождение */

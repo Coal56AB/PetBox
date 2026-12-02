@@ -121,6 +121,28 @@ static const struct {
     { SET_DND, "dnd" }
 };
 
+static bool AddAlarms(cJSON *root, const AlarmConfig_t alarms[ALARM_COUNT])
+{
+    cJSON *entries = cJSON_AddArrayToObject(root, "alarms");
+    if (!entries)
+        return false;
+    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
+        cJSON *entry = cJSON_CreateObject();
+        if (!entry || !cJSON_AddItemToArray(entries, entry)) {
+            cJSON_Delete(entry);
+            return false;
+        }
+        const AlarmConfig_t *alarm = &alarms[slot];
+        if (!cJSON_AddNumberToObject(entry, "hour", alarm->hour) ||
+            !cJSON_AddNumberToObject(entry, "minute", alarm->minute) ||
+            !cJSON_AddNumberToObject(entry, "days", alarm->days) ||
+            !cJSON_AddNumberToObject(entry, "volume", alarm->volume) ||
+            !cJSON_AddBoolToObject(entry, "enabled", alarm->enabled))
+            return false;
+    }
+    return true;
+}
+
 /* Поля диагностики и калибровки остаются вне формы. */
 static bool AddSettings(cJSON *root)
 {
@@ -139,7 +161,7 @@ static bool AddSettings(cJSON *root)
             !cJSON_AddNumberToObject(field, "max", Setting_Max(setting)))
             return false;
     }
-    return true;
+    return AddAlarms(root, snapshot.alarms);
 }
 
 static bool AddMusic(cJSON *root, const AudioStatus_t *audio)
@@ -217,7 +239,7 @@ static esp_err_t ShowState(httpd_req_t *request)
         ok = cJSON_AddNumberToObject(root, "latitude", weather.latitude_cdeg) &&
             cJSON_AddNumberToObject(root, "longitude", weather.longitude_cdeg);
     ok = ok && AddSettings(root) && AddMusic(root, &audio) && AddDiagnostics(root, sensors.battery_mv);
-    char body[1180 + 6 * AUDIO_TRACK_TITLE_BYTES + 416];
+    char body[1180 + 6 * AUDIO_TRACK_TITLE_BYTES + 640];
     ok = ok && cJSON_PrintPreallocated(root, body, sizeof(body), false);
     cJSON_Delete(root);
     return ok ? Json(request, "200 OK", body) : Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
@@ -302,6 +324,19 @@ static bool UnsignedValue(const char *text, uint32_t *value)
     return true;
 }
 
+static bool UnsignedField(const char *form, const char *key, uint32_t *value)
+{
+    char text[11];
+    return Field(form, key, text, sizeof(text)) && UnsignedValue(text, value);
+}
+
+static esp_err_t SettingAccepted(httpd_req_t *request, uint32_t serial)
+{
+    char body[32];
+    snprintf(body, sizeof(body), "{\"serial\":%lu}", (unsigned long)serial);
+    return Json(request, "202 Accepted", body);
+}
+
 /* Ответ относится к номеру команды, сохранение выполняет владелец настроек. */
 static esp_err_t ShowSettingResult(httpd_req_t *request)
 {
@@ -323,10 +358,10 @@ static esp_err_t SetDeviceSetting(httpd_req_t *request)
 {
     if (!Allow(request))
         return ESP_FAIL;
-    char form[FORM_BYTES], key[16], text[11];
+    char form[FORM_BYTES], key[16];
     uint32_t value;
     if (!ReceiveForm(request, form) || !Field(form, "key", key, sizeof(key)) ||
-        !Field(form, "value", text, sizeof(text)) || !UnsignedValue(text, &value))
+        !UnsignedField(form, "value", &value))
         return InvalidForm(request);
 
     Setting_t setting = SET_COUNT;
@@ -342,9 +377,32 @@ static esp_err_t SetDeviceSetting(httpd_req_t *request)
     uint32_t serial;
     if (!SettingsBrowser_Request(setting, value, &serial))
         return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
-    char body[32];
-    snprintf(body, sizeof(body), "{\"serial\":%lu}", (unsigned long)serial);
-    return Json(request, "202 Accepted", body);
+    return SettingAccepted(request, serial);
+}
+
+static esp_err_t SetAlarm(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+
+    char form[FORM_BYTES];
+    uint32_t slot, hour, minute, days, volume, enabled;
+    if (!ReceiveForm(request, form) || !UnsignedField(form, "slot", &slot) || slot >= ALARM_COUNT ||
+        !UnsignedField(form, "hour", &hour) || hour > UINT8_MAX ||
+        !UnsignedField(form, "minute", &minute) || minute > UINT8_MAX ||
+        !UnsignedField(form, "days", &days) || days > UINT8_MAX ||
+        !UnsignedField(form, "volume", &volume) || volume > UINT8_MAX ||
+        !UnsignedField(form, "enabled", &enabled) || enabled > UINT8_MAX)
+        return InvalidForm(request);
+
+    AlarmConfig_t config = { .hour = hour, .minute = minute, .days = days, .volume = volume, .enabled = enabled };
+    if (!Alarm_Valid(config))
+        return InvalidForm(request);
+
+    uint32_t serial;
+    if (!SettingsBrowser_RequestAlarm(slot, config, &serial))
+        return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
+    return SettingAccepted(request, serial);
 }
 
 /* Портал передает только штатные команды плеера. */
@@ -461,8 +519,10 @@ bool SetupPortal_Start(esp_netif_t *transport, char host[NETWORK_SETUP_HOST_BYTE
         { .uri = "/api/weather", .method = HTTP_POST, .handler = SetWeather },
         { .uri = "/api/settings", .method = HTTP_GET, .handler = ShowSettingResult },
         { .uri = "/api/settings", .method = HTTP_POST, .handler = SetDeviceSetting },
+        { .uri = "/api/alarm", .method = HTTP_POST, .handler = SetAlarm },
         { .uri = "/api/music", .method = HTTP_POST, .handler = SetMusic }
     };
+    config.max_uri_handlers = sizeof(routes) / sizeof(*routes);
     if (httpd_start(&server, &config) != ESP_OK)
         return false;
     for (unsigned i = 0; i < sizeof(routes) / sizeof(*routes); ++i) {

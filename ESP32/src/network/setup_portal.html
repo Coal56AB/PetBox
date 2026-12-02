@@ -109,6 +109,20 @@
         .music-controls svg { width: 22px; height: 22px; fill: currentColor; }
         .setting-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
         .setting-grid label { display: grid; align-content: space-between; gap: .26rem; margin: 0; }
+        .alarm-panel summary { cursor: pointer; font-size: 1.2rem; font-weight: 720; }
+        .alarm-panel form { margin-top: .8rem; }
+        .alarm-panel fieldset { display: grid; min-width: 0; gap: .65rem; margin: 0; padding: 0; border: 0; }
+        .alarm-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: .65rem; }
+        .alarm-fields input, .alarm-fields select { margin-top: .26rem; }
+        .alarm-enabled { display: flex; align-items: center; gap: .5rem; }
+        .alarm-enabled input { width: 20px; min-height: 20px; margin: 0; accent-color: var(--mint); }
+        .alarm-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .25rem; }
+        .alarm-days label { position: relative; margin: 0; }
+        .alarm-days input { position: absolute; inset: 0; min-height: 36px; margin: 0; opacity: 0; cursor: pointer; }
+        .alarm-days span { display: grid; min-height: 36px; place-items: center; border: 1px solid var(--line); border-radius: 8px; }
+        .alarm-days input:checked + span { background: var(--mint); color: var(--ink); }
+        .alarm-days input:focus-visible + span { outline: 2px solid var(--mint); outline-offset: 2px; }
+        .alarm-days input:disabled + span { opacity: .56; }
         .device-state { display: flex; flex-wrap: wrap; gap: .45rem .9rem; margin: 17px 5px 0; color: var(--muted); font-size: .79rem; }
         .device-state span + span::before { content: '/'; color: #647d77; margin-right: .9rem; }
         .diagnostics summary { cursor: pointer; color: var(--mint); }
@@ -234,6 +248,31 @@
         </div>
         <p class="note" id="settings-note" role="status"></p>
     </section>
+    <details class="panel settings-panel alarm-panel">
+        <summary>Будильники</summary>
+        <form id="alarm">
+            <fieldset id="alarm-fields" disabled>
+                <div class="alarm-fields">
+                    <label>Будильник<select id="alarm-slot"><option value="0">1</option><option value="1">2</option><option value="2">3</option></select></label>
+                    <label>Время<input id="alarm-time" type="time" step="60" required></label>
+                    <label>Громкость, %<input id="alarm-volume" type="number" min="0" max="100" step="1" inputmode="numeric" required></label>
+                </div>
+                <label class="alarm-enabled"><input id="alarm-enabled" type="checkbox">Включен</label>
+                <div class="alarm-days" id="alarm-days" role="group" aria-label="Дни недели">
+                    <label><input type="checkbox" value="1" aria-label="Понедельник"><span aria-hidden="true">Пн</span></label>
+                    <label><input type="checkbox" value="2" aria-label="Вторник"><span aria-hidden="true">Вт</span></label>
+                    <label><input type="checkbox" value="3" aria-label="Среда"><span aria-hidden="true">Ср</span></label>
+                    <label><input type="checkbox" value="4" aria-label="Четверг"><span aria-hidden="true">Чт</span></label>
+                    <label><input type="checkbox" value="5" aria-label="Пятница"><span aria-hidden="true">Пт</span></label>
+                    <label><input type="checkbox" value="6" aria-label="Суббота"><span aria-hidden="true">Сб</span></label>
+                    <label><input type="checkbox" value="0" aria-label="Воскресенье"><span aria-hidden="true">Вс</span></label>
+                </div>
+                <p class="note" id="alarm-once" hidden>Разово</p>
+                <button class="primary" id="alarm-save" type="submit" disabled>Готово</button>
+            </fieldset>
+        </form>
+        <p class="note" id="alarm-note" role="status"></p>
+    </details>
     <footer class="device-state" id="device-state" aria-label="Состояние PetBox" hidden>
         <span id="battery"></span><span id="audio"></span><span id="card"></span>
         <details class="diagnostics" id="diagnostics" hidden>
@@ -259,6 +298,13 @@
     const settingFields = [...settings.querySelectorAll('input, select')];
     const music = element('music-controls');
     const musicButtons = [...music.querySelectorAll('button')];
+    const alarm = element('alarm');
+    const alarmSlot = element('alarm-slot');
+    const alarmTime = element('alarm-time');
+    const alarmVolume = element('alarm-volume');
+    const alarmEnabled = element('alarm-enabled');
+    const alarmDays = [...element('alarm-days').querySelectorAll('input')];
+    const alarmDrafts = new Map();
     const place = element('place');
     const country = element('country');
     const city = element('city');
@@ -320,6 +366,8 @@
         search.disabled = !ready || searching || saving;
         save.disabled = !ready || saving;
         for (const field of settingFields) field.disabled = settingsBusy || !latest.settings?.[field.name];
+        element('alarm-fields').disabled = settingsBusy || !latest.alarms?.[Number(alarmSlot.value)];
+        element('alarm-save').disabled = !alarmDrafts.has(Number(alarmSlot.value));
         const playback = latest.music;
         const state = playback?.state;
         const running = state === 'playing' || state === 'loading';
@@ -351,6 +399,20 @@
         }
     }
 
+    function showAlarm() {
+        const slot = Number(alarmSlot.value);
+        const stored = latest.alarms?.[slot];
+        if (!stored) return;
+
+        const draft = alarmDrafts.get(slot);
+        const display = draft || {...stored, time: [stored.hour, stored.minute].map(value => String(value).padStart(2, '0')).join(':')};
+        alarmTime.value = display.time;
+        alarmVolume.value = display.volume;
+        alarmEnabled.checked = display.enabled;
+        for (const day of alarmDays) day.checked = !!(display.days & (1 << Number(day.value)));
+        element('alarm-once').hidden = display.days !== 0;
+    }
+
     function showDiagnostics(data) {
         element('diagnostics').hidden = !data;
         if (!data) return;
@@ -377,6 +439,7 @@
         element('home-ip-label').hidden = element('home-ip').hidden = !state.homeIp;
         element('home-ip').textContent = state.homeIp || '';
         showSettings();
+        if (!settingsBusy && !alarmDrafts.has(Number(alarmSlot.value))) showAlarm();
         const playback = state.music;
         const musicStates = {stopped: 'Остановлено', playing: 'Воспроизведение', loading: 'Ожидание',
             paused: 'Пауза', occupied: 'Аудиотракт занят', unavailable: 'Звук недоступен'};
@@ -435,6 +498,69 @@
         }
     });
 
+    async function waitForSettings(serial) {
+        for (let attempt = 0; attempt < 12; attempt++) {
+            const result = await request('/api/settings?serial=' + serial);
+            if (!result.pending) return result;
+            await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        return {pending: true};
+    }
+
+    alarmSlot.addEventListener('change', () => {
+        showAlarm();
+        note('alarm-note', '');
+        controls();
+    });
+
+    alarm.addEventListener('input', event => {
+        const slot = Number(alarmSlot.value);
+        if (event.target === alarmSlot || settingsBusy || !latest.alarms?.[slot]) return;
+
+        const days = alarmDays.reduce((mask, day) => day.checked ? mask | (1 << Number(day.value)) : mask, 0);
+        alarmDrafts.set(slot, {time: alarmTime.value, volume: alarmVolume.value, days, enabled: alarmEnabled.checked});
+        element('alarm-once').hidden = days !== 0;
+        note('alarm-note', '');
+        controls();
+    });
+
+    alarm.addEventListener('submit', async event => {
+        event.preventDefault();
+        const slot = Number(alarmSlot.value);
+        const draft = alarmDrafts.get(slot);
+        if (settingsBusy || !draft) return;
+
+        const time = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(draft.time);
+        const volume = Number(draft.volume);
+        if (!time || !draft.volume || !Number.isInteger(volume) || volume < 0 || volume > 100) {
+            note('alarm-note', 'Проверьте время и громкость', 'error');
+            return;
+        }
+
+        const config = {hour: Number(time[1]), minute: Number(time[2]), days: draft.days, volume, enabled: Number(draft.enabled)};
+        settingsBusy = true;
+        controls();
+        note('alarm-note', 'Сохранение');
+        try {
+            const submitted = await request('/api/alarm', {slot, ...config});
+            const result = await waitForSettings(submitted.serial);
+            if (result.pending) {
+                note('alarm-note', 'Нет подтверждения записи', 'error');
+            } else if (result.saved) {
+                latest.alarms[slot] = {...config, enabled: draft.enabled};
+                alarmDrafts.delete(slot);
+                note('alarm-note', 'Сохранено', 'success');
+            } else {
+                note('alarm-note', 'Ошибка записи', 'error');
+            }
+        } catch (error) {
+            note('alarm-note', error.name === 'AbortError' ? 'Ответ не получен' : error.message, 'error');
+        } finally {
+            settingsBusy = false;
+            controls();
+        }
+    });
+
     settings.addEventListener('change', async event => {
         const field = event.target;
         const setting = latest.settings?.[field.name];
@@ -452,12 +578,7 @@
         note('settings-note', 'Сохранение');
         try {
             const submitted = await request('/api/settings', {key: field.name, value});
-            let result;
-            for (let attempt = 0; attempt < 12; attempt++) {
-                result = await request('/api/settings?serial=' + submitted.serial);
-                if (!result.pending) break;
-                await new Promise(resolve => setTimeout(resolve, 250));
-            }
+            const result = await waitForSettings(submitted.serial);
             if (result.pending) {
                 note('settings-note', 'Нет подтверждения записи', 'error');
             } else if (result.saved) {

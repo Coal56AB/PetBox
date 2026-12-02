@@ -285,17 +285,20 @@ void App_PomodoroToggle(App_t *app)
         PomodoroNotice(app, now);
 }
 
-bool App_ScheduleSave(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config)
+bool App_ScheduleSave(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t *write_serial)
 {
     if (slot >= ALARM_COUNT || !Alarm_Valid(config))
         return false;
     AlarmConfig_t *slots = reminder ? app->settings.reminders : app->settings.alarms;
     AlarmState_t *state = reminder ? &app->reminders : &app->alarms;
+    uint32_t written = 0;
     if (memcmp(&slots[slot], &config, sizeof(config)) != 0) {
         slots[slot] = config;
         state->snooze_ms[slot] = 0;
-        Services_Save(&app->settings);
+        written = Services_Save(&app->settings);
     }
+    if (write_serial)
+        *write_serial = written;
     return true;
 }
 
