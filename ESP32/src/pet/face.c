@@ -21,8 +21,8 @@ static lv_obj_t *menu_hints[2]; // Левая подсказка утилит и
 static lv_opa_t hint_opacity;
 static int hint_inset;
 enum { CHARGE_TOP_PX = 10, HINT_LIFETIME_MS = 3000, HINT_ENTER_MS = 240, HINT_FADE_MS = 2200,
-    HINT_INITIAL_OPACITY = LV_OPA_80, HINT_INITIAL_INSET = 18, HINT_FINAL_INSET = 24,
-    HINT_WIDTH = 52, HINT_HEIGHT = 184, HINT_CENTER_Y = 180, HINT_ARC_RADIUS = 247 };
+    HINT_INITIAL_OPACITY = LV_OPA_80, HINT_INITIAL_INSET = 24, HINT_FINAL_INSET = 30,
+    HINT_WIDTH = 60, HINT_HEIGHT = 184, HINT_CENTER_Y = 180, HINT_ARC_RADIUS = 154, HINT_ARC_REACH = 56 };
 static lv_obj_t *charge_icon, *charge_fill;
 static int visible_charge = -1;
 
@@ -170,46 +170,47 @@ static void StyleFace(PetMood_t mood)
         lv_obj_add_flag(tongue.object, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void HintGear(lv_draw_ctx_t *context, lv_point_t center, const lv_draw_line_dsc_t *pen)
+static void HintShape(lv_draw_ctx_t *context, lv_area_t box, int radius, lv_color_t color)
 {
-    static const int radius[] = {9, 12, 12, 9}; // Радиус по вершине одного зубца, пиксели
-    lv_point_t previous = {center.x + 9, center.y};
-    for (unsigned vertex = 1; vertex <= 24; ++vertex) {
-        int angle = (int)vertex * 15;
-        int length = radius[vertex % 4];
-        lv_point_t next = {center.x + lv_trigo_cos(angle) * length / LV_TRIGO_SIN_MAX,
-            center.y + lv_trigo_sin(angle) * length / LV_TRIGO_SIN_MAX};
-        lv_draw_line(context, pen, &previous, &next);
-        previous = next;
-    }
-
-    lv_draw_arc_dsc_t hub;
-    lv_draw_arc_dsc_init(&hub);
-    hub.width = 2;
-    hub.color = pen->color;
-    hub.opa = pen->opa;
-    lv_draw_arc(context, &hub, &center, 4, 0, 360);
+    lv_draw_rect_dsc_t fill;
+    lv_draw_rect_dsc_init(&fill);
+    fill.bg_color = color;
+    fill.bg_opa = LV_OPA_COVER;
+    fill.radius = radius;
+    lv_draw_rect(context, &fill, &box);
 }
 
-static void HintGamepad(lv_draw_ctx_t *context, lv_point_t center, const lv_draw_line_dsc_t *pen)
+static void HintGear(lv_draw_ctx_t *context, lv_point_t center, lv_color_t color)
 {
-    static const lv_point_t shell[] = { // Смещение по вершине контура, пиксели
-        {-7,-7},{7,-7},{11,-5},{14,5},{13,8},{10,9},{5,5},{-5,5},{-10,9},{-13,8},{-14,5},{-11,-5},{-7,-7}
-    };
-    for (unsigned point = 1; point < sizeof(shell) / sizeof(*shell); ++point) {
-        lv_point_t from = {center.x + shell[point - 1].x, center.y + shell[point - 1].y};
-        lv_point_t to = {center.x + shell[point].x, center.y + shell[point].y};
-        lv_draw_line(context, pen, &from, &to);
+    int x = center.x, y = center.y;
+    for (int angle = 0; angle < 360; angle += 45) {
+        int tooth_x = x + lv_trigo_cos(angle) * 17 / LV_TRIGO_SIN_MAX;
+        int tooth_y = y + lv_trigo_sin(angle) * 17 / LV_TRIGO_SIN_MAX;
+        lv_area_t tooth = {tooth_x - 4, tooth_y - 4, tooth_x + 4, tooth_y + 4};
+        HintShape(context, tooth, 2, color);
     }
+    lv_area_t body = {x - 16, y - 16, x + 16, y + 16};
+    lv_area_t hub = {x - 7, y - 7, x + 7, y + 7};
+    HintShape(context, body, LV_RADIUS_CIRCLE, color);
+    HintShape(context, hub, LV_RADIUS_CIRCLE, lv_color_hex(BACKGROUND));
+}
 
-    lv_point_t left = {center.x - 9, center.y - 1}, right = {center.x - 3, center.y - 1};
-    lv_point_t top = {center.x - 6, center.y - 4}, bottom = {center.x - 6, center.y + 2};
-    lv_draw_line(context, pen, &left, &right);
-    lv_draw_line(context, pen, &top, &bottom);
-    lv_point_t a = {center.x + 8, center.y - 2}, a_end = {center.x + 9, center.y - 2};
-    lv_point_t b = {center.x + 5, center.y + 1}, b_end = {center.x + 6, center.y + 1};
-    lv_draw_line(context, pen, &a, &a_end);
-    lv_draw_line(context, pen, &b, &b_end);
+static void HintGamepad(lv_draw_ctx_t *context, lv_point_t center, lv_color_t color)
+{
+    int x = center.x, y = center.y;
+    lv_color_t cut = lv_color_hex(BACKGROUND);
+    lv_area_t body = {x - 21, y - 14, x + 21, y + 14};
+    lv_area_t grip_gap = {x - 9, y + 9, x + 9, y + 19};
+    lv_area_t pad_horizontal = {x - 15, y - 2, x - 5, y + 2};
+    lv_area_t pad_vertical = {x - 12, y - 5, x - 8, y + 5};
+    lv_area_t button_up = {x + 9, y - 6, x + 14, y - 1};
+    lv_area_t button_down = {x + 4, y, x + 9, y + 5};
+    HintShape(context, body, 11, color);
+    HintShape(context, grip_gap, 5, cut);
+    HintShape(context, pad_horizontal, 2, cut);
+    HintShape(context, pad_vertical, 2, cut);
+    HintShape(context, button_up, LV_RADIUS_CIRCLE, cut);
+    HintShape(context, button_down, LV_RADIUS_CIRCLE, cut);
 }
 
 /* Каждый изгиб и значок перерисовываются в своей полосе у края. */
@@ -221,27 +222,23 @@ static void DrawMenuHint(lv_event_t *event)
     bool games = lv_event_get_user_data(event) != NULL;
     int edge = games ? box.x2 : box.x1, direction = games ? -1 : 1;
     int center_y = box.y1 + HINT_HEIGHT / 2;
-    lv_draw_line_dsc_t pen;
-    lv_draw_line_dsc_init(&pen);
-    pen.color = lv_color_hex(games ? 0xffba70 : MINT);
-    pen.width = 3;
-    pen.round_start = pen.round_end = true;
-    pen.opa = hint_opacity;
-
+    lv_color_t color = lv_color_hex(games ? 0xffba70 : MINT);
     lv_draw_arc_dsc_t divider;
     lv_draw_arc_dsc_init(&divider);
-    divider.color = pen.color;
+    divider.color = color;
     divider.width = 2;
     divider.rounded = true;
     divider.opa = hint_opacity * 3 / 5;
-    lv_point_t divider_center = {edge + direction * (46 - HINT_ARC_RADIUS), center_y};
-    lv_draw_arc(context, &divider, &divider_center, HINT_ARC_RADIUS, games ? 159 : 339, games ? 201 : 21);
+    lv_point_t divider_center = {edge + direction * (HINT_ARC_REACH - HINT_ARC_RADIUS), center_y};
+    lv_draw_arc(context, &divider, &divider_center, HINT_ARC_RADIUS, games ? 145 : 325, games ? 215 : 35);
 
     lv_point_t center = {edge + direction * hint_inset, center_y};
+    /* Один цвет заливки исключает швы на стыках деталей при затухании. */
+    color = lv_color_mix(color, lv_color_hex(BACKGROUND), hint_opacity);
     if (games)
-        HintGamepad(context, center, &pen);
+        HintGamepad(context, center, color);
     else
-        HintGear(context, center, &pen);
+        HintGear(context, center, color);
 }
 
 static void FadeMenuHints(int64_t now_ms)
