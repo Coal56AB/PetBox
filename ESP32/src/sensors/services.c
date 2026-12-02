@@ -34,6 +34,42 @@ static bool storage_ready;
 static Settings_t board_settings;
 static const gpio_num_t boot_pin = GPIO_NUM_0;
 
+#ifdef PETBOX_FACE_GIFT
+enum { WELCOME_INACTIVE, WELCOME_PENDING, WELCOME_WRITE };
+enum { WELCOME_WRITE_ATTEMPTS = 3, WELCOME_RETRY_US = 1000000 };
+static atomic_uint welcome;
+static const char welcome_key[] = "welcome_ks";
+
+/* Только отсутствие ключа подтверждает, что знакомство еще не отмечено. */
+static void LoadWelcome(void)
+{
+    uint8_t seen;
+    esp_err_t read = storage_ready ? nvs_get_u8(nvs, welcome_key, &seen) : ESP_FAIL;
+    atomic_store_explicit(&welcome,
+        read == ESP_ERR_NVS_NOT_FOUND ? WELCOME_PENDING : WELCOME_INACTIVE, memory_order_relaxed);
+}
+
+/* Временный отказ допускает несколько попыток с паузой в задаче периферии. */
+static void StoreWelcome(bool restarting)
+{
+    static unsigned attempts;
+    static int64_t retry_at_us;
+    if (atomic_load_explicit(&welcome, memory_order_relaxed) != WELCOME_WRITE)
+        return;
+    int64_t now_us = esp_timer_get_time();
+    if (!restarting && now_us < retry_at_us)
+        return;
+    if (nvs_set_u8(nvs, welcome_key, 1) == ESP_OK && nvs_commit(nvs) == ESP_OK) {
+        atomic_store_explicit(&welcome, WELCOME_INACTIVE, memory_order_relaxed);
+    } else if (++attempts >= WELCOME_WRITE_ATTEMPTS) {
+        ESP_LOGW("storage", "Welcome marker write failed");
+        atomic_store_explicit(&welcome, WELCOME_INACTIVE, memory_order_relaxed);
+    } else {
+        retry_at_us = now_us + WELCOME_RETRY_US;
+    }
+}
+#endif
+
 /* События BOOT идут прикладной задаче независимо от LVGL */
 static void PollButton(void *unused)
 {
@@ -112,6 +148,9 @@ static void ServiceTask(void *context)
             continue;
         }
         PollTouch(board);
+#ifdef PETBOX_FACE_GIFT
+        StoreWelcome(false);
+#endif
         SaveRequest_t change;
         if (xQueueReceive(changes, &change, 0)) {
             board_settings = change.settings;
@@ -120,8 +159,12 @@ static void ServiceTask(void *context)
         }
         RestoreRequest_t restore;
         if (restores && xQueueReceive(restores, &restore, 0)) {
-            if (StoreSettings(&restore.settings))
+            if (StoreSettings(&restore.settings)) {
+#ifdef PETBOX_FACE_GIFT
+                StoreWelcome(true);
+#endif
                 esp_restart();
+            }
             sensors.restore_failed = restore.request;
             sensors.storage_error = true;
         }
@@ -169,7 +212,28 @@ bool Services_LoadSettings(Settings_t *settings)
             read = palette == ESP_OK ? ESP_ERR_NVS_INVALID_LENGTH : palette;
     }
     board_settings = *settings;
+#ifdef PETBOX_FACE_GIFT
+    LoadWelcome();
+#endif
     return read == ESP_OK || read == ESP_ERR_NVS_NOT_FOUND;
+}
+
+bool Services_WelcomePending(void)
+{
+#ifdef PETBOX_FACE_GIFT
+    return atomic_load_explicit(&welcome, memory_order_relaxed) == WELCOME_PENDING;
+#else
+    return false;
+#endif
+}
+
+void Services_FinishWelcome(void)
+{
+#ifdef PETBOX_FACE_GIFT
+    unsigned pending = WELCOME_PENDING;
+    atomic_compare_exchange_strong_explicit(&welcome, &pending, WELCOME_WRITE,
+        memory_order_relaxed, memory_order_relaxed);
+#endif
 }
 
 /* Опрос I2C начинается после настройки кодеков на той же шине */

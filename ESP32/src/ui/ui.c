@@ -54,6 +54,18 @@ static lv_obj_t *sound_ring;
 static SoundBearing_t ring_projection = BEARING_UNKNOWN;
 
 static int64_t startup_profile_until_ms;
+#ifdef PETBOX_FACE_GIFT
+enum { WELCOME_DURATION_MS = 3200 };
+static int64_t welcome_until_ms; // Момент завершения знакомства, мс
+
+/* Пропуск, таймер и важное событие завершают одно знакомство. */
+static void FinishWelcome(void)
+{
+    welcome_until_ms = 0;
+    Face_Welcome(false);
+    Services_FinishWelcome();
+}
+#endif
 static Page_t page, target;
 static Page_t last_utility = CLOCK, prefs_owner = CLOCK;
 static Label_t prefs_title, prefs_primary, prefs_second, prefs_value;
@@ -1150,6 +1162,12 @@ void Ui_Init(App_t *device)
     Face_Build(pages[FACE].root, device);
     AlarmScreen_BuildNotice(pages[FACE].root, device);
     AlarmScreen_BuildReminder(lv_layer_top());
+#ifdef PETBOX_FACE_GIFT
+    if (Services_WelcomePending()) {
+        Face_Welcome(true);
+        welcome_until_ms = App_Now() + WELCOME_DURATION_MS;
+    }
+#endif
     startup_profile_until_ms = App_Now() + 4000;
     profile = true;
     Performance_Enable(profile);
@@ -1170,6 +1188,13 @@ void Ui_Touch(bool down, int x, int y)
 {
     if (screen_loading || target != page || app->alarms.ringing)
         return;
+#ifdef PETBOX_FACE_GIFT
+    if (welcome_until_ms && down) {
+        FinishWelcome();
+        Gesture_Reset(&touch, true);
+        return;
+    }
+#endif
     bool face = page == FACE;
     int64_t now = App_Now();
     bool started = !touch.down && !touch.blocked && down;
@@ -1608,6 +1633,10 @@ void Ui_Update(void)
         target = FACE;
     was_finished = app->finished;
     bool ringing = app->alarms.ringing != 0;
+#ifdef PETBOX_FACE_GIFT
+    if (welcome_until_ms && (now >= welcome_until_ms || ringing || target != FACE))
+        FinishWelcome();
+#endif
     if (ringing != was_ringing) {
         if (ringing)
             target = FACE;
