@@ -51,7 +51,7 @@ lv_obj_t *Ui_Button(lv_obj_t *parent, int x, int y, int width, const char *capti
     return label;
 }
 
-static void Digit(lv_draw_ctx_t *ctx, int x, int y, unsigned digit, lv_draw_line_dsc_t *pen)
+static void Digit(lv_draw_ctx_t *ctx, int x, int y, unsigned digit, lv_draw_line_dsc_t *pen, int scale)
 {
     static const uint8_t masks[] = { 0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f };
     static const uint8_t segments[7][4] = { // Сегмент и координаты концов x1, y1, x2, y2 в пикселях
@@ -61,33 +61,39 @@ static void Digit(lv_draw_ctx_t *ctx, int x, int y, unsigned digit, lv_draw_line
     for (unsigned i = 0; i < 7; ++i) {
         if (!(masks[digit] & (1u << i)))
             continue;
-        lv_point_t from = { x + segments[i][0], y + segments[i][1] };
-        lv_point_t to = { x + segments[i][2], y + segments[i][3] };
+        lv_point_t from = { x + segments[i][0] * scale / 100, y + segments[i][1] * scale / 100 };
+        lv_point_t to = { x + segments[i][2] * scale / 100, y + segments[i][3] * scale / 100 };
         lv_draw_line(ctx, pen, &from, &to);
     }
 }
 
 /* До трех цифр перед двоеточием для длительности до 180 минут */
-void Ui_DigitalTime(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, unsigned second, uint32_t accent)
+void Ui_DigitalTimeScaled(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, unsigned second,
+    uint32_t accent, int scale)
 {
     lv_draw_line_dsc_t pen;
     lv_draw_line_dsc_init(&pen);
     pen.round_start = pen.round_end = 1;
-    pen.width = 8;
+    pen.width = 8 * scale / 100;
     pen.color = lv_color_hex(WHITE);
     if (first >= 100) {
-        center_x += 26;
-        Digit(ctx, center_x - 165, top, first / 100, &pen);
+        center_x += 26 * scale / 100;
+        Digit(ctx, center_x - 165 * scale / 100, top, first / 100, &pen, scale);
     }
-    Digit(ctx, center_x - 112, top, first / 10 % 10, &pen);
-    Digit(ctx, center_x - 59, top, first % 10, &pen);
-    Digit(ctx, center_x + 17, top, second / 10, &pen);
-    Digit(ctx, center_x + 70, top, second % 10, &pen);
+    Digit(ctx, center_x - 112 * scale / 100, top, first / 10 % 10, &pen, scale);
+    Digit(ctx, center_x - 59 * scale / 100, top, first % 10, &pen, scale);
+    Digit(ctx, center_x + 17 * scale / 100, top, second / 10, &pen, scale);
+    Digit(ctx, center_x + 70 * scale / 100, top, second % 10, &pen, scale);
     pen.color = lv_color_hex(accent);
     for (int y = 22; y <= 52; y += 30) {
-        lv_point_t from = { center_x, top + y }, to = { center_x, top + y + 2 };
+        lv_point_t from = { center_x, top + y * scale / 100 }, to = { center_x, top + (y + 2) * scale / 100 };
         lv_draw_line(ctx, &pen, &from, &to);
     }
+}
+
+void Ui_DigitalTime(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, unsigned second, uint32_t accent)
+{
+    Ui_DigitalTimeScaled(ctx, center_x, top, first, second, accent, 100);
 }
 
 /* Геометрия знака независима от шрифта и размера подписи */

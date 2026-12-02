@@ -959,8 +959,16 @@ static void ApplyUtilityStyle(Page_t id)
     else
         lv_obj_clear_state(view->root, LV_STATE_USER_1);
 
-    if (id == CLOCK)
+    if (id == CLOCK) {
+        lv_obj_t *date_button = lv_obj_get_parent(view->action.object);
+        lv_obj_set_y(view->detail.object, (detailed ? 90 : 62) - 13);
+        lv_obj_set_y(view->value.object, (detailed ? 174 : 160) - 13);
+        lv_obj_set_width(date_button, detailed ? 146 : 138);
+        lv_obj_set_width(clock_alarm_button, detailed ? 146 : 138);
+        lv_obj_set_pos(date_button, detailed ? 32 : 40, detailed ? 232 : 257);
+        lv_obj_set_pos(clock_alarm_button, 182, detailed ? 232 : 257);
         Visible(clock_power.object, detailed);
+    }
     else if (id == PLAYER) {
         lv_obj_set_pos(volume_minus, detailed ? 52 : 39, detailed ? 240 : 205);
         lv_obj_set_pos(volume_plus, detailed ? 256 : 269, detailed ? 240 : 205);
@@ -1358,7 +1366,7 @@ static void Refresh(View_t *view, int64_t now)
         if (app->sensors.clock_valid)
             Ui_Text(&view->action, "%02d.%02d.%04d", date->tm_mday, date->tm_mon + 1, date->tm_year + 1900);
         else
-            Ui_Text(&view->action, "Дата и время");
+            Ui_Text(&view->action, Setting_Value(&app->settings, SET_DETAIL) ? "Дата и время" : "Дата");
         if ((setting_clock || Setting_ClockAuto(&app->settings)) && app->sensors.clock_result < 0)
             Ui_Text(&view->detail, "Ошибка записи RTC");
         else

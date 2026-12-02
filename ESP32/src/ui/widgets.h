@@ -15,6 +15,9 @@ void Ui_Text(Label_t *label, const char *format, ...);
 lv_obj_t *Ui_Label(lv_obj_t *parent, int center_y, int width, const char *caption);
 lv_obj_t *Ui_Button(lv_obj_t *parent, int x, int y, int width, const char *caption);
 void Ui_DigitalTime(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, unsigned second, uint32_t accent);
+/* Масштаб сегментов и промежутков задан в процентах. */
+void Ui_DigitalTimeScaled(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, unsigned second,
+    uint32_t accent, int scale);
 
 typedef enum { TRANSPORT_PLAY, TRANSPORT_PAUSE, TRANSPORT_STOP, TRANSPORT_RECORD } TransportGlyph_t;
 typedef struct {
