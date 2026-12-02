@@ -167,12 +167,12 @@ static int64_t Now(void)
 }
 
 /* Интервал ожидания SDK ограничен оставшимся временем текущего этапа. */
-static bool PrepareIo(esp_http_client_handle_t client, uint32_t generation, int64_t deadline)
+static bool PrepareIo(esp_http_client_handle_t client, uint32_t generation, int64_t deadline, int limit_ms)
 {
     int64_t remaining = deadline - Now();
     if (Room(generation) < 0 || !Online() || remaining <= 0)
         return false;
-    int timeout = remaining < IO_TIMEOUT_MS ? (int)remaining : IO_TIMEOUT_MS;
+    int timeout = remaining < limit_ms ? (int)remaining : limit_ms;
     return esp_http_client_set_timeout_ms(client, timeout) == ESP_OK;
 }
 
@@ -237,7 +237,7 @@ static RadioState_t Receive(esp_http_client_handle_t client, uint32_t generation
             paused = false;
             deadline = Now() + QUIET_TIMEOUT_MS;
         }
-        if (!PrepareIo(client, generation, deadline))
+        if (!PrepareIo(client, generation, deadline, IO_TIMEOUT_MS))
             return RADIO_FAILED;
         if (room > READ_BYTES)
             room = READ_BYTES;
@@ -277,7 +277,7 @@ static RadioState_t Run(const char *url, uint32_t generation)
         .transport_type = secure ? HTTP_TRANSPORT_OVER_SSL : HTTP_TRANSPORT_OVER_TCP,
         .crt_bundle_attach = secure ? esp_crt_bundle_attach : NULL,
         .skip_cert_common_name_check = false,
-        .timeout_ms = IO_TIMEOUT_MS,
+        .timeout_ms = SETUP_TIMEOUT_MS,
         .disable_auto_redirect = true,
         .max_authorization_retries = -1,
         .buffer_size = READ_BYTES,
@@ -289,14 +289,15 @@ static RadioState_t Run(const char *url, uint32_t generation)
         return RADIO_FAILED;
 
     RadioState_t result = RADIO_FAILED;
+    /* Соединение и первые заголовки делят один срок, чтение потока идет короткими интервалами. */
     int64_t deadline = Now() + SETUP_TIMEOUT_MS;
     if (esp_http_client_set_header(client, "Accept-Encoding", "identity") == ESP_OK &&
         esp_http_client_set_header(client, "Connection", "close") == ESP_OK &&
-        PrepareIo(client, generation, deadline) && esp_http_client_open(client, 0) == ESP_OK &&
-        PrepareIo(client, generation, deadline)) {
+        PrepareIo(client, generation, deadline, SETUP_TIMEOUT_MS) && esp_http_client_open(client, 0) == ESP_OK &&
+        PrepareIo(client, generation, deadline, SETUP_TIMEOUT_MS)) {
         int64_t length = esp_http_client_fetch_headers(client);
         headers.finished = true;
-        if (length >= 0 && PrepareIo(client, generation, deadline) &&
+        if (length >= 0 && PrepareIo(client, generation, deadline, IO_TIMEOUT_MS) &&
             esp_http_client_get_status_code(client) == 200 && headers.typeSeen && !headers.rejected &&
             !(headers.chunked && headers.lengthSeen)) {
             // SDK помечает оба варианта без Content-Length как chunked, даже когда TE отсутствует.
