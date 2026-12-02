@@ -23,7 +23,7 @@
         body { margin: 0; background: var(--page); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
         button, input, select { font: inherit; }
         button, select { cursor: pointer; }
-        button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+        a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
         button:disabled, input:disabled, select:disabled { cursor: default; opacity: .56; }
         button[hidden], [hidden] { display: none; }
 
@@ -125,6 +125,9 @@
         .alarm-days input:disabled + span { opacity: .56; }
         .device-state { display: flex; flex-wrap: wrap; gap: .45rem .9rem; margin: 17px 5px 0; color: var(--muted); font-size: .79rem; }
         .device-state span + span::before { content: '/'; color: #647d77; margin-right: .9rem; }
+        .backup-link { color: var(--mint); }
+        .backup-link[aria-disabled="true"] { opacity: .56; }
+        #backup-note { flex-basis: 100%; margin: 0; }
         .diagnostics summary { cursor: pointer; color: var(--mint); }
         .diagnostics[open] { flex-basis: 100%; }
         .diagnostics dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: .45rem .8rem; margin: .5rem 0 0; }
@@ -275,6 +278,7 @@
     </details>
     <footer class="device-state" id="device-state" aria-label="Состояние PetBox" hidden>
         <span id="battery"></span><span id="audio"></span><span id="card"></span>
+        <a class="backup-link" id="backup-link" href="/api/backup" download="SETTINGS.BAK">Копия настроек</a>
         <details class="diagnostics" id="diagnostics" hidden>
             <summary>Диагностика</summary>
             <dl>
@@ -285,6 +289,7 @@
                 <div><dt>PSRAM</dt><dd id="diag-psram"></dd></div>
             </dl>
         </details>
+        <p class="note" id="backup-note" role="status"></p>
     </footer>
     <span class="attribution">
         <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a> /
@@ -305,6 +310,7 @@
     const alarmEnabled = element('alarm-enabled');
     const alarmDays = [...element('alarm-days').querySelectorAll('input')];
     const alarmDrafts = new Map();
+    const backupLink = element('backup-link');
     const place = element('place');
     const country = element('country');
     const city = element('city');
@@ -332,7 +338,7 @@
         row.dataset.tone = tone;
     }
 
-    async function request(url, data, duration = 15000) {
+    async function request(url, data, duration = 15000, binary = false) {
         const timeout = new AbortController();
         const timer = setTimeout(() => timeout.abort(), duration);
         active++;
@@ -344,10 +350,12 @@
                 options.body = new URLSearchParams(data);
             }
             const response = await fetch(url, options);
+            if (response.ok && binary) return await response.blob();
             const payload = await response.json();
             if (!response.ok) {
                 const errors = {wifi: 'Проверьте имя и пароль сети', search: 'Поиск недоступен',
-                    busy: 'Попробуйте ещё раз', form: 'Проверьте введённые данные', closed: 'Сеанс настройки закрыт'};
+                    busy: 'Попробуйте ещё раз', form: 'Проверьте введённые данные', closed: 'Сеанс настройки закрыт',
+                    backup: 'Копия недоступна'};
                 const error = new Error(errors[payload.error] || 'Запрос не выполнен');
                 error.code = payload.error;
                 throw error;
@@ -358,6 +366,29 @@
             clearTimeout(timer);
         }
     }
+
+    backupLink.addEventListener('click', async event => {
+        event.preventDefault();
+        if (backupLink.getAttribute('aria-disabled') === 'true') return;
+
+        backupLink.setAttribute('aria-disabled', 'true');
+        note('backup-note', '');
+        try {
+            const blob = await request(backupLink.href, null, 15000, true);
+            const url = URL.createObjectURL(blob);
+            const download = document.createElement('a');
+            download.href = url;
+            download.download = backupLink.download;
+            document.body.append(download);
+            download.click();
+            download.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } catch (error) {
+            note('backup-note', error.code === 'closed' ? error.message : 'Копия недоступна', 'error');
+        } finally {
+            backupLink.removeAttribute('aria-disabled');
+        }
+    });
 
     function controls() {
         const ready = latest.usb || (latest.online && latest.searchReady !== false);

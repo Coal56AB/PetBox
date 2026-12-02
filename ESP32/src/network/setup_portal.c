@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "app/settings_browser.h"
+#include "app/settings_backup.h"
 #include "audio/audio.h"
 #include "cJSON.h"
 #include "esp_app_desc.h"
@@ -107,6 +108,21 @@ static esp_err_t ShowPage(httpd_req_t *request)
         "style-src 'unsafe-inline'; connect-src 'self' https://photon.komoot.io; img-src data:; "
         "form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
     return httpd_resp_sendstr(request, setup_html);
+}
+
+static esp_err_t DownloadBackup(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+
+    Settings_t snapshot;
+    uint8_t bytes[SETTINGS_BACKUP_BYTES]; // Переносимый снимок по смещению байта
+    if (!SettingsBrowser_Snapshot(&snapshot) || !SettingsBackup_Encode(&snapshot, bytes))
+        return Json(request, "503 Service Unavailable", "{\"error\":\"backup\"}");
+
+    httpd_resp_set_type(request, "application/octet-stream");
+    httpd_resp_set_hdr(request, "Content-Disposition", "attachment; filename=\"SETTINGS.BAK\"");
+    return httpd_resp_send(request, (const char *)bytes, sizeof(bytes));
 }
 
 static const struct {
@@ -514,6 +530,7 @@ bool SetupPortal_Start(esp_netif_t *transport, char host[NETWORK_SETUP_HOST_BYTE
     static const httpd_uri_t routes[] = {
         { .uri = "/", .method = HTTP_GET, .handler = ShowPage },
         { .uri = "/api/state", .method = HTTP_GET, .handler = ShowState },
+        { .uri = "/api/backup", .method = HTTP_GET, .handler = DownloadBackup },
         { .uri = "/api/wifi", .method = HTTP_POST, .handler = SetWifi },
         { .uri = "/api/places", .method = HTTP_GET, .handler = FindPlaces },
         { .uri = "/api/weather", .method = HTTP_POST, .handler = SetWeather },
