@@ -325,7 +325,7 @@ static void Hysteresis(void)
         }
         ms += 600;
         Gesture_Sample(&contact, true, true, x, y, EYE_OUTSIDE, ms);
-        assert(contact.active == moods[index]);
+        assert(contact.active == (moods[index] == TOUCH_SCRATCH ? TOUCH_TRACK : moods[index]));
         for (int step = 0; step < 12; ++step) {
             x -= 6;
             ms += 75;
@@ -353,6 +353,11 @@ static void WideTickle(void)
                 assert(contact.active == TOUCH_SCRATCH);
         }
         assert(laughs == 1);
+        TracePoint_t last = contact.points[contact.newest];
+        int64_t pause = last.time_ms + TOUCH_MOTION_IDLE_MS;
+        assert(Gesture_Sample(&contact, true, true, last.x, last.y, EYE_OUTSIDE, pause - 1) == TOUCH_NONE);
+        assert(Gesture_Sample(&contact, true, true, last.x, last.y, EYE_OUTSIDE, pause) == TOUCH_TRACK);
+        assert(Gesture_Sample(&contact, true, false, last.x, last.y, EYE_OUTSIDE, pause + 1) == TOUCH_NONE);
     }
 }
 

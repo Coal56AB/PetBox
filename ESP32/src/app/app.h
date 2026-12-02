@@ -31,6 +31,7 @@ typedef struct {
     Pet_t pet;                 // Поведение персонажа
     uint32_t touch_motion_ms;  // Последнее движение пальца по лицу, мс
     int64_t tap_laugh_until_ms; // Монотонный срок смеха от серии касаний, мс
+    bool laugh_releasing;      // Смех еще ждет первого блока затухания
     unsigned duration_min;     // Заданная длительность таймера, мин
     int64_t left_ms;           // Остаток таймера, мс
     int64_t deadline_ms;       // Монотонный срок окончания, мс
@@ -85,6 +86,8 @@ void App_AlarmAcknowledge(App_t *app, bool snooze);
 void App_Contact(App_t *app, PetMood_t mood, Sound_t sound);
 /* Продлевает смех от серии коротких касаний */
 void App_TapLaugh(App_t *app);
+/* Отпускание щекотки согласует возврат лица с аудиозадачей. */
+void App_ReleaseTouch(App_t *app, int64_t now_ms, bool settle);
 /* Раздельные команды диктофона и плеера используют общий аудиотракт */
 void App_Audio(App_t *app, AudioCommand_t command);
 bool App_SelectTrack(const App_t *app, unsigned number);

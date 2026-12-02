@@ -271,8 +271,10 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
             BeginFigure(gesture, x, y, (uint32_t)now_ms);
         if (held && !gesture->shifted && !gesture->expressed)
             action = TOUCH_HOLD;
-        /* Спокойный ход после явного жеста возвращает слежение за тем же пальцем */
-        if (slowed && gesture->active != TOUCH_TRACK && action == TOUCH_NONE) {
+        /* Спокойный ход и пауза щекотки возвращают слежение за пальцем. */
+        bool scratch_paused = gesture->active == TOUCH_SCRATCH && !advanced &&
+            (uint32_t)now_ms - last.time_ms >= TOUCH_MOTION_IDLE_MS;
+        if ((slowed || scratch_paused) && gesture->active != TOUCH_TRACK && action == TOUCH_NONE) {
             gesture->active = TOUCH_TRACK;
             BeginFigure(gesture, x, y, (uint32_t)now_ms);
             return TOUCH_TRACK;

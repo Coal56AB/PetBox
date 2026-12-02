@@ -1,7 +1,8 @@
 #include "pet_voice.h"
 #include <stddef.h>
 
-enum { ATTACK = MIC_RATE_HZ / 50, RELEASE = MIC_RATE_HZ * 23 / 100, QUICK_RELEASE = MIC_RATE_HZ / 100 };
+enum { ATTACK = MIC_RATE_HZ / 50, RELEASE = MIC_RATE_HZ * 23 / 100,
+    LAUGH_RELEASE = MIC_RATE_HZ * 45 / 100, QUICK_RELEASE = MIC_RATE_HZ / 100 }; // Отсчеты огибающей
 
 typedef enum {
     CLIP_NONE,
@@ -45,7 +46,8 @@ bool PetVoice_Start(PetVoice_t *voice, Sound_t sound, bool held, unsigned gain)
         return false;
     ClipInfo_t clip = clips[table[sound]];
     *voice = (PetVoice_t){ .pcm = pet_voice_pcm + 2 * clip.offset, .frames = clip.frames,
-        .gain = gain, .loop = held, .attack = held ? 0 : ATTACK };
+        .gain = gain, .loop = held, .attack = held ? 0 : ATTACK,
+        .release_total = sound == SOUND_GIGGLE ? LAUGH_RELEASE : RELEASE };
     return true;
 }
 
@@ -53,7 +55,8 @@ void PetVoice_End(PetVoice_t *voice, bool quick)
 {
     if (voice->pcm && !voice->ending) {
         voice->ending = true;
-        voice->release_total = quick ? QUICK_RELEASE : RELEASE;
+        if (quick)
+            voice->release_total = QUICK_RELEASE;
         voice->release = voice->release_total;
     }
     else if (voice->pcm && quick && voice->release > QUICK_RELEASE) {

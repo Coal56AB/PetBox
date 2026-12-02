@@ -1190,7 +1190,7 @@ void Ui_Touch(bool down, int x, int y)
         return;
     }
     if (face && (released || action == TOUCH_TRACK))
-        Pet_Release(&app->pet, now, action == TOUCH_TRACK || now - touch.start_ms >= TOUCH_SETTLE_MS);
+        App_ReleaseTouch(app, now, action == TOUCH_TRACK || now - touch.start_ms >= TOUCH_SETTLE_MS);
     if (page == GAME_PLAY) {
         if (action == TOUCH_SWIPE_RIGHT)
             target = GAME_LIST;
@@ -1601,7 +1601,7 @@ void Ui_Update(void)
             App_CancelSpeech(app);
         screen_loading = true;
         Gesture_Reset(&touch, true);
-        Pet_Release(&app->pet, now, true);
+        App_ReleaseTouch(app, now, true);
         lv_scr_load_anim_t transition = LV_SCR_LOAD_ANIM_FADE_ON;
         if ((page == FACE && IsUtility(target)) || (page == GAME_LIST && target == FACE))
             transition = LV_SCR_LOAD_ANIM_MOVE_RIGHT;

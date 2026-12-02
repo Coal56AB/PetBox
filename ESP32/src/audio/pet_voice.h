@@ -10,7 +10,7 @@ typedef struct {
     unsigned position;   // Следующий отсчет источника
     unsigned attack;     // Выданные отсчеты атаки
     unsigned release;    // Оставшиеся отсчеты затухания
-    unsigned release_total; // Длительность выбранного затухания, отсчеты
+    unsigned release_total; // Полная длительность затухания, отсчеты
     unsigned gain;       // Относительная громкость реакции, проценты
     bool loop;           // Источник повторяется до отпускания
     bool ending;         // Огибающая завершает реакцию

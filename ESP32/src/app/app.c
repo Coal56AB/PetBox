@@ -35,24 +35,47 @@ static void Effect(App_t *app, Sound_t sound)
         Audio_Command(AUDIO_CHIME, sound);
 }
 
-/* Реакция удерживается движением пальца, а не неподвижным касанием */
+/* Последний тап держит смех до конца допустимой паузы серии. */
 static bool TapLaughActive(const App_t *app, int64_t now)
 {
-    return app->pet.mood == PET_GIGGLE && now <= app->tap_laugh_until_ms && app->tap_laugh_until_ms > 0;
+    return app->pet.mood == PET_GIGGLE && app->pet.touch_expression == PET_TOUCH_BRIEF &&
+        now <= app->tap_laugh_until_ms && app->tap_laugh_until_ms > 0;
 }
 
 static Sound_t HeldVoice(const App_t *app, int64_t now)
 {
+    if (app->laugh_releasing)
+        return SOUND_NONE;
     if (TapLaughActive(app, now))
         return SOUND_GIGGLE;
     if (!app->pet.tracking || app->pet.touch_expression != PET_TOUCH_HELD ||
-        (uint32_t)now - app->touch_motion_ms >= 350)
+        (uint32_t)now - app->touch_motion_ms >= TOUCH_MOTION_IDLE_MS)
         return SOUND_NONE;
     switch (app->pet.mood) {
     case PET_GIGGLE: return SOUND_GIGGLE;
     case PET_LOVE: return SOUND_PURR;
     case PET_DIZZY: return SOUND_DIZZY;
     default: return SOUND_NONE;
+    }
+}
+
+/* Лицо возвращается после первого блока затухания или при свободном звуковом тракте. */
+static void UpdateLaughRelease(App_t *app, int64_t now)
+{
+    if (app->tap_laugh_until_ms && now > app->tap_laugh_until_ms) {
+        app->tap_laugh_until_ms = 0;
+        if (app->pet.mood == PET_GIGGLE && app->pet.touch_expression == PET_TOUCH_BRIEF)
+            app->laugh_releasing = true;
+    }
+    if (app->laugh_releasing && (app->pet.mood != PET_GIGGLE || !app->audio.giggle_sustained)) {
+        app->laugh_releasing = false;
+        if (app->pet.mood == PET_GIGGLE) {
+            Pet_React(&app->pet, PET_IDLE, now, false);
+            if (!app->pet.tracking) {
+                app->pet.gaze_x = 0;
+                app->pet.gaze_y = 0;
+            }
+        }
     }
 }
 
@@ -72,6 +95,7 @@ void App_Init(App_t *app)
 static void Contact(App_t *app, PetMood_t mood, Sound_t sound, bool direct)
 {
     int64_t now = App_Now();
+    app->laugh_releasing = false;
     if (app->pet.mood == PET_SLEEP) {
         mood = PET_WAKE;
         sound = direct && Pet_LongRest(&app->pet, now) ? SOUND_HELLO : SOUND_WAKE;
@@ -95,6 +119,16 @@ void App_TapLaugh(App_t *app)
         app->pet.touch_expression = PET_TOUCH_BRIEF;
         app->tap_laugh_until_ms = now + TAP_BURST_KEEP_MS;
     }
+}
+
+void App_ReleaseTouch(App_t *app, int64_t now, bool settle)
+{
+    if (app->pet.mood == PET_GIGGLE && app->pet.touch_expression == PET_TOUCH_HELD) {
+        app->pet.tracking = false;
+        app->laugh_releasing = true;
+    }
+    else
+        Pet_Release(&app->pet, now, settle);
 }
 
 /* Параметры с одинаковыми границами применяются одинаково для всех источников команд */
@@ -650,7 +684,8 @@ void App_Update(App_t *app, bool face_visible)
         battery_low = false;
     static const unsigned activity[TEMPERAMENT_COUNT] = {70, 100, 160}; // Темп по характеру, проценты
     Pet_SetActivity(&app->pet, activity[app->settings.temperament], now);
-    if (!TapLaughActive(app, now))
+    UpdateLaughRelease(app, now);
+    if (!app->laugh_releasing && !TapLaughActive(app, now))
         Pet_Update(&app->pet, now, app->settings.values[SET_SLEEP], Night(app),
             !sleep_requested && !app->alarms.ringing && app->pet.mood != PET_SLEEP && app->audio.mode == AUDIO_MUSIC);
     if (previous_mood != PET_SLEEP && app->pet.mood == PET_SLEEP)

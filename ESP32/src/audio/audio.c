@@ -494,7 +494,7 @@ static void ApplyPetState(void)
             bool laugh_priority = desired == SOUND_GIGGLE &&
                 (sound == SOUND_CURIOSITY || sound == SOUND_SURPRISE || sound == SOUND_WINK || sound == SOUND_PURR);
             if (voice.loop || desired == PET_MUTED || laugh_priority)
-                PetVoice_End(&voice, laugh_priority);
+                PetVoice_End(&voice, laugh_priority || (sound == SOUND_GIGGLE && desired != SOUND_NONE));
         }
         if (desired > SOUND_NONE && (state.mode == AUDIO_QUIET || voice.pcm))
             pending_held = desired;
@@ -1280,6 +1280,7 @@ static void RunProbe(void)
 /* Номер композиции публикуется вместе с ее названием и состоянием */
 static void PublishAudio(void)
 {
+    state.giggle_sustained = voice.pcm && voice.loop && !voice.ending && sound == SOUND_GIGGLE;
     const MusicSource_t *source = state.music_paused ? &paused_music.source : &music;
     state.music_seekable = (state.music_paused || state.mode == AUDIO_MUSIC) &&
         !source->radio && (!source->mp3 || Mp3Source_CanSeek(source->mp3));
