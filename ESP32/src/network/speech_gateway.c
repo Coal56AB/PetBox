@@ -48,14 +48,15 @@ static void SpeechTask(void *context)
             .canceled = Canceled,
             .context = &job,
         };
-        SpeechGatewayResponse_t result = { .request = job.request };
+        SpeechGatewayResponse_t result = { .request = job.request, .result = NETWORK_HTTPS_INVALID_ARGUMENT };
         int status = 0;
         size_t received = 0;
-        if (Wav_MakeHeader(header, job.samples) &&
-            NetworkHttps_Post(job.url, &payload, result.text, sizeof(result.text), &received, &status) == NETWORK_HTTPS_OK &&
-            !memchr(result.text, '\0', received))
-            result.ok = true;
-        if (!result.ok) {
+        if (Wav_MakeHeader(header, job.samples)) {
+            result.result = NetworkHttps_Post(job.url, &payload, result.text, sizeof(result.text), &received, &status);
+            if (result.result == NETWORK_HTTPS_OK && memchr(result.text, '\0', received))
+                result.result = NETWORK_HTTPS_INVALID_ARGUMENT;
+        }
+        if (result.result != NETWORK_HTTPS_OK) {
             result.text[0] = 0;
             SpeechGatewayClip_t clip = { .request = job.request, .allocation = job.allocation };
             if (!Canceled(&job) && xQueueSend(returned, &clip, 0) == pdTRUE)

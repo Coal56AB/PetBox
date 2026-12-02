@@ -91,5 +91,7 @@ void App_ToggleSpeech(App_t *app);
 void App_SendSpeech(App_t *app);
 void App_CancelSpeech(App_t *app);
 SpeechStatus_t App_SpeechStatus(const App_t *app);
+/* Готовая локальная фраза доступна для отправки или повтора. */
+bool App_CanSendSpeech(const App_t *app);
 /* Удаляет запись с подтвержденным номером, ноль означает запись в RAM */
 void App_DeleteRecording(App_t *app, unsigned number);

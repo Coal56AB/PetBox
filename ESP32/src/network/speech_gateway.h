@@ -2,12 +2,13 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "network_https.h"
 
 enum { SPEECH_GATEWAY_URL_BYTES = 256, SPEECH_GATEWAY_TEXT_BYTES = 97 };
 
 typedef struct {
     uint32_t request; // Номер ручной отправки фразы
-    bool ok;          // Получен корректный ответ HTTPS
+    NetworkHttpsResult_t result; // Итог запроса или проверки ответа
     char text[SPEECH_GATEWAY_TEXT_BYTES]; // UTF-8 по позиции байта с завершающим нулем
 } SpeechGatewayResponse_t;
 

@@ -400,11 +400,17 @@ void App_ToggleSpeech(App_t *app)
     }
 }
 
-void App_SendSpeech(App_t *app)
+bool App_CanSendSpeech(const App_t *app)
 {
     SpeechStatus_t status = App_SpeechStatus(app);
-    if (!app->audio.speech_gateway || app->audio.speech_status != SPEECH_STATUS_READY || app->audio.speech_playing ||
-        (status != SPEECH_STATUS_READY && status != SPEECH_STATUS_GATEWAY_ERROR))
+    return app->audio.speech_gateway && app->audio.speech_status == SPEECH_STATUS_READY && !app->audio.speech_playing &&
+        (status == SPEECH_STATUS_READY || status == SPEECH_STATUS_GATEWAY_ERROR || status == SPEECH_STATUS_OFFLINE ||
+            status == SPEECH_STATUS_SYNC_TIME || status == SPEECH_STATUS_TIMEOUT);
+}
+
+void App_SendSpeech(App_t *app)
+{
+    if (!App_CanSendSpeech(app))
         return;
     app->speech_serial = app->speech_serial == INT32_MAX ? 1 : app->speech_serial + 1;
     app->speech_pending = Audio_Command(AUDIO_SPEECH_SEND, (int)app->speech_serial);
@@ -444,8 +450,22 @@ static void UpdateSpeech(App_t *app)
     SpeechGatewayResponse_t response;
     if (SpeechGateway_Response(&response) && app->speech_pending && response.request == app->speech_serial) {
         app->speech_pending = false;
-        if (!response.ok)
-            app->speech_report = SPEECH_STATUS_GATEWAY_ERROR;
+        if (response.result != NETWORK_HTTPS_OK) {
+            switch (response.result) {
+            case NETWORK_HTTPS_OFFLINE:
+                app->speech_report = SPEECH_STATUS_OFFLINE;
+                break;
+            case NETWORK_HTTPS_CLOCK_UNAVAILABLE:
+                app->speech_report = SPEECH_STATUS_SYNC_TIME;
+                break;
+            case NETWORK_HTTPS_TIMEOUT:
+                app->speech_report = SPEECH_STATUS_TIMEOUT;
+                break;
+            default:
+                app->speech_report = SPEECH_STATUS_GATEWAY_ERROR;
+                break;
+            }
+        }
         else {
             const char *answer = VoiceCommand_Answer(response.text);
             if (answer) {
@@ -455,8 +475,10 @@ static void UpdateSpeech(App_t *app)
             else
                 app->speech_report = ApplyVoiceCommand(app, VoiceCommand_Parse(response.text));
         }
-        if (app->speech_report != SPEECH_STATUS_ANSWER && PetSounds(app))
-            Audio_Command(AUDIO_SPEECH_REPLY, app->speech_report);
+        if (app->speech_report != SPEECH_STATUS_ANSWER && PetSounds(app)) {
+            SpeechStatus_t reply = response.result == NETWORK_HTTPS_OK ? app->speech_report : SPEECH_STATUS_GATEWAY_ERROR;
+            Audio_Command(AUDIO_SPEECH_REPLY, reply);
+        }
     }
     if (app->speech_pending && app->audio.speech_request == app->speech_serial && !app->audio.speech_sent) {
         app->speech_pending = false;

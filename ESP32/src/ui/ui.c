@@ -1667,8 +1667,7 @@ void Ui_Update(void)
         SettingsBackupScreen_Show(app->backup_status, app->audio.card);
     else if (page == SPEECH_PAGE)
         SpeechScreen_Show(App_SpeechStatus(app), app->audio.level, app->audio.speech_ms,
-            app->audio.speech_playing, app->audio.speech_gateway && app->audio.speech_status == SPEECH_STATUS_READY &&
-            !app->audio.speech_playing, app->audio.speech_reply, app->speech_answer);
+            app->audio.speech_playing, App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer);
     else
         Refresh(&pages[page], now);
     next_frame = now + (page == FACE ? 16 : page == DIAGNOSTICS ? 500 : 80);

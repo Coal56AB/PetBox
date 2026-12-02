@@ -153,11 +153,13 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseco
         [SPEECH_STATUS_SENDING] = "Отправляю",
         [SPEECH_STATUS_APPLIED] = "Принято",
         [SPEECH_STATUS_UNKNOWN] = "Не распознано",
-        [SPEECH_STATUS_GATEWAY_ERROR] = "Ошибка шлюза"
+        [SPEECH_STATUS_GATEWAY_ERROR] = "Ошибка шлюза",
+        [SPEECH_STATUS_OFFLINE] = "Нет Wi-Fi",
+        [SPEECH_STATUS_SYNC_TIME] = "Сверка времени",
+        [SPEECH_STATUS_TIMEOUT] = "Нет ответа"
     };
     bool listening = status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE;
     bool ready = status == SPEECH_STATUS_READY;
-    bool retry = status == SPEECH_STATUS_GATEWAY_ERROR;
     bool answering = status == SPEECH_STATUS_ANSWER && answer && *answer;
     if (answering) {
         lv_obj_add_flag(icon, LV_OBJ_FLAG_HIDDEN);
@@ -197,8 +199,8 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseco
         lv_obj_clear_flag(replay.button, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(replay.button, LV_OBJ_FLAG_HIDDEN);
-    if ((ready || retry) && can_send) {
-        Ui_Text(&send_label, "%s", retry ? "Повторить" : "Отправить");
+    if (can_send) {
+        Ui_Text(&send_label, "%s", ready ? "Отправить" : "Повторить");
         lv_obj_clear_flag(send_button, LV_OBJ_FLAG_HIDDEN);
     }
     else
