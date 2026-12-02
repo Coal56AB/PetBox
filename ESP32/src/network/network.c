@@ -22,6 +22,12 @@
 enum { CONFIGURED = 1u, ENABLED = 2u, SETUP_MS = 300000, CONNECT_MS = 15000 };
 enum { SSID_BYTES = 32, PASSWORD_BYTES = 64 }; // Размеры полей станции, байты
 
+typedef struct {
+    uint8_t flags; // Признаки CONFIGURED и ENABLED
+    uint8_t ssid[SSID_BYTES]; // Имя сети по индексу байта
+    uint8_t password[PASSWORD_BYTES]; // Ключ сети по индексу байта
+} StationRecord_t;
+
 typedef enum {
     COMMAND, IP_READY, DISCONNECTED, CREDENTIALS
 } MessageType_t;
@@ -36,6 +42,8 @@ static atomic_bool overflow, credentials_pending;
 static NetworkStatus_t status;
 static NetworkSetupInfo_t setup_info;
 static nvs_handle_t settings;
+static StationRecord_t saved_station;
+static bool station_record_ready;
 static esp_netif_t *station, *access_point;
 static bool stack_ready, driver_ready, local_disconnect;
 static wifi_config_t prior_config; // Подтвержденные данные до проверки новой сети
@@ -64,15 +72,55 @@ static void WifiEvent(void *context, esp_event_base_t base, int32_t event, void 
         Post(IP_READY, (uintptr_t)((const ip_event_got_ip_t *)data)->esp_netif);
 }
 
-/* Флаг успешной настройки отделен от данных станции в NVS драйвера */
+/* Имя, ключ и состояние сети образуют одну запись NVS. */
+static bool SaveStation(const StationRecord_t *record)
+{
+    if (nvs_set_blob(settings, "station", record, sizeof(*record)) != ESP_OK || nvs_commit(settings) != ESP_OK)
+        return false;
+    saved_station = *record;
+    station_record_ready = true;
+    status.configured = (record->flags & CONFIGURED) != 0;
+    status.enabled = (record->flags & ENABLED) != 0;
+    return true;
+}
+
+/* Старые записи сохраняют прежний формат до успешной настройки. */
 static bool SaveFlags(bool configured, bool enabled)
 {
     uint8_t value = (configured ? CONFIGURED : 0) | (enabled ? ENABLED : 0);
+    if (station_record_ready) {
+        StationRecord_t record = configured ? saved_station : (StationRecord_t){0};
+        record.flags = value;
+        bool saved = SaveStation(&record);
+        mbedtls_platform_zeroize(&record, sizeof(record));
+        return saved;
+    }
     if (!settings || nvs_set_u8(settings, "flags", value) != ESP_OK || nvs_commit(settings) != ESP_OK)
         return false;
     status.configured = configured;
     status.enabled = enabled;
     return true;
+}
+
+static void StationConfig(wifi_config_t *config, const uint8_t *ssid, const uint8_t *password)
+{
+    *config = (wifi_config_t){0};
+    memcpy(config->sta.ssid, ssid, SSID_BYTES);
+    memcpy(config->sta.password, password, PASSWORD_BYTES);
+    config->sta.threshold.authmode = password[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
+    config->sta.pmf_cfg.capable = true;
+}
+
+static bool RestoreStation(void)
+{
+    if (!station_record_ready || !status.configured)
+        return true;
+    wifi_config_t config;
+    StationConfig(&config, saved_station.ssid, saved_station.password);
+    bool restored = esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK &&
+        esp_wifi_set_config(WIFI_IF_STA, &config) == ESP_OK;
+    mbedtls_platform_zeroize(&config, sizeof(config));
+    return restored;
 }
 
 /* Общий цикл событий и TCP/IP создаются лишь при первом включении сети */
@@ -195,7 +243,13 @@ static void Connect(void)
 {
     status.phase = NETWORK_CONNECTING;
     connect_at = Now() + CONNECT_MS;
-    if (esp_wifi_connect() != ESP_OK)
+    esp_err_t error = esp_wifi_connect();
+    if (error == ESP_ERR_WIFI_SSID && !status.setup_active) {
+        bool cleared = SaveFlags(false, false);
+        bool stopped = StopRadio(false);
+        status.phase = cleared && stopped ? NETWORK_NEEDS_SETUP : NETWORK_ERROR;
+    }
+    else if (error != ESP_OK)
         Retry(0);
 }
 
@@ -208,7 +262,7 @@ static void Disconnect(void)
 static void StartStation(void)
 {
     if (!InitDriver() || !(station = CreateNetif(false)) ||
-        esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_start() != ESP_OK) {
+        esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || !RestoreStation() || esp_wifi_start() != ESP_OK) {
         Fail();
         return;
     }
@@ -249,7 +303,7 @@ static void BeginSetup(void)
     memcpy(ap.ap.password, setup_info.key, sizeof(setup_info.key));
     bool started = esp_wifi_stop() == ESP_OK && esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK &&
         esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK && esp_wifi_set_config(WIFI_IF_AP, &ap) == ESP_OK &&
-        esp_wifi_start() == ESP_OK && SetupPortal_Start(access_point, setup_info.host);
+        RestoreStation() && esp_wifi_start() == ESP_OK && SetupPortal_Start(access_point, setup_info.host);
     mbedtls_platform_zeroize(&ap, sizeof(ap));
     if (!started) {
         Fail();
@@ -326,15 +380,15 @@ static void AcceptCandidate(void)
         strncmp((const char *)connected.ssid, (const char *)candidate.sta.ssid, SSID_BYTES) != 0)
         return;
 
-    bool saved = esp_wifi_set_storage(WIFI_STORAGE_FLASH) == ESP_OK &&
-        esp_wifi_set_config(WIFI_IF_STA, &candidate) == ESP_OK;
-    if (!saved || !SaveFlags(true, true)) {
-        if (saved && status.configured)
-            esp_wifi_set_config(WIFI_IF_STA, &prior_config);
+    StationRecord_t record = { .flags = CONFIGURED | ENABLED };
+    memcpy(record.ssid, candidate.sta.ssid, sizeof(record.ssid));
+    memcpy(record.password, candidate.sta.password, sizeof(record.password));
+    bool saved = SaveStation(&record);
+    mbedtls_platform_zeroize(&record, sizeof(record));
+    if (!saved) {
         RejectCandidate();
         return;
     }
-    esp_wifi_set_storage(WIFI_STORAGE_RAM);
     mbedtls_platform_zeroize(&candidate, sizeof(candidate));
     mbedtls_platform_zeroize(&prior_config, sizeof(prior_config));
     connect_at = 0;
@@ -450,7 +504,16 @@ static void NetworkTask(void *unused)
 {
     uint8_t flags = 0;
     if (nvs_open("petboxnet", NVS_READWRITE, &settings) == ESP_OK) {
-        esp_err_t read = nvs_get_u8(settings, "flags", &flags);
+        size_t bytes = sizeof(saved_station);
+        esp_err_t read = nvs_get_blob(settings, "station", &saved_station, &bytes);
+        if (read == ESP_OK && bytes == sizeof(saved_station)) {
+            station_record_ready = true;
+            flags = saved_station.flags;
+        }
+        else if (read == ESP_ERR_NVS_NOT_FOUND)
+            read = nvs_get_u8(settings, "flags", &flags);
+        else if (read == ESP_OK)
+            read = ESP_ERR_INVALID_SIZE;
         if (read != ESP_OK && read != ESP_ERR_NVS_NOT_FOUND)
             status.phase = NETWORK_ERROR;
     }
