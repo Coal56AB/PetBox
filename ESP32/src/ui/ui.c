@@ -1152,8 +1152,11 @@ static void Refresh(View_t *view)
         else
             Ui_Text(&view->detail, "%u %s", Setting_Value(&app->settings, setting_field), setting_field == SET_SLEEP ? "мин" : "%");
         if (setting_field == SET_SENSE && app->settings.values[SET_SENSE] && gate) {
-            unsigned noise = app->audio.voice_level;
-            Ui_Text(&view->action, "%u,%u%%", noise / 10, noise % 10);
+            // На шкале настройки текущий порог соответствует ее уставке.
+            unsigned sense = app->settings.values[SET_SENSE];
+            unsigned noise = LV_MIN(app->audio.voice_level, 2 * gate);
+            unsigned level = (noise * sense * 10u + gate / 2) / gate;
+            Ui_Text(&view->action, "%u,%u%%", level / 10, level % 10);
         }
         else if ((setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV) && app->sensors.battery_mv >= 0)
             Ui_Text(&view->action, "BAT %.2f В", app->sensors.battery_mv / 1000.0);
