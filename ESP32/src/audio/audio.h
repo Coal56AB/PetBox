@@ -31,7 +31,7 @@ typedef struct {
     unsigned level;           // Амплитуда микрофона или музыки, 0-100
     unsigned voice_gate;      // Порог амплитуды речи, десятые доли процента PCM16
     unsigned voice_level;     // Средний модуль отсчетов микрофона, десятые доли процента PCM16
-    bool giggle_sustained;    // Проигрывается цикл смеха до начала затухания
+    bool giggle_sustained;    // В I2S еще идет смех до первого блока затухания
     unsigned recorded_ms;     // Длительность записи, мс
     SpeechStatus_t speech_status; // Состояние ручной сессии речи
     unsigned speech_ms;       // Длительность выделенной фразы, мс

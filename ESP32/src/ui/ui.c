@@ -96,6 +96,7 @@ static int editor_zone;        // Смещение UTC в четвертях ч�
 static bool editor_auto, editor_by_city, editor_time_changed;
 static lv_obj_t *clock_auto_button, *clock_city_button, *clock_manual_button, *clock_minus, *clock_plus;
 static int64_t next_frame;
+static PetMood_t drawn_mood; // Последняя отрисованная эмоция на лице
 static Label_t clock_power, replay_action, device_version;
 static bool device_expanded;
 static bool device_has_personal;
@@ -1183,6 +1184,7 @@ void Ui_Init(App_t *device)
     Performance_Enable(profile);
     lv_scr_load(pages[FACE].root);
     Face_Draw();
+    drawn_mood = app->pet.mood;
 }
 
 /* Одно начало мимики и один звук на смену жеста */
@@ -1743,10 +1745,12 @@ void Ui_Update(void)
     }
     if (page == GAME_PLAY && !screen_loading)
         GameScreen_Update(now);
-    if (now < next_frame)
+    if (now < next_frame && (page != FACE || drawn_mood == app->pet.mood))
         return;
-    if (page == FACE)
+    if (page == FACE) {
         Face_Draw();
+        drawn_mood = app->pet.mood;
+    }
     else if (page == NETWORK_PAGE)
         NetworkScreen_Refresh();
     else if (page == NETWORK_SETUP_PAGE)

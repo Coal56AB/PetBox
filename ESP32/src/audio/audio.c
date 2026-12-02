@@ -1189,7 +1189,7 @@ static bool WriteSignal(unsigned frame, unsigned level)
 }
 
 /* Короткий сигнал подмешивается в текущий вывод и не меняет позицию источника */
-static bool WritePlayback(const int16_t *samples)
+static bool WritePlayback(const int16_t *samples, bool track_output)
 {
     for (unsigned index = 0; index < BLOCK; ++index) {
         int32_t sample = samples ? (int32_t)samples[index] * volume / 100 : 0;
@@ -1204,7 +1204,7 @@ static bool WritePlayback(const int16_t *samples)
     }
     if (cue_left)
         cue_left -= BLOCK;
-    return Codec_Write(&codec, output);
+    return track_output ? Codec_WriteMarked(&codec, output) : Codec_Write(&codec, output);
 }
 
 /* Порог и замер микрофона используют одну шкалу амплитуды PCM16. */
@@ -1325,6 +1325,8 @@ static void CaptureSpeech(AcousticBlock_t block)
 static void PlayBlock(void)
 {
     bool ended = false, failed = false;
+    bool track_fade = volume && voice.pcm && voice.loop && voice.ending && sound == SOUND_GIGGLE &&
+        voice.release == voice.release_total;
     unsigned count;
     if (voice.pcm) {
         count = PetVoice_Read(&voice, mono, BLOCK);
@@ -1374,7 +1376,7 @@ static void PlayBlock(void)
     /* Неполный хвост дополняется тишиной перед анализом уровня */
     memset(mono + count, 0, (BLOCK - count) * sizeof(*mono));
     Analyze(Acoustics_Measure(mono, BLOCK), false);
-    state.error = !WritePlayback(mono) || failed;
+    state.error = !WritePlayback(mono, track_fade) || failed;
     if (ended || state.error)
         FinishPlayback(state.error);
 }
@@ -1449,7 +1451,8 @@ static void RunProbe(void)
 /* Номер композиции публикуется вместе с ее названием и состоянием */
 static void PublishAudio(void)
 {
-    state.giggle_sustained = voice.pcm && voice.loop && !voice.ending && sound == SOUND_GIGGLE;
+    state.giggle_sustained = volume && ((voice.pcm && voice.loop && !voice.ending && sound == SOUND_GIGGLE) ||
+        Codec_OutputPending(&codec));
     const MusicSource_t *source = state.music_paused ? &paused_music.source : &music;
     state.music_seekable = (state.music_paused || state.mode == AUDIO_MUSIC) &&
         !source->radio && (!source->mp3 || Mp3Source_CanSeek(source->mp3));
@@ -1542,7 +1545,7 @@ static void AudioTask(void *context)
             if (state.mode == AUDIO_SPEECH)
                 CaptureSpeech(block);
             if (cue) {
-                state.error = !WritePlayback(NULL);
+                state.error = !WritePlayback(NULL, false);
                 quiet_until = Now() + 350000;
             }
             if (state.mode == AUDIO_RECORD) {

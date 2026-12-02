@@ -59,7 +59,7 @@ static Sound_t HeldVoice(const App_t *app, int64_t now)
     }
 }
 
-/* Лицо возвращается после первого блока затухания или при свободном звуковом тракте. */
+/* Лицо возвращается с первым блоком затухания на выходе I2S или при свободном тракте. */
 static void UpdateLaughRelease(App_t *app, int64_t now)
 {
     if (app->tap_laugh_until_ms && now > app->tap_laugh_until_ms) {

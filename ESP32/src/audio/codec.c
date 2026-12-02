@@ -6,8 +6,10 @@
 #include "esp_attr.h"
 #include "esp_timer.h"
 
-enum { FRAME_BYTES = 8, BLOCK_BYTES = CODEC_BLOCK_FRAMES * FRAME_BYTES,
-    DMA_WINDOW_FRAMES = 6 * 240, IO_TIMEOUT_MS = 60 };
+enum { SAMPLE_RATE_HZ = 16000, FRAME_BYTES = 8, BLOCK_BYTES = CODEC_BLOCK_FRAMES * FRAME_BYTES,
+    DMA_WINDOW_FRAMES = 6 * 240, IO_TIMEOUT_MS = 60, TX_MATCHABLE = 1,
+    DMA_WINDOW_US = DMA_WINDOW_FRAMES * 1000000 / SAMPLE_RATE_HZ,
+    DMA_BLOCK_US = CODEC_BLOCK_FRAMES * 1000000 / SAMPLE_RATE_HZ };
 
 /* RX ISR сообщает размер вытесненного дескриптора */
 static bool IRAM_ATTR RxOverrun(i2s_chan_handle_t channel, i2s_event_data_t *event, void *context)
@@ -26,19 +28,49 @@ static bool IRAM_ATTR TxQueueFull(i2s_chan_handle_t channel, i2s_event_data_t *e
     return false;
 }
 
-#ifdef PETBOX_AUDIO_DIAG
-/* У тестового тона контрольные отсчеты каждого дескриптора ненулевые */
+/* Отпечаток включает оба слота всех кадров DMA. */
+static uint32_t IRAM_ATTR BlockHash(const uint32_t *words, bool *nonzero)
+{
+    uint32_t hash = UINT32_C(2166136261), present = 0;
+    for (unsigned index = 0; index < BLOCK_BYTES / sizeof(*words); ++index) {
+        uint32_t word = words[index];
+        present |= word;
+        hash = (hash ^ word) * UINT32_C(16777619);
+    }
+    if (nonzero)
+        *nonzero = present != 0;
+    return hash;
+}
+
+/* Вычитание по модулю сохраняет порядок в коротком окне DMA. */
+static bool IRAM_ATTR BeforeDeadline(uint32_t now, uint32_t deadline)
+{
+    return (int32_t)(deadline - now) > 0;
+}
+
+/* ISR подтверждает только совпавшее завершение текущего ненулевого блока. */
 static bool IRAM_ATTR TxSent(i2s_chan_handle_t channel, i2s_event_data_t *event, void *context)
 {
     Codec_t *codec = context;
+    const uint32_t *words = event->dma_buf;
+    if (!words || event->size != BLOCK_BYTES)
+        return false;
+    unsigned mark = atomic_load_explicit(&codec->tx_mark, memory_order_acquire);
+    if ((mark & TX_MATCHABLE) && mark != atomic_load_explicit(&codec->tx_match, memory_order_relaxed) &&
+        BeforeDeadline(esp_timer_get_time(), atomic_load_explicit(&codec->tx_deadline_us, memory_order_relaxed)) &&
+        BlockHash(words, NULL) == atomic_load_explicit(&codec->tx_hash, memory_order_relaxed) &&
+        mark == atomic_load_explicit(&codec->tx_mark, memory_order_acquire))
+        atomic_store_explicit(&codec->tx_match, mark, memory_order_relaxed);
+
+#ifdef PETBOX_AUDIO_DIAG
+    // У тестового тона контрольные отсчеты дескриптора ненулевые.
     if (codec->tx_probe) {
-        const uint32_t *words = event->dma_buf;
         if (!(words[0] | words[event->size / 8] | words[event->size / 4 - 2]))
             ++codec->tx_zero_blocks;
     }
+#endif
     return false;
 }
-#endif
 
 static bool TransferResult(CodecIo_t *io, int64_t *previous, int64_t start, esp_err_t result,
     size_t requested, size_t actual)
@@ -81,6 +113,44 @@ bool Codec_Write(Codec_t *codec, const int32_t *stereo)
     return TransferResult(&codec->tx_io, &codec->tx_at_us, start, result, BLOCK_BYTES, actual);
 }
 
+/* Публикация перед записью охватывает EOF даже при задержке аудиозадачи. */
+bool Codec_WriteMarked(Codec_t *codec, const int32_t *stereo)
+{
+    atomic_store_explicit(&codec->tx_mark, 0, memory_order_release);
+    bool nonzero;
+    uint32_t hash = BlockHash((const uint32_t *)stereo, &nonzero);
+    uint32_t start = esp_timer_get_time();
+    uint32_t limit = start + DMA_WINDOW_US + DMA_BLOCK_US;
+    unsigned mark = (codec->tx_generation += 2) | (nonzero ? TX_MATCHABLE : 0);
+    if (!mark || mark == atomic_load_explicit(&codec->tx_match, memory_order_relaxed))
+        mark = (codec->tx_generation += 2) | (nonzero ? TX_MATCHABLE : 0);
+    atomic_store_explicit(&codec->tx_hash, hash, memory_order_relaxed);
+    atomic_store_explicit(&codec->tx_deadline_us, limit, memory_order_relaxed);
+    atomic_store_explicit(&codec->tx_mark, mark, memory_order_release);
+    if (!Codec_Write(codec, stereo)) {
+        atomic_store_explicit(&codec->tx_mark, 0, memory_order_release);
+        return false;
+    }
+
+    // Полный круг DMA отсчитывается от заполнения буфера с ограничением от начала записи.
+    uint32_t deadline = (uint32_t)esp_timer_get_time() + DMA_WINDOW_US;
+    if (BeforeDeadline(deadline, limit))
+        atomic_store_explicit(&codec->tx_deadline_us, deadline, memory_order_relaxed);
+    return true;
+}
+
+bool Codec_OutputPending(Codec_t *codec)
+{
+    unsigned mark = atomic_load_explicit(&codec->tx_mark, memory_order_relaxed);
+    if (!mark)
+        return false;
+    if (mark != atomic_load_explicit(&codec->tx_match, memory_order_relaxed) &&
+        BeforeDeadline(esp_timer_get_time(), atomic_load_explicit(&codec->tx_deadline_us, memory_order_relaxed)))
+        return true;
+    atomic_store_explicit(&codec->tx_mark, 0, memory_order_release);
+    return false;
+}
+
 /* Разделяет тактовые линии двух кодеков, сохраняет четырехканальную раскладку Waveshare */
 esp_err_t Codec_Init(Codec_t *codec, i2c_master_bus_handle_t bus)
 {
@@ -89,18 +159,14 @@ esp_err_t Codec_Init(Codec_t *codec, i2c_master_bus_handle_t bus)
     /* Один вызов занимает весь дескриптор, общий запас DMA сохраняется */
     channel.dma_frame_num = CODEC_BLOCK_FRAMES;
     channel.dma_desc_num = DMA_WINDOW_FRAMES / CODEC_BLOCK_FRAMES;
-    i2s_std_config_t format = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(16000),
+    i2s_std_config_t format = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE_HZ),
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = { .mclk = 2, .bclk = 48, .ws = 38, .dout = 47, .din = 39 } };
     ESP_RETURN_ON_ERROR(i2s_new_channel(&channel, &codec->tx, &codec->rx), "audio", "I2S");
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(codec->tx, &format), "audio", "TX");
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(codec->rx, &format), "audio", "RX");
     i2s_event_callbacks_t rx_events = { .on_recv_q_ovf = RxOverrun };
-    i2s_event_callbacks_t tx_events = { .on_send_q_ovf = TxQueueFull,
-#ifdef PETBOX_AUDIO_DIAG
-        .on_sent = TxSent,
-#endif
-    };
+    i2s_event_callbacks_t tx_events = { .on_send_q_ovf = TxQueueFull, .on_sent = TxSent };
     ESP_RETURN_ON_ERROR(i2s_channel_register_event_callback(codec->rx, &rx_events, codec), "audio", "RX events");
     ESP_RETURN_ON_ERROR(i2s_channel_register_event_callback(codec->tx, &tx_events, codec), "audio", "TX events");
 
