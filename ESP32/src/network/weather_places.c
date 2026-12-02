@@ -39,7 +39,7 @@ static bool SearchUrl(char *url, size_t capacity, const char *encoded, const cha
     return bytes >= 0 && (size_t)bytes < capacity;
 }
 
-/* Браузер получает только имя, административные поля и доступные координаты. */
+/* Браузер получает имя, координаты и сведения о стране и районе. */
 static bool AddPlace(cJSON *results, const cJSON *source, bool geonames)
 {
     const cJSON *details = geonames ? source : cJSON_GetObjectItemCaseSensitive(source, "properties");
@@ -63,7 +63,7 @@ static bool AddPlace(cJSON *results, const cJSON *source, bool geonames)
         return false;
     static const char *const fields[][2] = { // Имя поля Photon и имя поля страницы
         {"state", "admin1"}, {"county", "admin2"}, {"city", "admin3"},
-        {"district", "admin4"}, {"country", "country"}
+        {"district", "admin4"}, {"country", "country"}, {"countrycode", "country_code"}
     };
     for (unsigned i = 0; i < sizeof(fields) / sizeof(*fields); ++i) {
         const cJSON *field = cJSON_GetObjectItemCaseSensitive(details, fields[i][geonames ? 1 : 0]);

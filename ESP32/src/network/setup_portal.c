@@ -266,13 +266,14 @@ static esp_err_t ShowState(httpd_req_t *request)
         cJSON_AddBoolToObject(root, "searchReady", online && NetworkClock_Now(&utc, &serial)) &&
         cJSON_AddNumberToObject(root, "weatherSerial", weather.location_serial) &&
         cJSON_AddBoolToObject(root, "weatherSaved", weather.location_saved) &&
-        cJSON_AddStringToObject(root, "place", weather.place) && cJSON_AddStringToObject(root, "battery", battery) &&
+        cJSON_AddStringToObject(root, "place", weather.place) &&
+        cJSON_AddStringToObject(root, "weatherCountry", weather.country) && cJSON_AddStringToObject(root, "battery", battery) &&
         cJSON_AddBoolToObject(root, "audio", audio.ready) && cJSON_AddBoolToObject(root, "card", audio.card);
     if (ok && weather.configured)
         ok = cJSON_AddNumberToObject(root, "latitude", weather.latitude_cdeg) &&
             cJSON_AddNumberToObject(root, "longitude", weather.longitude_cdeg);
     ok = ok && AddSettings(root) && AddMusic(root, &audio) && AddDiagnostics(root, sensors.battery_mv);
-    char body[1180 + 6 * AUDIO_TRACK_TITLE_BYTES + 768 + NETWORK_HOME_SLOTS * (6 * 32 + 3) + 18];
+    char body[1204 + 6 * AUDIO_TRACK_TITLE_BYTES + 768 + NETWORK_HOME_SLOTS * (6 * 32 + 3) + 18];
     ok = ok && cJSON_PrintPreallocated(root, body, sizeof(body), false);
     cJSON_Delete(root);
     return ok ? Json(request, "200 OK", body) : Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
@@ -567,13 +568,18 @@ static esp_err_t SetWeather(httpd_req_t *request)
 {
     if (!Allow(request))
         return ESP_FAIL;
-    char form[FORM_BYTES], name[WEATHER_PLACE_BYTES];
+    char form[FORM_BYTES], name[WEATHER_PLACE_BYTES], country[WEATHER_COUNTRY_BYTES] = {0};
     int lat, lon;
     if (!ReceiveForm(request, form) || !Coordinate(form, "lat", 9000, &lat) ||
         !Coordinate(form, "lon", 18000, &lon) || !Field(form, "name", name, sizeof(name)) || !*name)
         return InvalidForm(request);
+    char encoded[7];
+    esp_err_t code = httpd_query_key_value(form, "country", encoded, sizeof(encoded));
+    if (code != ESP_ERR_NOT_FOUND && (code != ESP_OK || !Field(form, "country", country, sizeof(country)) ||
+        (*country && (country[0] < 'A' || country[0] > 'Z' || country[1] < 'A' || country[1] > 'Z'))))
+        return InvalidForm(request);
     uint32_t serial;
-    if (!Weather_SetNamedLocation(lat, lon, name, &serial))
+    if (!Weather_SetNamedLocation(lat, lon, name, country, &serial))
         return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
     char body[32];
     snprintf(body, sizeof(body), "{\"serial\":%lu}", (unsigned long)serial);

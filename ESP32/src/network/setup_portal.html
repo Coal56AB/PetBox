@@ -373,12 +373,26 @@
     let musicCommand = '';
     let latest = {};
     let selected;
+    let placeDrafted = false;
 
     const codes = ('AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW').split(' ');
     const names = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['ru'], {type: 'region'}) : null;
     const countries = codes.map(code => [code, names ? names.of(code) : code]);
     countries.sort((a, b) => a[1].localeCompare(b[1], 'ru'));
     for (const [code, name] of countries) country.add(new Option(name, code));
+
+    function showSavedPlace(state) {
+        const code = state.weatherCountry || '';
+        const coordinates = Number.isFinite(state.latitude) && Number.isFinite(state.longitude)
+            ? [state.latitude, state.longitude].map(value => (value / 100).toFixed(2) + '°').join(', ') : '';
+        note('saved-place', [state.place || coordinates, code && (names?.of(code) || code)].filter(Boolean).join(', '), 'success');
+        if (!placeDrafted) {
+            const savedCity = state.place || '';
+            const savedCountry = codes.includes(code) ? code : '';
+            if (city.value !== savedCity) city.value = savedCity;
+            if (country.value !== savedCountry) country.value = savedCountry;
+        }
+    }
 
     function note(id, text, tone = '') {
         const row = element(id);
@@ -574,7 +588,7 @@
             paused: 'Пауза', occupied: 'Аудиотракт занят', unavailable: 'Звук недоступен'};
         element('music-track').textContent = playback?.title || '';
         note('music-state', musicStates[playback?.state] || '');
-        note('saved-place', state.place || '', 'success');
+        showSavedPlace(state);
         if (typeof state.battery === 'string') {
             element('device-state').hidden = false;
             element('battery').textContent = state.battery;
@@ -821,7 +835,7 @@
         }
     });
 
-    function showResults(matches) {
+    function showResults(matches, countryCode) {
         for (const match of matches) {
             if (!Number.isFinite(match.latitude) || !Number.isFinite(match.longitude) || !match.name) continue;
             const row = document.createElement('li');
@@ -840,7 +854,8 @@
                 const current = results.querySelector('[aria-pressed=true]');
                 if (current) current.setAttribute('aria-pressed', 'false');
                 button.setAttribute('aria-pressed', 'true');
-                selected = match;
+                const code = typeof match.country_code === 'string' ? match.country_code.toUpperCase() : '';
+                selected = {...match, country_code: codes.includes(code) ? code : countryCode};
                 save.hidden = false;
                 note('place-note', '');
             });
@@ -863,7 +878,7 @@
             latitude: geometry?.coordinates?.[1],
             longitude: geometry?.coordinates?.[0],
             admin1: properties?.state, admin2: properties?.county, admin3: properties?.city,
-            admin4: properties?.district, country: properties?.country
+            admin4: properties?.district, country: properties?.country, country_code: properties?.countrycode
         }));
     }
 
@@ -884,6 +899,7 @@
         }
     }
 
+    place.addEventListener('input', () => { placeDrafted = true; });
     place.addEventListener('submit', async event => {
         event.preventDefault();
         if (search.disabled) return;
@@ -892,11 +908,13 @@
         results.replaceChildren();
         save.hidden = true;
         selected = undefined;
+        placeDrafted = true;
         searching = true;
         controls();
         note('place-note', 'Поиск');
         try {
-            showResults(await findPlaces(query, country.value));
+            const countryCode = country.value;
+            showResults(await findPlaces(query, countryCode), countryCode);
             note('place-note', results.children.length ? '' : 'Место не найдено');
         } catch (error) {
             note('place-note', error.name === 'AbortError' ? 'Поиск занял слишком много времени' : error.message, 'error');
@@ -918,18 +936,21 @@
                 if (encoder.encode(name + character).length > 64) break;
                 name += character;
             }
-            const location = {lat: Math.round(selected.latitude * 100), lon: Math.round(selected.longitude * 100), name};
+            const location = {lat: Math.round(selected.latitude * 100), lon: Math.round(selected.longitude * 100),
+                name, country: selected.country_code};
             const {serial} = await request('/api/weather', location);
             let confirmed = false;
             for (let attempt = 0; attempt < 12 && !confirmed; attempt++) {
                 await new Promise(resolve => setTimeout(resolve, 750));
                 const state = await readState();
-                if (state.weatherSerial === serial) {
+                if (state?.weatherSerial === serial) {
                     if (!state.weatherSaved) throw new Error('Место не сохранено');
                     confirmed = true;
                 }
             }
             if (!confirmed) throw new Error('Нет подтверждения');
+            placeDrafted = false;
+            showSavedPlace(latest);
             note('place-note', 'Место сохранено', 'success');
             results.replaceChildren();
             selected = undefined;

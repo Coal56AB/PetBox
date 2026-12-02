@@ -12,7 +12,7 @@
 #include "freertos/task.h"
 #include "nvs.h"
 
-enum { CACHE_VERSION = 2, REFRESH_MS = 30 * 60000, RETRY_MS = 2 * 60000 };
+enum { CACHE_VERSION = 2, COUNTRY_MARKER = 0xc3, REFRESH_MS = 30 * 60000, RETRY_MS = 2 * 60000 };
 
 typedef struct {
     uint32_t version;          // Версия сохраненного прогноза
@@ -25,7 +25,14 @@ typedef struct {
 typedef struct {
     WeatherCache_t cache;          // Данные прогноза в прежнем размещении
     char place[WEATHER_PLACE_BYTES]; // Байт имени по позиции
+    uint8_t country_marker;          // Признак кода страны в конце снимка
+    char country[2];                 // Буква кода страны по позиции
 } NamedWeatherCache_t;
+
+/* Код занимает прежнее выравнивание, размер снимка для отката сохраняется. */
+_Static_assert(sizeof(NamedWeatherCache_t) ==
+    (sizeof(WeatherCache_t) + WEATHER_PLACE_BYTES + _Alignof(WeatherCache_t) - 1) /
+        _Alignof(WeatherCache_t) * _Alignof(WeatherCache_t), "Weather cache size");
 
 typedef struct {
     bool location;            // Вместе с обновлением выбрано новое место
@@ -33,6 +40,7 @@ typedef struct {
     int longitude_cdeg;       // Долгота, сотые доли градуса
     uint32_t serial;          // Номер команды для подтверждения места
     char place[WEATHER_PLACE_BYTES]; // Байт имени по позиции
+    char country[WEATHER_COUNTRY_BYTES]; // Байт кода страны по позиции
 } WeatherRequest_t;
 
 static QueueHandle_t requests, snapshots;
@@ -40,6 +48,11 @@ static SemaphoreHandle_t submit_lock;
 static WeatherStatus_t status;
 static bool worker_started;
 static uint32_t location_sequence;
+
+static bool CountryLetters(const char *country)
+{
+    return country[0] >= 'A' && country[0] <= 'Z' && country[1] >= 'A' && country[1] <= 'Z';
+}
 
 static void Load(void)
 {
@@ -64,6 +77,8 @@ static void Load(void)
     status.available = cache.received_utc > 0;
     if (named)
         memcpy(status.place, data.place, sizeof(status.place));
+    if (named && data.country_marker == COUNTRY_MARKER && CountryLetters(data.country))
+        memcpy(status.country, data.country, sizeof(data.country));
 }
 
 /* Место и его прогноз сохраняются одним снимком */
@@ -78,6 +93,10 @@ static bool Save(void)
         .forecast = status.forecast
     }};
     memcpy(data.place, status.place, sizeof(data.place));
+    if (*status.country) {
+        data.country_marker = COUNTRY_MARKER;
+        memcpy(data.country, status.country, sizeof(data.country));
+    }
     bool ok = nvs_set_blob(handle, "forecast", &data, sizeof(data)) == ESP_OK && nvs_commit(handle) == ESP_OK;
     nvs_close(handle);
     return ok;
@@ -121,11 +140,12 @@ static void WeatherTask(void *unused)
                     status.longitude_cdeg != request.longitude_cdeg;
                 WeatherStatus_t previous = status;
                 bool saved = true;
-                if (changed || strcmp(status.place, request.place) != 0) {
+                if (changed || strcmp(status.place, request.place) != 0 || strcmp(status.country, request.country) != 0) {
                     status.configured = true;
                     status.latitude_cdeg = request.latitude_cdeg;
                     status.longitude_cdeg = request.longitude_cdeg;
                     memcpy(status.place, request.place, sizeof(status.place));
+                    memcpy(status.country, request.country, sizeof(status.country));
                     if (changed) {
                         status.available = false;
                         status.received_utc = 0;
@@ -202,12 +222,13 @@ bool Weather_Init(void)
 
 bool Weather_SetLocation(int latitude_cdeg, int longitude_cdeg, uint32_t *serial)
 {
-    return Weather_SetNamedLocation(latitude_cdeg, longitude_cdeg, "", serial);
+    return Weather_SetNamedLocation(latitude_cdeg, longitude_cdeg, "", "", serial);
 }
 
-bool Weather_SetNamedLocation(int latitude_cdeg, int longitude_cdeg, const char *place, uint32_t *serial)
+bool Weather_SetNamedLocation(int latitude_cdeg, int longitude_cdeg, const char *place, const char *country, uint32_t *serial)
 {
     if (!WeatherData_ValidLocation(latitude_cdeg, longitude_cdeg) || strlen(place) >= WEATHER_PLACE_BYTES ||
+        (*country && (strlen(country) != 2 || !CountryLetters(country))) ||
         !submit_lock || xSemaphoreTake(submit_lock, 0) != pdTRUE)
         return false;
     if (++location_sequence == 0)
@@ -215,6 +236,7 @@ bool Weather_SetNamedLocation(int latitude_cdeg, int longitude_cdeg, const char 
     WeatherRequest_t request = {.location = true, .latitude_cdeg = latitude_cdeg,
         .longitude_cdeg = longitude_cdeg, .serial = location_sequence};
     strlcpy(request.place, place, sizeof(request.place));
+    strlcpy(request.country, country, sizeof(request.country));
     bool queued = Start() && xQueueSend(requests, &request, 0) == pdTRUE;
     if (queued)
         *serial = request.serial;
