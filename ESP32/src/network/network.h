@@ -39,6 +39,8 @@ typedef struct {
 bool Network_Init(void);
 /* Передает команду без ожидания драйвера Wi-Fi */
 bool Network_Request(NetworkCommand_t command);
+/* Запрашивает перезапуск после закрытия портала и освобождения USB. */
+void Network_Restart(void);
 /* Передает состояние приема радио владельцу Wi-Fi без ожидания драйвера. */
 void Network_RadioActive(bool active);
 /* Передает данные одной сети из активного сеанса без ожидания драйвера. */

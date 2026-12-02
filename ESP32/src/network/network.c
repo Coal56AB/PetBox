@@ -11,6 +11,7 @@
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "esp_wifi_default.h"
@@ -47,7 +48,7 @@ _Static_assert(sizeof(LegacyStation_t) == 97 && sizeof(StationList_t) == 289 &&
     NETWORK_HOME_SSID_BYTES == SSID_BYTES + 1, "Station storage layout");
 
 typedef enum {
-    COMMAND, IP_READY, DISCONNECTED, CREDENTIALS, RADIO_WAKE
+    COMMAND, IP_READY, DISCONNECTED, CREDENTIALS, RADIO_WAKE, RESTART
 } MessageType_t;
 
 typedef struct {
@@ -581,6 +582,10 @@ static void Command(NetworkCommand_t command)
 
 static void HandleMessage(Message_t message)
 {
+    if (message.type == RESTART) {
+        EndSetup();
+        esp_restart();
+    }
     if (message.type == RADIO_WAKE)
         return;
     if (message.type == DISCONNECTED) {
@@ -720,6 +725,14 @@ bool Network_Request(NetworkCommand_t command)
 {
     Message_t message = {COMMAND, (uintptr_t)command};
     return messages && xQueueSend(messages, &message, 0) == pdTRUE;
+}
+
+/* Сетевая задача возвращает USB Serial/JTAG до перезапуска. */
+void Network_Restart(void)
+{
+    const Message_t message = {RESTART, 0};
+    if (!messages || xQueueSendToFront(messages, &message, portMAX_DELAY) != pdTRUE)
+        esp_restart();
 }
 
 void Network_RadioActive(bool active)

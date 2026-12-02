@@ -5,12 +5,12 @@
 #include <string.h>
 
 #if CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT && CONFIG_SECURE_SIGNED_ON_UPDATE && CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+#include "network.h"
 #include "ota_https.h"
 #include "ota_image.h"
 #include "esp_image_format.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
-#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "spi_flash_mmap.h"
@@ -94,7 +94,9 @@ static void Download(void *argument)
     if (network == NETWORK_HTTPS_OK && error == ESP_OK) {
         atomic_store(&update, Pack(OTA_RESTARTING, OTA_FAILURE_NONE));
         vTaskDelay(pdMS_TO_TICKS(2000));
-        esp_restart();
+        Network_Restart();
+        vTaskDelete(NULL);
+        return;
     }
 
     ESP_LOGW(tag, "Update failed: HTTPS %d, image %s", network, esp_err_to_name(error));
