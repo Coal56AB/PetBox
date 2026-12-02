@@ -653,11 +653,16 @@ static void Build(Page_t id)
             lv_obj_set_x(free_memory[group].object, 87);
         }
         device_version.object = Ui_Label(view->root, 249, 235, "");
-        view->action.object = Button(view, 94, 292, 90, "FPS USB", PERF);
+        view->action.object = Button(view, 100, 289, 90, "FPS USB", PERF);
         lv_obj_set_style_bg_color(lv_obj_get_parent(view->action.object), lv_color_hex(0x416765), LV_STATE_CHECKED);
-        device_details = Button(view, 89, 292, 88, "Детали", DEVICE_DETAILS);
-        Button(view, 180, 292, 76, "Wi-Fi", GO_NETWORK);
-        Button(view, 267, 292, 86, "Копия", GO_BACKUP);
+        device_details = Button(view, 100, 289, 90, "Детали", DEVICE_DETAILS);
+        lv_obj_t *wifi = Button(view, 180, 289, 64, "Wi-Fi", GO_NETWORK);
+        lv_obj_t *backup = Button(view, 260, 289, 86, "Копия", GO_BACKUP);
+        // Низкие кнопки разделяют два ряда внутри нижней хорды экрана.
+        lv_obj_set_height(lv_obj_get_parent(view->action.object), 36);
+        lv_obj_set_height(lv_obj_get_parent(device_details), 36);
+        lv_obj_set_height(lv_obj_get_parent(wifi), 36);
+        lv_obj_set_height(lv_obj_get_parent(backup), 36);
     }
     else if (id == EDITOR) {
         view->value.object = Ui_Label(view->root, 94, 270, "");
@@ -711,7 +716,7 @@ static void ApplyUtilityStyle(Page_t id)
         lv_obj_align(device_voltage.object, LV_ALIGN_TOP_MID, show_details ? 44 : 0, show_details ? 99 : 175);
         lv_obj_set_y(view->detail.object, show_details ? 125 : 217);
         lv_obj_set_y(device_version.object, detailed ? 236 : 47);
-        lv_obj_set_y(lv_obj_get_parent(view->action.object), detailed ? 271 : 231);
+        lv_obj_set_y(lv_obj_get_parent(view->action.object), detailed ? 268 : 230);
     }
     lv_obj_invalidate(view->root);
 }
