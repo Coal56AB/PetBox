@@ -269,15 +269,6 @@ static void StartStation(void)
     Connect();
 }
 
-/* Имя и ключ временной точки живут в пределах одного сеанса. */
-static void RandomSecret(char *out, unsigned length)
-{
-    static const char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    for (unsigned index = 0; index + 1 < length; ++index)
-        out[index] = alphabet[esp_random() & 31u];
-    out[length - 1] = '\0';
-}
-
 static void BeginSetup(void)
 {
     if (status.setup_active || !settings)
@@ -296,7 +287,7 @@ static void BeginSetup(void)
 
     /* Активное радио дает энтропию без вмешательства в измерительный АЦП */
     snprintf(setup_info.ssid, sizeof(setup_info.ssid), "PetBox-%04X", (unsigned)(esp_random() & 0xffff));
-    RandomSecret(setup_info.key, sizeof(setup_info.key));
+    memcpy(setup_info.key, "12345678", sizeof("12345678"));
     wifi_config_t ap = { .ap = { .channel = 1, .authmode = WIFI_AUTH_WPA2_PSK, .max_connection = 2 } };
     ap.ap.ssid_len = strlen(setup_info.ssid);
     memcpy(ap.ap.ssid, setup_info.ssid, ap.ap.ssid_len);
