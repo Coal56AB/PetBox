@@ -4,6 +4,8 @@
 
 #if CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT && CONFIG_SECURE_SIGNED_ON_UPDATE && CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
 #define OTA_IMAGE_ENABLED 1
+#include <string.h>
+#include "esp_app_desc.h"
 #include "esp_image_format.h"
 #include "esp_ota_ops.h"
 
@@ -112,6 +114,14 @@ esp_err_t OtaImage_Finish(void)
     if (esp_image_verify(ESP_IMAGE_VERIFY, &received, &image) != ESP_OK ||
         image.image_len != completed.expected)
         return ESP_ERR_OTA_VALIDATE_FAILED;
+
+    /* Подпись защищает идентификатор варианта вместе с остальным образом. */
+    esp_app_desc_t candidate;
+    error = esp_ota_get_partition_description(completed.target, &candidate);
+    if (error != ESP_OK)
+        return error;
+    if (strncmp(candidate.project_name, esp_app_get_description()->project_name, sizeof(candidate.project_name)))
+        return ESP_ERR_INVALID_VERSION;
 
     return esp_ota_set_boot_partition(completed.target);
 #else

@@ -26,6 +26,10 @@ idf_component_register(
              esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi hal
              esp_http_client esp_http_server esp-tls mbedtls json app_update bootloader_support)
 
+if(PETBOX_GIFT)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PETBOX_FACE_GIFT)
+endif()
+
 idf_component_get_property(petbox_lvgl lvgl__lvgl COMPONENT_LIB)
 target_compile_definitions(${petbox_lvgl} PRIVATE LV_FONT_MONTSERRAT_48=1 LV_MEM_POOL_ALLOC=Display_LvglPool
     "LV_MEM_POOL_INCLUDE=\"${CMAKE_CURRENT_LIST_DIR}/display/lvgl_pool.h\"")
