@@ -85,7 +85,7 @@ static Label_t timer_mode;
 static lv_obj_t *timer_minus, *timer_plus;
 static enum { TIMER_COUNTDOWN, TIMER_STOPWATCH, TIMER_POMODORO, TIMER_MODE_COUNT } timer_view;
 static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по MemoryKind_t
-static lv_obj_t *device_details, *volume_minus, *volume_plus;
+static lv_obj_t *device_details, *device_backup, *volume_minus, *volume_plus;
 static lv_obj_t *player_previous, *player_next, *player_list;
 static lv_obj_t *player_seek_back, *player_seek_forward;
 static Label_t player_index;
@@ -821,11 +821,11 @@ static void Build(Page_t id)
         view->action.object = Button(view, 122, 258, 96, "FPS USB", PERF);
         lv_obj_set_style_bg_color(lv_obj_get_parent(view->action.object), lv_color_hex(0x416765), LV_STATE_CHECKED);
         device_details = Button(view, 122, 258, 96, "Детали", DEVICE_DETAILS);
-        lv_obj_t *backup = Button(view, 238, 258, 96, "Копия", GO_BACKUP);
+        device_backup = Button(view, 238, 258, 96, "Копия", GO_BACKUP);
         // Низкие кнопки разделяют два ряда внутри нижней хорды экрана.
         lv_obj_set_height(lv_obj_get_parent(view->action.object), 36);
         lv_obj_set_height(lv_obj_get_parent(device_details), 36);
-        lv_obj_set_height(lv_obj_get_parent(backup), 36);
+        lv_obj_set_height(lv_obj_get_parent(device_backup), 36);
     }
     else if (id == EDITOR) {
         view->value.object = Ui_Label(view->root, 94, 270, "");
@@ -920,9 +920,26 @@ static void ApplyUtilityStyle(Page_t id)
             Visible(free_memory[group].object, show_details);
         }
         Visible(lv_obj_get_parent(view->action.object), show_details);
-        Visible(lv_obj_get_parent(device_details), !detailed);
+        lv_obj_t *details = lv_obj_get_parent(device_details);
+        lv_obj_t *backup = lv_obj_get_parent(device_backup);
+        Visible(details, !detailed);
         lv_label_set_text_static(device_details, device_expanded ? "Кратко" : "Детали");
-        lv_obj_set_pos(lv_obj_get_parent(device_details), device_expanded ? 132 : 74, device_expanded ? 282 : 237);
+        if (show_details) {
+            lv_obj_set_pos(view->value.object, 67, 105 - 13);
+            lv_obj_set_y(view->detail.object, 138 - 13);
+            lv_obj_set_size(details, 96, 36);
+            lv_obj_set_pos(details, 132, 282);
+            lv_obj_set_size(backup, 96, 36);
+            lv_obj_set_pos(backup, 190, 237);
+        }
+        else {
+            lv_obj_set_pos(view->value.object, 92, 145 - 13);
+            lv_obj_set_y(view->detail.object, 218 - 13);
+            lv_obj_set_size(details, 106, 43);
+            lv_obj_set_pos(details, 67, 254);
+            lv_obj_set_size(backup, 106, 43);
+            lv_obj_set_pos(backup, 187, 254);
+        }
     }
     lv_obj_invalidate(view->root);
 }

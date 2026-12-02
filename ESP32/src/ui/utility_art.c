@@ -106,10 +106,10 @@ static void DrawRecorder(lv_event_t *event)
     Surface_t s = Surface(event);
     if (!lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1)) {
         uint32_t color = record_red ? CORAL : MINT;
-        Panel(s, 166, 83, 28, 48, 14, color);
-        Arc(s, 180, 118, 24, 4, 0, 180, color);
-        Stroke(s, 180, 141, 180, 151, 4, color);
-        Stroke(s, 168, 152, 192, 152, 4, color);
+        Panel(s, 158, 70, 44, 65, 22, color);
+        Arc(s, 180, 115, 34, 5, 0, 180, color);
+        Stroke(s, 180, 148, 180, 166, 5, color);
+        Stroke(s, 161, 167, 199, 167, 5, color);
         return;
     }
     Panel(s, 43, 76, 274, 95, 35, 0x1d3943);
@@ -127,7 +127,7 @@ void RecorderArt_Update(lv_obj_t *screen, unsigned level, bool active, bool reco
     if (!lv_obj_has_state(screen, LV_STATE_USER_1)) {
         last_sample_ms = 0;
         if (changed)
-            RefreshArea(screen, 152, 78, 208, 156);
+            RefreshArea(screen, 139, 67, 221, 174);
         return;
     }
     if (!active || now_ms - last_sample_ms > 500) {
@@ -152,11 +152,11 @@ static void DrawPlayer(lv_event_t *event)
     Surface_t s = Surface(event);
     if (!lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1)) {
         uint32_t color = spinning ? MINT : STEEL;
-        Stroke(s, 170, 140, 170, 99, 5, color);
-        Stroke(s, 170, 99, 201, 92, 6, color);
-        Stroke(s, 201, 92, 201, 133, 5, color);
-        Panel(s, 151, 135, 21, 14, 7, color);
-        Panel(s, 182, 128, 21, 14, 7, color);
+        Stroke(s, 166, 153, 166, 94, 7, color);
+        Stroke(s, 166, 94, 215, 80, 8, color);
+        Stroke(s, 215, 80, 215, 139, 7, color);
+        Panel(s, 137, 145, 33, 22, 11, color);
+        Panel(s, 186, 131, 33, 22, 11, color);
         return;
     }
     Panel(s, 62, 70, 236, 111, 32, 0x233640);
@@ -235,7 +235,7 @@ void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value, unsig
 }
 
 /* Цифры меняют цвет на границе заливки батареи. */
-static void DrawBatteryVoltage(Surface_t s, lv_obj_t *screen, int fill)
+static void DrawBatteryVoltage(Surface_t s, lv_obj_t *screen, const lv_area_t *inner, int fill)
 {
     char text[16] = "---";
     if (battery_voltage_mv >= 0)
@@ -244,11 +244,12 @@ static void DrawBatteryVoltage(Surface_t s, lv_obj_t *screen, int fill)
     lv_draw_label_dsc_init(&label);
     label.font = lv_obj_get_style_text_font(screen, 0);
     label.align = LV_TEXT_ALIGN_CENTER;
-    lv_area_t bounds = {s.origin.x + 106, s.origin.y + 104 - label.font->line_height / 2,
-                        s.origin.x + 197, s.origin.y + 125};
+    int center_y = (inner->y1 + inner->y2 + 1) / 2;
+    lv_area_t bounds = {s.origin.x + inner->x1, s.origin.y + center_y - label.font->line_height / 2,
+                        s.origin.x + inner->x2, s.origin.y + inner->y2};
     const lv_area_t *previous = s.ctx->clip_area;
     lv_area_t part = *previous;
-    int right = s.origin.x + 108 + fill - 1;
+    int right = s.origin.x + inner->x1 + fill - 1;
     if (fill && part.x1 <= right) {
         part.x2 = LV_MIN(part.x2, right);
         s.ctx->clip_area = &part;
@@ -270,14 +271,19 @@ static void DrawDevice(lv_event_t *event)
 {
     Surface_t s = Surface(event);
     lv_obj_t *screen = lv_event_get_target(event);
-    Panel(s, 102, 82, 100, 44, 9, STEEL);
-    Panel(s, 202, 97, 6, 14, 3, STEEL);
-    Panel(s, 105, 85, 94, 38, 6, BACKGROUND);
-    int fill = battery_charge > 0 ? (88 * battery_charge + 99) / 100 : 0;
+    bool detailed = lv_obj_has_state(screen, LV_STATE_USER_1);
+    int x = detailed ? 102 : 70, y = detailed ? 82 : 108;
+    int width = detailed ? 100 : 156, height = detailed ? 44 : 74;
+    int terminal = detailed ? 14 : 22;
+    lv_area_t inner = {x + 6, y + 6, x + width - 7, y + height - 7};
+    Panel(s, x, y, width, height, detailed ? 9 : 13, STEEL);
+    Panel(s, x + width, y + (height - terminal) / 2, detailed ? 6 : 8, terminal, 3, STEEL);
+    Panel(s, x + 3, y + 3, width - 6, height - 6, detailed ? 6 : 10, BACKGROUND);
+    int fill = battery_charge > 0 ? ((width - 12) * battery_charge + 99) / 100 : 0;
     if (fill)
-        Panel(s, 108, 88, fill, 32, 4, battery_charge <= 15 ? CORAL : MINT);
-    DrawBatteryVoltage(s, screen, fill);
-    if (!lv_obj_has_state(screen, LV_STATE_USER_1))
+        Panel(s, inner.x1, inner.y1, fill, height - 12, detailed ? 4 : 7, battery_charge <= 15 ? CORAL : MINT);
+    DrawBatteryVoltage(s, screen, &inner, fill);
+    if (!detailed)
         return;
     static const uint32_t colors[MEMORY_COUNT] = {MINT, GOLD, LILAC};
     for (unsigned i = 0; i < MEMORY_COUNT; ++i) {
@@ -292,7 +298,7 @@ static void DrawDevice(lv_event_t *event)
 void DeviceArt_Update(lv_obj_t *screen, int charge, int voltage_mv, const unsigned free_percent[MEMORY_COUNT])
 {
     if (charge != battery_charge || voltage_mv != battery_voltage_mv)
-        RefreshArea(screen, 102, 82, 208, 126);
+        RefreshArea(screen, 70, 82, 234, 182);
     if (memcmp(memory_percent, free_percent, sizeof(memory_percent)) != 0)
         RefreshArea(screen, 128, 169, 216, 229);
     battery_charge = charge;

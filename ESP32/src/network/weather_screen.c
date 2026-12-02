@@ -8,23 +8,26 @@
 #include "weather_service.h"
 
 LV_FONT_DECLARE(petbox_font);
+LV_FONT_DECLARE(lv_font_montserrat_48);
 
 enum { TAP_CDEG = 10, HOLD_CDEG = 100, REQUEST_ERROR_MS = 3000,
     WEATHER_SUNLIGHT = 0xffba70, WEATHER_CLOUD_COLOR = 0xb9cdd0 };
 typedef enum { SKY_HIDDEN, SKY_SUN, SKY_PARTLY, SKY_CLOUD, SKY_FOG, SKY_RAIN, SKY_SNOW, SKY_THUNDER } Sky_t;
 typedef enum { WEATHER_UPDATE, WEATHER_LOCATION, WEATHER_SAVE_LOCATION } WeatherAction_t;
 typedef enum { LATITUDE, LONGITUDE, COORDINATE_COUNT } Coordinate_t;
+typedef enum { FORECAST_DETAILED, FORECAST_COMPACT, FORECAST_EMPTY } ForecastLayout_t;
 typedef struct {
     lv_draw_ctx_t *context; // Контекст LVGL
     lv_point_t center;     // Центр в координатах кадра, пиксели
     int scale;             // Масштаб исходной геометрии, проценты
 } WeatherGlyph_t;
 
-static lv_obj_t *forecast_panel, *editor_panel, *icon, *refresh_button, *place_button;
+static lv_obj_t *forecast_panel, *editor_panel, *icon, *refresh_button, *place_button, *source;
 static Label_t temperature, daily_range, summary, editor_message;
 static Label_t location_values[COORDINATE_COUNT]; // Текст по типу координаты
 static lv_font_t weather_font;
 static int shown_code = -1;
+static int shown_layout = -1;
 static bool editing, compact_forecast;
 static const char *request_error;
 static uint32_t request_error_at;    // Момент ошибки, отсчет LVGL, мс
@@ -128,8 +131,9 @@ static void DrawWeather(lv_event_t *event)
         return;
     lv_area_t box;
     lv_obj_get_coords(lv_event_get_target(event), &box);
-    lv_point_t center = {box.x1 + 60, box.y1 + 31};
-    WeatherScreen_DrawIcon(lv_event_get_draw_ctx(event), center, (unsigned)shown_code, 100);
+    bool enlarged = shown_layout == FORECAST_COMPACT;
+    lv_point_t center = {(box.x1 + box.x2 + 1) / 2, box.y1 + (enlarged ? 48 : 31)};
+    WeatherScreen_DrawIcon(lv_event_get_draw_ctx(event), center, (unsigned)shown_code, enlarged ? 150 : 100);
 }
 
 void WeatherScreen_SetCompact(bool compact)
@@ -262,7 +266,7 @@ void WeatherScreen_Build(lv_obj_t *screen)
     summary.object = Ui_Label(forecast_panel, 217, 320, "");
     refresh_button = WeatherButton(forecast_panel, 110, 266, 136, "Обновить", WEATHER_UPDATE);
     place_button = WeatherButton(forecast_panel, 248, 266, 112, "Место", WEATHER_LOCATION);
-    lv_obj_t *source = Ui_Label(forecast_panel, 310, 184, "Open-Meteo");
+    source = Ui_Label(forecast_panel, 310, 184, "Open-Meteo");
     lv_obj_set_style_text_color(source, lv_color_hex(0x9ab4b7), 0);
 
     editor_panel = Panel(screen);
@@ -290,6 +294,26 @@ static void Decimal(char *text, size_t capacity, int value, unsigned digits)
     snprintf(text, capacity, "%s%u,%0*u", value < 0 ? "-" : "", magnitude / scale, (int)digits, magnitude % scale);
 }
 
+/* Крупный прогноз и состояние без данных занимают разные области круга. */
+static void SetForecastLayout(ForecastLayout_t layout)
+{
+    if (shown_layout == (int)layout)
+        return;
+    shown_layout = layout;
+
+    bool large = layout == FORECAST_COMPACT;
+    bool empty = layout == FORECAST_EMPTY;
+    lv_obj_set_size(icon, large ? 160 : 120, large ? 108 : 71);
+    lv_obj_set_pos(icon, large ? 100 : 120, large ? 71 : 73);
+    lv_obj_invalidate(icon);
+    lv_obj_set_width(temperature.object, large ? 260 : 200);
+    lv_obj_set_style_text_font(temperature.object, large ? &lv_font_montserrat_48 : &weather_font, 0);
+    lv_obj_set_y(temperature.object, large ? 173 : 154 - 13);
+    lv_obj_set_y(refresh_button, (empty ? 221 : large ? 272 : 266) - 21);
+    lv_obj_set_y(place_button, (empty ? 221 : large ? 272 : 266) - 21);
+    lv_obj_set_y(source, (empty ? 290 : large ? 315 : 310) - 13);
+}
+
 void WeatherScreen_Refresh(void)
 {
     if (editing) {
@@ -311,7 +335,10 @@ void WeatherScreen_Refresh(void)
         }
     }
     bool available = status.available && !pending_serial;
-    lv_obj_set_y(summary.object, (available ? 217 : 167) - 13);
+    ForecastLayout_t layout = compact_forecast ? (available ? FORECAST_COMPACT : FORECAST_EMPTY) : FORECAST_DETAILED;
+    SetForecastLayout(layout);
+    int status_y = available ? (compact_forecast ? 234 : 217) : (compact_forecast ? 150 : 167);
+    lv_obj_set_y(summary.object, status_y - 13);
     int next = available ? (int)status.forecast.code : -1;
     if (next != shown_code) {
         shown_code = next;
