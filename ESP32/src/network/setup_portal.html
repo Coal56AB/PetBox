@@ -23,7 +23,7 @@
         body { margin: 0; background: var(--page); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
         button, input, select { font: inherit; }
         button, select { cursor: pointer; }
-        button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+        button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
         button:disabled, input:disabled, select:disabled { cursor: default; opacity: .56; }
         button[hidden], [hidden] { display: none; }
 
@@ -111,6 +111,10 @@
         .setting-grid label { display: grid; align-content: space-between; gap: .26rem; margin: 0; }
         .device-state { display: flex; flex-wrap: wrap; gap: .45rem .9rem; margin: 17px 5px 0; color: var(--muted); font-size: .79rem; }
         .device-state span + span::before { content: '/'; color: #647d77; margin-right: .9rem; }
+        .diagnostics summary { cursor: pointer; color: var(--mint); }
+        .diagnostics[open] { flex-basis: 100%; }
+        .diagnostics dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: .45rem .8rem; margin: .5rem 0 0; }
+        .diagnostics dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
         .attribution { display: block; margin: 9px 5px 0; color: var(--muted); font-size: .73rem; }
         .attribution a { color: inherit; }
 
@@ -232,6 +236,16 @@
     </section>
     <footer class="device-state" id="device-state" aria-label="Состояние PetBox" hidden>
         <span id="battery"></span><span id="audio"></span><span id="card"></span>
+        <details class="diagnostics" id="diagnostics" hidden>
+            <summary>Диагностика</summary>
+            <dl>
+                <div><dt>Версия ПО</dt><dd id="diag-version"></dd></div>
+                <div id="diag-battery" hidden><dt>Напряжение</dt><dd id="diag-voltage"></dd></div>
+                <div><dt>SRAM</dt><dd id="diag-sram"></dd></div>
+                <div><dt>DMA</dt><dd id="diag-dma"></dd></div>
+                <div><dt>PSRAM</dt><dd id="diag-psram"></dd></div>
+            </dl>
+        </details>
     </footer>
     <span class="attribution">
         <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a> /
@@ -337,6 +351,20 @@
         }
     }
 
+    function showDiagnostics(data) {
+        element('diagnostics').hidden = !data;
+        if (!data) return;
+
+        element('diag-version').textContent = data.version;
+        const valid = Number.isFinite(data.batteryMv);
+        element('diag-battery').hidden = !valid;
+        element('diag-voltage').textContent = valid ? (data.batteryMv / 1000).toFixed(2) + ' В' : '';
+        for (const key of ['sram', 'dma', 'psram']) {
+            const value = data[key + 'Kb'];
+            element('diag-' + key).textContent = Number.isInteger(value) ? value + ' КБ' : '---';
+        }
+    }
+
     function showState(state) {
         latest = state;
         const badge = element('status');
@@ -361,6 +389,7 @@
             element('audio').textContent = state.audio ? 'Звук готов' : 'Звук недоступен';
             element('card').textContent = state.card ? 'microSD' : 'Без microSD';
         }
+        showDiagnostics(state.diagnostics);
         if (!connecting && state.failed) note('wifi-note', 'Проверьте имя сети и пароль', 'error');
         if (!searching && !saving && !results.children.length) {
             const text = element('place-note').textContent;

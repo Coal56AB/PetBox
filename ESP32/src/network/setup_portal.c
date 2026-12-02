@@ -7,6 +7,8 @@
 #include "app/settings_browser.h"
 #include "audio/audio.h"
 #include "cJSON.h"
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_timer.h"
 #include "lwip/sockets.h"
@@ -159,6 +161,24 @@ static bool AddMusic(cJSON *root, const AudioStatus_t *audio)
         cJSON_AddBoolToObject(music, "multiple", audio->track_total > 1);
 }
 
+static bool AddFreeMemory(cJSON *diagnostics, const char *key, uint32_t caps)
+{
+    if (!heap_caps_get_total_size(caps))
+        return cJSON_AddNullToObject(diagnostics, key) != NULL;
+    return cJSON_AddNumberToObject(diagnostics, key, heap_caps_get_free_size(caps) / 1024) != NULL;
+}
+
+/* Пулы и единицы совпадают с подробным видом экрана устройства. */
+static bool AddDiagnostics(cJSON *root, int battery_mv)
+{
+    cJSON *diagnostics = cJSON_AddObjectToObject(root, "diagnostics");
+    return diagnostics && cJSON_AddStringToObject(diagnostics, "version", esp_app_get_description()->version) &&
+        (battery_mv < 0 || cJSON_AddNumberToObject(diagnostics, "batteryMv", battery_mv)) &&
+        AddFreeMemory(diagnostics, "sramKb", MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) &&
+        AddFreeMemory(diagnostics, "dmaKb", MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) &&
+        AddFreeMemory(diagnostics, "psramKb", MALLOC_CAP_SPIRAM);
+}
+
 static esp_err_t ShowState(httpd_req_t *request)
 {
     if (!Allow(request))
@@ -166,7 +186,7 @@ static esp_err_t ShowState(httpd_req_t *request)
     NetworkStatus_t network;
     WeatherStatus_t weather;
     AudioStatus_t audio;
-    Sensors_t sensors;
+    Sensors_t sensors = { .battery_mv = -1 };
     Network_Status(&network);
     Weather_Status(&weather);
     Audio_Status(&audio);
@@ -196,8 +216,8 @@ static esp_err_t ShowState(httpd_req_t *request)
     if (ok && weather.configured)
         ok = cJSON_AddNumberToObject(root, "latitude", weather.latitude_cdeg) &&
             cJSON_AddNumberToObject(root, "longitude", weather.longitude_cdeg);
-    ok = ok && AddSettings(root) && AddMusic(root, &audio);
-    char body[1180 + 6 * AUDIO_TRACK_TITLE_BYTES + 96];
+    ok = ok && AddSettings(root) && AddMusic(root, &audio) && AddDiagnostics(root, sensors.battery_mv);
+    char body[1180 + 6 * AUDIO_TRACK_TITLE_BYTES + 416];
     ok = ok && cJSON_PrintPreallocated(root, body, sizeof(body), false);
     cJSON_Delete(root);
     return ok ? Json(request, "200 OK", body) : Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
