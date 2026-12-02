@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "app/settings_browser.h"
 #include "audio/audio.h"
 #include "cJSON.h"
 #include "esp_http_server.h"
@@ -101,8 +102,42 @@ static esp_err_t ShowPage(httpd_req_t *request)
         return ESP_FAIL;
     httpd_resp_set_type(request, "text/html; charset=utf-8");
     httpd_resp_set_hdr(request, "Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
-        "style-src 'unsafe-inline'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
+        "style-src 'unsafe-inline'; connect-src 'self' https://photon.komoot.io; img-src data:; "
+        "form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
     return httpd_resp_sendstr(request, setup_html);
+}
+
+static const struct {
+    Setting_t setting;      // Номер параметра устройства
+    const char *key;        // Имя поля формы и JSON
+} portal_settings[] = {
+    { SET_LIGHT, "brightness" },
+    { SET_VOLUME, "volume" },
+    { SET_SOUNDS, "sounds" },
+    { SET_SENSE, "sensitivity" },
+    { SET_SLEEP, "sleep" },
+    { SET_DND, "dnd" }
+};
+
+/* Поля диагностики и калибровки остаются вне формы. */
+static bool AddSettings(cJSON *root)
+{
+    Settings_t snapshot;
+    if (!SettingsBrowser_Snapshot(&snapshot))
+        return true;
+
+    cJSON *settings = cJSON_AddObjectToObject(root, "settings");
+    if (!settings)
+        return false;
+    for (unsigned index = 0; index < sizeof(portal_settings) / sizeof(*portal_settings); ++index) {
+        Setting_t setting = portal_settings[index].setting;
+        cJSON *field = cJSON_AddObjectToObject(settings, portal_settings[index].key);
+        if (!field || !cJSON_AddNumberToObject(field, "value", Setting_Value(&snapshot, setting)) ||
+            !cJSON_AddNumberToObject(field, "min", Setting_Min(setting)) ||
+            !cJSON_AddNumberToObject(field, "max", Setting_Max(setting)))
+            return false;
+    }
+    return true;
 }
 
 static esp_err_t ShowState(httpd_req_t *request)
@@ -125,10 +160,15 @@ static esp_err_t ShowState(httpd_req_t *request)
     time_t utc;
     uint32_t serial;
     bool online = network.phase == NETWORK_ONLINE;
+    NetworkSetupInfo_t setup;
+    bool usb = Network_SetupInfo(&setup) && setup.usb;
     cJSON *root = cJSON_CreateObject();
     bool ok = root && cJSON_AddBoolToObject(root, "online", online) &&
+        cJSON_AddBoolToObject(root, "usb", usb) &&
         cJSON_AddBoolToObject(root, "connecting", network.setup_connecting) &&
         cJSON_AddBoolToObject(root, "failed", network.setup_failed) &&
+        cJSON_AddStringToObject(root, "homeSsid", network.home_ssid) &&
+        cJSON_AddStringToObject(root, "homeIp", network.home_ip) &&
         cJSON_AddBoolToObject(root, "searchReady", online && NetworkClock_Now(&utc, &serial)) &&
         cJSON_AddNumberToObject(root, "weatherSerial", weather.location_serial) &&
         cJSON_AddBoolToObject(root, "weatherSaved", weather.location_saved) &&
@@ -137,7 +177,8 @@ static esp_err_t ShowState(httpd_req_t *request)
     if (ok && weather.configured)
         ok = cJSON_AddNumberToObject(root, "latitude", weather.latitude_cdeg) &&
             cJSON_AddNumberToObject(root, "longitude", weather.longitude_cdeg);
-    char body[640];
+    ok = ok && AddSettings(root);
+    char body[1180];
     ok = ok && cJSON_PrintPreallocated(root, body, sizeof(body), false);
     cJSON_Delete(root);
     return ok ? Json(request, "200 OK", body) : Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
@@ -209,6 +250,62 @@ static esp_err_t InvalidForm(httpd_req_t *request)
 {
     Json(request, "400 Bad Request", "{\"error\":\"form\"}");
     return ESP_FAIL;
+}
+
+static bool UnsignedValue(const char *text, uint32_t *value)
+{
+    if (!*text || text[strspn(text, "0123456789")])
+        return false;
+    unsigned long long parsed = strtoull(text, NULL, 10);
+    if (parsed > UINT32_MAX)
+        return false;
+    *value = parsed;
+    return true;
+}
+
+/* Ответ относится к номеру команды, сохранение выполняет владелец настроек. */
+static esp_err_t ShowSettingResult(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+    char query[32], token[11];
+    uint32_t serial;
+    if (httpd_req_get_url_query_str(request, query, sizeof(query)) != ESP_OK ||
+        !Field(query, "serial", token, sizeof(token)) || !UnsignedValue(token, &serial) || !serial)
+        return InvalidForm(request);
+
+    bool saved;
+    if (!SettingsBrowser_Result(serial, &saved))
+        return Json(request, "200 OK", "{\"pending\":true}");
+    return Json(request, "200 OK", saved ? "{\"saved\":true}" : "{\"saved\":false}");
+}
+
+static esp_err_t SetDeviceSetting(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+    char form[FORM_BYTES], key[16], text[11];
+    uint32_t value;
+    if (!ReceiveForm(request, form) || !Field(form, "key", key, sizeof(key)) ||
+        !Field(form, "value", text, sizeof(text)) || !UnsignedValue(text, &value))
+        return InvalidForm(request);
+
+    Setting_t setting = SET_COUNT;
+    for (unsigned index = 0; index < sizeof(portal_settings) / sizeof(*portal_settings); ++index) {
+        if (!strcmp(key, portal_settings[index].key)) {
+            setting = portal_settings[index].setting;
+            break;
+        }
+    }
+    if (setting == SET_COUNT || value < Setting_Min(setting) || value > Setting_Max(setting))
+        return InvalidForm(request);
+
+    uint32_t serial;
+    if (!SettingsBrowser_Request(setting, value, &serial))
+        return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
+    char body[32];
+    snprintf(body, sizeof(body), "{\"serial\":%lu}", (unsigned long)serial);
+    return Json(request, "202 Accepted", body);
 }
 
 static esp_err_t SetWifi(httpd_req_t *request)
@@ -295,7 +392,9 @@ bool SetupPortal_Start(esp_netif_t *transport, char host[NETWORK_SETUP_HOST_BYTE
         { .uri = "/api/state", .method = HTTP_GET, .handler = ShowState },
         { .uri = "/api/wifi", .method = HTTP_POST, .handler = SetWifi },
         { .uri = "/api/places", .method = HTTP_GET, .handler = FindPlaces },
-        { .uri = "/api/weather", .method = HTTP_POST, .handler = SetWeather }
+        { .uri = "/api/weather", .method = HTTP_POST, .handler = SetWeather },
+        { .uri = "/api/settings", .method = HTTP_GET, .handler = ShowSettingResult },
+        { .uri = "/api/settings", .method = HTTP_POST, .handler = SetDeviceSetting }
     };
     if (httpd_start(&server, &config) != ESP_OK)
         return false;

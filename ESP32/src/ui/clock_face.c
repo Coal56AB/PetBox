@@ -1,8 +1,22 @@
 #include "clock_face.h"
+
+#include <string.h>
+
+#include "network/weather_screen.h"
+#include "network/weather_service.h"
 #include "widgets.h"
 
-enum { CENTER = 180, RIM = 168, AMBER = 0xffba70, TICK_DIM = 0x42616a };
+LV_FONT_DECLARE(lv_font_montserrat_48);
+LV_FONT_DECLARE(petbox_font);
+
+enum { CENTER = 180, RIM = 168, AMBER = 0xffba70, TICK_DIM = 0x42616a, WEATHER_Y = 214,
+    WEATHER_ICON_WIDTH = 36, WEATHER_ICON_HEIGHT = 35, WEATHER_ICON_SCALE = 43, WEATHER_GAP = 3 };
 static int shown_minute = -1, shown_second = -1;
+static int shown_weather_code = -1, shown_temperature;
+static bool shown_text_font, shown_weather;
+static Label_t text_time, weather_temperature;
+static lv_obj_t *weather_icon;
+static lv_font_t weather_numbers;
 
 /* Отсчет по часовой стрелке от верхней метки */
 static lv_point_t DialPoint(lv_point_t center, int second, int radius)
@@ -32,26 +46,107 @@ static void DrawDial(lv_event_t *event)
         pen.color = lv_color_hex(active ? AMBER : tick < shown_second ? MINT : TICK_DIM);
         lv_draw_line(ctx, &pen, &from, &to);
     }
-    if (shown_minute < 0)
+    if (shown_minute < 0 || shown_text_font)
         return;
 
-    Ui_DigitalTime(ctx, center.x, center.y - 43, shown_minute / 60, shown_minute % 60, AMBER);
+    int top = center.y - (shown_weather ? 60 : 43);
+    Ui_DigitalTime(ctx, center.x, top, shown_minute / 60, shown_minute % 60, AMBER);
+}
+
+static void DrawWeatherIcon(lv_event_t *event)
+{
+    if (shown_weather_code < 0)
+        return;
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_point_t center = {box.x1 + WEATHER_ICON_WIDTH / 2, box.y1 + WEATHER_ICON_HEIGHT / 2};
+    WeatherScreen_DrawIcon(lv_event_get_draw_ctx(event), center, (unsigned)shown_weather_code, WEATHER_ICON_SCALE);
+}
+
+static bool UpdateWeather(bool enabled)
+{
+    WeatherStatus_t status = {0};
+    if (enabled)
+        Weather_Status(&status);
+    if (!status.available) {
+        if (shown_weather) {
+            lv_obj_add_flag(weather_temperature.object, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(weather_icon, LV_OBJ_FLAG_HIDDEN);
+        }
+        return false;
+    }
+
+    int tenths = status.forecast.current_deci_c;
+    int rounded = (tenths + (tenths < 0 ? -5 : 5)) / 10;
+    if (!shown_weather || rounded != shown_temperature) {
+        shown_temperature = rounded;
+        Ui_Text(&weather_temperature, "%d\xc2\xb0", rounded);
+        int text_width = lv_txt_get_width(weather_temperature.text, strlen(weather_temperature.text),
+            &weather_numbers, 0, LV_TEXT_FLAG_NONE);
+        int group_left = CENTER - (WEATHER_ICON_WIDTH + WEATHER_GAP + text_width) / 2;
+        lv_obj_set_x(weather_icon, group_left);
+        lv_obj_set_width(weather_temperature.object, text_width);
+        lv_obj_set_x(weather_temperature.object, group_left + WEATHER_ICON_WIDTH + WEATHER_GAP);
+    }
+    if (shown_weather_code != (int)status.forecast.code) {
+        shown_weather_code = status.forecast.code;
+        lv_obj_invalidate(weather_icon);
+    }
+    if (!shown_weather) {
+        lv_obj_clear_flag(weather_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(weather_temperature.object, LV_OBJ_FLAG_HIDDEN);
+    }
+    return true;
 }
 
 void ClockFace_Build(lv_obj_t *screen)
 {
     lv_obj_add_event_cb(screen, DrawDial, LV_EVENT_DRAW_MAIN_END, NULL);
+
+    text_time.object = Ui_Label(screen, CENTER, 310, "");
+    lv_obj_set_style_text_font(text_time.object, &lv_font_montserrat_48, 0);
+    lv_obj_add_flag(text_time.object, LV_OBJ_FLAG_HIDDEN);
+
+    weather_numbers = petbox_font;
+    weather_numbers.fallback = &lv_font_montserrat_14;
+    weather_temperature.object = lv_label_create(screen);
+    lv_obj_set_style_text_font(weather_temperature.object, &weather_numbers, 0);
+    lv_obj_set_style_text_color(weather_temperature.object, lv_color_hex(MINT), 0);
+    lv_obj_set_y(weather_temperature.object, WEATHER_Y - 13);
+    lv_obj_add_flag(weather_temperature.object, LV_OBJ_FLAG_HIDDEN);
+
+    weather_icon = lv_obj_create(screen);
+    lv_obj_remove_style_all(weather_icon);
+    lv_obj_set_size(weather_icon, WEATHER_ICON_WIDTH, WEATHER_ICON_HEIGHT);
+    lv_obj_set_y(weather_icon, WEATHER_Y - WEATHER_ICON_HEIGHT / 2);
+    lv_obj_clear_flag(weather_icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(weather_icon, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(weather_icon, DrawWeatherIcon, LV_EVENT_DRAW_MAIN_END, NULL);
 }
 
-void ClockFace_Update(lv_obj_t *screen, const struct tm *date, bool valid)
+void ClockFace_Update(lv_obj_t *screen, const struct tm *date, bool valid, bool text_font, bool show_weather)
 {
     int minute = valid ? date->tm_hour * 60 + date->tm_min : -1;
     int second = valid && lv_obj_has_state(screen, LV_STATE_USER_1) ? date->tm_sec : -1;
-    if (shown_minute == minute && shown_second == second)
+    bool weather = UpdateWeather(show_weather);
+    bool arrangement_changed = shown_text_font != text_font || shown_weather != weather;
+    if (!arrangement_changed && shown_minute == minute && shown_second == second)
         return;
 
+    bool text_was_visible = shown_text_font && shown_minute >= 0;
+    if (text_font && valid) {
+        if (shown_minute != minute || !text_was_visible)
+            Ui_Text(&text_time, "%02d:%02d", date->tm_hour, date->tm_min);
+        if (arrangement_changed || !text_was_visible)
+            lv_obj_set_y(text_time.object, CENTER - (weather ? 17 : 0) - lv_font_montserrat_48.line_height / 2);
+        if (!text_was_visible)
+            lv_obj_clear_flag(text_time.object, LV_OBJ_FLAG_HIDDEN);
+    }
+    else if (text_was_visible)
+        lv_obj_add_flag(text_time.object, LV_OBJ_FLAG_HIDDEN);
+
     /* За обычную секунду обновляются лишь две соседние метки */
-    if (minute == shown_minute && second == shown_second + 1) {
+    if (!arrangement_changed && minute == shown_minute && shown_second >= 0 && second == shown_second + 1) {
         lv_area_t box;
         lv_obj_get_coords(screen, &box);
         lv_point_t center = { box.x1 + CENTER, box.y1 + CENTER };
@@ -65,4 +160,6 @@ void ClockFace_Update(lv_obj_t *screen, const struct tm *date, bool valid)
         lv_obj_invalidate(screen);
     shown_minute = minute;
     shown_second = second;
+    shown_text_font = text_font;
+    shown_weather = weather;
 }

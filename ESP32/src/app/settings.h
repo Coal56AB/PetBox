@@ -12,6 +12,17 @@ typedef enum { COLOR_EYES, COLOR_EXPRESSION, COLOR_CHEEKS, PET_COLOR_COUNT } Pet
 enum { CLOCK_ZONE_ZERO = 48, CLOCK_ZONE_MAX = 104, CLOCK_ZONE_AUTO = 128, CLOCK_ZONE_STEP_MIN = 15 };
 enum { PET_NAME_BYTES = 25, PET_NAME_CHARS = 12 };
 enum { NIGHT_DAY_MINUTES = 24 * 60, NIGHT_DEFAULT_START = 22 * 60, NIGHT_DEFAULT_END = 7 * 60 };
+enum {
+    UTILITY_CLOCK_TEXT = 1u << 0,
+    UTILITY_CLOCK_NO_WEATHER = 1u << 1,
+    UTILITY_WEATHER_COMPACT = 1u << 2,
+    UTILITY_RECORDER_NO_METER = 1u << 3,
+    UTILITY_CONNECTION_STATIC = 1u << 4,
+    UTILITY_TIMER_MODE_SHIFT = 5,
+    UTILITY_TIMER_MODE_MASK = 3u << UTILITY_TIMER_MODE_SHIFT,
+    UTILITY_MASK = UTILITY_CLOCK_TEXT | UTILITY_CLOCK_NO_WEATHER | UTILITY_WEATHER_COMPACT |
+        UTILITY_RECORDER_NO_METER | UTILITY_CONNECTION_STATIC | UTILITY_TIMER_MODE_MASK
+};
 extern const uint32_t pet_default_colors[PET_COLOR_COUNT]; // Исходный RGB888 по детали лица
 
 typedef struct {
@@ -19,7 +30,7 @@ typedef struct {
     uint16_t values[SET_DND];    // По Setting_t до SET_DND, пороги в мВ, сон в мин, переключатели 0/1, шкалы в процентах
     uint32_t colors[PET_COLOR_COUNT]; // Цвет RGB888 по детали лица PetColor_t
     uint16_t pace[PACE_COUNT];    // Последний замер по типу движения, пиксели/с, 0 до первого замера
-    uint16_t reserved;           // Выравнивание прежнего формата, 0
+    uint16_t utility_flags;      // Вид утилит по UTILITY_*, режим таймера 0-2
     AlarmConfig_t alarms[ALARM_COUNT]; // Расписания по номеру будильника
     AlarmConfig_t reminders[ALARM_COUNT]; // Расписания по номеру напоминания
     uint8_t dnd;                 // Режим "Не беспокоить", 0 или 1
@@ -30,8 +41,10 @@ typedef struct {
     uint16_t night_end;          // Конец ночи, минуты от полуночи
 } Settings_t;
 
-/* Восстанавливает действующие поля версий 1-13 поверх начальных настроек */
+/* Восстанавливает действующие поля версий 1-14 поверх начальных настроек */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size);
+/* Возвращает допустимые флаги, недопустимый режим таймера сбрасывается в 0. */
+uint16_t Settings_UtilityFlags(uint16_t flags);
 /* Определяет ночной режим по локальным часам и минутам. */
 bool Settings_NightAt(const Settings_t *settings, int hour, int minute);
 /* Проверяет алфавит и длину имени UTF-8 в знаках. */

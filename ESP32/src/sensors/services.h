@@ -13,6 +13,7 @@ typedef struct {
     int battery_mv;         // Напряжение BAT_OUT, мВ, при ошибке -1
     float chip_c;           // Температура кристалла, градусы C
     int clock_result;       // Результат записи RTC, 0 до первого запроса
+    uint32_t settings_write; // Номер последней завершенной записи настроек
     bool storage_error;     // Ошибка сохранения параметров
     uint32_t restore_failed; // Номер последнего неудачного восстановления настроек
 } Sensors_t;
@@ -24,7 +25,7 @@ bool Services_Init(Board_t *board);
 /* Возвращает очередной распознанный жест BOOT */
 ButtonEvent_t Services_Button(void);
 /* Передает завершающее значение всей группы параметров в NVS */
-void Services_Save(const Settings_t *settings);
+uint32_t Services_Save(const Settings_t *settings);
 /* Передает подтвержденную копию для записи и перезапуска после успеха. */
 bool Services_RestoreAndRestart(const Settings_t *settings, uint32_t request);
 /* Передает календарь задаче шины */

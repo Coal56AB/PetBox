@@ -3,7 +3,9 @@
 #include <string.h>
 
 enum {
-    BACKUP_VERSION = 1,
+    LEGACY_VERSION = 1,
+    LEGACY_BYTES = 110,
+    BACKUP_VERSION = 2,
     VERSION_OFFSET = 4,
     LENGTH_OFFSET = 6,
     CRC_OFFSET = 8,
@@ -14,7 +16,7 @@ enum {
 static const uint8_t magic[] = { 'P', 'B', 'K', '1' };
 
 _Static_assert(SET_DND == 9 && PET_COLOR_COUNT == 3 && PACE_COUNT == 3 &&
-    ALARM_COUNT == 3 && PET_NAME_BYTES == 25, "Backup v1 fields");
+    ALARM_COUNT == 3 && PET_NAME_BYTES == 25 && SETTINGS_BACKUP_BYTES == LEGACY_BYTES + 2, "Backup fields");
 
 static void PutLe(uint8_t *bytes, uint32_t value, unsigned size)
 {
@@ -31,10 +33,10 @@ static uint32_t GetLe(const uint8_t *bytes, unsigned size)
 }
 
 /* CRC-32 IEEE: отраженный полином, начальное и финальное дополнение. */
-static uint32_t BackupCrc(const uint8_t bytes[SETTINGS_BACKUP_BYTES])
+static uint32_t BackupCrc(const uint8_t *bytes, size_t size)
 {
     uint32_t crc = UINT32_MAX;
-    for (unsigned index = 0; index < SETTINGS_BACKUP_BYTES; ++index) {
+    for (size_t index = 0; index < size; ++index) {
         if (index >= CRC_OFFSET && index < PAYLOAD_OFFSET)
             continue;
         crc ^= bytes[index];
@@ -58,7 +60,8 @@ static bool Valid(const Settings_t *settings)
     for (unsigned index = 0; index < ALARM_COUNT; ++index)
         if (!Alarm_Valid(settings->alarms[index]) || !Alarm_Valid(settings->reminders[index]))
             return false;
-    return (settings->clock_zone & (CLOCK_ZONE_AUTO - 1)) <= CLOCK_ZONE_MAX &&
+    return settings->utility_flags == Settings_UtilityFlags(settings->utility_flags) &&
+        (settings->clock_zone & (CLOCK_ZONE_AUTO - 1)) <= CLOCK_ZONE_MAX &&
         settings->night_start < NIGHT_DAY_MINUTES && settings->night_end < NIGHT_DAY_MINUTES &&
         Settings_PetNameValid(settings->pet_name);
 }
@@ -114,15 +117,20 @@ bool SettingsBackup_Encode(const Settings_t *settings, uint8_t bytes[SETTINGS_BA
     next += PET_NAME_BYTES;
     PutLe(next, settings->night_start, 2);
     PutLe(next + 2, settings->night_end, 2);
-    PutLe(bytes + CRC_OFFSET, BackupCrc(bytes), 4);
+    PutLe(next + 4, settings->utility_flags, 2);
+    PutLe(bytes + CRC_OFFSET, BackupCrc(bytes, SETTINGS_BACKUP_BYTES), 4);
     return true;
 }
 
 bool SettingsBackup_Decode(Settings_t *settings, const uint8_t *bytes, size_t size)
 {
-    if (!settings || !bytes || size != SETTINGS_BACKUP_BYTES || memcmp(bytes, magic, sizeof(magic)) ||
-        GetLe(bytes + VERSION_OFFSET, 2) != BACKUP_VERSION || GetLe(bytes + LENGTH_OFFSET, 2) != PAYLOAD_BYTES ||
-        GetLe(bytes + CRC_OFFSET, 4) != BackupCrc(bytes))
+    if (!settings || !bytes || (size != SETTINGS_BACKUP_BYTES && size != LEGACY_BYTES) ||
+        memcmp(bytes, magic, sizeof(magic)))
+        return false;
+    bool legacy = size == LEGACY_BYTES;
+    if (GetLe(bytes + VERSION_OFFSET, 2) != (legacy ? LEGACY_VERSION : BACKUP_VERSION) ||
+        GetLe(bytes + LENGTH_OFFSET, 2) != size - PAYLOAD_OFFSET ||
+        GetLe(bytes + CRC_OFFSET, 4) != BackupCrc(bytes, size))
         return false;
 
     /* Активная версия NVS берется из приложения независимо от версии файла. */
@@ -144,6 +152,8 @@ bool SettingsBackup_Decode(Settings_t *settings, const uint8_t *bytes, size_t si
     next += PET_NAME_BYTES;
     candidate.night_start = (uint16_t)GetLe(next, 2);
     candidate.night_end = (uint16_t)GetLe(next + 2, 2);
+    if (!legacy)
+        candidate.utility_flags = (uint16_t)GetLe(next + 4, 2);
     if (!Valid(&candidate))
         return false;
     /* Все байты имени после завершающего нуля определены форматом. */

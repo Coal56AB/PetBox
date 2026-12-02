@@ -97,6 +97,12 @@
         .result strong, .result small { display: block; overflow-wrap: anywhere; }
         .result small { color: var(--muted); }
         .save { width: 100%; margin-top: .67rem; }
+        .home { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .16rem .75rem; margin: 0 0 .85rem; font-size: .83rem; }
+        .home dt { color: var(--muted); }
+        .home dd { margin: 0; overflow-wrap: anywhere; }
+        .settings-panel { margin-top: 14px; }
+        .setting-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+        .setting-grid label { display: grid; align-content: space-between; gap: .26rem; margin: 0; }
         .device-state { display: flex; flex-wrap: wrap; gap: .45rem .9rem; margin: 17px 5px 0; color: var(--muted); font-size: .79rem; }
         .device-state span + span::before { content: '/'; color: #647d77; margin-right: .9rem; }
         .attribution { display: block; margin: 9px 5px 0; color: var(--muted); font-size: .73rem; }
@@ -106,13 +112,16 @@
             .hero, .panel { padding: 15px; }
             .portrait { right: 1.5%; width: 102px; }
             h1 { font-size: 1.45rem; }
+            .setting-grid { grid-template-columns: 1fr; }
         }
         @media (min-width: 690px) {
             main { margin-top: 7vh; }
             .hero { min-height: 198px; padding: 27px 32px; }
             .portrait { right: 9%; width: 166px; }
             .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 18px; }
+            .settings-panel { margin-top: 18px; }
             .panel { padding: 22px; }
+            .setting-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
         }
     </style>
 </head>
@@ -133,6 +142,10 @@
                 <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 9a15 15 0 0 1 18 0M6 13a10 10 0 0 1 12 0m-9 4a5 5 0 0 1 6 0"/><circle cx="12" cy="21" r=".75" fill="currentColor" stroke="none"/></svg></span>
                 <h2 id="wifi-title">Wi-Fi</h2>
             </header>
+            <dl class="home" id="home-network" hidden>
+                <dt>Сохраненная сеть</dt><dd id="home-ssid"></dd>
+                <dt id="home-ip-label" hidden>IP-адрес</dt><dd id="home-ip" hidden></dd>
+            </dl>
             <form id="wifi">
                 <div>
                     <label for="ssid">Домашняя сеть</label>
@@ -174,6 +187,18 @@
             <button type="button" class="primary save" id="save" hidden>Сохранить</button>
         </section>
     </div>
+    <section class="panel settings-panel" aria-labelledby="settings-title">
+        <header class="head"><h2 id="settings-title">Устройство</h2></header>
+        <div class="setting-grid" id="device-settings">
+            <label>Яркость, %<input type="number" step="1" inputmode="numeric" name="brightness" disabled></label>
+            <label>Громкость, %<input type="number" step="1" inputmode="numeric" name="volume" disabled></label>
+            <label>Чувствительность, %<input type="number" step="1" inputmode="numeric" name="sensitivity" disabled></label>
+            <label>Сон, мин<input type="number" step="1" inputmode="numeric" name="sleep" disabled></label>
+            <label>Звуки<select name="sounds" disabled><option value="0">Выкл.</option><option value="1">Вкл.</option></select></label>
+            <label>Не беспокоить<select name="dnd" disabled><option value="0">Выкл.</option><option value="1">Вкл.</option></select></label>
+        </div>
+        <p class="note" id="settings-note" role="status"></p>
+    </section>
     <footer class="device-state" id="device-state" aria-label="Состояние PetBox" hidden>
         <span id="battery"></span><span id="audio"></span><span id="card"></span>
     </footer>
@@ -182,6 +207,8 @@
 <script>
     const element = id => document.getElementById(id);
     const wifi = element('wifi');
+    const settings = element('device-settings');
+    const settingFields = [...settings.querySelectorAll('input, select')];
     const place = element('place');
     const country = element('country');
     const city = element('city');
@@ -192,6 +219,7 @@
     let connecting = false;
     let searching = false;
     let saving = false;
+    let settingsBusy = false;
     let latest = {};
     let selected;
 
@@ -207,9 +235,9 @@
         row.dataset.tone = tone;
     }
 
-    async function request(url, data) {
+    async function request(url, data, duration = 15000) {
         const timeout = new AbortController();
-        const timer = setTimeout(() => timeout.abort(), 15000);
+        const timer = setTimeout(() => timeout.abort(), duration);
         active++;
         try {
             const options = {signal: timeout.signal, cache: 'no-store'};
@@ -223,7 +251,9 @@
             if (!response.ok) {
                 const errors = {wifi: 'Проверьте имя и пароль сети', search: 'Поиск недоступен',
                     busy: 'Попробуйте ещё раз', form: 'Проверьте введённые данные', closed: 'Сеанс настройки закрыт'};
-                throw new Error(errors[payload.error] || 'Запрос не выполнен');
+                const error = new Error(errors[payload.error] || 'Запрос не выполнен');
+                error.code = payload.error;
+                throw error;
             }
             return payload;
         } finally {
@@ -233,11 +263,24 @@
     }
 
     function controls() {
-        const ready = latest.online && latest.searchReady !== false;
+        const ready = latest.usb || (latest.online && latest.searchReady !== false);
         element('connect').disabled = connecting || !!latest.connecting;
         city.disabled = country.disabled = !ready || searching || saving;
         search.disabled = !ready || searching || saving;
         save.disabled = !ready || saving;
+        for (const field of settingFields) field.disabled = settingsBusy || !latest.settings?.[field.name];
+    }
+
+    function showSettings() {
+        for (const field of settingFields) {
+            const setting = latest.settings?.[field.name];
+            if (!setting) continue;
+            if ('min' in field) {
+                field.min = setting.min;
+                field.max = setting.max;
+            }
+            if (!settingsBusy && document.activeElement !== field) field.value = setting.value;
+        }
     }
 
     function showState(state) {
@@ -247,6 +290,11 @@
         const caption = {online: 'Wi-Fi подключен', connecting: 'Подключение', failed: 'Сеть недоступна', offline: 'Временная сеть'}[mode];
         if (badge.textContent !== caption) badge.textContent = caption;
         badge.dataset.state = mode;
+        element('home-network').hidden = !state.homeSsid;
+        element('home-ssid').textContent = state.homeSsid || '';
+        element('home-ip-label').hidden = element('home-ip').hidden = !state.homeIp;
+        element('home-ip').textContent = state.homeIp || '';
+        showSettings();
         note('saved-place', state.place || '', 'success');
         if (typeof state.battery === 'string') {
             element('device-state').hidden = false;
@@ -257,20 +305,60 @@
         if (!connecting && state.failed) note('wifi-note', 'Проверьте имя сети и пароль', 'error');
         if (!searching && !saving && !results.children.length) {
             const text = element('place-note').textContent;
-            if (!state.online) note('place-note', 'Сначала подключите Wi-Fi');
-            else if (state.searchReady === false) note('place-note', 'Синхронизация времени');
+            if (!state.usb && !state.online) note('place-note', 'Сначала подключите Wi-Fi');
+            else if (!state.usb && state.searchReady === false) note('place-note', 'Синхронизация времени');
             else if (text === 'Сначала подключите Wi-Fi' || text === 'Синхронизация времени') note('place-note', '');
         }
         controls();
     }
 
     async function poll() {
-        if (!active && !saving) {
+        if (!active && !saving && !settingsBusy) {
             try { showState(await request('/api/state')); }
             catch { note('wifi-note', 'Связь с PetBox прервана', 'error'); }
         }
         setTimeout(poll, 1700);
     }
+
+    settings.addEventListener('change', async event => {
+        const field = event.target;
+        const setting = latest.settings?.[field.name];
+        if (settingsBusy || !setting) return;
+        const value = Number(field.value);
+        if (!field.value || !Number.isInteger(value) || value < setting.min || value > setting.max) {
+            field.value = setting.value;
+            note('settings-note', `Допустимый диапазон ${setting.min}-${setting.max}`, 'error');
+            return;
+        }
+        if (value === setting.value) return;
+
+        settingsBusy = true;
+        controls();
+        note('settings-note', 'Сохранение');
+        try {
+            const submitted = await request('/api/settings', {key: field.name, value});
+            let result;
+            for (let attempt = 0; attempt < 12; attempt++) {
+                result = await request('/api/settings?serial=' + submitted.serial);
+                if (!result.pending) break;
+                await new Promise(resolve => setTimeout(resolve, 250));
+            }
+            if (result.pending) {
+                note('settings-note', 'Нет подтверждения записи', 'error');
+            } else if (result.saved) {
+                latest.settings[field.name].value = value;
+                note('settings-note', 'Сохранено', 'success');
+            } else {
+                note('settings-note', 'Ошибка записи', 'error');
+            }
+        } catch (error) {
+            note('settings-note', error.name === 'AbortError' ? 'Ответ не получен' : error.message, 'error');
+        } finally {
+            field.value = latest.settings?.[field.name]?.value ?? setting.value;
+            settingsBusy = false;
+            controls();
+        }
+    });
 
     element('reveal').addEventListener('click', event => {
         const button = event.currentTarget;
@@ -330,12 +418,45 @@
         }
     }
 
+    async function browserPlaces(query, countryCode) {
+        const url = new URL('https://photon.komoot.io/api/');
+        url.searchParams.set('q', query);
+        url.searchParams.set('limit', '8');
+        if (countryCode) url.searchParams.set('countrycode', countryCode);
+        for (const layer of ['district', 'locality', 'city', 'county', 'state'])
+            url.searchParams.append('layer', layer);
+        const {features} = await request(url, undefined, 4500);
+        if (!Array.isArray(features)) throw new Error('Поиск недоступен');
+        return features.slice(0, 8).map(({geometry, properties}) => ({
+            name: properties?.name,
+            latitude: geometry?.coordinates?.[1],
+            longitude: geometry?.coordinates?.[0],
+            admin1: properties?.state, admin2: properties?.county, admin3: properties?.city,
+            admin4: properties?.district, country: properties?.country
+        }));
+    }
+
+    async function findPlaces(query, countryCode) {
+        const params = new URLSearchParams({q: query});
+        if (countryCode) params.set('country', countryCode);
+        if (latest.usb) {
+            try { return await browserPlaces(query, countryCode); }
+            catch { /* Второй маршрут проходит через PetBox. */ }
+        }
+        try {
+            const data = await request('/api/places?' + params);
+            return data.results || [];
+        } catch (error) {
+            if (latest.usb || error.code !== 'search') throw error;
+            try { return await browserPlaces(query, countryCode); }
+            catch { throw error; }
+        }
+    }
+
     place.addEventListener('submit', async event => {
         event.preventDefault();
         const query = city.value.trim();
         if (query.length < 2) { note('place-note', 'Введите хотя бы два символа'); return; }
-        const params = new URLSearchParams({q: query});
-        if (country.value) params.set('country', country.value);
         results.replaceChildren();
         save.hidden = true;
         selected = undefined;
@@ -343,8 +464,7 @@
         controls();
         note('place-note', 'Поиск');
         try {
-            const data = await request('/api/places?' + params);
-            showResults(data.results || []);
+            showResults(await findPlaces(query, country.value));
             note('place-note', results.children.length ? '' : 'Место не найдено');
         } catch (error) {
             note('place-note', error.name === 'AbortError' ? 'Поиск занял слишком много времени' : error.message, 'error');

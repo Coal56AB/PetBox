@@ -2,7 +2,7 @@
 
 #include "settings.h"
 
-enum { SETTINGS_BACKUP_BYTES = 110 };
+enum { SETTINGS_BACKUP_BYTES = 112 };
 
 /* Записывает переносимую копию настроек. Ошибка оставляет буфер без изменений. */
 bool SettingsBackup_Encode(const Settings_t *settings, uint8_t bytes[SETTINGS_BACKUP_BYTES]);

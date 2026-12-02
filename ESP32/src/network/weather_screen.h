@@ -4,6 +4,10 @@
 
 /* Добавляет экран прогноза и вложенный редактор места */
 void WeatherScreen_Build(lv_obj_t *screen);
+/* Краткий вид оставляет текущую температуру, состояние и действия. */
+void WeatherScreen_SetCompact(bool compact);
+/* Погодный значок в масштабе от полного размера, проценты. */
+void WeatherScreen_DrawIcon(lv_draw_ctx_t *context, lv_point_t center, unsigned code, int scale);
 /* Обновляет открытый экран по согласованному снимку */
 void WeatherScreen_Refresh(void);
 /* Закрывает редактор без сохранения и возвращает признак обработки */

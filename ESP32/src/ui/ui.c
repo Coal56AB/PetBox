@@ -26,11 +26,11 @@
 
 LV_FONT_DECLARE(petbox_font);
 /* Основные утилиты идут подряд в порядке вертикального листания */
-typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, CONNECTIONS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
-    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, WEATHER_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
-    SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, PAGE_COUNT } Page_t;
+typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, WEATHER_PAGE, SETTINGS, CONNECTIONS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
+    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, NETWORK_SETUP_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
+    SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, UTILITY_PREFS, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
-    GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_WEATHER, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
+    GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_WEATHER, GO_NETWORK_SETUP, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
     DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO, SEEK_BACK, SEEK_FORWARD } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
@@ -53,7 +53,9 @@ static SoundBearing_t ring_projection = BEARING_UNKNOWN;
 
 static int64_t startup_profile_until_ms;
 static Page_t page, target;
-static Page_t last_utility = CLOCK;
+static Page_t last_utility = CLOCK, prefs_owner = CLOCK;
+static Label_t prefs_title, prefs_primary, prefs_second, prefs_value;
+static lv_obj_t *prefs_minus, *prefs_plus;
 
 bool Ui_FaceVisible(void)
 {
@@ -130,6 +132,39 @@ static void EditDate(int step)
         editor.tm_mday = days;
 }
 
+static void RefreshUtilityPrefs(void);
+
+/* Общая страница использует параметры открытой утилиты. */
+static void ChangeUtilityPrefs(Action_t action)
+{
+    if (action == SECONDARY) {
+        target = prefs_owner;
+        return;
+    }
+    uint16_t *flags = &app->settings.utility_flags;
+    if (prefs_owner == PLAYER) {
+        if (action == LESS || action == MORE)
+            App_Adjust(app, SET_VOLUME, action == LESS ? -5 : 5);
+    }
+    else if (prefs_owner == TIMER && action == ACTION) {
+        unsigned mode = ((*flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT) + 1;
+        timer_view = mode % TIMER_MODE_COUNT;
+        *flags = (*flags & ~UTILITY_TIMER_MODE_MASK) | (timer_view << UTILITY_TIMER_MODE_SHIFT);
+        Services_Save(&app->settings);
+    }
+    else if (action == ACTION || action == NEXT) {
+        static const uint16_t toggles[] = {
+            [CLOCK] = UTILITY_CLOCK_TEXT, [WEATHER_PAGE] = UTILITY_WEATHER_COMPACT,
+            [RECORDER] = UTILITY_RECORDER_NO_METER, [CONNECTIONS] = UTILITY_CONNECTION_STATIC
+        };
+        *flags ^= action == NEXT ? UTILITY_CLOCK_NO_WEATHER : toggles[prefs_owner];
+        if (prefs_owner == CONNECTIONS)
+            NetworkScreen_AnimationEnabled((*flags & UTILITY_CONNECTION_STATIC) == 0);
+        Services_Save(&app->settings);
+    }
+    RefreshUtilityPrefs();
+}
+
 static void ApplyUtilityStyle(Page_t id);
 static void ShowPalette(void);
 static void SavePalette(void);
@@ -155,9 +190,13 @@ static void Click(lv_event_t *event)
     if (screen_loading || touch.skip_click || target != page)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
+    if (page == UTILITY_PREFS) {
+        ChangeUtilityPrefs(action);
+        return;
+    }
     static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE,
-        ARCHIVE_PAGE, TRACKS_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, DIAGNOSTICS, WEATHER_PAGE };
-    if (action <= GO_WEATHER) {
+        ARCHIVE_PAGE, TRACKS_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, DIAGNOSTICS, WEATHER_PAGE, NETWORK_SETUP_PAGE };
+    if (action <= GO_NETWORK_SETUP) {
         target = destination[action];
         return;
     }
@@ -500,8 +539,22 @@ static void Build(Page_t id)
         AlarmScreen_Build(view->root, app, CloseClockEditor);
         return;
     }
+    if (id == UTILITY_PREFS) {
+        prefs_title.object = Ui_Label(view->root, 59, 260, "");
+        prefs_primary.object = Button(view, 180, 138, 220, "", ACTION);
+        prefs_second.object = Button(view, 180, 193, 220, "", NEXT);
+        prefs_value.object = Ui_Label(view->root, 139, 120, "");
+        prefs_minus = lv_obj_get_parent(Button(view, 93, 139, 48, "-", LESS));
+        prefs_plus = lv_obj_get_parent(Button(view, 267, 139, 48, "+", MORE));
+        Button(view, 180, 278, 148, "Готово", SECONDARY);
+        return;
+    }
     if (id == NETWORK_PAGE) {
         NetworkScreen_Build(view->root);
+        return;
+    }
+    if (id == NETWORK_SETUP_PAGE) {
+        NetworkSetupScreen_Build(view->root);
         return;
     }
     if (id == WEATHER_PAGE) {
@@ -632,8 +685,9 @@ static void Build(Page_t id)
         lv_obj_set_height(lv_obj_get_parent(device), 30);
     }
     else if (id == CONNECTIONS) {
-        NetworkScreen_StyleLink(Button(view, 180, 134, 218, "Wi-Fi", GO_NETWORK), false);
-        NetworkScreen_StyleLink(Button(view, 180, 207, 218, "Погода", GO_WEATHER), true);
+        NetworkScreen_StyleLink(Button(view, 180, 104, 244, "Подключение", GO_NETWORK_SETUP), CONNECTION_SETUP);
+        NetworkScreen_StyleLink(Button(view, 180, 180, 244, "Wi-Fi", GO_NETWORK), CONNECTION_WIFI);
+        NetworkScreen_StyleLink(Button(view, 180, 256, 244, "Погода", GO_WEATHER), CONNECTION_WEATHER);
     }
     else if (id == DIAGNOSTICS) {
         UtilityArt_Attach(view->root, ART_DEVICE);
@@ -679,6 +733,46 @@ static void Visible(lv_obj_t *object, bool visible)
 }
 
 /* Оба вида используют одни кнопки, команды и значения. Флаг экрана выбирает его графику */
+/* Подписи показывают текущее значение каждого доступного параметра. */
+static void RefreshUtilityPrefs(void)
+{
+    static const char *const titles[] = {
+        [CLOCK] = "Часы", [TIMER] = "Таймер", [RECORDER] = "Диктофон", [PLAYER] = "Музыка",
+        [WEATHER_PAGE] = "Погода", [CONNECTIONS] = "Связь"
+    };
+    static const char *const modes[] = { "таймер", "секундомер", "Помодоро" };
+    uint16_t flags = app->settings.utility_flags;
+    Ui_Text(&prefs_title, "%s", titles[prefs_owner]);
+    Visible(lv_obj_get_parent(prefs_primary.object), prefs_owner != PLAYER);
+    Visible(lv_obj_get_parent(prefs_second.object), prefs_owner == CLOCK);
+    Visible(prefs_value.object, prefs_owner == PLAYER);
+    Visible(prefs_minus, prefs_owner == PLAYER);
+    Visible(prefs_plus, prefs_owner == PLAYER);
+    switch (prefs_owner) {
+    case CLOCK:
+        Ui_Text(&prefs_primary, "%s", flags & UTILITY_CLOCK_TEXT ? "Шрифт: обычный" : "Шрифт: цифровой");
+        Ui_Text(&prefs_second, "%s", flags & UTILITY_CLOCK_NO_WEATHER ? "Погода: нет" : "Погода: да");
+        break;
+    case WEATHER_PAGE:
+        Ui_Text(&prefs_primary, "%s", flags & UTILITY_WEATHER_COMPACT ? "Вид: краткий" : "Вид: полный");
+        break;
+    case TIMER:
+        Ui_Text(&prefs_primary, "Режим: %s", modes[(flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT]);
+        break;
+    case RECORDER:
+        Ui_Text(&prefs_primary, "%s", flags & UTILITY_RECORDER_NO_METER ? "Уровень: нет" : "Уровень: да");
+        break;
+    case CONNECTIONS:
+        Ui_Text(&prefs_primary, "%s", flags & UTILITY_CONNECTION_STATIC ? "Подсветка: нет" : "Подсветка: да");
+        break;
+    case PLAYER:
+        Ui_Text(&prefs_value, "%u%%", Setting_Value(&app->settings, SET_VOLUME));
+        break;
+    default:
+        break;
+    }
+}
+
 static void ApplyUtilityStyle(Page_t id)
 {
     View_t *view = &pages[id];
@@ -825,6 +919,8 @@ static void BuildPalette(View_t *view)
 void Ui_Init(App_t *device)
 {
     app = device;
+    timer_view = (app->settings.utility_flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT;
+    NetworkScreen_AnimationEnabled((app->settings.utility_flags & UTILITY_CONNECTION_STATIC) == 0);
     Build(FACE);
     Face_Build(pages[FACE].root, device);
     AlarmScreen_BuildNotice(pages[FACE].root, device);
@@ -859,6 +955,19 @@ void Ui_Touch(bool down, int x, int y)
     /* Движение отменяет контакт LVGL до событий кнопки. */
     if (touch.skip_click && (down || released))
         lv_indev_wait_release(lv_indev_get_act());
+
+    /* Удержание вверху утилиты принадлежит странице ее параметров. */
+    if (down && touch.down && !touch.skip_click && IsUtility(page) && page != SETTINGS &&
+        touch.origin_y <= 114 && abs(touch.origin_x - 180) <= 45 && now - touch.start_ms >= TOUCH_HOLD_MS) {
+        prefs_owner = page;
+        target = UTILITY_PREFS;
+        lv_indev_wait_release(lv_indev_get_act());
+        return;
+    }
+    if (page == UTILITY_PREFS && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
+        target = prefs_owner;
+        return;
+    }
 
     if (page == PACE_METER) {
         if (started) {
@@ -909,7 +1018,7 @@ void Ui_Touch(bool down, int x, int y)
             PaletteRelease(x);
         return;
     }
-    if (action == TOUCH_SWIPE_RIGHT && page == NETWORK_PAGE) {
+    if (action == TOUCH_SWIPE_RIGHT && (page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE)) {
         target = CONNECTIONS;
         return;
     }
@@ -1003,7 +1112,9 @@ static void Refresh(View_t *view)
         RefreshLocator(view);
         break;
     case CLOCK:
-        ClockFace_Update(view->root, date, app->sensors.clock_valid);
+        ClockFace_Update(view->root, date, app->sensors.clock_valid,
+            (app->settings.utility_flags & UTILITY_CLOCK_TEXT) != 0,
+            (app->settings.utility_flags & UTILITY_CLOCK_NO_WEATHER) == 0);
         Ui_Text(&clock_power, "%s", battery_text);
         Ui_Text(&view->value, "%s", app->sensors.clock_valid ? "" : "Время неизвестно");
         if (app->sensors.clock_valid)
@@ -1105,7 +1216,8 @@ static void Refresh(View_t *view)
         break;
     }
     case RECORDER:
-        RecorderArt_Update(view->root, app->audio.level, app->audio.ready &&
+        RecorderArt_Update(view->root, app->audio.level,
+            !(app->settings.utility_flags & UTILITY_RECORDER_NO_METER) && app->audio.ready &&
             (app->audio.mode == AUDIO_QUIET || app->audio.mode == AUDIO_RECORD), app->audio.mode == AUDIO_RECORD, App_Now());
         Ui_TransportUpdate(&replay_control, app->audio.mode == AUDIO_REPLAY ? TRANSPORT_STOP : TRANSPORT_PLAY);
         Ui_TransportUpdate(&record_control, app->audio.mode == AUDIO_RECORD ? TRANSPORT_STOP : TRANSPORT_RECORD);
@@ -1220,7 +1332,7 @@ void Ui_Update(void)
 {
     int64_t now = App_Now();
     AlarmScreen_Reminder(now < app->reminder_until_ms ? app->reminder_notice : 0);
-    NetworkScreen_Update();
+    NetworkSetupScreen_Update();
     if (startup_profile_until_ms && now >= startup_profile_until_ms) {
         startup_profile_until_ms = 0;
         profile = false;
@@ -1244,6 +1356,8 @@ void Ui_Update(void)
     if (target != page) {
         if (page == NETWORK_PAGE)
             NetworkScreen_Leave();
+        if (page == NETWORK_SETUP_PAGE)
+            NetworkSetupScreen_Leave();
         if (page == WEATHER_PAGE)
             WeatherScreen_Leave();
         if (page == ARCHIVE_PAGE)
@@ -1272,6 +1386,10 @@ void Ui_Update(void)
         }
         if (IsUtility(page) || page == DIAGNOSTICS)
             ApplyUtilityStyle(page);
+        if (page == UTILITY_PREFS)
+            RefreshUtilityPrefs();
+        if (page == WEATHER_PAGE)
+            WeatherScreen_SetCompact((app->settings.utility_flags & UTILITY_WEATHER_COMPACT) != 0);
         if (page == PALETTE) {
             memcpy(draft_colors, app->settings.colors, sizeof(draft_colors));
             ShowPalette();
@@ -1316,6 +1434,8 @@ void Ui_Update(void)
         Face_Draw();
     else if (page == NETWORK_PAGE)
         NetworkScreen_Refresh();
+    else if (page == NETWORK_SETUP_PAGE)
+        NetworkSetupScreen_Refresh();
     else if (page == WEATHER_PAGE)
         WeatherScreen_Refresh();
     else if (page == ARCHIVE_PAGE)

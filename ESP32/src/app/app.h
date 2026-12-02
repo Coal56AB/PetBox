@@ -52,7 +52,7 @@ void App_BackupRequest(App_t *app, bool load);
 /* Подтверждает замену настроек проверенной копией. */
 void App_BackupApply(App_t *app);
 /* Применяет параметр к устройству и сохраняет изменение */
-void App_Adjust(App_t *app, Setting_t field, int delta);
+uint32_t App_Adjust(App_t *app, Setting_t field, int delta);
 /* Сохраняет измеренную скорость выбранного движения, пиксели/с */
 void App_SetPace(App_t *app, PaceSample_t field, uint16_t speed);
 /* Сохраняет палитру после завершенного изменения */

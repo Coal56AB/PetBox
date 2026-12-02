@@ -93,6 +93,14 @@ bool Settings_NightAt(const Settings_t *settings, int hour, int minute)
     return start < end ? now >= start && now < end : now >= start || now < end;
 }
 
+uint16_t Settings_UtilityFlags(uint16_t flags)
+{
+    const uint16_t timer_mode = flags & UTILITY_TIMER_MODE_MASK;
+    if (timer_mode == UTILITY_TIMER_MODE_MASK)
+        flags &= ~UTILITY_TIMER_MODE_MASK;
+    return flags & UTILITY_MASK;
+}
+
 /* Версия 1 содержала байт версии и пять однобайтных параметров */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
 {
@@ -109,6 +117,7 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
     /* В версиях 4 и 5 два байта перед палитрой служили выравниванию, в версии 6 там хранится вид утилит */
     enum { LEGACY_V7_SIZE = 56, LEGACY_V8_TO_V10_SIZE = 72, LEGACY_V11_SIZE = 76, LEGACY_V12_SIZE = 100 };
     _Static_assert(offsetof(Settings_t, colors) == 20 && offsetof(Settings_t, pace) == 32 &&
+        offsetof(Settings_t, utility_flags) == 38 &&
         offsetof(Settings_t, alarms) == 40 && offsetof(Settings_t, reminders) == 55 && offsetof(Settings_t, dnd) == 70 &&
         offsetof(Settings_t, clock_zone) == 71 && offsetof(Settings_t, temperament) == LEGACY_V8_TO_V10_SIZE &&
         offsetof(Settings_t, pet_name) == 73 && offsetof(Settings_t, night_start) == 98 &&
@@ -118,7 +127,8 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
     if (blob && (size == sizeof(stored) || size == LEGACY_V12_SIZE || size == LEGACY_V11_SIZE ||
         size == LEGACY_V8_TO_V10_SIZE || size == LEGACY_V7_SIZE)) {
         memcpy(&stored, blob, size);
-        bool has_night = size == sizeof(stored) && (stored.version == 13 || stored.version == settings->version);
+        bool current = size == sizeof(stored) && stored.version == settings->version;
+        bool has_night = current || (size == sizeof(stored) && stored.version == 13);
         bool has_pet_name = has_night || (size == LEGACY_V12_SIZE && stored.version == 12);
         bool has_temperament = has_pet_name || (size == LEGACY_V11_SIZE && stored.version == 11);
         bool legacy = size == LEGACY_V8_TO_V10_SIZE;
@@ -128,6 +138,8 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
         if (has_reminders || (size == LEGACY_V7_SIZE && stored.version == 7)) {
             fields = SET_DND;
             memcpy(settings->pace, stored.pace, sizeof(settings->pace));
+            if (current)
+                settings->utility_flags = Settings_UtilityFlags(stored.utility_flags);
             /* Хвост выравнивания версии 8 не задает режим тишины */
             if (has_dnd && stored.dnd <= Setting_Max(SET_DND))
                 settings->dnd = stored.dnd;

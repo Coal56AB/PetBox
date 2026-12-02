@@ -2,13 +2,21 @@
 
 #include "lvgl.h"
 
-/* Оформляет пункт на экране связи. */
-void NetworkScreen_StyleLink(lv_obj_t *label, bool weather);
+typedef enum { CONNECTION_WIFI, CONNECTION_SETUP, CONNECTION_WEATHER } ConnectionLink_t;
+
+/* Переключатель подсветки на время подключения. */
+void NetworkScreen_AnimationEnabled(bool enabled);
+/* Оформление пункта на экране связи. */
+void NetworkScreen_StyleLink(lv_obj_t *label, ConnectionLink_t link);
 /* Добавляет элементы экрана Wi-Fi */
 void NetworkScreen_Build(lv_obj_t *screen);
 /* Обновляет только открытый экран по согласованному снимку */
 void NetworkScreen_Refresh(void);
-/* Закрывает настройку и очищает строки доступа до перехода с экрана */
+/* Сбрасывает подтверждение удаления при выходе с экрана Wi-Fi */
 void NetworkScreen_Leave(void);
+/* Экран временного сеанса настройки */
+void NetworkSetupScreen_Build(lv_obj_t *screen);
+void NetworkSetupScreen_Refresh(void);
+void NetworkSetupScreen_Leave(void);
 /* Повторяет непереданную отмену независимо от текущего экрана */
-void NetworkScreen_Update(void);
+void NetworkSetupScreen_Update(void);

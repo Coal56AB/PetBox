@@ -14,13 +14,18 @@ enum { TAP_CDEG = 10, HOLD_CDEG = 100, REQUEST_ERROR_MS = 3000,
 typedef enum { SKY_HIDDEN, SKY_SUN, SKY_PARTLY, SKY_CLOUD, SKY_FOG, SKY_RAIN, SKY_SNOW, SKY_THUNDER } Sky_t;
 typedef enum { WEATHER_UPDATE, WEATHER_LOCATION, WEATHER_SAVE_LOCATION } WeatherAction_t;
 typedef enum { LATITUDE, LONGITUDE, COORDINATE_COUNT } Coordinate_t;
+typedef struct {
+    lv_draw_ctx_t *context; // Контекст LVGL
+    lv_point_t center;     // Центр в координатах кадра, пиксели
+    int scale;             // Масштаб исходной геометрии, проценты
+} WeatherGlyph_t;
 
 static lv_obj_t *forecast_panel, *editor_panel, *icon, *refresh_button, *place_button;
 static Label_t temperature, daily_range, summary, editor_message;
 static Label_t location_values[COORDINATE_COUNT]; // Текст по типу координаты
 static lv_font_t weather_font;
-static Sky_t sky;
-static bool editing;
+static int shown_code = -1;
+static bool editing, compact_forecast;
 static const char *request_error;
 static uint32_t request_error_at;    // Момент ошибки, отсчет LVGL, мс
 static uint32_t pending_serial;      // Номер ожидаемой команды места
@@ -47,44 +52,44 @@ static Sky_t WeatherIcon(unsigned code)
     return SKY_HIDDEN;
 }
 
-static void Shape(lv_draw_ctx_t *context, int x, int y, int width, int height, int radius, uint32_t color)
+static void Shape(const WeatherGlyph_t *glyph, int x, int y, int width, int height, int radius, uint32_t color)
 {
     lv_draw_rect_dsc_t fill;
     lv_draw_rect_dsc_init(&fill);
     fill.bg_color = lv_color_hex(color);
     fill.bg_opa = LV_OPA_COVER;
-    fill.radius = radius;
-    lv_area_t box = {x, y, x + width - 1, y + height - 1};
-    lv_draw_rect(context, &fill, &box);
+    fill.radius = radius == LV_RADIUS_CIRCLE ? radius : radius * glyph->scale / 100;
+    int left = glyph->center.x + x * glyph->scale / 100;
+    int top = glyph->center.y + y * glyph->scale / 100;
+    lv_area_t box = {left, top, left + width * glyph->scale / 100 - 1, top + height * glyph->scale / 100 - 1};
+    lv_draw_rect(glyph->context, &fill, &box);
 }
 
-static void Stroke(lv_draw_ctx_t *context, int x, int y, int to_x, int to_y, uint32_t color)
+static void Stroke(const WeatherGlyph_t *glyph, int x, int y, int to_x, int to_y, uint32_t color)
 {
     lv_draw_line_dsc_t pen;
     lv_draw_line_dsc_init(&pen);
     pen.color = lv_color_hex(color);
-    pen.width = 3;
+    pen.width = (3 * glyph->scale + 50) / 100;
     pen.round_start = pen.round_end = 1;
-    lv_point_t from = {x, y}, to = {to_x, to_y};
-    lv_draw_line(context, &pen, &from, &to);
+    lv_point_t from = {glyph->center.x + x * glyph->scale / 100, glyph->center.y + y * glyph->scale / 100};
+    lv_point_t to = {glyph->center.x + to_x * glyph->scale / 100, glyph->center.y + to_y * glyph->scale / 100};
+    lv_draw_line(glyph->context, &pen, &from, &to);
 }
 
-/* Значок лежит в небольшом прямоугольнике над показаниями температуры */
-static void DrawWeather(lv_event_t *event)
+void WeatherScreen_DrawIcon(lv_draw_ctx_t *context, lv_point_t center, unsigned code, int scale)
 {
+    Sky_t sky = WeatherIcon(code);
     if (sky == SKY_HIDDEN)
         return;
-    lv_area_t box;
-    lv_obj_get_coords(lv_event_get_target(event), &box);
-    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
-    int x = box.x1 + 60, y = box.y1 + 31;
+    WeatherGlyph_t glyph = {context, center, scale};
     if (sky == SKY_SUN || sky == SKY_PARTLY) {
-        int sun_x = sky == SKY_PARTLY ? x - 18 : x;
-        int sun_y = sky == SKY_PARTLY ? y - 7 : y;
-        Shape(context, sun_x - 14, sun_y - 14, 29, 29, LV_RADIUS_CIRCLE, WEATHER_SUNLIGHT);
+        int sun_x = sky == SKY_PARTLY ? -18 : 0;
+        int sun_y = sky == SKY_PARTLY ? -7 : 0;
+        Shape(&glyph, sun_x - 14, sun_y - 14, 29, 29, LV_RADIUS_CIRCLE, WEATHER_SUNLIGHT);
         for (int angle = 0; angle < 360; angle += 45) {
             int cos = lv_trigo_cos(angle), sin = lv_trigo_sin(angle);
-            Stroke(context, sun_x + cos * 20 / 32767, sun_y + sin * 20 / 32767,
+            Stroke(&glyph, sun_x + cos * 20 / 32767, sun_y + sin * 20 / 32767,
                 sun_x + cos * 25 / 32767, sun_y + sin * 25 / 32767, WEATHER_SUNLIGHT);
         }
         if (sky == SKY_SUN)
@@ -92,29 +97,44 @@ static void DrawWeather(lv_event_t *event)
     }
 
     uint32_t cloud_color = sky == SKY_FOG ? 0x7d969c : WEATHER_CLOUD_COLOR;
-    Shape(context, x - 28, y - 2, 58, 21, 10, cloud_color);
-    Shape(context, x - 17, y - 13, 23, 23, LV_RADIUS_CIRCLE, cloud_color);
-    Shape(context, x - 3, y - 20, 32, 32, LV_RADIUS_CIRCLE, cloud_color);
+    Shape(&glyph, -28, -2, 58, 21, 10, cloud_color);
+    Shape(&glyph, -17, -13, 23, 23, LV_RADIUS_CIRCLE, cloud_color);
+    Shape(&glyph, -3, -20, 32, 32, LV_RADIUS_CIRCLE, cloud_color);
 
     if (sky == SKY_FOG) {
-        Stroke(context, x - 25, y + 25, x + 24, y + 25, WEATHER_CLOUD_COLOR);
-        Stroke(context, x - 18, y + 32, x + 17, y + 32, WEATHER_CLOUD_COLOR);
+        Stroke(&glyph, -25, 25, 24, 25, WEATHER_CLOUD_COLOR);
+        Stroke(&glyph, -18, 32, 17, 32, WEATHER_CLOUD_COLOR);
     }
     else if (sky == SKY_RAIN || sky == SKY_SNOW) {
         for (int shift = -16; shift <= 16; shift += 16) {
             if (sky == SKY_RAIN)
-                Stroke(context, x + shift + 2, y + 24, x + shift - 3, y + 33, MINT);
+                Stroke(&glyph, shift + 2, 24, shift - 3, 33, MINT);
             else {
-                Stroke(context, x + shift - 3, y + 27, x + shift + 3, y + 27, WHITE);
-                Stroke(context, x + shift, y + 24, x + shift, y + 30, WHITE);
+                Stroke(&glyph, shift - 3, 27, shift + 3, 27, WHITE);
+                Stroke(&glyph, shift, 24, shift, 30, WHITE);
             }
         }
     }
     else if (sky == SKY_THUNDER) {
-        Stroke(context, x + 1, y + 20, x - 6, y + 29, WEATHER_SUNLIGHT);
-        Stroke(context, x - 6, y + 29, x + 5, y + 29, WEATHER_SUNLIGHT);
-        Stroke(context, x + 5, y + 29, x - 1, y + 36, WEATHER_SUNLIGHT);
+        Stroke(&glyph, 1, 20, -6, 29, WEATHER_SUNLIGHT);
+        Stroke(&glyph, -6, 29, 5, 29, WEATHER_SUNLIGHT);
+        Stroke(&glyph, 5, 29, -1, 36, WEATHER_SUNLIGHT);
     }
+}
+
+static void DrawWeather(lv_event_t *event)
+{
+    if (shown_code < 0)
+        return;
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_point_t center = {box.x1 + 60, box.y1 + 31};
+    WeatherScreen_DrawIcon(lv_event_get_draw_ctx(event), center, (unsigned)shown_code, 100);
+}
+
+void WeatherScreen_SetCompact(bool compact)
+{
+    compact_forecast = compact;
 }
 
 static void SetEditing(bool open)
@@ -287,9 +307,9 @@ void WeatherScreen_Refresh(void)
     }
     bool available = status.available && !pending_serial;
     lv_obj_set_y(summary.object, (available ? 217 : 167) - 13);
-    Sky_t next = available ? WeatherIcon(status.forecast.code) : SKY_HIDDEN;
-    if (next != sky) {
-        sky = next;
+    int next = available ? (int)status.forecast.code : -1;
+    if (next != shown_code) {
+        shown_code = next;
         lv_obj_invalidate(icon);
     }
     bool can_refresh = status.configured && !pending_serial;
@@ -302,10 +322,14 @@ void WeatherScreen_Refresh(void)
     if (available) {
         char current[16], low[16], high[16];
         Decimal(current, sizeof(current), status.forecast.current_deci_c, 1);
-        Decimal(low, sizeof(low), status.forecast.min_deci_c, 1);
-        Decimal(high, sizeof(high), status.forecast.max_deci_c, 1);
         Ui_Text(&temperature, "%s \xc2\xb0" "C", current);
-        Ui_Text(&daily_range, "Мин %s   Макс %s", low, high);
+        if (compact_forecast)
+            Ui_Text(&daily_range, "");
+        else {
+            Decimal(low, sizeof(low), status.forecast.min_deci_c, 1);
+            Decimal(high, sizeof(high), status.forecast.max_deci_c, 1);
+            Ui_Text(&daily_range, "Мин %s   Макс %s", low, high);
+        }
     }
     else {
         Ui_Text(&temperature, "");
@@ -320,7 +344,7 @@ void WeatherScreen_Refresh(void)
         request_error = NULL;
     const char *message = pending_serial ? "Сохраняется место" :
         request_error ? request_error : !status.configured ? "Выберите место" : phases[status.phase];
-    if (available && status.received_utc > 0 && status.received_utc <= INT64_C(253402300799)) {
+    if (!compact_forecast && available && status.received_utc > 0 && status.received_utc <= INT64_C(253402300799)) {
         time_t local = status.received_utc + status.forecast.utc_offset_seconds;
         struct tm date;
         if (gmtime_r(&local, &date)) {

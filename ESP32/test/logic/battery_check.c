@@ -189,6 +189,25 @@ static void ClockStorage(void)
     }
 }
 
+/* Вид утилит занимает прежнее поле, старые записи сохраняют исходный вид. */
+static void UtilityStorage(void)
+{
+    Settings_t settings, restored;
+    Settings_Decode(&settings, NULL, 0);
+    assert(!settings.utility_flags);
+    const uint16_t flags = UTILITY_MASK & ~UTILITY_TIMER_MODE_MASK;
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        settings.utility_flags = flags | (mode << UTILITY_TIMER_MODE_SHIFT) | UINT16_C(0x8000);
+        Settings_Decode(&restored, &settings, sizeof(settings));
+        unsigned expected_mode = mode == 3 ? 0 : mode;
+        assert(restored.utility_flags == (flags | (expected_mode << UTILITY_TIMER_MODE_SHIFT)));
+    }
+
+    settings.version = 13;
+    Settings_Decode(&restored, &settings, sizeof(settings));
+    assert(!restored.utility_flags);
+}
+
 /* Версия 11 хранит характер отдельно, предыдущий формат сохраняет остальные поля */
 static void TemperamentStorage(void)
 {
@@ -327,6 +346,7 @@ int main(void)
     Filter();
     Storage();
     ClockStorage();
+    UtilityStorage();
     TemperamentStorage();
     PetNameStorage();
     NightStorage();

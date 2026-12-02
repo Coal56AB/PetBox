@@ -536,6 +536,20 @@ static void NetworkTask(void *unused)
         StartStation();
     for (;;) {
         NetworkClock_Update(status.phase == NETWORK_ONLINE);
+        status.home_ssid[0] = '\0';
+        status.home_ip[0] = '\0';
+        if (status.configured && station_record_ready)
+            snprintf(status.home_ssid, sizeof(status.home_ssid), "%.*s", SSID_BYTES, (const char *)saved_station.ssid);
+        if (status.phase == NETWORK_ONLINE && station) {
+            esp_netif_ip_info_t address;
+            if (esp_netif_get_ip_info(station, &address) == ESP_OK && address.ip.addr)
+                snprintf(status.home_ip, sizeof(status.home_ip), IPSTR, IP2STR(&address.ip));
+            if (!station_record_ready) {
+                wifi_ap_record_t connected;
+                if (esp_wifi_sta_get_ap_info(&connected) == ESP_OK)
+                    snprintf(status.home_ssid, sizeof(status.home_ssid), "%.*s", SSID_BYTES, (const char *)connected.ssid);
+            }
+        }
         xQueueOverwrite(snapshots, &status);
         int64_t deadline = setup_until && (!connect_at || setup_until < connect_at) ? setup_until : connect_at;
         int64_t remaining = deadline - Now();
@@ -628,5 +642,5 @@ void Network_Status(NetworkStatus_t *snapshot)
 bool Network_SetupInfo(NetworkSetupInfo_t *snapshot)
 {
     *snapshot = (NetworkSetupInfo_t){0};
-    return setup_snapshots && xQueuePeek(setup_snapshots, snapshot, 0) == pdTRUE && snapshot->ssid[0];
+    return setup_snapshots && xQueuePeek(setup_snapshots, snapshot, 0) == pdTRUE && snapshot->host[0];
 }

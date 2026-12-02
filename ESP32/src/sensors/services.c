@@ -21,6 +21,11 @@ typedef struct {
     Settings_t settings; // Проверенный снимок настроек владельца
     uint32_t request;    // Номер попытки восстановления
 } RestoreRequest_t;
+typedef struct {
+    Settings_t settings; // Снимок для записи в NVS
+    uint32_t serial;     // Номер записи настроек
+} SaveRequest_t;
+static uint32_t save_serial;
 static QueueHandle_t buttons, changes, dates, readings, touches, restores;
 static ButtonState_t key;
 static atomic_uint touch_press_ms, boot_press_ms;
@@ -100,8 +105,12 @@ static void ServiceTask(void *context)
             continue;
         }
         PollTouch(board);
-        if (xQueueReceive(changes, &board_settings, 0))
+        SaveRequest_t change;
+        if (xQueueReceive(changes, &change, 0)) {
+            board_settings = change.settings;
             sensors.storage_error = !StoreSettings(&board_settings);
+            sensors.settings_write = change.serial;
+        }
         RestoreRequest_t restore;
         if (restores && xQueueReceive(restores, &restore, 0)) {
             if (StoreSettings(&restore.settings))
@@ -149,7 +158,7 @@ void Services_LoadSettings(Settings_t *settings)
 bool Services_Init(Board_t *board)
 {
     buttons = xQueueCreate(12, sizeof(ButtonEvent_t));
-    changes = xQueueCreate(1, sizeof(Settings_t));
+    changes = xQueueCreate(1, sizeof(SaveRequest_t));
     dates = xQueueCreate(1, sizeof(struct tm));
     readings = xQueueCreate(1, sizeof(Sensors_t));
     touches = xQueueCreate(1, sizeof(Touch_t));
@@ -178,9 +187,13 @@ ButtonEvent_t Services_Button(void)
 }
 
 /* Несколько изменений до записи объединяются в последний снимок */
-void Services_Save(const Settings_t *settings)
+uint32_t Services_Save(const Settings_t *settings)
 {
-    xQueueOverwrite(changes, settings);
+    if (!++save_serial)
+        ++save_serial;
+    SaveRequest_t request = { .settings = *settings, .serial = save_serial };
+    xQueueOverwrite(changes, &request);
+    return request.serial;
 }
 
 bool Services_RestoreAndRestart(const Settings_t *settings, uint32_t request)

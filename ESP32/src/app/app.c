@@ -1,3 +1,4 @@
+#include "settings_browser.h"
 #include "app.h"
 
 #include <math.h>
@@ -57,6 +58,7 @@ static Sound_t HeldVoice(const App_t *app, int64_t now)
 /* Начальный снимок явно обозначает отсутствие измерений */
 void App_Init(App_t *app)
 {
+    SettingsBrowser_Init();
     app->duration_min = 5;
     App_TimerReset(app);
     Pomodoro_Init(&app->pomodoro);
@@ -95,10 +97,10 @@ void App_TapLaugh(App_t *app)
 }
 
 /* Параметры с одинаковыми границами применяются одинаково для всех источников команд */
-void App_Adjust(App_t *app, Setting_t field, int delta)
+uint32_t App_Adjust(App_t *app, Setting_t field, int delta)
 {
     if ((unsigned)field >= SET_COUNT)
-        return;
+        return 0;
     int old = Setting_Value(&app->settings, field);
     int value = old + delta;
     if (value < (int)Setting_Min(field))
@@ -106,7 +108,7 @@ void App_Adjust(App_t *app, Setting_t field, int delta)
     if (value > (int)Setting_Max(field))
         value = Setting_Max(field);
     if (value == old)
-        return;
+        return 0;
     if (field == SET_DND)
         app->settings.dnd = (uint8_t)value;
     else if (field == SET_TEMPERAMENT)
@@ -117,7 +119,7 @@ void App_Adjust(App_t *app, Setting_t field, int delta)
         Audio_Command(AUDIO_VOLUME, value);
     else if (field == SET_SENSE)
         Audio_Command(AUDIO_SENSITIVITY, value);
-    Services_Save(&app->settings);
+    return Services_Save(&app->settings);
 }
 
 /* Отдельный образец владельца сохраняется при завершении замера */
@@ -526,6 +528,7 @@ void App_Update(App_t *app, bool face_visible)
     Services_Read(&app->sensors);
     UpdateBackup(app);
     SyncClock(app, now);
+    SettingsBrowser_Update(app);
     if (!ready && app->audio.ready)
         Effect(app, SOUND_HELLO);
 
