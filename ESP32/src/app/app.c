@@ -14,7 +14,7 @@ int64_t App_Now(void)
     return esp_timer_get_time() / 1000;
 }
 
-/* Тихий ночной режим подавляет короткие звуки персонажа */
+/* Ночное расписание задает режим сна питомца */
 static bool Night(const App_t *app)
 {
     return app->sensors.clock_valid &&
@@ -23,7 +23,7 @@ static bool Night(const App_t *app)
 
 static bool PetSounds(const App_t *app)
 {
-    return app->settings.values[SET_SOUNDS] && !app->settings.dnd && !Night(app);
+    return app->settings.values[SET_SOUNDS] && !app->settings.dnd;
 }
 
 /* Уведомление таймера управляется общей громкостью */
