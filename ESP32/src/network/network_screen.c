@@ -6,7 +6,7 @@
 #include "usb_setup.h"
 #include "ui/widgets.h"
 
-enum { FORGET_CONFIRM_MS = 8000, WIFI_MUTED = 0x42616a, WIFI_ALERT = 0xff997f };
+enum { FORGET_CONFIRM_MS = 8000 };
 enum { LIGHT_DOTS = 3, LIGHT_FRAME_MS = 32, LIGHT_RADIUS = 165, LIGHT_CENTER = 180, LIGHT_HEAD_SIZE = 8 };
 
 typedef struct {
@@ -90,13 +90,13 @@ void NetworkScreen_AnimationEnabled(bool enabled)
 }
 
 /* Пиктограмма состоит из волн и точки, цвет отмечает подключение */
-static void WifiSymbol(lv_draw_ctx_t *context, lv_point_t center, unsigned size, uint32_t color)
+static void WifiSymbol(lv_draw_ctx_t *context, lv_point_t center, unsigned size, UiTone_t tone)
 {
     lv_draw_arc_dsc_t wave;
     lv_draw_arc_dsc_init(&wave);
     wave.width = size < 30 ? 3 : 7;
     wave.rounded = true;
-    wave.color = Ui_ThemeColor(color);
+    wave.color = Ui_ThemeTone(tone);
     unsigned gap = (size * 16 + 25) / 51;
     for (unsigned level = 0; level < 3; ++level)
         lv_draw_arc(context, &wave, &center, size - level * gap, 229, 311);
@@ -114,7 +114,8 @@ static void DrawWifi(lv_event_t *event)
     lv_area_t box;
     lv_obj_get_coords(lv_event_get_target(event), &box);
     lv_point_t center = {box.x1 + 60, box.y1 + 55};
-    WifiSymbol(lv_event_get_draw_ctx(event), center, 51, network_state.phase == NETWORK_ONLINE ? MINT : WIFI_MUTED);
+    WifiSymbol(lv_event_get_draw_ctx(event), center, 51,
+        network_state.phase == NETWORK_ONLINE ? UI_TONE_ACCENT : UI_TONE_MUTED);
 }
 
 /* Карточка показывает назначение и направление перехода. */
@@ -132,7 +133,7 @@ static void DrawLink(lv_event_t *event)
     ConnectionLink_t link = (ConnectionLink_t)(uintptr_t)lv_event_get_user_data(event);
     if (link == CONNECTION_SETUP) {
         static const int handles[] = {-5, 6, -2}; // Смещение переключателя по ряду, пиксели
-        line.color = Ui_ThemeColor(MINT);
+        line.color = Ui_ThemeTone(UI_TONE_ACCENT);
         lv_draw_rect_dsc_t handle;
         lv_draw_rect_dsc_init(&handle);
         handle.bg_color = line.color;
@@ -148,10 +149,10 @@ static void DrawLink(lv_event_t *event)
     }
     else {
         center.y += 8;
-        WifiSymbol(context, center, 20, MINT);
+        WifiSymbol(context, center, 20, UI_TONE_ACCENT);
     }
 
-    line.color = Ui_ThemeColor(MINT);
+    line.color = Ui_ThemeTone(UI_TONE_ACCENT);
     int y = box.y1 + 28;
     lv_point_t upper = {box.x2 - 25, y - 5};
     lv_point_t tip = {box.x2 - 20, y};
@@ -264,6 +265,7 @@ void NetworkScreen_Build(lv_obj_t *screen)
     lv_obj_add_event_cb(wifi_toggle, ClickWifi, LV_EVENT_CLICKED, NULL);
     forget_label.object = Ui_Button(screen, 180, 274, 166, "");
     wifi_forget = lv_obj_get_parent(forget_label.object);
+    Ui_ThemeStyle(wifi_forget, UI_TONE_STATUS, LV_STATE_CHECKED);
     lv_obj_add_event_cb(wifi_forget, ClickWifi, LV_EVENT_CLICKED, NULL);
     BuildConnectionLight(&wifi_light, screen);
 }
@@ -297,9 +299,9 @@ void NetworkScreen_Refresh(void)
         Ui_Text(&toggle_label, next.enabled ? "Выключить" : "Включить");
         Ui_Text(&forget_label, "%s", forget);
         if (forget_armed)
-            lv_obj_set_style_text_color(forget_label.object, lv_color_hex(WIFI_ALERT), 0);
+            lv_obj_add_state(wifi_forget, LV_STATE_CHECKED);
         else
-            lv_obj_remove_local_style_prop(forget_label.object, LV_STYLE_TEXT_COLOR, LV_PART_MAIN);
+            lv_obj_clear_state(wifi_forget, LV_STATE_CHECKED);
         lv_obj_clear_flag(wifi_toggle, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(wifi_forget, LV_OBJ_FLAG_HIDDEN);
     }

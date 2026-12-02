@@ -2,7 +2,7 @@ idf_component_register(
     SRCS "main.c"
          "app/app.c" "app/settings.c" "app/settings_browser.c" "app/alarm.c" "app/alarm_screen.c" "app/stopwatch.c" "app/pomodoro.c" "app/voice_command.c"
          "app/settings_backup.c" "app/settings_backup_files.c" "app/settings_backup_io.c" "app/settings_backup_screen.c"
-         "pet/pet.c" "pet/face.c" "pet/name_screen.c" "pet/night_screen.c" "pet/personal_screen.c"
+         "pet/pet.c" "pet/face.c" "pet/face_curve.c" "pet/name_screen.c" "pet/night_screen.c" "pet/personal_screen.c"
          "games/games.c" "games/game_screen.c"
          "input/button.c" "input/gesture.c"
          "sensors/services.c" "sensors/battery.c" "board/board.c"

@@ -43,7 +43,7 @@ static lv_obj_t *PageButton(lv_obj_t *root, int x, const char *caption, int step
     lv_obj_t *label = Ui_Button(root, x, 303, 52, caption);
     lv_obj_t *button = lv_obj_get_parent(label);
     Ui_ThemeStyle(button, UI_TONE_SCREEN, LV_STATE_DISABLED);
-    lv_obj_set_style_text_color(label, lv_color_hex(0x7d969c), LV_STATE_DISABLED);
+    Ui_ThemeStyle(label, UI_TONE_MUTED, LV_STATE_DISABLED);
     lv_obj_add_event_cb(button, Step, LV_EVENT_CLICKED, (void *)(intptr_t)step);
     return button;
 }

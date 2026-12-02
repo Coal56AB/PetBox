@@ -14,13 +14,13 @@ static lv_obj_t *lights_progress;
 static int strip_origin_y;
 /* Размеры в пикселях. По вертикали у края экрана видны 20 пикселей соседнего круга */
 enum { LIST_SIZE = 360, CARD_DIAMETER = 308, CARD_STEP = CARD_DIAMETER + 6,
-    STRIP_CENTER = (LIST_SIZE - CARD_DIAMETER) / 2, LIGHT_COLOR = 0xffc566,
+    STRIP_CENTER = (LIST_SIZE - CARD_DIAMETER) / 2,
     LIGHT_DOT_SIZE = 8, LIGHT_DOT_STEP = 18 };
 static const char *const game_titles[GAME_COUNT] = { "Огоньки", "Сигнал", "Эхо" };
 static const char *const game_hints[GAME_COUNT] = { "Поймай пять огоньков", "Дождись сигнала", "Повтори вспышки" };
 
 /* Геометрия игровой карточки или клавиши задает и видимую область, и область касания */
-static lv_obj_t *GameBox(lv_obj_t *parent, int x, int y, int width, int height, int radius, uint32_t color)
+static lv_obj_t *GameBox(lv_obj_t *parent, int x, int y, int width, int height, int radius, UiTone_t tone)
 {
     lv_obj_t *box = lv_obj_create(parent);
     lv_obj_remove_style_all(box);
@@ -29,7 +29,7 @@ static lv_obj_t *GameBox(lv_obj_t *parent, int x, int y, int width, int height, 
     lv_obj_set_size(box, width, height);
     lv_obj_set_pos(box, x, y);
     lv_obj_set_style_radius(box, radius, 0);
-    lv_obj_set_style_bg_color(box, Ui_ThemeColor(color), 0);
+    Ui_ThemeStyle(box, tone, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
     return box;
 }
@@ -44,8 +44,12 @@ static void SelectGame(int index, bool animate)
 {
     if (index >= 0 && index < GAME_COUNT)
         selected_game = (GameKind_t)index;
-    for (unsigned i = 0; i < GAME_COUNT; ++i)
-        lv_obj_set_style_bg_color(game_cards[i], Ui_ThemeColor(i == (unsigned)selected_game ? 0x416765 : CARD), 0);
+    for (unsigned i = 0; i < GAME_COUNT; ++i) {
+        if (i == (unsigned)selected_game)
+            lv_obj_add_state(game_cards[i], LV_STATE_CHECKED);
+        else
+            lv_obj_clear_state(game_cards[i], LV_STATE_CHECKED);
+    }
 
     int y = STRIP_CENTER - (int)selected_game * CARD_STEP;
     lv_anim_del(game_strip, StripPosition);
@@ -66,9 +70,10 @@ static void SelectGame(int index, bool animate)
 void GameList_Build(lv_obj_t *root)
 {
     game_strip = GameBox(root, STRIP_CENTER, 0, CARD_DIAMETER,
-        (GAME_COUNT - 1) * CARD_STEP + CARD_DIAMETER, 0, BACKGROUND);
+        (GAME_COUNT - 1) * CARD_STEP + CARD_DIAMETER, 0, UI_TONE_SCREEN);
     for (unsigned i = 0; i < GAME_COUNT; ++i) {
-        game_cards[i] = GameBox(game_strip, 0, i * CARD_STEP, CARD_DIAMETER, CARD_DIAMETER, LV_RADIUS_CIRCLE, CARD);
+        game_cards[i] = GameBox(game_strip, 0, i * CARD_STEP, CARD_DIAMETER, CARD_DIAMETER, LV_RADIUS_CIRCLE, UI_TONE_CARD);
+        Ui_ThemeStyle(game_cards[i], UI_TONE_ACTIVE, LV_STATE_CHECKED);
         Ui_Label(game_cards[i], CARD_DIAMETER / 2 - 18, 268, game_titles[i]);
         Ui_Label(game_cards[i], CARD_DIAMETER / 2 + 18, 268, game_hints[i]);
     }
@@ -129,7 +134,7 @@ static void DrawLightsProgress(lv_event_t *event)
     for (unsigned index = 0; index < LIGHT_COUNT; ++index) {
         int x = box.x1 + (int)index * LIGHT_DOT_STEP;
         lv_area_t area = {x, box.y1, x + LIGHT_DOT_SIZE - 1, box.y2};
-        dot.bg_color = Ui_ThemeColor(index < round_state.hits ? LIGHT_COLOR : CARD);
+        dot.bg_color = Ui_ThemeTone(index < round_state.hits ? UI_TONE_ACCENT : UI_TONE_LINE);
         lv_draw_rect(lv_event_get_draw_ctx(event), &dot, &area);
     }
 }
@@ -147,7 +152,9 @@ void GameScreen_Build(lv_obj_t *root)
     lv_obj_align(lights_progress, LV_ALIGN_TOP_MID, 0, 90);
     lv_obj_add_event_cb(lights_progress, DrawLightsProgress, LV_EVENT_DRAW_MAIN, NULL);
     for (unsigned i = 0; i < MEMORY_KEYS; ++i) {
-        game_keys[i] = GameBox(root, 0, 0, 66, 66, 33, CARD);
+        game_keys[i] = GameBox(root, 0, 0, 66, 66, 33, UI_TONE_CARD);
+        Ui_ThemeStyle(game_keys[i], UI_TONE_ACCENT, LV_STATE_USER_1);
+        Ui_ThemeStyle(game_keys[i], UI_TONE_ACTIVE, LV_STATE_USER_2);
         key_text[i].object = Ui_Label(game_keys[i], 33, 64, "");
         key_text[i].text[0] = 0;
     }
@@ -192,32 +199,34 @@ static void PaintRound(void)
             continue;
         }
         int x = 180, y = 181, size = 100;
-        uint32_t color = CARD;
+        /* Готовность и вспышка выделяются акцентом, ожидание отдельным тоном. */
+        lv_state_t key_state = LV_STATE_DEFAULT;
         if (ended)
             Ui_Text(&key_text[i], "Еще раз");
         else if (round->kind == GAME_LIGHTS) {
             x = centers[round->light][0];
             y = centers[round->light][1];
             size = 54;
-            color = LIGHT_COLOR;
+            key_state = LV_STATE_USER_1;
             Ui_Text(&key_text[i], "");
         }
         else if (round->kind == GAME_SIGNAL) {
-            color = round->phase == ROUND_WAIT ? 0x80504e : 0x3e8468;
+            key_state = round->phase == ROUND_WAIT ? LV_STATE_USER_2 : LV_STATE_USER_1;
             Ui_Text(&key_text[i], "%s", round->phase == ROUND_WAIT ? "Жди" : "Жми!");
         }
         else {
             x = 98 + 82 * (int)i;
             size = 68;
             if (round->phase == ROUND_FLASH && round->sequence[round->shown] == i)
-                color = 0x598d76;
+                key_state = LV_STATE_USER_1;
             Ui_Text(&key_text[i], "%u", i + 1);
         }
         lv_obj_clear_flag(key, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_size(key, size, size);
         lv_obj_set_pos(key, x - size / 2, y - size / 2);
         lv_obj_set_style_radius(key, size / 2, 0);
-        lv_obj_set_style_bg_color(key, Ui_ThemeColor(color), 0);
+        lv_obj_clear_state(key, (LV_STATE_USER_1 | LV_STATE_USER_2) & ~key_state);
+        lv_obj_add_state(key, key_state);
         lv_obj_set_width(key_text[i].object, size);
         lv_obj_center(key_text[i].object);
     }

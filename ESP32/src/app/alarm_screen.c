@@ -123,7 +123,6 @@ void AlarmScreen_Build(lv_obj_t *screen, App_t *app, void (*close)(void))
         unsigned day = (index + 1) % ALARM_DAYS;
         lv_obj_t *label = EditorButton(screen, 51 + 43 * index, 223, 40, days[day], ALARM_FIRST_DAY + day);
         day_buttons[day] = lv_obj_get_parent(label);
-        lv_obj_set_style_text_color(label, lv_color_hex(WHITE), 0);
     }
     repeat_label.object = Ui_Label(screen, 262, 200, "");
     enabled_label.object = EditorButton(screen, 125, 304, 100, "", ALARM_ENABLE);

@@ -28,7 +28,7 @@ static void DrawSpeech(lv_event_t *event)
 
     lv_draw_rect_dsc_t capsule;
     lv_draw_rect_dsc_init(&capsule);
-    capsule.bg_color = Ui_ThemeColor(MINT);
+    capsule.bg_color = Ui_ThemeTone(UI_TONE_ACCENT);
     capsule.radius = LV_RADIUS_CIRCLE;
     if (reply_mouth >= 0) {
         y += 12;

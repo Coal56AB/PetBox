@@ -18,10 +18,10 @@ static void DrawCard(lv_event_t *event)
     lv_draw_rect_dsc_t shape;
     lv_draw_rect_dsc_init(&shape);
     shape.radius = 9;
-    shape.bg_color = Ui_ThemeColor(CARD);
+    shape.bg_color = Ui_ThemeTone(UI_TONE_CARD);
     lv_draw_rect(context, &shape, &box);
     shape.radius = 2;
-    shape.bg_color = Ui_ThemeColor(MINT);
+    shape.bg_color = Ui_ThemeTone(UI_TONE_ACCENT);
     for (unsigned index = 0; index < 3; ++index) {
         int x = box.x1 + 11 + 12 * (int)index;
         lv_area_t pin = {x, box.y1 + 12, x + 5, box.y1 + 30};

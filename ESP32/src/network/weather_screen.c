@@ -10,8 +10,7 @@
 LV_FONT_DECLARE(petbox_font);
 LV_FONT_DECLARE(lv_font_montserrat_48);
 
-enum { TAP_CDEG = 10, HOLD_CDEG = 100, REQUEST_ERROR_MS = 3000,
-    WEATHER_SUNLIGHT = 0xffba70, WEATHER_CLOUD_COLOR = 0xb9cdd0 };
+enum { TAP_CDEG = 10, HOLD_CDEG = 100, REQUEST_ERROR_MS = 3000 };
 typedef enum { SKY_HIDDEN, SKY_SUN, SKY_PARTLY, SKY_CLOUD, SKY_FOG, SKY_RAIN, SKY_SNOW, SKY_THUNDER } Sky_t;
 typedef enum { WEATHER_UPDATE, WEATHER_LOCATION, WEATHER_SAVE_LOCATION } WeatherAction_t;
 typedef enum { LATITUDE, LONGITUDE, COORDINATE_COUNT } Coordinate_t;
@@ -55,11 +54,11 @@ static Sky_t WeatherIcon(unsigned code)
     return SKY_HIDDEN;
 }
 
-static void Shape(const WeatherGlyph_t *glyph, int x, int y, int width, int height, int radius, uint32_t color)
+static void Shape(const WeatherGlyph_t *glyph, int x, int y, int width, int height, int radius, UiTone_t tone)
 {
     lv_draw_rect_dsc_t fill;
     lv_draw_rect_dsc_init(&fill);
-    fill.bg_color = lv_color_hex(color);
+    fill.bg_color = Ui_ThemeTone(tone);
     fill.bg_opa = LV_OPA_COVER;
     fill.radius = radius == LV_RADIUS_CIRCLE ? radius : radius * glyph->scale / 100;
     int left = glyph->center.x + x * glyph->scale / 100;
@@ -68,11 +67,11 @@ static void Shape(const WeatherGlyph_t *glyph, int x, int y, int width, int heig
     lv_draw_rect(glyph->context, &fill, &box);
 }
 
-static void Stroke(const WeatherGlyph_t *glyph, int x, int y, int to_x, int to_y, uint32_t color)
+static void Stroke(const WeatherGlyph_t *glyph, int x, int y, int to_x, int to_y, UiTone_t tone)
 {
     lv_draw_line_dsc_t pen;
     lv_draw_line_dsc_init(&pen);
-    pen.color = lv_color_hex(color);
+    pen.color = Ui_ThemeTone(tone);
     pen.width = (3 * glyph->scale + 50) / 100;
     pen.round_start = pen.round_end = 1;
     lv_point_t from = {glyph->center.x + x * glyph->scale / 100, glyph->center.y + y * glyph->scale / 100};
@@ -89,39 +88,40 @@ void WeatherScreen_DrawIcon(lv_draw_ctx_t *context, lv_point_t center, unsigned 
     if (sky == SKY_SUN || sky == SKY_PARTLY) {
         int sun_x = sky == SKY_PARTLY ? -18 : 0;
         int sun_y = sky == SKY_PARTLY ? -7 : 0;
-        Shape(&glyph, sun_x - 14, sun_y - 14, 29, 29, LV_RADIUS_CIRCLE, WEATHER_SUNLIGHT);
+        Shape(&glyph, sun_x - 14, sun_y - 14, 29, 29, LV_RADIUS_CIRCLE, UI_TONE_ACCENT);
         for (int angle = 0; angle < 360; angle += 45) {
             int cos = lv_trigo_cos(angle), sin = lv_trigo_sin(angle);
             Stroke(&glyph, sun_x + cos * 20 / 32767, sun_y + sin * 20 / 32767,
-                sun_x + cos * 25 / 32767, sun_y + sin * 25 / 32767, WEATHER_SUNLIGHT);
+                sun_x + cos * 25 / 32767, sun_y + sin * 25 / 32767, UI_TONE_ACCENT);
         }
         if (sky == SKY_SUN)
             return;
     }
 
-    uint32_t cloud_color = sky == SKY_FOG ? 0x7d969c : WEATHER_CLOUD_COLOR;
-    Shape(&glyph, -28, -2, 58, 21, 10, cloud_color);
-    Shape(&glyph, -17, -13, 23, 23, LV_RADIUS_CIRCLE, cloud_color);
-    Shape(&glyph, -3, -20, 32, 32, LV_RADIUS_CIRCLE, cloud_color);
+    /* Туман остается приглушенным, осадки различаются формой штрихов. */
+    UiTone_t cloud = sky == SKY_FOG ? UI_TONE_LINE : UI_TONE_MUTED;
+    Shape(&glyph, -28, -2, 58, 21, 10, cloud);
+    Shape(&glyph, -17, -13, 23, 23, LV_RADIUS_CIRCLE, cloud);
+    Shape(&glyph, -3, -20, 32, 32, LV_RADIUS_CIRCLE, cloud);
 
     if (sky == SKY_FOG) {
-        Stroke(&glyph, -25, 25, 24, 25, WEATHER_CLOUD_COLOR);
-        Stroke(&glyph, -18, 32, 17, 32, WEATHER_CLOUD_COLOR);
+        Stroke(&glyph, -25, 25, 24, 25, UI_TONE_MUTED);
+        Stroke(&glyph, -18, 32, 17, 32, UI_TONE_MUTED);
     }
     else if (sky == SKY_RAIN || sky == SKY_SNOW) {
         for (int shift = -16; shift <= 16; shift += 16) {
             if (sky == SKY_RAIN)
-                Stroke(&glyph, shift + 2, 24, shift - 3, 33, MINT);
+                Stroke(&glyph, shift + 2, 24, shift - 3, 33, UI_TONE_ACCENT);
             else {
-                Stroke(&glyph, shift - 3, 27, shift + 3, 27, WHITE);
-                Stroke(&glyph, shift, 24, shift, 30, WHITE);
+                Stroke(&glyph, shift - 3, 27, shift + 3, 27, UI_TONE_TEXT);
+                Stroke(&glyph, shift, 24, shift, 30, UI_TONE_TEXT);
             }
         }
     }
     else if (sky == SKY_THUNDER) {
-        Stroke(&glyph, 1, 20, -6, 29, WEATHER_SUNLIGHT);
-        Stroke(&glyph, -6, 29, 5, 29, WEATHER_SUNLIGHT);
-        Stroke(&glyph, 5, 29, -1, 36, WEATHER_SUNLIGHT);
+        Stroke(&glyph, 1, 20, -6, 29, UI_TONE_STATUS);
+        Stroke(&glyph, -6, 29, 5, 29, UI_TONE_STATUS);
+        Stroke(&glyph, 5, 29, -1, 36, UI_TONE_STATUS);
     }
 }
 

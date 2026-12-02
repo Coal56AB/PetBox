@@ -1,5 +1,6 @@
 #include "widgets.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -7,22 +8,85 @@
 static lv_style_t theme[UI_TONE_COUNT]; // Общие стили по UiTone_t
 static lv_color_t colors[UI_TONE_COUNT]; // Цвета отрисовки по UiTone_t
 static bool theme_ready;
+static uint32_t theme_rgb;
+
+static float LinearChannel(unsigned channel)
+{
+    float value = channel / 255.0f;
+    return value <= 0.04045f ? value / 12.92f : powf((value + 0.055f) / 1.055f, 2.4f);
+}
+
+static float Luminance(lv_color_t color)
+{
+    uint32_t rgb = lv_color_to32(color);
+    return 0.2126f * LinearChannel((rgb >> 16) & 255) +
+        0.7152f * LinearChannel((rgb >> 8) & 255) + 0.0722f * LinearChannel(rgb & 255);
+}
+
+/* Выбирает читаемый тон по относительной яркости, включая квантование дисплея. */
+static lv_color_t Contrast(lv_color_t background, unsigned hue, unsigned saturation)
+{
+    lv_color_t light = lv_color_hsv_to_rgb(hue, saturation, 100);
+    lv_color_t dark = lv_color_hsv_to_rgb(hue, saturation, 17);
+    float base = Luminance(background) + 0.05f;
+    float lighter = (Luminance(light) + 0.05f) / base;
+    float darker = base / (Luminance(dark) + 0.05f);
+    if (lighter >= 4.5f || darker >= 4.5f)
+        return lighter >= darker ? light : dark;
+
+    bool prefer_light = base < 0.179f + 0.05f;
+    lv_color_t limit = prefer_light ? lv_color_white() : lv_color_black();
+    lv_color_t tint = prefer_light ? light : dark;
+    for (unsigned weight = 64; weight < 255; weight += 64) {
+        lv_color_t blend = lv_color_mix(limit, tint, weight);
+        float sample = Luminance(blend) + 0.05f;
+        if (LV_MAX(sample, base) >= LV_MIN(sample, base) * 4.5f)
+            return blend;
+    }
+    return limit;
+}
 
 lv_color_t Ui_PaletteAccent(lv_color_t background)
 {
+    if (theme_ready && colors[UI_TONE_SCREEN].full == background.full)
+        return colors[UI_TONE_ACCENT];
     lv_color_hsv_t hue = lv_color_to_hsv(background);
-    unsigned saturation = hue.s ? LV_CLAMP(34, hue.s, 55) : 0;
-    lv_color_t light = lv_color_hsv_to_rgb(hue.h, saturation, 98);
-    lv_color_t dark = lv_color_hsv_to_rgb(hue.h, hue.s ? LV_MAX(45, hue.s) : 0, 27);
-    int brightness = lv_color_brightness(background);
-    return lv_color_brightness(light) - brightness > brightness - lv_color_brightness(dark) ? light : dark;
+    return Contrast(background, hue.s > 8 ? hue.h : 270, 24);
+}
+
+/* Самые яркие насыщенные цвета смягчаются только при заливке всего экрана. */
+lv_color_t Ui_ThemeBackground(uint32_t rgb)
+{
+    lv_color_hsv_t hsv = lv_color_rgb_to_hsv((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+    if (hsv.v <= 65 || hsv.s <= 58)
+        return lv_color_hex(rgb);
+    unsigned saturation = hsv.s - (hsv.s - 58) * (hsv.v - 65) / 35;
+    return lv_color_hsv_to_rgb(hsv.h, saturation, hsv.v);
+}
+
+/* Выбранный цвет сохраняет оттенок, когда для видимости меняется его яркость. */
+lv_color_t Ui_ReadableColor(uint32_t rgb, uint32_t background, float minimum)
+{
+    lv_color_t color = lv_color_hex(rgb), base = lv_color_hex(background);
+    float fill = Luminance(color) + 0.05f, surface = Luminance(base) + 0.05f;
+    if (LV_MAX(fill, surface) >= LV_MIN(fill, surface) * minimum)
+        return color;
+    lv_color_hsv_t hsv = lv_color_rgb_to_hsv((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+    lv_color_t readable = Contrast(base, hsv.h, hsv.s < 8 ? 0 : LV_CLAMP(22, hsv.s, 42));
+    for (unsigned weight = 64; weight <= 256; weight += 32) {
+        lv_color_t blend = lv_color_mix(readable, color, LV_MIN(weight, 255));
+        fill = Luminance(blend) + 0.05f;
+        if (LV_MAX(fill, surface) >= LV_MIN(fill, surface) * minimum)
+            return blend;
+    }
+    return readable;
 }
 
 /* Построенные страницы сохраняют ссылки на общие стили при смене палитры. */
 void Ui_ThemeSet(uint32_t rgb)
 {
-    lv_color_t background = lv_color_hex(rgb);
-    if (theme_ready && colors[UI_TONE_SCREEN].full == background.full)
+    lv_color_t background = Ui_ThemeBackground(rgb);
+    if (theme_ready && theme_rgb == rgb)
         return;
     if (!theme_ready) {
         for (unsigned index = 0; index < UI_TONE_COUNT; ++index)
@@ -30,20 +94,37 @@ void Ui_ThemeSet(uint32_t rgb)
         theme_ready = true;
     }
 
-    lv_color_t foreground = Ui_PaletteAccent(background);
+    theme_rgb = rgb;
+    lv_color_hsv_t hsv = lv_color_rgb_to_hsv((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+    unsigned hue = hsv.s > 8 ? hsv.h : 270;
+    lv_color_t foreground = Contrast(background, hue, 12);
     colors[UI_TONE_SCREEN] = background;
-    colors[UI_TONE_CARD] = lv_color_mix(foreground, background, 40);
-    colors[UI_TONE_ACTIVE] = lv_color_mix(foreground, background, 70);
-    colors[UI_TONE_ACCENT] = foreground;
-    colors[UI_TONE_MUTED] = lv_color_mix(foreground, background, 185);
-    for (unsigned index = 0; index < UI_TONE_MUTED; ++index) {
-        lv_color_t text = Ui_PaletteAccent(colors[index]);
-        lv_style_set_bg_color(&theme[index], colors[index]);
-        lv_style_set_border_color(&theme[index], text);
+    colors[UI_TONE_CARD] = lv_color_mix(foreground, background, 37);
+    colors[UI_TONE_ACTIVE] = lv_color_mix(foreground, background, 66);
+    colors[UI_TONE_ACCENT] = Contrast(background, hue, 29);
+    colors[UI_TONE_MUTED] = Contrast(background, hue, 19);
+    colors[UI_TONE_STATUS] = Contrast(background, (hue + 29) % 360, 32);
+    colors[UI_TONE_TEXT] = foreground;
+    colors[UI_TONE_LINE] = lv_color_mix(colors[UI_TONE_ACCENT], background, 108);
+    colors[UI_TONE_STATUS_TEXT] = colors[UI_TONE_STATUS];
+    for (unsigned index = 0; index < UI_TONE_COUNT; ++index) {
+        lv_color_t text = colors[index];
+        if (index <= UI_TONE_ACCENT || index == UI_TONE_STATUS) {
+            text = Contrast(colors[index], hue, index == UI_TONE_SCREEN ? 12 : 22);
+            lv_style_set_bg_color(&theme[index], colors[index]);
+            lv_style_set_border_color(&theme[index], index == UI_TONE_ACCENT || index == UI_TONE_STATUS ?
+                text : colors[UI_TONE_LINE]);
+        }
         lv_style_set_text_color(&theme[index], text);
     }
-    lv_style_set_text_color(&theme[UI_TONE_MUTED], colors[UI_TONE_MUTED]);
     lv_obj_report_style_change(NULL);
+}
+
+lv_color_t Ui_ThemeTone(UiTone_t tone)
+{
+    if (!theme_ready)
+        Ui_ThemeSet(BACKGROUND);
+    return colors[tone];
 }
 
 void Ui_ThemeStyle(lv_obj_t *object, UiTone_t tone, lv_style_selector_t selector)
@@ -51,25 +132,6 @@ void Ui_ThemeStyle(lv_obj_t *object, UiTone_t tone, lv_style_selector_t selector
     if (!theme_ready)
         Ui_ThemeSet(BACKGROUND);
     lv_obj_add_style(object, &theme[tone], selector);
-}
-
-/* Необычные акценты обозначают прикладное состояние и сохраняют свой цвет. */
-lv_color_t Ui_ThemeColor(uint32_t color)
-{
-    if (!theme_ready)
-        return lv_color_hex(color);
-    switch (color) {
-    case BACKGROUND: return colors[UI_TONE_SCREEN];
-    case CARD: return colors[UI_TONE_CARD];
-    case 0x416765:
-    case 0x42616a:
-    case 0x608887: return colors[UI_TONE_ACTIVE];
-    case 0x9ab4b7: return colors[UI_TONE_MUTED];
-    case INK: return lv_color_black();
-    case MINT:
-    case WHITE: return colors[UI_TONE_ACCENT];
-    default: return lv_color_hex(color);
-    }
 }
 
 /* Одно и то же значение сохраняет текущую область экрана чистой */
@@ -136,13 +198,13 @@ static void Digit(lv_draw_ctx_t *ctx, int x, int y, unsigned digit, lv_draw_line
 
 /* До трех цифр перед двоеточием для длительности до 180 минут */
 void Ui_DigitalTimeScaled(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, unsigned second,
-    uint32_t accent, int scale)
+    int scale)
 {
     lv_draw_line_dsc_t pen;
     lv_draw_line_dsc_init(&pen);
     pen.round_start = pen.round_end = 1;
     pen.width = 8 * scale / 100;
-    pen.color = Ui_ThemeColor(WHITE);
+    pen.color = Ui_ThemeTone(UI_TONE_TEXT);
     if (first >= 100) {
         center_x += 26 * scale / 100;
         Digit(ctx, center_x - 165 * scale / 100, top, first / 100, &pen, scale);
@@ -151,16 +213,16 @@ void Ui_DigitalTimeScaled(lv_draw_ctx_t *ctx, int center_x, int top, unsigned fi
     Digit(ctx, center_x - 59 * scale / 100, top, first % 10, &pen, scale);
     Digit(ctx, center_x + 17 * scale / 100, top, second / 10, &pen, scale);
     Digit(ctx, center_x + 70 * scale / 100, top, second % 10, &pen, scale);
-    pen.color = Ui_ThemeColor(accent);
+    pen.color = Ui_ThemeTone(UI_TONE_ACCENT);
     for (int y = 22; y <= 52; y += 30) {
         lv_point_t from = { center_x, top + y * scale / 100 }, to = { center_x, top + (y + 2) * scale / 100 };
         lv_draw_line(ctx, &pen, &from, &to);
     }
 }
 
-void Ui_DigitalTime(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, unsigned second, uint32_t accent)
+void Ui_DigitalTime(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, unsigned second)
 {
-    Ui_DigitalTimeScaled(ctx, center_x, top, first, second, accent, 100);
+    Ui_DigitalTimeScaled(ctx, center_x, top, first, second, 100);
 }
 
 /* Геометрия знака независима от шрифта и размера подписи */
@@ -190,8 +252,6 @@ static void DrawTransport(lv_event_t *event)
     else {
         lv_area_t mark = {x - 9, y - 9, x + 9, y + 9};
         fill.radius = control->glyph == TRANSPORT_RECORD ? LV_RADIUS_CIRCLE : 2;
-        if (control->glyph == TRANSPORT_RECORD)
-            fill.bg_color = lv_color_hex(0xff665f);
         lv_draw_rect(ctx, &fill, &mark);
     }
 }
@@ -209,5 +269,9 @@ void Ui_TransportUpdate(TransportButton_t *control, TransportGlyph_t glyph)
     if (glyph == control->glyph)
         return;
     control->glyph = glyph;
+    if (glyph == TRANSPORT_STOP || glyph == TRANSPORT_PAUSE)
+        lv_obj_add_state(control->button, LV_STATE_CHECKED);
+    else
+        lv_obj_clear_state(control->button, LV_STATE_CHECKED);
     lv_obj_invalidate(control->button);
 }

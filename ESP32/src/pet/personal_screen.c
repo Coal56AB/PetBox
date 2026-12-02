@@ -57,7 +57,6 @@ void PersonalScreen_Build(lv_obj_t *root, bool (*input_allowed)(void), void (*pl
 
     text = lv_label_create(viewport);
     lv_obj_set_width(text, lv_pct(100));
-    lv_obj_set_style_text_color(text, lv_color_hex(WHITE), 0);
     lv_obj_set_style_text_line_space(text, 3, 0);
     lv_label_set_long_mode(text, LV_LABEL_LONG_WRAP);
     lv_label_set_text_static(text, "");

@@ -11,7 +11,7 @@ LV_FONT_DECLARE(petbox_font);
 
 #include "clock_digits.inc"
 
-enum { CENTER = 180, RIM = 168, AMBER = 0xffba70, TICK_DIM = 0x42616a, WEATHER_Y = 214,
+enum { CENTER = 180, RIM = 168, WEATHER_Y = 214,
     WEATHER_ICON_WIDTH = 36, WEATHER_ICON_HEIGHT = 35, WEATHER_ICON_SCALE = 43, WEATHER_GAP = 3,
     COMPACT_WEATHER_Y = 224, COMPACT_ICON_WIDTH = 60, COMPACT_ICON_HEIGHT = 57, COMPACT_ICON_SCALE = 70,
     COMPACT_TIME_Y = 160, COMPACT_TIME_WEATHER_Y = 149, COMPACT_DIGIT_SCALE = 125,
@@ -52,7 +52,7 @@ static void DrawDial(lv_event_t *event)
         lv_point_t from = DialPoint(center, tick, RIM - (active ? 16 : major ? 11 : 4));
         lv_point_t to = DialPoint(center, tick, RIM);
         pen.width = active ? 5 : major ? 4 : 2;
-        pen.color = Ui_ThemeColor(active ? AMBER : tick < shown_second ? MINT : TICK_DIM);
+        pen.color = Ui_ThemeTone(active ? UI_TONE_ACCENT : tick < shown_second ? UI_TONE_TEXT : UI_TONE_LINE);
         lv_draw_line(ctx, &pen, &from, &to);
     }
     if (shown_minute < 0 || shown_text_font)
@@ -61,7 +61,7 @@ static void DrawDial(lv_event_t *event)
     int scale = shown_compact ? COMPACT_DIGIT_SCALE : 100;
     int top = shown_compact ? box.y1 + (shown_weather ? COMPACT_TIME_WEATHER_Y : COMPACT_TIME_Y) - 46 :
         center.y - (shown_weather ? 60 : 43);
-    Ui_DigitalTimeScaled(ctx, center.x, top, shown_minute / 60, shown_minute % 60, AMBER, scale);
+    Ui_DigitalTimeScaled(ctx, center.x, top, shown_minute / 60, shown_minute % 60, scale);
 }
 
 static void DrawWeatherIcon(lv_event_t *event)

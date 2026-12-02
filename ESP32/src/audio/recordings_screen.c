@@ -2,8 +2,7 @@
 
 #include "ui/widgets.h"
 
-enum { DELETE_CONFIRM_MS = 8000, DELETE_COLOR = 0x643a43, DELETE_ARMED_COLOR = 0x874c54,
-    DELETE_TEXT_COLOR = 0xffb39f };
+enum { DELETE_CONFIRM_MS = 8000 };
 typedef enum { RECORDINGS_PREVIOUS, RECORDINGS_NEXT, RECORDINGS_PLAY, RECORDINGS_DELETE } RecordingsAction_t;
 
 static App_t *device;
@@ -101,6 +100,7 @@ static lv_obj_t *Arrow(lv_obj_t *screen, int x, const char *caption, RecordingsA
     lv_obj_t *label = Button(screen, x, 120, 52, caption, action);
     lv_obj_t *button = lv_obj_get_parent(label);
     Ui_ThemeStyle(button, UI_TONE_SCREEN, LV_STATE_DISABLED);
+    Ui_ThemeStyle(label, UI_TONE_MUTED, LV_STATE_DISABLED);
     return button;
 }
 
@@ -121,9 +121,7 @@ void RecordingsScreen_Build(lv_obj_t *screen, App_t *app)
 
     delete_label.object = Button(screen, 180, 289, 164, "Удалить", RECORDINGS_DELETE);
     delete_button = lv_obj_get_parent(delete_label.object);
-    lv_obj_set_style_bg_color(delete_button, lv_color_hex(DELETE_COLOR), 0);
-    lv_obj_set_style_bg_color(delete_button, lv_color_hex(DELETE_ARMED_COLOR), LV_STATE_CHECKED);
-    lv_obj_set_style_text_color(delete_label.object, lv_color_hex(DELETE_TEXT_COLOR), 0);
+    Ui_ThemeStyle(delete_button, UI_TONE_STATUS, LV_STATE_CHECKED);
     RecordingsScreen_Refresh();
 }
 

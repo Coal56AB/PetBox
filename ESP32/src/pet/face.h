@@ -8,6 +8,8 @@
 void Face_Build(lv_obj_t *root, App_t *device);
 void Face_Draw(void);
 void Face_Palette(void);
+void Face_VisibleColors(const uint32_t palette[PET_COLOR_COUNT], lv_color_t colors[PET_COLOR_COUNT]);
+lv_color_t Face_PupilColor(lv_color_t eye);
 void Face_Wink(bool right);
 EyeHit_t Face_EyeAt(int x, int y);
 #ifdef PETBOX_FACE_GIFT

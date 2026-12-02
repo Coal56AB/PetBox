@@ -48,6 +48,8 @@ static TouchGesture_t touch;
 static bool screen_loading;
 static PetColor_t color_role;
 static uint32_t draft_colors[PET_COLOR_COUNT];   // RGB888 по детали лица
+static lv_color_t preview_colors[PET_COLOR_COUNT]; // Видимые цвета миниатюры по детали лица
+static lv_color_t preview_pupil;
 static lv_obj_t *role_buttons[PET_COLOR_COUNT];  // Кнопка выбора детали по PetColor_t
 static lv_obj_t *palette_preview;
 static lv_obj_t *sound_ring;
@@ -376,17 +378,6 @@ static lv_obj_t *Button(View_t *view, int x, int y, int width, const char *capti
     return label;
 }
 
-/* Цвет основной кнопки совпадает с цветом показаний утилиты */
-static lv_obj_t *AccentButton(View_t *view, int x, int y, int width, const char *caption, Action_t action, uint32_t color)
-{
-    lv_obj_t *label = Button(view, x, y, width, caption, action);
-    lv_obj_t *button = lv_obj_get_parent(label);
-    lv_obj_set_style_bg_color(button, lv_color_hex(color), 0);
-    lv_obj_set_style_bg_color(button, lv_color_hex(WHITE), LV_STATE_PRESSED);
-    lv_obj_set_style_text_color(label, lv_color_hex(INK), 0);
-    return label;
-}
-
 /* LVGL пропускает опрос при анимации. Снимок сенсора учитывает палец на стыке экранов */
 static void ScreenLoaded(lv_event_t *event)
 {
@@ -411,9 +402,9 @@ static void DrawSoundRing(lv_event_t *event)
     lv_draw_arc_dsc_t pen;
     lv_draw_arc_dsc_init(&pen);
     pen.width = 8;
-    pen.color = Ui_ThemeColor(CARD);
+    pen.color = Ui_ThemeTone(UI_TONE_CARD);
     lv_draw_arc(ctx, &pen, &center, 172, 0, 360);
-    pen.color = Ui_ThemeColor(MINT);
+    pen.color = Ui_ThemeTone(UI_TONE_ACCENT);
     if (ring_projection == BEARING_UNKNOWN)
         return;
 
@@ -577,23 +568,23 @@ static void RefreshTracks(void)
         TracksScreen_Selected(app->audio.track_number);
 }
 
-static void PrefsMark(lv_draw_ctx_t *context, int x, int y, int width, int height, int radius, uint32_t color)
+static void PrefsMark(lv_draw_ctx_t *context, int x, int y, int width, int height, int radius, UiTone_t tone)
 {
     lv_draw_rect_dsc_t fill;
     lv_draw_rect_dsc_init(&fill);
-    fill.bg_color = Ui_ThemeColor(color);
+    fill.bg_color = Ui_ThemeTone(tone);
     fill.radius = radius;
     lv_area_t box = {x, y, x + width - 1, y + height - 1};
     lv_draw_rect(context, &fill, &box);
 }
 
-static void PrefsStroke(lv_draw_ctx_t *context, lv_point_t from, lv_point_t to, uint32_t color)
+static void PrefsStroke(lv_draw_ctx_t *context, lv_point_t from, lv_point_t to, UiTone_t tone)
 {
     lv_draw_line_dsc_t line;
     lv_draw_line_dsc_init(&line);
     line.width = 2;
     line.round_start = line.round_end = true;
-    line.color = Ui_ThemeColor(color);
+    line.color = Ui_ThemeTone(tone);
     lv_draw_line(context, &line, &from, &to);
 }
 
@@ -611,20 +602,20 @@ static void PrefsClockSample(lv_draw_ctx_t *context, int x, int y)
             if (masks[digit] & (1u << segment)) {
                 lv_point_t from = {left + ends[segment][0], y + ends[segment][1]};
                 lv_point_t to = {left + ends[segment][2], y + ends[segment][3]};
-                PrefsStroke(context, from, to, WHITE);
+                PrefsStroke(context, from, to, UI_TONE_TEXT);
             }
         }
     }
 
-    PrefsMark(context, x + 45, y + 8, 4, 4, 2, 0xffba70);
-    PrefsMark(context, x + 45, y + 18, 4, 4, 2, 0xffba70);
+    PrefsMark(context, x + 45, y + 8, 4, 4, 2, UI_TONE_ACCENT);
+    PrefsMark(context, x + 45, y + 18, 4, 4, 2, UI_TONE_ACCENT);
 }
 
 /* Положение движка передает состояние двоичного параметра. */
 static void PrefsSwitch(lv_draw_ctx_t *context, int x, int y, bool enabled)
 {
-    PrefsMark(context, x, y - 10, 42, 20, 10, enabled ? 0x477867 : 0x375661);
-    PrefsMark(context, x + (enabled ? 24 : 4), y - 7, 14, 14, 7, enabled ? MINT : 0x9ab4b7);
+    PrefsMark(context, x, y - 10, 42, 20, 10, enabled ? UI_TONE_ACTIVE : UI_TONE_CARD);
+    PrefsMark(context, x + (enabled ? 24 : 4), y - 7, 14, 14, 7, enabled ? UI_TONE_ACCENT : UI_TONE_MUTED);
 }
 
 static void DrawPreference(lv_event_t *event)
@@ -645,32 +636,32 @@ static void DrawPreference(lv_event_t *event)
     else if (prefs_owner == RECORDER) {
         static const int heights[] = {10, 18, 26, 15, 8}; // Высота полос по порядку, пиксели
         for (unsigned bar = 0; bar < sizeof(heights) / sizeof(*heights); ++bar)
-            PrefsMark(context, x - 15 + (int)bar * 7, y - heights[bar] / 2, 3, heights[bar], 2, MINT);
+            PrefsMark(context, x - 15 + (int)bar * 7, y - heights[bar] / 2, 3, heights[bar], 2, UI_TONE_ACCENT);
         PrefsSwitch(context, box.x2 - 61, y, !(flags & UTILITY_RECORDER_NO_METER));
     }
     else if (prefs_owner == WEATHER_PAGE) {
-        PrefsMark(context, x - 11, y - 10, 22, 4, 2, MINT);
-        PrefsMark(context, x - 11, y - 2, 16, 3, 1, MINT);
+        PrefsMark(context, x - 11, y - 10, 22, 4, 2, UI_TONE_ACCENT);
+        PrefsMark(context, x - 11, y - 2, 16, 3, 1, UI_TONE_ACCENT);
         if (!(flags & UTILITY_WEATHER_COMPACT))
-            PrefsMark(context, x - 11, y + 6, 20, 3, 1, MINT);
+            PrefsMark(context, x - 11, y + 6, 20, 3, 1, UI_TONE_ACCENT);
     }
     else if (prefs_owner == TIMER || prefs_owner == CONNECTIONS) {
         lv_draw_arc_dsc_t outline;
         lv_draw_arc_dsc_init(&outline);
-        outline.color = Ui_ThemeColor(prefs_owner == CONNECTIONS ? 0x608887 : MINT);
+        outline.color = Ui_ThemeTone(prefs_owner == CONNECTIONS ? UI_TONE_LINE : UI_TONE_ACCENT);
         outline.width = 2;
         lv_point_t center = {x, y};
         lv_draw_arc(context, &outline, &center, 12, 0, 360);
         if (prefs_owner == CONNECTIONS) {
-            PrefsMark(context, x + 5, y - 11, 6, 6, 3, MINT);
+            PrefsMark(context, x + 5, y - 11, 6, 6, 3, UI_TONE_ACCENT);
             PrefsSwitch(context, box.x2 - 61, y, !(flags & UTILITY_CONNECTION_STATIC));
         }
         else {
             unsigned mode = (flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT;
             lv_point_t top = {x, y - 6};
             lv_point_t end = {x + (mode == TIMER_POMODORO ? -5 : 6), y + (mode == TIMER_STOPWATCH ? 3 : 0)};
-            PrefsStroke(context, top, center, MINT);
-            PrefsStroke(context, center, end, MINT);
+            PrefsStroke(context, top, center, UI_TONE_ACCENT);
+            PrefsStroke(context, center, end, UI_TONE_ACCENT);
         }
     }
 }
@@ -809,7 +800,7 @@ static void Build(Page_t id)
         view->detail.object = Ui_Label(view->root, 193, 270, "");
         timer_minus = lv_obj_get_parent(Button(view, 77, 233, 54, "-", LESS));
         timer_plus = lv_obj_get_parent(Button(view, 283, 233, 54, "+", MORE));
-        view->action.object = AccentButton(view, 180, 233, 128, "Старт", ACTION, 0xffba70);
+        view->action.object = Button(view, 180, 233, 128, "Старт", ACTION);
         Ui_TransportAttach(&timer_control, view->action.object, TRANSPORT_PLAY);
         Button(view, 113, 282, 98, "Сброс", SECONDARY);
         timer_mode.object = Button(view, 234, 282, 136, "Секундомер", TIMER_MODE);
@@ -821,9 +812,7 @@ static void Build(Page_t id)
         UtilityArt_Attach(view->root, ART_RECORDER);
         view->value.object = Ui_Label(view->root, 190, 270, "");
         view->detail.object = Ui_Label(view->root, 217, 300, "");
-        view->action.object = AccentButton(view, 180, 255, 180, "Запись", ACTION, 0x4c3035);
-        lv_obj_set_style_text_color(view->action.object, lv_color_hex(WHITE), 0);
-        lv_obj_set_style_bg_color(lv_obj_get_parent(view->action.object), lv_color_hex(0x71404a), LV_STATE_PRESSED);
+        view->action.object = Button(view, 180, 255, 180, "Запись", ACTION);
         Ui_TransportAttach(&record_control, view->action.object, TRANSPORT_RECORD);
         replay_action.object = Button(view, 125, 302, 110, "Прослушка", SECONDARY);
         Ui_TransportAttach(&replay_control, replay_action.object, TRANSPORT_PLAY);
@@ -836,7 +825,7 @@ static void Build(Page_t id)
         view->detail.object = Ui_Label(view->root, 226, 270, "");
         volume_minus = lv_obj_get_parent(Button(view, 78, 261, 52, "-", LESS));
         volume_plus = lv_obj_get_parent(Button(view, 282, 261, 52, "+", MORE));
-        view->action.object = AccentButton(view, 144, 261, 64, "", ACTION, 0xd4b9f4);
+        view->action.object = Button(view, 144, 261, 64, "", ACTION);
         Ui_TransportAttach(&player_control, view->action.object, TRANSPORT_PLAY);
         lv_obj_t *stop = Button(view, 216, 261, 64, "", SECONDARY);
         Ui_TransportAttach(&player_stop, stop, TRANSPORT_STOP);
@@ -852,7 +841,7 @@ static void Build(Page_t id)
     else if (id == SETTINGS) {
         UtilityArt_Attach(view->root, ART_SETTINGS);
         settings_title.object = title;
-        lv_obj_set_style_text_color(title, lv_color_hex(CORAL), LV_STATE_USER_1);
+        Ui_ThemeStyle(title, UI_TONE_STATUS_TEXT, LV_STATE_USER_1);
         view->value.object = Ui_Label(view->root, 108, 252, "");
         view->detail.object = Ui_Label(view->root, 143, 166, "");
         setting_minus = lv_obj_get_parent(Button(view, 60, 148, 48, "-", LESS));
@@ -1052,11 +1041,11 @@ static void SavePalette(void)
 }
 
 /* У каждой детали миниатюры те же назначение цвета и порядок слоев, что у лица */
-static void PreviewPart(lv_draw_ctx_t *ctx, int x, int y, int width, int height, uint32_t color)
+static void PreviewPart(lv_draw_ctx_t *ctx, int x, int y, int width, int height, lv_color_t color)
 {
     lv_draw_rect_dsc_t fill;
     lv_draw_rect_dsc_init(&fill);
-    fill.bg_color = lv_color_hex(color);
+    fill.bg_color = color;
     fill.bg_opa = LV_OPA_COVER;
     fill.radius = LV_RADIUS_CIRCLE;
     lv_area_t box = {x, y, x + width - 1, y + height - 1};
@@ -1069,19 +1058,28 @@ static void DrawPreview(lv_event_t *event)
     lv_obj_get_coords(lv_event_get_target(event), &area);
     lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(event);
     int x = area.x1, y = area.y1;
-    PreviewPart(ctx, x, y, lv_area_get_width(&area), lv_area_get_height(&area), draft_colors[COLOR_BACKGROUND]);
+    PreviewPart(ctx, x, y, lv_area_get_width(&area), lv_area_get_height(&area), preview_colors[COLOR_BACKGROUND]);
     for (int side = 0; side < 2; ++side) {
         int eye_x = x + 24 + 59 * side;
-        PreviewPart(ctx, eye_x + 2, y + 1, 21, 4, draft_colors[COLOR_BROWS]);
-        PreviewPart(ctx, eye_x, y + 9, 25, 28, draft_colors[COLOR_EYES]);
+        PreviewPart(ctx, eye_x + 2, y + 1, 21, 4, preview_colors[COLOR_BROWS]);
+        PreviewPart(ctx, eye_x, y + 9, 25, 28, preview_colors[COLOR_EYES]);
 #ifndef PETBOX_FACE_GIFT
-        PreviewPart(ctx, eye_x + 6, y + 16, 13, 14, INK);
-        PreviewPart(ctx, eye_x + 8, y + 17, 4, 4, draft_colors[COLOR_EYES]);
+        PreviewPart(ctx, eye_x + 6, y + 16, 13, 14, preview_pupil);
+        PreviewPart(ctx, eye_x + 8, y + 17, 4, 4, preview_colors[COLOR_EYES]);
+#else
+        PreviewPart(ctx, eye_x + 9, y + 17, 7, 11, preview_pupil);
 #endif
-        PreviewPart(ctx, eye_x - 7 + 12 * side, y + 38, 21, 6, draft_colors[COLOR_CHEEKS]);
+        PreviewPart(ctx, eye_x - 7 + 12 * side, y + 38, 21, 6, preview_colors[COLOR_CHEEKS]);
     }
-    PreviewPart(ctx, x + 53, y + 36, 26, 13, draft_colors[COLOR_EXPRESSION]);
-    PreviewPart(ctx, x + 51, y + 32, 30, 11, draft_colors[COLOR_BACKGROUND]);
+    PreviewPart(ctx, x + 53, y + 36, 26, 13, preview_colors[COLOR_EXPRESSION]);
+    PreviewPart(ctx, x + 51, y + 32, 30, 11, preview_colors[COLOR_BACKGROUND]);
+}
+
+static void PalettePreviewColors(void)
+{
+    Face_VisibleColors(draft_colors, preview_colors);
+    preview_pupil = Face_PupilColor(preview_colors[COLOR_EYES]);
+    lv_obj_invalidate(palette_preview);
 }
 
 /* Указатель меняет миниатюру, отпускание сохраняет выбранный цвет. */
@@ -1091,7 +1089,7 @@ static bool PaletteDrag(int x, int y, bool released)
     if (!PalettePicker_Drag(touch.origin_x, touch.origin_y, x, y, &draft_colors[color_role]))
         return false;
     if (previous != draft_colors[color_role])
-        lv_obj_invalidate(palette_preview);
+        PalettePreviewColors();
     if (released)
         SavePalette();
     return true;
@@ -1103,7 +1101,7 @@ static void ShowPalette(void)
     for (unsigned role = 0; role < PET_COLOR_COUNT; ++role)
         lv_obj_set_style_border_width(role_buttons[role], role == color_role ? 2 : 0, 0);
     PalettePicker_Color(draft_colors[color_role]);
-    lv_obj_invalidate(palette_preview);
+    PalettePreviewColors();
 }
 
 static void BuildPalette(View_t *view)
