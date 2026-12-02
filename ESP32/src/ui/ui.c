@@ -5,6 +5,7 @@
 #include "pet/name_screen.h"
 #include "pet/night_screen.h"
 #include "pet/personal_screen.h"
+#include "palette_picker.h"
 #include "widgets.h"
 #include "clock_face.h"
 #include "utility_art.h"
@@ -48,7 +49,6 @@ static bool screen_loading;
 static PetColor_t color_role;
 static uint32_t draft_colors[PET_COLOR_COUNT];   // RGB888 по детали лица
 static lv_obj_t *role_buttons[PET_COLOR_COUNT];  // Кнопка выбора детали по PetColor_t
-static lv_obj_t *channels[3];                    // Ползунки красного, зеленого и синего каналов
 static lv_obj_t *palette_preview;
 static lv_obj_t *sound_ring;
 static SoundBearing_t ring_projection = BEARING_UNKNOWN;
@@ -1035,11 +1035,29 @@ static void ApplyUtilityStyle(Page_t id)
     lv_obj_invalidate(view->root);
 }
 
+/* Настройки и палитра используют фон лица, а подписи на самом фоне остаются читаемыми. */
+static void ApplySettingsBackground(Page_t id)
+{
+    if (id != SETTINGS && id != PALETTE)
+        return;
+    View_t *view = &pages[id];
+    lv_color_t background = lv_color_hex(Settings_Color(&app->settings, COLOR_BACKGROUND));
+    bool light = lv_color_brightness(background) > 145;
+    lv_obj_set_style_bg_color(view->root, background, LV_PART_MAIN);
+    for (uint32_t index = 0; index < lv_obj_get_child_cnt(view->root); ++index) {
+        lv_obj_t *child = lv_obj_get_child(view->root, (int32_t)index);
+        if (lv_obj_check_type(child, &lv_label_class))
+            lv_obj_set_style_text_color(child, lv_color_hex(light ? INK : child == view->detail.object ? MINT : WHITE),
+                LV_PART_MAIN);
+    }
+}
+
 /* Обновление рабочей палитры заканчивает одно изменение в NVS */
 static void SavePalette(void)
 {
     App_SetPalette(app, draft_colors);
     Face_Palette();
+    ApplySettingsBackground(PALETTE);
 }
 
 /* У каждой детали миниатюры те же назначение цвета и порядок слоев, что у лица */
@@ -1065,48 +1083,35 @@ static void DrawPreview(lv_event_t *event)
         int eye_x = x + 24 + 59 * side;
         PreviewPart(ctx, eye_x + 2, y + 1, 21, 4, draft_colors[COLOR_BROWS]);
         PreviewPart(ctx, eye_x, y + 9, 25, 28, draft_colors[COLOR_EYES]);
+#ifndef PETBOX_FACE_GIFT
         PreviewPart(ctx, eye_x + 6, y + 16, 13, 14, INK);
         PreviewPart(ctx, eye_x + 8, y + 17, 4, 4, draft_colors[COLOR_EYES]);
+#endif
         PreviewPart(ctx, eye_x - 7 + 12 * side, y + 38, 21, 6, draft_colors[COLOR_CHEEKS]);
     }
     PreviewPart(ctx, x + 53, y + 36, 26, 13, draft_colors[COLOR_EXPRESSION]);
     PreviewPart(ctx, x + 51, y + 32, 30, 11, draft_colors[COLOR_BACKGROUND]);
 }
 
-/* Шкала получает конечную координату только после проверки жеста */
-static void PaletteRelease(int x)
+/* Указатель меняет миниатюру, отпускание сохраняет выбранный цвет. */
+static bool PaletteDrag(int x, int y, bool released)
 {
-    for (unsigned channel = 0; channel < 3; ++channel) {
-        lv_obj_t *slider = channels[channel];
-        lv_area_t area;
-        lv_obj_get_click_area(slider, &area);
-        if (touch.origin_x < area.x1 || touch.origin_x > area.x2 ||
-            touch.origin_y < area.y1 || touch.origin_y > area.y2)
-            continue;
-
-        lv_obj_get_coords(slider, &area);
-        int left = area.x1 + lv_obj_get_style_pad_left(slider, LV_PART_MAIN);
-        int width = lv_area_get_width(&area) - (left - area.x1) -
-            lv_obj_get_style_pad_right(slider, LV_PART_MAIN);
-        uint32_t value = LV_CLAMP(0, ((x - left) * 255 + width / 2) / width, 255);
-        unsigned shift = 16 - 8 * channel;
-        draft_colors[color_role] = (draft_colors[color_role] & ~(0xffu << shift)) | (value << shift);
-        lv_slider_set_value(slider, value, LV_ANIM_OFF);
+    uint32_t previous = draft_colors[color_role];
+    if (!PalettePicker_Drag(touch.origin_x, touch.origin_y, x, y, &draft_colors[color_role]))
+        return false;
+    if (previous != draft_colors[color_role])
         lv_obj_invalidate(palette_preview);
+    if (released)
         SavePalette();
-        return;
-    }
+    return true;
 }
 
-/* Выбранная деталь получает обводку, компоненты RGB следуют за ее цветом */
+/* Выбранная деталь получает обводку, указатели следуют за ее цветом. */
 static void ShowPalette(void)
 {
     for (unsigned role = 0; role < PET_COLOR_COUNT; ++role)
         lv_obj_set_style_border_width(role_buttons[role], role == color_role ? 2 : 0, 0);
-    for (unsigned channel = 0; channel < 3; ++channel) {
-        unsigned shift = 16 - 8 * channel;
-        lv_slider_set_value(channels[channel], (draft_colors[color_role] >> shift) & 255, LV_ANIM_OFF);
-    }
+    PalettePicker_Color(draft_colors[color_role]);
     lv_obj_invalidate(palette_preview);
 }
 
@@ -1130,23 +1135,7 @@ static void BuildPalette(View_t *view)
         lv_obj_set_style_border_color(role_buttons[role], lv_color_hex(MINT), 0);
     }
 
-    static const char *const names[] = {"R", "G", "B"};
-    static const unsigned tint[] = {0xef847c, 0x7ad59c, 0x79aee5};
-    for (unsigned channel = 0; channel < 3; ++channel) {
-        int y = 199 + 32 * channel;
-        lv_obj_t *label = Ui_Label(view->root, y, 35, names[channel]);
-        lv_obj_set_x(label, -118);
-        lv_obj_t *slider = lv_slider_create(view->root);
-        channels[channel] = slider;
-        lv_obj_clear_flag(slider, LV_OBJ_FLAG_CLICKABLE);
-        lv_slider_set_range(slider, 0, 255);
-        lv_obj_set_pos(slider, 96, y - 5);
-        lv_obj_set_size(slider, 188, 10);
-        lv_obj_set_ext_click_area(slider, 9);
-        lv_obj_set_style_bg_color(slider, lv_color_hex(CARD), LV_PART_MAIN);
-        lv_obj_set_style_bg_color(slider, lv_color_hex(tint[channel]), LV_PART_INDICATOR);
-        lv_obj_set_style_bg_color(slider, lv_color_hex(tint[channel]), LV_PART_KNOB);
-    }
+    PalettePicker_Build(view->root);
     lv_obj_set_height(lv_obj_get_parent(Button(view, 180, 312, 140, "Исходная", PALETTE_RESET)), 36);
 }
 
@@ -1185,6 +1174,9 @@ void Ui_Touch(bool down, int x, int y)
     bool released = touch.down && !down;
     EyeHit_t eye = face && down && !touch.down ? Face_EyeAt(x, y) : EYE_OUTSIDE;
     TouchAction_t action = Gesture_Sample(&touch, face, down, x, y, eye, now);
+
+    if (page == PALETTE && ((down && touch.down) || released) && PaletteDrag(x, y, released))
+        return;
 
     /* Движение отменяет контакт LVGL до событий кнопки. */
     bool note_scroll = page == PERSONAL_PAGE && abs(y - touch.origin_y) > abs(x - touch.origin_x);
@@ -1249,8 +1241,6 @@ void Ui_Touch(bool down, int x, int y)
             target = FACE;
         else if (action == TOUCH_SWIPE_RIGHT)
             target = SETTINGS;
-        else
-            PaletteRelease(x);
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE)) {
@@ -1657,6 +1647,7 @@ void Ui_Update(void)
             pages[page] = (View_t){0};
             Build(page);
         }
+        ApplySettingsBackground(page);
         if (IsUtility(page) || page == DIAGNOSTICS)
             ApplyUtilityStyle(page);
         if (page == UTILITY_PREFS)

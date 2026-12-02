@@ -3,8 +3,13 @@
 #include <string.h>
 
 const uint32_t pet_default_colors[PET_COLOR_COUNT] = {
+#ifdef PETBOX_FACE_GIFT
+    [COLOR_EYES] = 0xf2bee8, [COLOR_EXPRESSION] = 0xf2bee8, [COLOR_CHEEKS] = 0xb67291,
+    [COLOR_BACKGROUND] = 0x08070b, [COLOR_BROWS] = 0xc48eaf
+#else
     [COLOR_EYES] = 0xf3f2db, [COLOR_EXPRESSION] = 0x9fe5cd, [COLOR_CHEEKS] = 0xe7a49b,
     [COLOR_BACKGROUND] = 0x142932, [COLOR_BROWS] = 0x9fe5cd
+#endif
 };
 _Static_assert(SETTINGS_EXTRA_COLOR_BYTES == 3 * (PET_COLOR_COUNT - COLOR_BACKGROUND), "Extra colors layout");
 

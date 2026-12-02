@@ -1,4 +1,4 @@
-#include "face.h"
+#include "pet/face.h"
 #include "ui/widgets.h"
 
 #include <math.h>
@@ -12,8 +12,10 @@ typedef struct {
 static App_t *app;
 static lv_obj_t *face_root;
 static int64_t hint_until_ms;
-static Shape_t tongue;
-static Shape_t eyes[2], pupils[2], glints[2], cheeks[2], brows[2], mouth, mouth_cover;
+static Shape_t eyes[2], cheeks[2], brows[2], mouth;
+#ifndef PETBOX_FACE_GIFT
+static Shape_t pupils[2], glints[2], tongue, mouth_cover;
+#endif
 static Face_t pose;
 static unsigned wink_side;
 static Label_t face_charge;
@@ -94,6 +96,183 @@ static EyeKind_t EyeKind(PetMood_t mood, unsigned side)
     }
 }
 
+#ifdef PETBOX_FACE_GIFT
+/* Координаты контуров заданы в процентах прямоугольника. */
+static void Gift_Path(lv_event_t *event, const lv_point_t *path, unsigned count,
+    bool mirror, lv_color_t color, unsigned stroke, bool fill)
+{
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    int w = lv_area_get_width(&box) - 1;
+    int h = lv_area_get_height(&box) - 1;
+    lv_point_t points[16]; // Точки по индексу вершины контура.
+    if (count > sizeof(points) / sizeof(*points))
+        return;
+    for (unsigned i = 0; i < count; ++i) {
+        points[i].x = box.x1 + (mirror ? 100 - path[i].x : path[i].x) * w / 100;
+        points[i].y = box.y1 + path[i].y * h / 100;
+    }
+    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
+    if (fill) {
+        lv_draw_line_dsc_t fill_pen;
+        lv_draw_line_dsc_init(&fill_pen);
+        fill_pen.color = color;
+        fill_pen.width = 1;
+        for (int y = box.y1; y <= box.y2; ++y) {
+            int crossings[sizeof(points) / sizeof(*points)]; // Пересечения по возрастанию координаты.
+            unsigned used = 0;
+            for (unsigned i = 0; i < count; ++i) {
+                lv_point_t a = points[i];
+                lv_point_t b = points[(i + 1) % count];
+                if (!((a.y <= y && y < b.y) || (b.y <= y && y < a.y)))
+                    continue;
+                int x = a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
+                unsigned j = used++;
+                while (j && crossings[j - 1] > x) {
+                    crossings[j] = crossings[j - 1];
+                    --j;
+                }
+                crossings[j] = x;
+            }
+            for (unsigned i = 1; i < used; i += 2) {
+                lv_point_t a = {crossings[i - 1], y};
+                lv_point_t b = {crossings[i], y};
+                lv_draw_line(context, &fill_pen, &a, &b);
+            }
+        }
+    }
+    lv_draw_line_dsc_t pen;
+    lv_draw_line_dsc_init(&pen);
+    pen.color = color;
+    pen.width = stroke;
+    pen.round_start = true;
+    pen.round_end = true;
+    for (unsigned i = 1; i < count; ++i)
+        lv_draw_line(context, &pen, &points[i - 1], &points[i]);
+    if (fill)
+        lv_draw_line(context, &pen, &points[count - 1], &points[0]);
+}
+
+/* Границы ряда используются при отрисовке овала и проверке касания. */
+static bool Gift_OvalSpan(const lv_area_t *box, int y, int tilt, bool soft, float *left, float *right)
+{
+    float rx = lv_area_get_width(box) * 0.46f;
+    float ry = lv_area_get_height(box) * 0.48f;
+    float cy = (box->y1 + box->y2) * 0.5f;
+    float v = (y - cy) / ry;
+    if (fabsf(v) >= 1)
+        return false;
+    float round = sqrtf(1 - v * v);
+    float radius = rx * (soft ? round + 0.28f * (sqrtf(round) - round) : round);
+    float center = (box->x1 + box->x2) * 0.5f + tilt * v;
+    *left = center - radius;
+    *right = center + radius;
+    return true;
+}
+
+/* Краевые пиксели каждого ряда сглаживают эллипс. */
+static void Gift_Oval(lv_event_t *event, lv_color_t color, int tilt, bool soft)
+{
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
+    int start = LV_MAX(box.y1, context->clip_area->y1);
+    int end = LV_MIN(box.y2, context->clip_area->y2);
+
+    lv_draw_rect_dsc_t edge;
+    lv_draw_rect_dsc_init(&edge);
+    edge.bg_color = color;
+    for (int y = start; y <= end; ++y) {
+        float left, right;
+        if (!Gift_OvalSpan(&box, y, tilt, soft, &left, &right))
+            continue;
+        int x1 = (int)ceilf(left), x2 = (int)floorf(right);
+        if (x1 > x2)
+            continue;
+        lv_area_t row = {x1, y, x2, y};
+        edge.bg_opa = LV_OPA_COVER;
+        lv_draw_rect(context, &edge, &row);
+        lv_area_t a = {x1 - 1, y, x1 - 1, y};
+        lv_area_t b = {x2 + 1, y, x2 + 1, y};
+        edge.bg_opa = (lv_opa_t)((x1 - left) * LV_OPA_COVER);
+        lv_draw_rect(context, &edge, &a);
+        edge.bg_opa = (lv_opa_t)((right - x2) * LV_OPA_COVER);
+        lv_draw_rect(context, &edge, &b);
+    }
+}
+
+/* У открытого глаза мягкий овал, у смеха и подмигивания короткое веко. */
+static void Gift_Eye(lv_event_t *event, EyeKind_t kind, unsigned side)
+{
+    static const lv_point_t laugh[] = {{10,72},{20,55},{30,44},{40,37},{50,35},
+        {60,37},{70,44},{80,55},{90,71}};
+    static const lv_point_t wink[] = {{10,53},{21,63},{33,69},{45,71},{56,70},
+        {68,65},{79,57},{90,49}};
+    lv_color_t pink = lv_color_hex(Settings_Color(&app->settings, COLOR_EYES));
+    if (kind == OPEN_EYE)
+        Gift_Oval(event, pink, side ? 2 : -2, true);
+    else if (app->pet.mood == PET_WINK || app->pet.mood == PET_SLEEP)
+        Gift_Path(event, wink, sizeof(wink) / sizeof(*wink), side, pink, 8, false);
+    else
+        Gift_Path(event, laugh, sizeof(laugh) / sizeof(*laugh), side, pink, 9, false);
+}
+
+/* Брови и щеки получают независимые цвета палитры. */
+static void Gift_Brow(lv_event_t *event)
+{
+    static const lv_point_t brow[] = {{14,61},{26,51},{38,44},{50,41},{63,42},{75,47},{86,55}};
+    unsigned side = (unsigned)(uintptr_t)lv_event_get_user_data(event);
+    lv_color_t color = lv_color_hex(Settings_Color(&app->settings, COLOR_BROWS));
+    Gift_Path(event, brow, sizeof(brow) / sizeof(*brow), side, color, 5, false);
+}
+
+static void Gift_Cheek(lv_event_t *event)
+{
+    lv_color_t color = lv_color_hex(Settings_Color(&app->settings, COLOR_CHEEKS));
+    Gift_Oval(event, color, 0, false);
+}
+
+/* Речь, удивление и зевок открывают рот. */
+static bool Gift_OpenMouth(PetMood_t mood)
+{
+    return mood == PET_TALK || mood == PET_SURPRISED || mood == PET_DROWSY || mood == PET_DIZZY;
+}
+
+static void Gift_Mouth(lv_event_t *event)
+{
+    static const lv_point_t smile[] = {{5,22},{17,32},{29,39},{43,42},{57,42},{71,39},{83,32},
+        {95,22},{91,44},{82,62},{69,75},{56,82},{44,82},{31,75},{18,62},{9,44}};
+    static const lv_point_t calm[] = {{10,25},{17,42},{26,53},{35,58},{43,56},{50,46},
+        {57,56},{65,58},{74,53},{83,42},{90,25}};
+    lv_color_t pink = lv_color_hex(Settings_Color(&app->settings, COLOR_EXPRESSION));
+    if (app->pet.mood == PET_GIGGLE)
+        Gift_Path(event, smile, sizeof(smile) / sizeof(*smile), false, pink, 3, true);
+    else if (Gift_OpenMouth(app->pet.mood))
+        Gift_Oval(event, pink, 0, false);
+    else
+        Gift_Path(event, calm, sizeof(calm) / sizeof(*calm), false, pink, 7, false);
+}
+
+/* Выражения используют ту же позу, что и штатное лицо. */
+static void Gift_PlaceEye(unsigned side, int head_x, int head_y, PetMood_t mood)
+{
+    int sign = side ? 1 : -1;
+    int x = 180 + sign * 49 + head_x, y = 158 + head_y;
+    EyeKind_t kind = EyeKind(mood, side);
+    bool laughing = mood == PET_GIGGLE;
+    int height = 46, width = 54;
+    if (kind == OPEN_EYE) {
+        height = fmaxf(6, fminf(76, pose.eye * 2.60f));
+        width = 53 + (int)(pose.width - 24);
+    }
+    else if (mood == PET_SLEEP)
+        height = 22;
+    Place(&eyes[side], x, y, width, height);
+    Place(&cheeks[side], x + sign * 13, y + 52, laughing ? 44 : 40, laughing ? 20 : 18);
+    Place(&brows[side], x - sign * 2, y - 46 + sign * pose.tilt / 5, 29, 15);
+}
+#endif
+
 /* Контуры занимают малую область каждого глаза, точки заданы в процентах */
 static void DrawEye(lv_event_t *event)
 {
@@ -116,8 +295,15 @@ static void DrawEye(lv_event_t *event)
     };
     unsigned side = (unsigned)(uintptr_t)lv_event_get_user_data(event);
     EyeKind_t kind = EyeKind(app->pet.mood, side);
+#ifdef PETBOX_FACE_GIFT
+    if (kind == OPEN_EYE || kind == ARC_EYE || app->pet.mood == PET_GIGGLE) {
+        Gift_Eye(event, kind, side);
+        return;
+    }
+#else
     if (kind == OPEN_EYE)
         return;
+#endif
 
     lv_area_t box;
     lv_obj_get_coords(lv_event_get_target(event), &box);
@@ -126,7 +312,7 @@ static void DrawEye(lv_event_t *event)
     pen.width = kind == SPIRAL_EYE ? 5 : 7;
     pen.round_start = true;
     pen.round_end = true;
-    pen.color = lv_color_hex(app->settings.colors[COLOR_EYES]);
+    pen.color = lv_color_hex(Settings_Color(&app->settings, COLOR_EYES));
     int width = lv_area_get_width(&box) - pen.width;
     int height = lv_area_get_height(&box) - pen.width;
     lv_point_t previous = {0};
@@ -142,7 +328,7 @@ static void DrawEye(lv_event_t *event)
     }
 }
 
-/* Сплошная заливка нужна только открытому глазу со зрачком */
+/* Смена выражения обновляет контуры и видимость деталей. */
 static void StyleFace(PetMood_t mood)
 {
     static int last_mood = -1;
@@ -152,6 +338,7 @@ static void StyleFace(PetMood_t mood)
     last_mood = mood;
     last_wink_side = wink_side;
     for (unsigned side = 0; side < 2; ++side) {
+#ifndef PETBOX_FACE_GIFT
         bool open = EyeKind(mood, side) == OPEN_EYE;
         lv_obj_set_style_bg_opa(eyes[side].object, open ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_MAIN);
         if (open) {
@@ -162,12 +349,17 @@ static void StyleFace(PetMood_t mood)
             lv_obj_add_flag(pupils[side].object, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(glints[side].object, LV_OBJ_FLAG_HIDDEN);
         }
+#endif
         lv_obj_invalidate(eyes[side].object);
     }
+#ifdef PETBOX_FACE_GIFT
+    lv_obj_invalidate(mouth.object);
+#else
     if (mood == PET_GIGGLE || mood == PET_TALK)
         lv_obj_clear_flag(tongue.object, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(tongue.object, LV_OBJ_FLAG_HIDDEN);
+#endif
 }
 
 static void HintShape(lv_draw_ctx_t *context, lv_area_t box, int radius, lv_color_t color)
@@ -285,6 +477,18 @@ void Face_Draw(void)
     StyleFace(mood);
     int head_x = (int)(pose.x * 0.6f);
     int head_y = (int)(pose.y * 0.6f + pose.lift);
+#ifdef PETBOX_FACE_GIFT
+    for (unsigned side = 0; side < 2; ++side)
+        Gift_PlaceEye(side, head_x, head_y, mood);
+
+    int mouth_w = mood == PET_GIGGLE ? 51 : 38;
+    int mouth_h = mood == PET_GIGGLE ? 31 : 21;
+    if (Gift_OpenMouth(mood)) {
+        mouth_w = mood == PET_TALK ? 30 : 23;
+        mouth_h = 6 + (int)pose.mouth;
+    }
+    Place(&mouth, 180 + head_x, 234 + head_y, mouth_w, mouth_h);
+#else
     for (unsigned side = 0; side < 2; ++side) {
         int sign = side ? 1 : -1;
         int x = 180 + sign * 64 + head_x, y = 157 + head_y;
@@ -307,6 +511,7 @@ void Face_Draw(void)
     if (mood == PET_GIGGLE || mood == PET_TALK)
         Place(&tongue, 180 + head_x, 217 + head_y + pose.mouth / 2, mouth_w / 2, fmaxf(4, pose.mouth * 0.6f));
     Place(&mouth_cover, 180 + head_x, 202 + head_y, 35 + pose.smile, 2 * pose.smile);
+#endif
 }
 
 /* Главная страница и постоянные детали лица */
@@ -321,12 +526,25 @@ void Face_Build(lv_obj_t *root, App_t *device)
         InitShape(&brows[side], Settings_Color(&app->settings, COLOR_BROWS));
         InitShape(&eyes[side], app->settings.colors[COLOR_EYES]);
         lv_obj_add_event_cb(eyes[side].object, DrawEye, LV_EVENT_DRAW_MAIN_END, (void *)(uintptr_t)side);
+#ifdef PETBOX_FACE_GIFT
+        lv_obj_set_style_bg_opa(eyes[side].object, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(cheeks[side].object, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(brows[side].object, LV_OPA_TRANSP, 0);
+        lv_obj_add_event_cb(cheeks[side].object, Gift_Cheek, LV_EVENT_DRAW_MAIN_END, NULL);
+        lv_obj_add_event_cb(brows[side].object, Gift_Brow, LV_EVENT_DRAW_MAIN_END, (void *)(uintptr_t)side);
+#else
         InitShape(&pupils[side], INK);
         InitShape(&glints[side], app->settings.colors[COLOR_EYES]);
+#endif
     }
     InitShape(&mouth, app->settings.colors[COLOR_EXPRESSION]);
+#ifdef PETBOX_FACE_GIFT
+    lv_obj_set_style_bg_opa(mouth.object, LV_OPA_TRANSP, 0);
+    lv_obj_add_event_cb(mouth.object, Gift_Mouth, LV_EVENT_DRAW_MAIN_END, NULL);
+#else
     InitShape(&mouth_cover, background);
     InitShape(&tongue, app->settings.colors[COLOR_CHEEKS]);
+#endif
     charge_icon = lv_obj_create(face_root);
     lv_obj_remove_style_all(charge_icon);
     lv_obj_set_pos(charge_icon, 137, CHARGE_TOP_PX + 6);
@@ -366,6 +584,19 @@ EyeHit_t Face_EyeAt(int x, int y)
 {
     for (unsigned side = 0; side < 2; ++side) {
         const Shape_t *shape = &eyes[side];
+#ifdef PETBOX_FACE_GIFT
+        if (shape->w < 1 || shape->h < 1 || x < shape->x || x >= shape->x + shape->w ||
+            y < shape->y || y >= shape->y + shape->h)
+            continue;
+        if (EyeKind(app->pet.mood, side) == OPEN_EYE) {
+            lv_area_t box = {shape->x, shape->y, shape->x + shape->w - 1, shape->y + shape->h - 1};
+            float left, right;
+            if (!Gift_OvalSpan(&box, y, side ? 2 : -2, true, &left, &right) ||
+                x < floorf(left) || x > ceilf(right))
+                continue;
+        }
+        return side ? EYE_RIGHT : EYE_LEFT;
+#else
         int rx = shape->w / 2, ry = shape->h / 2;
         if (rx < 1 || ry < 1)
             continue;
@@ -374,6 +605,7 @@ EyeHit_t Face_EyeAt(int x, int y)
             continue;
         if (dx * dx * ry * ry + dy * dy * rx * rx <= rx * rx * ry * ry)
             return side ? EYE_RIGHT : EYE_LEFT;
+#endif
     }
     return EYE_OUTSIDE;
 }
@@ -387,17 +619,29 @@ void Face_Palette(void)
 {
     lv_color_t background = lv_color_hex(Settings_Color(&app->settings, COLOR_BACKGROUND));
     lv_obj_set_style_bg_color(face_root, background, LV_PART_MAIN);
+#ifndef PETBOX_FACE_GIFT
     lv_obj_set_style_bg_color(mouth_cover.object, background, LV_PART_MAIN);
+#endif
     lv_color_t charge = lv_color_hex(lv_color_brightness(background) > 145 ? INK : MINT);
     lv_obj_set_style_border_color(charge_icon, charge, LV_PART_MAIN);
     lv_obj_set_style_bg_color(charge_fill, charge, LV_PART_MAIN);
     lv_obj_set_style_text_color(face_charge.object, charge, LV_PART_MAIN);
     for (unsigned side = 0; side < 2; ++side) {
+#ifdef PETBOX_FACE_GIFT
+        lv_obj_invalidate(eyes[side].object);
+        lv_obj_invalidate(brows[side].object);
+        lv_obj_invalidate(cheeks[side].object);
+#else
         lv_obj_set_style_bg_color(eyes[side].object, lv_color_hex(app->settings.colors[COLOR_EYES]), 0);
         lv_obj_set_style_bg_color(glints[side].object, lv_color_hex(app->settings.colors[COLOR_EYES]), 0);
         lv_obj_set_style_bg_color(brows[side].object, lv_color_hex(Settings_Color(&app->settings, COLOR_BROWS)), 0);
         lv_obj_set_style_bg_color(cheeks[side].object, lv_color_hex(app->settings.colors[COLOR_CHEEKS]), 0);
+#endif
     }
+#ifdef PETBOX_FACE_GIFT
+    lv_obj_invalidate(mouth.object);
+#else
     lv_obj_set_style_bg_color(mouth.object, lv_color_hex(app->settings.colors[COLOR_EXPRESSION]), 0);
     lv_obj_set_style_bg_color(tongue.object, lv_color_hex(app->settings.colors[COLOR_CHEEKS]), 0);
+#endif
 }
