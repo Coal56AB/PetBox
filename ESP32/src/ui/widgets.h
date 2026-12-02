@@ -14,6 +14,8 @@ enum { BACKGROUND = 0x142932, CARD = 0x254652, MINT = 0x9fe5cd, INK = 0x142d35,
 void Ui_Text(Label_t *label, const char *format, ...);
 lv_obj_t *Ui_Label(lv_obj_t *parent, int center_y, int width, const char *caption);
 lv_obj_t *Ui_Button(lv_obj_t *parent, int x, int y, int width, const char *caption);
+/* Контрастная подпись сохраняет оттенок фона. */
+lv_color_t Ui_PaletteAccent(lv_color_t background);
 void Ui_DigitalTime(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, unsigned second, uint32_t accent);
 /* Масштаб сегментов и промежутков задан в процентах. */
 void Ui_DigitalTimeScaled(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, unsigned second,

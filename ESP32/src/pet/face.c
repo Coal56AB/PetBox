@@ -464,7 +464,7 @@ static void DrawMenuHint(lv_event_t *event)
     int edge = games ? box.x2 : box.x1, direction = games ? -1 : 1;
     int center_y = box.y1 + HINT_HEIGHT / 2;
     lv_color_t background = lv_color_hex(Settings_Color(&app->settings, COLOR_BACKGROUND));
-    lv_color_t color = lv_color_brightness(background) > 145 ? lv_color_hex(INK) : lv_color_hex(games ? 0xffba70 : MINT);
+    lv_color_t color = Ui_PaletteAccent(background);
     lv_draw_arc_dsc_t divider;
     lv_draw_arc_dsc_init(&divider);
     divider.color = color;
@@ -600,13 +600,11 @@ void Face_Build(lv_obj_t *root, App_t *device)
     lv_obj_set_size(charge_icon, 28, 14);
     lv_obj_set_style_radius(charge_icon, 3, 0);
     lv_obj_set_style_border_width(charge_icon, 1, 0);
-    lv_obj_set_style_border_color(charge_icon, lv_color_hex(MINT), 0);
     lv_obj_clear_flag(charge_icon, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     charge_fill = lv_obj_create(charge_icon);
     lv_obj_remove_style_all(charge_fill);
     lv_obj_set_pos(charge_fill, 2, 2);
     lv_obj_set_size(charge_fill, 0, 8);
-    lv_obj_set_style_bg_color(charge_fill, lv_color_hex(MINT), 0);
     lv_obj_set_style_bg_opa(charge_fill, LV_OPA_COVER, 0);
     face_charge.object = Ui_Label(face_root, CHARGE_TOP_PX + 13, 66, "");
     lv_obj_set_x(face_charge.object, 22);
@@ -671,7 +669,7 @@ void Face_Palette(void)
 #ifndef PETBOX_FACE_GIFT
     lv_obj_set_style_bg_color(mouth_cover.object, background, LV_PART_MAIN);
 #endif
-    lv_color_t charge = lv_color_hex(lv_color_brightness(background) > 145 ? INK : MINT);
+    lv_color_t charge = Ui_PaletteAccent(background);
     lv_obj_set_style_border_color(charge_icon, charge, LV_PART_MAIN);
     lv_obj_set_style_bg_color(charge_fill, charge, LV_PART_MAIN);
     lv_obj_set_style_text_color(face_charge.object, charge, LV_PART_MAIN);

@@ -4,6 +4,12 @@
 #include <stdio.h>
 #include <string.h>
 
+lv_color_t Ui_PaletteAccent(lv_color_t background)
+{
+    lv_color_t contrast = lv_color_brightness(background) > 128 ? lv_color_black() : lv_color_white();
+    return lv_color_mix(contrast, background, 225);
+}
+
 /* Одно и то же значение сохраняет текущую область экрана чистой */
 void Ui_Text(Label_t *label, const char *format, ...)
 {

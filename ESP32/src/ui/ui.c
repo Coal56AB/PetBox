@@ -1049,20 +1049,32 @@ static void ApplyUtilityStyle(Page_t id)
     lv_obj_invalidate(view->root);
 }
 
-/* Настройки и палитра используют фон лица, а подписи на самом фоне остаются читаемыми. */
+/* Настройки и палитра используют фон лица и его оттенки для элементов управления. */
 static void ApplySettingsBackground(Page_t id)
 {
     if (id != SETTINGS && id != PALETTE)
         return;
     View_t *view = &pages[id];
     lv_color_t background = lv_color_hex(Settings_Color(&app->settings, COLOR_BACKGROUND));
-    bool light = lv_color_brightness(background) > 145;
+    lv_color_t foreground = Ui_PaletteAccent(background);
+    lv_color_t button = lv_color_mix(foreground, background, 40);
+    lv_color_t pressed = lv_color_mix(foreground, background, 70);
+    lv_color_t caption = Ui_PaletteAccent(button);
+    lv_color_t pressed_caption = Ui_PaletteAccent(pressed);
     lv_obj_set_style_bg_color(view->root, background, LV_PART_MAIN);
     for (uint32_t index = 0; index < lv_obj_get_child_cnt(view->root); ++index) {
         lv_obj_t *child = lv_obj_get_child(view->root, (int32_t)index);
         if (lv_obj_check_type(child, &lv_label_class))
-            lv_obj_set_style_text_color(child, lv_color_hex(light ? INK : child == view->detail.object ? MINT : WHITE),
-                LV_PART_MAIN);
+            lv_obj_set_style_text_color(child, foreground, LV_PART_MAIN);
+        else if (lv_obj_check_type(child, &lv_btn_class)) {
+            lv_obj_set_style_bg_color(child, button, LV_PART_MAIN);
+            lv_obj_set_style_bg_color(child, pressed, LV_STATE_PRESSED);
+            lv_obj_set_style_border_color(child, caption, LV_PART_MAIN);
+            lv_obj_t *label = lv_obj_get_child(child, 0);
+            lv_obj_remove_local_style_prop(label, LV_STYLE_TEXT_COLOR, LV_PART_MAIN);
+            lv_obj_set_style_text_color(child, caption, LV_PART_MAIN);
+            lv_obj_set_style_text_color(child, pressed_caption, LV_STATE_PRESSED);
+        }
     }
 }
 
@@ -1144,10 +1156,8 @@ static void BuildPalette(View_t *view)
     role_buttons[COLOR_EXPRESSION] = lv_obj_get_parent(Button(view, 275, 125, 83, "Рот", PICK_EXPRESSION));
     role_buttons[COLOR_CHEEKS] = lv_obj_get_parent(Button(view, 123, 167, 100, "Щёки", PICK_CHEEKS));
     role_buttons[COLOR_BACKGROUND] = lv_obj_get_parent(Button(view, 237, 167, 100, "Фон", PICK_BACKGROUND));
-    for (unsigned role = 0; role < PET_COLOR_COUNT; ++role) {
+    for (unsigned role = 0; role < PET_COLOR_COUNT; ++role)
         lv_obj_set_height(role_buttons[role], 34);
-        lv_obj_set_style_border_color(role_buttons[role], lv_color_hex(MINT), 0);
-    }
 
     PalettePicker_Build(view->root);
     lv_obj_set_height(lv_obj_get_parent(Button(view, 180, 312, 140, "Исходная", PALETTE_RESET)), 36);
