@@ -96,7 +96,7 @@ bool Settings_NightAt(const Settings_t *settings, int hour, int minute)
 /* Версия 1 содержала байт версии и пять однобайтных параметров */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
 {
-    *settings = (Settings_t){ .version = 13, .clock_zone = CLOCK_ZONE_ZERO, .pet_name = "Петбокс",
+    *settings = (Settings_t){ .version = 14, .clock_zone = CLOCK_ZONE_ZERO | CLOCK_ZONE_AUTO, .pet_name = "Петбокс",
         .night_start = NIGHT_DEFAULT_START, .night_end = NIGHT_DEFAULT_END,
         .temperament = TEMPERAMENT_NORMAL, .values = {
         [SET_LIGHT] = 65, [SET_VOLUME] = 45, [SET_SOUNDS] = 1, [SET_SENSE] = 50,
@@ -118,7 +118,7 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
     if (blob && (size == sizeof(stored) || size == LEGACY_V12_SIZE || size == LEGACY_V11_SIZE ||
         size == LEGACY_V8_TO_V10_SIZE || size == LEGACY_V7_SIZE)) {
         memcpy(&stored, blob, size);
-        bool has_night = size == sizeof(stored) && stored.version == settings->version;
+        bool has_night = size == sizeof(stored) && (stored.version == 13 || stored.version == settings->version);
         bool has_pet_name = has_night || (size == LEGACY_V12_SIZE && stored.version == 12);
         bool has_temperament = has_pet_name || (size == LEGACY_V11_SIZE && stored.version == 11);
         bool legacy = size == LEGACY_V8_TO_V10_SIZE;
@@ -131,9 +131,10 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
             /* Хвост выравнивания версии 8 не задает режим тишины */
             if (has_dnd && stored.dnd <= Setting_Max(SET_DND))
                 settings->dnd = stored.dnd;
-            /* Хвост выравнивания версии 9 не содержит смещения часов */
+            /* Версии 10-13 сохраняют смещение, при обновлении автовремя включено. */
             if (has_clock_zone && (stored.clock_zone & (CLOCK_ZONE_AUTO - 1)) <= CLOCK_ZONE_MAX)
-                settings->clock_zone = stored.clock_zone;
+                settings->clock_zone = stored.clock_zone |
+                    (stored.version < settings->version ? CLOCK_ZONE_AUTO : 0);
             if (has_temperament && stored.temperament <= Setting_Max(SET_TEMPERAMENT))
                 settings->temperament = stored.temperament;
             if (has_pet_name && Settings_PetNameValid(stored.pet_name)) {
