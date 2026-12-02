@@ -46,7 +46,7 @@
         .badge::before { content: ''; width: .43rem; height: .43rem; flex: none; border-radius: 50%; background: #c1ccc8; }
         .badge[data-state="online"]::before { background: var(--mint); }
         .badge[data-state="connecting"]::before { background: var(--amber); }
-        .badge[data-state="failed"]::before { background: var(--coral); }
+        .badge[data-state="failed"]::before, .badge[data-state="lost"]::before { background: var(--coral); }
         .portrait {
             position: absolute; z-index: 0; flex: none; right: 3.5%; top: 50%; transform: translateY(-50%) rotate(-12deg);
             width: clamp(114px, 33vw, 196px); aspect-ratio: 1;
@@ -332,6 +332,7 @@
     const alarmDays = [...element('alarm-days').querySelectorAll('input')];
     const alarmDrafts = new Map();
     const backupLink = element('backup-link');
+    const backupUrl = backupLink.href;
     const backupImport = element('backup-import');
     const backupFile = element('backup-file');
     const place = element('place');
@@ -345,6 +346,8 @@
     let searching = false;
     let saving = false;
     let settingsBusy = false;
+    let backupPending = false;
+    let portalAvailable = false;
     let nameDrafted = false;
     let musicCommand = '';
     let latest = {};
@@ -397,9 +400,8 @@
     }
 
     function backupBusy(busy) {
-        backupImport.disabled = busy;
-        if (busy) backupLink.setAttribute('aria-disabled', 'true');
-        else backupLink.removeAttribute('aria-disabled');
+        backupPending = busy;
+        controls();
     }
 
     backupLink.addEventListener('click', async event => {
@@ -409,7 +411,7 @@
         backupBusy(true);
         note('backup-note', '');
         try {
-            const blob = await request(backupLink.href, null, 15000, true);
+            const blob = await request(backupUrl, null, 15000, true);
             const url = URL.createObjectURL(blob);
             const download = document.createElement('a');
             download.href = url;
@@ -425,7 +427,9 @@
         }
     });
 
-    backupImport.addEventListener('click', () => backupFile.click());
+    backupImport.addEventListener('click', () => {
+        if (!backupImport.disabled) backupFile.click();
+    });
 
     backupFile.addEventListener('change', async () => {
         const file = backupFile.files[0];
@@ -439,7 +443,7 @@
         backupBusy(true);
         note('backup-note', '');
         try {
-            await request(backupLink.href, file);
+            await request(backupUrl, file);
             note('backup-note', 'Подтверждение на PetBox - Настройки > Устройство > Копия', 'success');
         } catch (error) {
             const text = error.code ? error.message : 'Копия не принята';
@@ -450,22 +454,30 @@
     });
 
     function controls() {
-        const ready = latest.usb || (latest.online && latest.searchReady !== false);
-        element('connect').disabled = connecting || !!latest.connecting;
+        const ready = portalAvailable && (latest.usb || (latest.online && latest.searchReady !== false));
+        element('connect').disabled = !portalAvailable || connecting || !!latest.connecting;
         city.disabled = country.disabled = !ready || searching || saving;
         search.disabled = !ready || searching || saving;
         save.disabled = !ready || saving;
-        for (const field of settingFields) field.disabled = settingsBusy || !latest.settings?.[field.name];
-        petName.disabled = settingsBusy || typeof latest.petName !== 'string';
+        for (const field of settingFields) field.disabled = !portalAvailable || settingsBusy || !latest.settings?.[field.name];
+        petName.disabled = !portalAvailable || settingsBusy || typeof latest.petName !== 'string';
         element('pet-name-save').disabled = petName.disabled || !nameDrafted;
-        element('alarm-fields').disabled = settingsBusy || !latest.alarms?.[Number(alarmSlot.value)];
-        element('alarm-save').disabled = !alarmDrafts.has(Number(alarmSlot.value));
+        element('alarm-fields').disabled = !portalAvailable || settingsBusy || !latest.alarms?.[Number(alarmSlot.value)];
+        element('alarm-save').disabled = element('alarm-fields').disabled || !alarmDrafts.has(Number(alarmSlot.value));
+        backupImport.disabled = !portalAvailable || backupPending;
+        if (backupImport.disabled) {
+            backupLink.setAttribute('aria-disabled', 'true');
+            backupLink.removeAttribute('href');
+        } else {
+            backupLink.removeAttribute('aria-disabled');
+            backupLink.href = backupUrl;
+        }
         const playback = latest.music;
         const state = playback?.state;
         const running = state === 'playing' || state === 'loading';
         for (const button of musicButtons) {
             const action = button.dataset.action;
-            button.disabled = !!musicCommand || !state || state === 'unavailable' ||
+            button.disabled = !portalAvailable || !!musicCommand || !state || state === 'unavailable' ||
                 (action === 'toggle' && state === 'occupied') ||
                 (action === 'stop' && !running && !playback?.paused) ||
                 ((action === 'previous' || action === 'next') && !playback?.multiple);
@@ -556,18 +568,35 @@
         controls();
     }
 
+    async function readState() {
+        try {
+            const state = await request('/api/state', null, 3000);
+            if (typeof state?.online !== 'boolean') throw new Error('Нет состояния PetBox');
+            portalAvailable = true;
+            showState(state);
+            return state;
+        } catch (error) {
+            portalAvailable = false;
+            const badge = element('status');
+            badge.textContent = 'Нет связи';
+            badge.dataset.state = 'lost';
+            controls();
+            throw error;
+        }
+    }
+
     async function poll() {
         if (!active && !saving && !settingsBusy) {
             const queuedMusic = musicCommand === 'queued';
             try {
-                showState(await request('/api/state'));
+                await readState();
                 if (queuedMusic) {
                     musicCommand = '';
                     controls();
                     note('music-note', '');
                 }
             }
-            catch { note('wifi-note', 'Связь с PetBox прервана', 'error'); }
+            catch { /* Следующий опрос проверит доступность портала. */ }
         }
         setTimeout(poll, 1700);
     }
@@ -621,7 +650,7 @@
         event.preventDefault();
         const slot = Number(alarmSlot.value);
         const draft = alarmDrafts.get(slot);
-        if (settingsBusy || !draft) return;
+        if (element('alarm-save').disabled || !draft) return;
 
         const time = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(draft.time);
         const volume = Number(draft.volume);
@@ -699,7 +728,7 @@
     settings.addEventListener('change', async event => {
         const field = event.target;
         const setting = latest.settings?.[field.name];
-        if (settingsBusy || !setting) return;
+        if (field.disabled || !setting) return;
         const value = Number(field.value);
         if (!field.value || !Number.isInteger(value) || value < setting.min || value > setting.max) {
             field.value = setting.value;
@@ -723,6 +752,7 @@
 
     wifi.addEventListener('submit', async event => {
         event.preventDefault();
+        if (element('connect').disabled) return;
         const data = new FormData(wifi);
         const password = element('password');
         connecting = true;
@@ -807,6 +837,7 @@
 
     place.addEventListener('submit', async event => {
         event.preventDefault();
+        if (search.disabled) return;
         const query = city.value.trim();
         if (query.length < 2) { note('place-note', 'Введите хотя бы два символа'); return; }
         results.replaceChildren();
@@ -827,7 +858,7 @@
     });
 
     save.addEventListener('click', async () => {
-        if (!selected || saving) return;
+        if (save.disabled || !selected) return;
         saving = true;
         controls();
         note('place-note', 'Сохранение');
@@ -843,8 +874,7 @@
             let confirmed = false;
             for (let attempt = 0; attempt < 12 && !confirmed; attempt++) {
                 await new Promise(resolve => setTimeout(resolve, 750));
-                const state = await request('/api/state');
-                showState(state);
+                const state = await readState();
                 if (state.weatherSerial === serial) {
                     if (!state.weatherSaved) throw new Error('Место не сохранено');
                     confirmed = true;
@@ -856,13 +886,14 @@
             selected = undefined;
             save.hidden = true;
         } catch (error) {
-            note('place-note', error.message, 'error');
+            note('place-note', portalAvailable ? error.message : '', 'error');
         } finally {
             saving = false;
             controls();
         }
     });
 
+    controls();
     poll();
 </script>
 </body>
