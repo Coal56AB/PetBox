@@ -4,6 +4,7 @@
 #include "pet/face.h"
 #include "pet/name_screen.h"
 #include "pet/night_screen.h"
+#include "pet/personal_screen.h"
 #include "widgets.h"
 #include "clock_face.h"
 #include "utility_art.h"
@@ -29,9 +30,9 @@ LV_FONT_DECLARE(lv_font_montserrat_48);
 /* Основные утилиты идут подряд в порядке вертикального листания */
 typedef enum { FACE, WEATHER_PAGE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, CONNECTIONS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, NETWORK_SETUP_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
-    SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, UTILITY_PREFS, PAGE_COUNT } Page_t;
+    SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, UTILITY_PREFS, PERSONAL_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
-    GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
+    GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, GO_PERSONAL, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
     DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO, CLOCK_ZONE_CITY, CLOCK_ZONE_MANUAL, SEEK_BACK, SEEK_FORWARD } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
@@ -85,12 +86,13 @@ static lv_obj_t *clock_auto_button, *clock_city_button, *clock_manual_button, *c
 static int64_t next_frame;
 static Label_t clock_power, replay_action, device_version;
 static bool device_expanded;
+static bool device_has_personal;
 static TransportButton_t timer_control, player_control, player_stop, record_control, replay_control;
 static Label_t timer_mode;
 static lv_obj_t *timer_minus, *timer_plus;
 static enum { TIMER_COUNTDOWN, TIMER_STOPWATCH, TIMER_POMODORO, TIMER_MODE_COUNT } timer_view;
 static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по MemoryKind_t
-static lv_obj_t *device_details, *device_backup, *volume_minus, *volume_plus;
+static lv_obj_t *device_details, *device_backup, *device_personal, *volume_minus, *volume_plus;
 static lv_obj_t *player_previous, *player_next, *player_list;
 static lv_obj_t *player_seek_back, *player_seek_forward;
 static Label_t player_index;
@@ -208,6 +210,21 @@ static void DateStep(lv_event_t *event)
     }
 }
 
+static bool PersonalAvailable(void)
+{
+    return Audio_PersonalNote() || app->audio.personal_audio;
+}
+
+static bool PersonalInputAllowed(void)
+{
+    return !screen_loading && !touch.skip_click && target == PERSONAL_PAGE && !app->alarms.ringing;
+}
+
+static void TogglePersonalAudio(void)
+{
+    App_Audio(app, AUDIO_PERSONAL_TOGGLE);
+}
+
 /* Навигация откладывается до выхода из обработчика LVGL */
 static void Click(lv_event_t *event)
 {
@@ -219,9 +236,10 @@ static void Click(lv_event_t *event)
         return;
     }
     static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE,
-        ARCHIVE_PAGE, TRACKS_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, DIAGNOSTICS, NETWORK_SETUP_PAGE };
-    if (action <= GO_NETWORK_SETUP) {
-        target = destination[action];
+        ARCHIVE_PAGE, TRACKS_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, DIAGNOSTICS, NETWORK_SETUP_PAGE, PERSONAL_PAGE };
+    if (action <= GO_PERSONAL) {
+        if (action != GO_PERSONAL || PersonalAvailable())
+            target = destination[action];
         return;
     }
     int step = action == LESS ? -1 : 1;
@@ -739,6 +757,10 @@ static void Build(Page_t id)
             PrepareReset, CancelReset);
         return;
     }
+    if (id == PERSONAL_PAGE) {
+        PersonalScreen_Build(view->root, PersonalInputAllowed, TogglePersonalAudio);
+        return;
+    }
     if (id == PACE_METER) {
         view->value.object = Ui_Label(view->root, 74, 232, "");
         view->detail.object = Ui_Label(view->root, 169, 280, "");
@@ -860,10 +882,12 @@ static void Build(Page_t id)
         lv_obj_set_style_bg_color(lv_obj_get_parent(view->action.object), lv_color_hex(0x416765), LV_STATE_CHECKED);
         device_details = Button(view, 122, 258, 96, "Детали", DEVICE_DETAILS);
         device_backup = Button(view, 238, 258, 96, "Копия", GO_BACKUP);
+        device_personal = lv_obj_get_parent(Button(view, 180, 304, 128, "Записка", GO_PERSONAL));
         // Низкие кнопки разделяют два ряда внутри нижней хорды экрана.
         lv_obj_set_height(lv_obj_get_parent(view->action.object), 36);
         lv_obj_set_height(lv_obj_get_parent(device_details), 36);
         lv_obj_set_height(lv_obj_get_parent(device_backup), 36);
+        lv_obj_add_flag(device_personal, LV_OBJ_FLAG_HIDDEN);
     }
     else if (id == EDITOR) {
         view->value.object = Ui_Label(view->root, 94, 270, "");
@@ -983,13 +1007,17 @@ static void ApplyUtilityStyle(Page_t id)
         Visible(lv_obj_get_parent(view->action.object), show_details);
         lv_obj_t *details = lv_obj_get_parent(device_details);
         lv_obj_t *backup = lv_obj_get_parent(device_backup);
+        device_has_personal = PersonalAvailable();
+        Visible(device_personal, device_has_personal);
         Visible(details, !detailed);
         lv_label_set_text_static(device_details, device_expanded ? "Кратко" : "Детали");
         if (show_details) {
             lv_obj_set_pos(view->value.object, 67, 105 - 13);
             lv_obj_set_y(view->detail.object, 138 - 13);
             lv_obj_set_size(details, 96, 36);
-            lv_obj_set_pos(details, 132, 282);
+            lv_obj_set_pos(details, device_has_personal ? 77 : 132, 282);
+            lv_obj_set_size(device_personal, 104, 36);
+            lv_obj_set_pos(device_personal, detailed ? 128 : 181, 282);
             lv_obj_set_size(backup, 96, 36);
             lv_obj_set_pos(backup, 190, 237);
         }
@@ -1000,6 +1028,8 @@ static void ApplyUtilityStyle(Page_t id)
             lv_obj_set_pos(details, 67, 254);
             lv_obj_set_size(backup, 106, 43);
             lv_obj_set_pos(backup, 187, 254);
+            lv_obj_set_size(device_personal, 128, 32);
+            lv_obj_set_pos(device_personal, 116, 302);
         }
     }
     lv_obj_invalidate(view->root);
@@ -1154,7 +1184,8 @@ void Ui_Touch(bool down, int x, int y)
     TouchAction_t action = Gesture_Sample(&touch, face, down, x, y, eye, now);
 
     /* Движение отменяет контакт LVGL до событий кнопки. */
-    if (touch.skip_click && (down || released))
+    bool note_scroll = page == PERSONAL_PAGE && abs(y - touch.origin_y) > abs(x - touch.origin_x);
+    if (touch.skip_click && (down || released) && !note_scroll)
         lv_indev_wait_release(lv_indev_get_act());
 
     /* Удержание на экране утилиты открывает ее параметры. */
@@ -1236,7 +1267,7 @@ void Ui_Touch(bool down, int x, int y)
         target = PLAYER;
         return;
     }
-    if (action == TOUCH_SWIPE_RIGHT && page == BACKUP_PAGE) {
+    if (action == TOUCH_SWIPE_RIGHT && (page == BACKUP_PAGE || page == PERSONAL_PAGE)) {
         target = DIAGNOSTICS;
         return;
     }
@@ -1523,6 +1554,8 @@ static void Refresh(View_t *view, int64_t now)
             Ui_Text(&view->action, "");
         break;
     case DIAGNOSTICS: {
+        if (device_has_personal != PersonalAvailable())
+            ApplyUtilityStyle(DIAGNOSTICS);
         char temperature[16] = "---";
         if (isfinite(app->sensors.chip_c))
             snprintf(temperature, sizeof(temperature), "%.1f", app->sensors.chip_c);
@@ -1599,6 +1632,8 @@ void Ui_Update(void)
             RecordingsScreen_Leave();
         if (page == SPEECH_PAGE)
             App_CancelSpeech(app);
+        if (page == PERSONAL_PAGE)
+            App_Audio(app, AUDIO_PERSONAL_STOP);
         screen_loading = true;
         Gesture_Reset(&touch, true);
         App_ReleaseTouch(app, now, true);
@@ -1684,6 +1719,12 @@ void Ui_Update(void)
         RefreshTracks();
     else if (page == BACKUP_PAGE)
         SettingsBackupScreen_Show(app->backup_status, app->audio.card);
+    else if (page == PERSONAL_PAGE) {
+        PersonalScreenSnapshot_t snapshot = { .text = Audio_PersonalNote(),
+            .voice_available = app->audio.personal_audio, .playing = app->audio.personal_playing,
+            .playback_allowed = app->audio.ready && app->audio.mode == AUDIO_QUIET && !app->alarms.ringing };
+        PersonalScreen_Update(&snapshot);
+    }
     else if (page == SPEECH_PAGE)
         SpeechScreen_Show(App_SpeechStatus(app), app->audio.level, app->audio.speech_ms,
             app->audio.speech_playing, App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer);

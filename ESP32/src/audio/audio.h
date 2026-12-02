@@ -14,7 +14,8 @@ typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUD
     AUDIO_VOLUME, AUDIO_SENSITIVITY, AUDIO_NOTICE,
     AUDIO_ARCHIVE_PREVIOUS, AUDIO_ARCHIVE_NEXT, AUDIO_ARCHIVE_PLAY, AUDIO_ARCHIVE_DELETE,
     AUDIO_TRACK_PAGE, AUDIO_TRACK_SELECT, AUDIO_MUSIC_ORDER_NEXT, AUDIO_MUSIC_SEEK,
-    AUDIO_SPEECH_START, AUDIO_SPEECH_CANCEL, AUDIO_SPEECH_REPLAY, AUDIO_SPEECH_SEND, AUDIO_SPEECH_REPLY } AudioCommand_t;
+    AUDIO_SPEECH_START, AUDIO_SPEECH_CANCEL, AUDIO_SPEECH_REPLAY, AUDIO_SPEECH_SEND, AUDIO_SPEECH_REPLY,
+    AUDIO_PERSONAL_TOGGLE, AUDIO_PERSONAL_STOP } AudioCommand_t;
 
 
 typedef struct {
@@ -42,6 +43,8 @@ typedef struct {
     unsigned archive_ms;      // Длительность выбранной записи, мс
     unsigned archive_count;   // Число доступных записей
     bool archive_playing;     // Идет прослушивание из списка
+    bool personal_audio;      // Голосовой фрагмент на карте доступен
+    bool personal_playing;    // Звучит голосовой фрагмент
     bool ready;               // Кодеки открыты
     bool card;                // Файловая система SD доступна
     bool saved;               // Последняя запись доступна
@@ -66,5 +69,7 @@ void Audio_PetState(Sound_t held, bool enabled);
 void Audio_Alarm(unsigned volume);
 /* Копирует согласованный снимок состояния */
 void Audio_Status(AudioStatus_t *status);
+/* Возвращает записку, прочитанную при запуске, или NULL. Строка неизменна. */
+const char *Audio_PersonalNote(void);
 /* Копирует последнюю страницу списка по запросу AUDIO_TRACK_PAGE. */
 bool Audio_TrackPage(AudioTrackPage_t *page);

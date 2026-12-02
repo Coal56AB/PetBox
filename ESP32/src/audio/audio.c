@@ -37,6 +37,7 @@ enum { PET_MUTED = -1, PET_EVENT_MAX_US = 180000, PET_GAP_US = 220000 };
 enum { PRESS_LOOKAHEAD_BLOCKS = 3 };
 enum { REPLAY_UNITY = 256, REPLAY_LIMIT = 8, REPLAY_TARGET = 15000 };
 enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3, CUE_FRAMES = RATE / 10 };
+enum { PERSONAL_NOTE_BYTES = 360, PERSONAL_AUDIO_FRAMES = RATE * 60 };
 typedef struct {
     AudioCommand_t command; // Операция рабочего потока
     int value;              // Параметр операции, для перемотки в секундах
@@ -79,6 +80,10 @@ static SpeechSegment_t speech;
 static int64_t speech_after_us; // Начало приема после касания и остаточного звука, мкс
 static uint32_t speech_overruns; // Счетчик потерь DMA на момент начала сессии
 static atomic_bool speech_cancel; // Отмена сессии обходит заполненную очередь
+static atomic_bool personal_stop; // Выход из записки обходит заполненную очередь
+static atomic_bool personal_note_ready; // Признак публикации неизменяемой строки
+static char personal_note[PERSONAL_NOTE_BYTES + 1]; // Байты UTF-8 по позиции в записке
+static const char personal_audio_path[] = "/sd/PETBOX/NOTE.WAV";
 static char speech_url[RADIO_URL_BYTES]; // Адрес из VOICE.URL, байты UTF-8
 static bool last_in_ram;
 static unsigned last_recorded_ms;
@@ -293,6 +298,7 @@ static void Stop(void)
     state.voice_level = 0;
     state.music_buffering = false;
     state.archive_playing = false;
+    state.personal_playing = false;
     state.speech_playing = false;
     state.speech_reply = false;
     replay_samples = NULL;
@@ -342,16 +348,104 @@ static bool StartRecord(void)
     return true;
 }
 
-/* Проверяет формат до начала выдачи в динамик */
-static bool StartWavReplay(const char *path)
+/* Открывает моно PCM16 и проверяет ограничение длительности, если оно задано. */
+static FILE *OpenWavReplay(const char *path, uint32_t limit, uint32_t *frames)
 {
-    stream = fopen(path, "rb");
-    if (!Wav_Open(stream, &total)) {
-        Stop();
-        return false;
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return NULL;
+    if (!Wav_Open(file, frames) || (limit && *frames > limit)) {
+        fclose(file);
+        return NULL;
     }
+    return file;
+}
+
+/* Проверяет формат до начала выдачи в динамик. */
+static bool StartWavReplay(const char *path, uint32_t limit)
+{
+    stream = OpenWavReplay(path, limit, &total);
+    if (!stream)
+        return false;
     state.mode = AUDIO_REPLAY;
     return true;
+}
+
+/* Проверяет границы кодовых точек и управляющие символы записки. */
+static bool PersonalNoteValid(const uint8_t *text, size_t length)
+{
+    for (size_t index = 0; index < length;) {
+        uint8_t first = text[index++];
+        if (first < 0x80) {
+            if ((first < 0x20 && first != '\n' && first != '\r' && first != '\t') || first == 0x7f)
+                return false;
+            continue;
+        }
+        if (first < 0xc2 || first > 0xf4)
+            return false;
+        unsigned tail = first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
+        if (length - index < tail)
+            return false;
+        uint8_t next = text[index];
+        if ((first == 0xe0 && next < 0xa0) || (first == 0xed && next >= 0xa0) ||
+            (first == 0xf0 && next < 0x90) || (first == 0xf4 && next >= 0x90))
+            return false;
+        for (unsigned byte = 0; byte < tail; ++byte) {
+            if ((text[index++] & 0xc0) != 0x80)
+                return false;
+        }
+    }
+    return true;
+}
+
+/* Читает ограниченный текст и приводит переносы Windows к одному символу. */
+static bool ReadPersonalNote(FILE *file)
+{
+    size_t length = fread(personal_note, 1, sizeof(personal_note), file);
+    if (ferror(file) || !length || length > PERSONAL_NOTE_BYTES ||
+        !PersonalNoteValid((const uint8_t *)personal_note, length))
+        return false;
+    size_t first = length >= 3 && !memcmp(personal_note, "\xef\xbb\xbf", 3) ? 3 : 0;
+    size_t used = 0;
+    for (size_t index = first; index < length; ++index) {
+        char ch = personal_note[index];
+        if (ch == '\r' && index + 1 < length && personal_note[index + 1] == '\n')
+            ++index;
+        personal_note[used++] = ch == '\r' ? '\n' : ch;
+    }
+    personal_note[used] = '\0';
+    return used != 0;
+}
+
+/* Единственный владелец карты проверяет оба необязательных файла при монтировании. */
+static void LoadPersonalMedia(void)
+{
+    FILE *file = fopen("/sd/PETBOX/NOTE.TXT", "rb");
+    if (file) {
+        bool ready = ReadPersonalNote(file);
+        fclose(file);
+        atomic_store_explicit(&personal_note_ready, ready, memory_order_release);
+    }
+    uint32_t frames;
+    file = OpenWavReplay(personal_audio_path, PERSONAL_AUDIO_FRAMES, &frames);
+    state.personal_audio = file != NULL;
+    if (file)
+        fclose(file);
+}
+
+/* Запускает фрагмент только на свободном тракте или останавливает его. */
+static void TogglePersonalAudio(void)
+{
+    if (state.personal_playing) {
+        Stop();
+        return;
+    }
+    if (!state.personal_audio || !AudioIdle() || cue_left || alarm_left)
+        return;
+    state.personal_playing = StartWavReplay(personal_audio_path, PERSONAL_AUDIO_FRAMES);
+    state.error = !state.personal_playing;
+    if (!state.personal_playing)
+        state.personal_audio = false;
 }
 
 /* Читает первый действительный адрес из ограниченного начала файла. */
@@ -454,7 +548,7 @@ static bool StartReplay(unsigned number)
     if (number) {
         char path[48];
         RecordingPath(path, number);
-        return StartWavReplay(path);
+        return StartWavReplay(path, 0);
     }
     if (!last_in_ram || !memory_length)
         return false;
@@ -689,6 +783,8 @@ static void ToggleMusic(void)
         return;
     }
 
+    if (state.personal_playing && !atomic_load_explicit(&ring_volume, memory_order_relaxed))
+        Stop();
     if (PlaybackBlocked())
         return;
 
@@ -888,6 +984,9 @@ static void ArchiveDelete(unsigned number)
 static void Command(Request_t request)
 {
     switch (request.command) {
+    case AUDIO_PERSONAL_TOGGLE:
+        TogglePersonalAudio();
+        return;
     case AUDIO_ARCHIVE_PREVIOUS:
     case AUDIO_ARCHIVE_NEXT:
         ArchiveMove(request.command == AUDIO_ARCHIVE_NEXT);
@@ -1295,6 +1394,7 @@ static void AudioTask(void *context)
 {
     state.card = Board_MountCard();
     if (state.card) {
+        LoadPersonalMedia();
         tracks = heap_caps_calloc(MAX_TRACKS, PATH_BYTES, MALLOC_CAP_SPIRAM);
         recordings = heap_caps_calloc(1, sizeof(*recordings), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         ScanCard();
@@ -1327,6 +1427,8 @@ static void AudioTask(void *context)
         Request_t request;
         while (xQueueReceive(requests, &request, 0))
             Command(request);
+        if (atomic_exchange_explicit(&personal_stop, false, memory_order_acquire) && state.personal_playing)
+            Stop();
         if (atomic_exchange_explicit(&speech_cancel, false, memory_order_acquire))
             CancelSpeech();
         ReturnSpeech();
@@ -1338,7 +1440,7 @@ static void AudioTask(void *context)
         bool ringing = ring_level && !timer_signal;
         if (ringing)
             pending_wink = false;
-        if ((state.mode == AUDIO_SPEECH || state.speech_reply) && (ringing || timer_signal))
+        if ((state.mode == AUDIO_SPEECH || state.speech_reply || state.personal_playing) && (ringing || timer_signal))
             Stop();
         if (state.speech_reply && (!volume || observed_pet_state == PET_MUTED))
             Stop();
@@ -1439,6 +1541,10 @@ bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity)
 /* Команда ограничена емкостью очереди, вызывающая задача не ждет */
 bool Audio_Command(AudioCommand_t command, int value)
 {
+    if (command == AUDIO_PERSONAL_STOP && requests) {
+        atomic_store_explicit(&personal_stop, true, memory_order_release);
+        return true;
+    }
     if (command == AUDIO_SPEECH_CANCEL && requests) {
         atomic_store_explicit(&speech_cancel, true, memory_order_release);
         return true;
@@ -1464,6 +1570,11 @@ void Audio_Status(AudioStatus_t *status)
 {
     if (snapshots)
         xQueuePeek(snapshots, status, 0);
+}
+
+const char *Audio_PersonalNote(void)
+{
+    return atomic_load_explicit(&personal_note_ready, memory_order_acquire) ? personal_note : NULL;
 }
 
 /* Выдача страницы не блокирует обработчик LVGL. */
