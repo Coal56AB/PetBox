@@ -10,11 +10,11 @@ enum { FORGET_CONFIRM_MS = 8000, WIFI_MUTED = 0x42616a, WIFI_ALERT = 0xff997f };
 typedef enum { WIFI_ON, WIFI_OFF, WIFI_SETUP, WIFI_CANCEL, WIFI_FORGET } WifiAction_t;
 
 static NetworkStatus_t network_state;
-static lv_obj_t *symbol, *primary_button, *secondary_button;
-static Label_t state_label, ssid_label, key_label, proof_label, portal_label, primary_label, secondary_label;
-static WifiAction_t primary_action, secondary_action;
+static lv_obj_t *symbol, *primary_button, *secondary_button, *tertiary_button;
+static Label_t state_label, ssid_label, key_label, portal_label, primary_label, tertiary_label;
+static WifiAction_t primary_action;
 static uint32_t forget_started_ms;
-static bool forget_armed, setup_owned, setup_started, cancel_pending;
+static bool forget_armed, setup_requested, setup_started, setup_closing, cancel_pending;
 
 /* Пиктограмма состоит из волн и точки, цвет отмечает подключение */
 static void WifiSymbol(lv_draw_ctx_t *context, lv_point_t center, unsigned size, uint32_t color)
@@ -101,11 +101,9 @@ static void ClearSetup(void)
 {
     Ui_Text(&ssid_label, "");
     Ui_Text(&key_label, "");
-    Ui_Text(&proof_label, "");
     Ui_Text(&portal_label, "");
     memset(ssid_label.text, 0, sizeof(ssid_label.text));
     memset(key_label.text, 0, sizeof(key_label.text));
-    memset(proof_label.text, 0, sizeof(proof_label.text));
     memset(portal_label.text, 0, sizeof(portal_label.text));
 }
 
@@ -117,8 +115,9 @@ void NetworkScreen_Update(void)
 
 static void CancelSetup(void)
 {
-    setup_owned = false;
+    setup_requested = false;
     setup_started = false;
+    setup_closing = true;
     ClearSetup();
     cancel_pending = true;
     NetworkScreen_Update();
@@ -128,7 +127,7 @@ void NetworkScreen_Leave(void)
 {
     NetworkStatus_t status;
     Network_Status(&status);
-    if (setup_started || status.phase == NETWORK_SETUP)
+    if (setup_started || status.setup_active)
         CancelSetup();
     else
         ClearSetup();
@@ -138,7 +137,8 @@ void NetworkScreen_Leave(void)
 /* Обычные команды выключения не зависят от подтверждения сброса сети */
 static void ClickWifi(lv_event_t *event)
 {
-    WifiAction_t action = lv_event_get_user_data(event) ? secondary_action : primary_action;
+    uintptr_t button = (uintptr_t)lv_event_get_user_data(event);
+    WifiAction_t action = button == 1 ? WIFI_SETUP : button == 2 ? WIFI_FORGET : primary_action;
     if (action != WIFI_FORGET)
         forget_armed = false;
 
@@ -150,8 +150,8 @@ static void ClickWifi(lv_event_t *event)
         Network_Request(NETWORK_DISABLE);
         break;
     case WIFI_SETUP:
-        if (!cancel_pending && !setup_owned && Network_Request(NETWORK_BEGIN_SETUP)) {
-            setup_owned = true;
+        if (!cancel_pending && !setup_requested && Network_Request(NETWORK_BEGIN_SETUP)) {
+            setup_requested = true;
             setup_started = true;
         }
         break;
@@ -183,45 +183,47 @@ void NetworkScreen_Build(lv_obj_t *screen)
     state_label.object = Ui_Label(screen, 164, 292, "");
     ssid_label.object = Ui_Label(screen, 135, 320, "");
     key_label.object = Ui_Label(screen, 175, 320, "");
-    proof_label.object = Ui_Label(screen, 211, 320, "");
-    portal_label.object = Ui_Label(screen, 238, 230, "");
+    portal_label.object = Ui_Label(screen, 215, 260, "");
     lv_obj_set_style_text_color(ssid_label.object, lv_color_hex(MINT), 0);
 
-    primary_label.object = Ui_Button(screen, 180, 218, 180, "");
+    primary_label.object = Ui_Button(screen, 180, 206, 166, "");
     primary_button = lv_obj_get_parent(primary_label.object);
     lv_obj_add_event_cb(primary_button, ClickWifi, LV_EVENT_CLICKED, NULL);
-    secondary_label.object = Ui_Button(screen, 180, 274, 180, "");
-    secondary_button = lv_obj_get_parent(secondary_label.object);
+    secondary_button = lv_obj_get_parent(Ui_Button(screen, 180, 253, 166, "Настройка"));
     lv_obj_add_event_cb(secondary_button, ClickWifi, LV_EVENT_CLICKED, (void *)1);
+    tertiary_label.object = Ui_Button(screen, 180, 300, 166, "Забыть сеть");
+    tertiary_button = lv_obj_get_parent(tertiary_label.object);
+    lv_obj_add_event_cb(tertiary_button, ClickWifi, LV_EVENT_CLICKED, (void *)2);
 }
 
 void NetworkScreen_Refresh(void)
 {
     NetworkStatus_t next;
     Network_Status(&next);
-    if (network_state.phase != next.phase) {
-        if (next.phase == NETWORK_ERROR || (network_state.phase == NETWORK_SETUP && next.phase != NETWORK_SETUP))
-            setup_owned = false;
+    if (network_state.phase != next.phase)
         lv_obj_invalidate(symbol);
-    }
+    if (next.setup_active || next.setup_failed || next.phase == NETWORK_ERROR)
+        setup_requested = false;
+    if (!next.setup_active)
+        setup_closing = false;
     network_state = next;
     if (!network_state.configured || lv_tick_elaps(forget_started_ms) >= FORGET_CONFIRM_MS)
         forget_armed = false;
 
-    bool setup = network_state.phase == NETWORK_SETUP || setup_owned;
+    bool setup = network_state.setup_active || setup_requested;
     if (setup) {
         lv_obj_add_flag(symbol, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_y(state_label.object, 89 - 13);
         lv_obj_set_y(primary_button, 278 - 21);
-        Ui_Text(&state_label, "%s", network_state.phase == NETWORK_SETUP ? "Настройка сети" : "Подготовка");
-        Ui_Text(&primary_label, "Отмена");
+        Ui_Text(&state_label, "%s", network_state.setup_active ? "Настройка в браузере" : "Подготовка");
+        Ui_Text(&primary_label, "Закрыть");
         primary_action = WIFI_CANCEL;
         lv_obj_add_flag(secondary_button, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(tertiary_button, LV_OBJ_FLAG_HIDDEN);
         NetworkSetupInfo_t info;
-        if (setup_owned && network_state.phase == NETWORK_SETUP && Network_SetupInfo(&info)) {
+        if (network_state.setup_active && !setup_closing && Network_SetupInfo(&info)) {
             Ui_Text(&ssid_label, "%s", info.ssid);
             Ui_Text(&key_label, "Ключ %s", info.key);
-            Ui_Text(&proof_label, "Код %s", info.proof);
             Ui_Text(&portal_label, "%s", info.host);
         }
         else
@@ -232,25 +234,28 @@ void NetworkScreen_Refresh(void)
     ClearSetup();
     lv_obj_clear_flag(symbol, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_y(state_label.object, 164 - 13);
-    lv_obj_set_y(primary_button, 218 - 21);
-    static const char *const phases[] = {
+    lv_obj_set_y(primary_button, (network_state.configured ? 206 : 230) - 21);
+    static const char *const phases[] = { // Подпись состояния, индекс NetworkPhase_t
         [NETWORK_OFF] = "Выключен", [NETWORK_NEEDS_SETUP] = "Нет сети",
+        [NETWORK_SETUP] = "Настройка",
         [NETWORK_CONNECTING] = "Подключение", [NETWORK_ONLINE] = "Подключен",
         [NETWORK_RETRY] = "Повтор подключения", [NETWORK_ERROR] = "Ошибка подключения"
     };
     if (!network_state.configured) {
-        Ui_Text(&state_label, "%s", network_state.phase == NETWORK_ERROR ? phases[NETWORK_ERROR] : "Нет сети");
+        bool failed = network_state.phase == NETWORK_ERROR || network_state.setup_failed;
+        Ui_Text(&state_label, "%s", failed ? phases[NETWORK_ERROR] : "Нет сети");
         Ui_Text(&primary_label, "Настройка");
         primary_action = WIFI_SETUP;
         lv_obj_add_flag(secondary_button, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(tertiary_button, LV_OBJ_FLAG_HIDDEN);
         return;
     }
 
     Ui_Text(&state_label, "%s", phases[network_state.phase]);
-    Ui_Text(&primary_label, "%s", network_state.enabled ? "Выключить" : "Включить");
+    Ui_Text(&primary_label, network_state.enabled ? "Выключить" : "Включить");
     primary_action = network_state.enabled ? WIFI_OFF : WIFI_ON;
-    Ui_Text(&secondary_label, "%s", forget_armed ? "Удалить сеть" : "Забыть сеть");
-    secondary_action = WIFI_FORGET;
+    Ui_Text(&tertiary_label, forget_armed ? "Удалить сеть" : "Забыть сеть");
     lv_obj_clear_flag(secondary_button, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_text_color(secondary_label.object, lv_color_hex(forget_armed ? WIFI_ALERT : MINT), 0);
+    lv_obj_clear_flag(tertiary_button, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_text_color(tertiary_label.object, lv_color_hex(forget_armed ? WIFI_ALERT : MINT), 0);
 }

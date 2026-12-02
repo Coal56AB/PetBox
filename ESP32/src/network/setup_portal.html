@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101c21">
+    <title>PetBox - Настройки</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            --page: #101c21;
+            --panel: #18282d;
+            --input: #111f24;
+            --line: #33464b;
+            --text: #f0f3e8;
+            --muted: #a7b9b7;
+            --mint: #a7ebc9;
+            --ink: #122a24;
+            --amber: #ffcd8b;
+            --coral: #ffaba2;
+        }
+        * { box-sizing: border-box; }
+        body { margin: 0; background: var(--page); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+        button, input, select { font: inherit; }
+        button, select { cursor: pointer; }
+        button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+        button:disabled, input:disabled, select:disabled { cursor: default; opacity: .56; }
+        button[hidden], [hidden] { display: none; }
+
+        main { width: min(100% - 32px, 920px); margin: 30px auto 46px; }
+        .hero {
+            position: relative; isolation: isolate; overflow: hidden;
+            display: flex; align-items: center; justify-content: space-between;
+            min-height: 152px; padding: 22px 22px 23px;
+            border: 1px solid #47605b; border-radius: 23px;
+            background: radial-gradient(ellipse at 85% 5%, #376457, transparent 70%), linear-gradient(110deg, #203b38, #274740);
+        }
+        .model { position: relative; z-index: 1; }
+        .brand { display: block; color: var(--mint); font-weight: 720; font-size: .79rem; letter-spacing: .075em; }
+        h1 { margin: .15rem 0 .85rem; font-size: clamp(1.75rem, 5vw, 2.8rem); line-height: 1.08; letter-spacing: -.05em; }
+        .badge {
+            display: inline-flex; align-items: center; gap: .45rem;
+            padding: .25rem .6rem; border: 1px solid #5b7870; border-radius: 2rem;
+            background: #19332fd9; color: #e2eee8; font-size: .77rem; font-weight: 650; white-space: nowrap;
+        }
+        .badge::before { content: ''; width: .43rem; height: .43rem; flex: none; border-radius: 50%; background: #c1ccc8; }
+        .badge[data-state="online"]::before { background: var(--mint); }
+        .badge[data-state="connecting"]::before { background: var(--amber); }
+        .badge[data-state="failed"]::before { background: var(--coral); }
+        .portrait {
+            position: absolute; z-index: 0; flex: none; right: 3.5%; top: 50%; transform: translateY(-50%) rotate(-12deg);
+            width: clamp(114px, 33vw, 196px); aspect-ratio: 1;
+            border: 3px solid #829895; border-radius: 50%;
+            background: radial-gradient(circle at 42% 23%, #1b3d3c, #102429 67%);
+            box-shadow: inset 0 0 0 6px #152627, inset 0 0 0 8px #2b5150, 0 14px 28px #142c29bc;
+        }
+        .portrait i { position: absolute; top: 29%; width: 14%; height: 30%; border-radius: 32px; background: #adf8d2; box-shadow: 0 0 14px #9bf1c647; }
+        .portrait i:first-child { left: 30%; }
+        .portrait i:nth-child(2) { right: 30%; }
+        .portrait b { position: absolute; left: 41%; top: 62%; width: 18%; height: 9%; border-bottom: 4px solid #a6ebc9; border-radius: 50%; }
+
+        .columns { display: grid; align-items: start; gap: 14px; margin-top: 14px; }
+        .panel { min-width: 0; padding: 19px; border: 1px solid var(--line); border-radius: 21px; background: var(--panel); }
+        .head { display: flex; align-items: center; gap: 11px; margin-bottom: 17px; }
+        .head h2 { margin: 0; font-size: 1.2rem; letter-spacing: -.03em; }
+        .glyph { width: 35px; height: 35px; display: grid; place-items: center; border-radius: 10px; background: #24413e; color: var(--mint); }
+        .sun { background: #3c382c; color: var(--amber); }
+        .glyph svg { width: 20px; height: 20px; }
+        form { display: grid; gap: .7rem; }
+        label { display: block; margin-bottom: .26rem; font-size: .84rem; font-weight: 630; color: var(--muted); }
+        input, select {
+            min-width: 0; width: 100%; min-height: 44px; padding: .5rem .68rem;
+            background: var(--input); color: var(--text); border: 1px solid var(--line); border-radius: 10px;
+        }
+        input::placeholder { color: #9babac; }
+        .secret { position: relative; }
+        .secret input { padding-right: 45px; }
+        .reveal { position: absolute; top: 1px; bottom: 1px; right: 1px; width: 43px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); }
+        .reveal svg { vertical-align: middle; width: 20px; height: 20px; }
+        .reveal[aria-pressed="true"] { color: var(--mint); }
+        .primary, .secondary { min-height: 44px; border-radius: 11px; font-size: .92rem; font-weight: 720; }
+        .primary { border: 1px solid transparent; background: var(--mint); color: var(--ink); }
+        .primary:hover:not(:disabled) { background: #c5f5da; }
+        .secondary { border: 1px solid #557c71; background: #27433e; color: #d7f4e3; }
+        .secondary:hover:not(:disabled) { background: #34554d; }
+        .note { margin: .62rem 0 0; color: var(--muted); font-size: .83rem; overflow-wrap: anywhere; }
+        .note:empty { display: none; }
+        .note[data-tone="error"] { color: var(--coral); }
+        .note[data-tone="success"] { color: var(--mint); }
+        .results { list-style: none; display: grid; gap: .36rem; padding: 0; margin: .73rem 0 0; }
+        .results:empty { display: none; }
+        .result {
+            width: 100%; min-height: 49px; padding: .45rem .65rem;
+            text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--input); color: var(--text);
+        }
+        .result:hover, .result[aria-pressed="true"] { border-color: var(--mint); }
+        .result strong, .result small { display: block; overflow-wrap: anywhere; }
+        .result small { color: var(--muted); }
+        .save { width: 100%; margin-top: .67rem; }
+        .device-state { display: flex; flex-wrap: wrap; gap: .45rem .9rem; margin: 17px 5px 0; color: var(--muted); font-size: .79rem; }
+        .device-state span + span::before { content: '/'; color: #647d77; margin-right: .9rem; }
+        .attribution { display: block; margin: 9px 5px 0; color: var(--muted); font-size: .73rem; }
+
+        @media (max-width: 350px) {
+            main { width: min(100% - 24px, 920px); margin-top: 16px; }
+            .hero, .panel { padding: 15px; }
+            .portrait { right: 1.5%; width: 102px; }
+            h1 { font-size: 1.45rem; }
+        }
+        @media (min-width: 690px) {
+            main { margin-top: 7vh; }
+            .hero { min-height: 198px; padding: 27px 32px; }
+            .portrait { right: 9%; width: 166px; }
+            .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 18px; }
+            .panel { padding: 22px; }
+        }
+    </style>
+</head>
+<body>
+<main>
+    <header class="hero">
+        <div class="model">
+            <span class="brand">PetBox</span>
+            <h1>Настройки</h1>
+            <span class="badge" id="status" role="status">Проверка связи</span>
+        </div>
+        <div class="portrait" aria-hidden="true"><i></i><i></i><b></b></div>
+    </header>
+
+    <div class="columns">
+        <section class="panel" aria-labelledby="wifi-title">
+            <header class="head">
+                <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 9a15 15 0 0 1 18 0M6 13a10 10 0 0 1 12 0m-9 4a5 5 0 0 1 6 0"/><circle cx="12" cy="21" r=".75" fill="currentColor" stroke="none"/></svg></span>
+                <h2 id="wifi-title">Wi-Fi</h2>
+            </header>
+            <form id="wifi">
+                <div>
+                    <label for="ssid">Домашняя сеть</label>
+                    <input id="ssid" name="ssid" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+                </div>
+                <div>
+                    <label for="password">Пароль сети</label>
+                    <div class="secret">
+                        <input id="password" name="password" type="password" maxlength="64" autocomplete="off">
+                        <button class="reveal" type="button" id="reveal" aria-label="Показать пароль" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg></button>
+                    </div>
+                </div>
+                <button class="primary" id="connect" type="submit">Подключить</button>
+            </form>
+            <p class="note" id="wifi-note" role="status"></p>
+        </section>
+
+        <section class="panel" aria-labelledby="weather-title">
+            <header class="head">
+                <span class="glyph sun" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2m0-14-2 2M7 17l-2 2"/></svg></span>
+                <div>
+                    <h2 id="weather-title">Погода</h2>
+                    <p class="note" id="saved-place"></p>
+                </div>
+            </header>
+            <form id="place">
+                <div>
+                    <label for="country">Страна</label>
+                    <select id="country" name="country" disabled><option value="">Любая</option></select>
+                </div>
+                <div>
+                    <label for="city">Город или район</label>
+                    <input id="city" name="q" type="search" minlength="2" maxlength="64" autocomplete="off" required disabled>
+                </div>
+                <button class="secondary" id="search" type="submit" disabled>Найти</button>
+            </form>
+            <p class="note" id="place-note" role="status">Сначала подключите Wi-Fi</p>
+            <ul class="results" id="results" aria-label="Найденные места"></ul>
+            <button type="button" class="primary save" id="save" hidden>Сохранить</button>
+        </section>
+    </div>
+    <footer class="device-state" id="device-state" aria-label="Состояние PetBox" hidden>
+        <span id="battery"></span><span id="audio"></span><span id="card"></span>
+    </footer>
+    <a class="attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a>
+</main>
+<script>
+    const element = id => document.getElementById(id);
+    const wifi = element('wifi');
+    const place = element('place');
+    const country = element('country');
+    const city = element('city');
+    const search = element('search');
+    const save = element('save');
+    const results = element('results');
+    let active = 0;
+    let connecting = false;
+    let searching = false;
+    let saving = false;
+    let latest = {};
+    let selected;
+
+    const codes = ('AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW').split(' ');
+    const names = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['ru'], {type: 'region'}) : null;
+    const countries = codes.map(code => [code, names ? names.of(code) : code]);
+    countries.sort((a, b) => a[1].localeCompare(b[1], 'ru'));
+    for (const [code, name] of countries) country.add(new Option(name, code));
+
+    function note(id, text, tone = '') {
+        const row = element(id);
+        if (row.textContent !== text) row.textContent = text;
+        row.dataset.tone = tone;
+    }
+
+    async function request(url, data) {
+        const timeout = new AbortController();
+        const timer = setTimeout(() => timeout.abort(), 15000);
+        active++;
+        try {
+            const options = {signal: timeout.signal, cache: 'no-store'};
+            if (data) {
+                options.method = 'POST';
+                options.headers = {'X-PetBox-Setup': '1'};
+                options.body = new URLSearchParams(data);
+            }
+            const response = await fetch(url, options);
+            const payload = await response.json();
+            if (!response.ok) {
+                const errors = {wifi: 'Проверьте имя и пароль сети', search: 'Поиск недоступен',
+                    busy: 'Попробуйте ещё раз', form: 'Проверьте введённые данные', closed: 'Сеанс настройки закрыт'};
+                throw new Error(errors[payload.error] || 'Запрос не выполнен');
+            }
+            return payload;
+        } finally {
+            active--;
+            clearTimeout(timer);
+        }
+    }
+
+    function controls() {
+        const ready = latest.online && latest.searchReady !== false;
+        element('connect').disabled = connecting || !!latest.connecting;
+        city.disabled = country.disabled = !ready || searching || saving;
+        search.disabled = !ready || searching || saving;
+        save.disabled = !ready || saving;
+    }
+
+    function showState(state) {
+        latest = state;
+        const badge = element('status');
+        const mode = state.online ? 'online' : state.connecting || connecting ? 'connecting' : state.failed ? 'failed' : 'offline';
+        const caption = {online: 'Wi-Fi подключен', connecting: 'Подключение', failed: 'Сеть недоступна', offline: 'Временная сеть'}[mode];
+        if (badge.textContent !== caption) badge.textContent = caption;
+        badge.dataset.state = mode;
+        note('saved-place', state.place || '', 'success');
+        if (typeof state.battery === 'string') {
+            element('device-state').hidden = false;
+            element('battery').textContent = state.battery;
+            element('audio').textContent = state.audio ? 'Звук готов' : 'Звук недоступен';
+            element('card').textContent = state.card ? 'microSD' : 'Без microSD';
+        }
+        if (!connecting && state.failed) note('wifi-note', 'Проверьте имя сети и пароль', 'error');
+        if (!searching && !saving && !results.children.length) {
+            const text = element('place-note').textContent;
+            if (!state.online) note('place-note', 'Сначала подключите Wi-Fi');
+            else if (state.searchReady === false) note('place-note', 'Синхронизация времени');
+            else if (text === 'Сначала подключите Wi-Fi' || text === 'Синхронизация времени') note('place-note', '');
+        }
+        controls();
+    }
+
+    async function poll() {
+        if (!active && !saving) {
+            try { showState(await request('/api/state')); }
+            catch { note('wifi-note', 'Связь с PetBox прервана', 'error'); }
+        }
+        setTimeout(poll, 1700);
+    }
+
+    element('reveal').addEventListener('click', event => {
+        const button = event.currentTarget;
+        const password = element('password');
+        const visible = password.type === 'password';
+        password.type = visible ? 'text' : 'password';
+        button.setAttribute('aria-pressed', visible);
+        button.setAttribute('aria-label', visible ? 'Скрыть пароль' : 'Показать пароль');
+    });
+
+    wifi.addEventListener('submit', async event => {
+        event.preventDefault();
+        const data = new FormData(wifi);
+        const password = element('password');
+        connecting = true;
+        note('wifi-note', '');
+        showState({...latest, online: false, failed: false});
+        try {
+            await request('/api/wifi', data);
+            password.value = '';
+            element('reveal').setAttribute('aria-pressed', 'false');
+            element('reveal').setAttribute('aria-label', 'Показать пароль');
+            password.type = 'password';
+        } catch (error) {
+            note('wifi-note', error.name === 'AbortError' ? 'Ответ не получен' : error.message, 'error');
+        } finally {
+            connecting = false;
+            controls();
+        }
+    });
+
+    function showResults(matches) {
+        for (const match of matches) {
+            if (!Number.isFinite(match.latitude) || !Number.isFinite(match.longitude) || !match.name) continue;
+            const row = document.createElement('li');
+            const button = document.createElement('button');
+            const name = document.createElement('strong');
+            const area = document.createElement('small');
+            button.type = 'button';
+            button.className = 'result';
+            button.setAttribute('aria-pressed', 'false');
+            name.textContent = match.name;
+            area.textContent = [...new Set([match.admin4, match.admin3, match.admin2, match.admin1, match.country]
+                .filter(value => value && value !== match.name))].join(', ');
+            button.append(name);
+            if (area.textContent) button.append(area);
+            button.addEventListener('click', () => {
+                const current = results.querySelector('[aria-pressed=true]');
+                if (current) current.setAttribute('aria-pressed', 'false');
+                button.setAttribute('aria-pressed', 'true');
+                selected = match;
+                save.hidden = false;
+                note('place-note', '');
+            });
+            row.append(button);
+            results.append(row);
+        }
+    }
+
+    place.addEventListener('submit', async event => {
+        event.preventDefault();
+        const query = city.value.trim();
+        if (query.length < 2) { note('place-note', 'Введите хотя бы два символа'); return; }
+        const params = new URLSearchParams({q: query});
+        if (country.value) params.set('country', country.value);
+        results.replaceChildren();
+        save.hidden = true;
+        selected = undefined;
+        searching = true;
+        controls();
+        note('place-note', 'Поиск');
+        try {
+            const data = await request('/api/places?' + params);
+            showResults(data.results || []);
+            note('place-note', results.children.length ? '' : 'Место не найдено');
+        } catch (error) {
+            note('place-note', error.name === 'AbortError' ? 'Поиск занял слишком много времени' : error.message, 'error');
+        } finally {
+            searching = false;
+            controls();
+        }
+    });
+
+    save.addEventListener('click', async () => {
+        if (!selected || saving) return;
+        saving = true;
+        controls();
+        note('place-note', 'Сохранение');
+        try {
+            const encoder = new TextEncoder();
+            let name = '';
+            for (const character of selected.name) {
+                if (encoder.encode(name + character).length > 64) break;
+                name += character;
+            }
+            const location = {lat: Math.round(selected.latitude * 100), lon: Math.round(selected.longitude * 100), name};
+            const {serial} = await request('/api/weather', location);
+            let confirmed = false;
+            for (let attempt = 0; attempt < 12 && !confirmed; attempt++) {
+                await new Promise(resolve => setTimeout(resolve, 750));
+                const state = await request('/api/state');
+                showState(state);
+                if (state.weatherSerial === serial) {
+                    if (!state.weatherSaved) throw new Error('Место не сохранено');
+                    confirmed = true;
+                }
+            }
+            if (!confirmed) throw new Error('Нет подтверждения');
+            note('place-note', 'Место сохранено', 'success');
+            results.replaceChildren();
+            selected = undefined;
+            save.hidden = true;
+        } catch (error) {
+            note('place-note', error.message, 'error');
+        } finally {
+            saving = false;
+            controls();
+        }
+    });
+
+    poll();
+</script>
+</body>
+</html>

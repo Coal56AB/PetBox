@@ -17,12 +17,14 @@ typedef struct {
     NetworkPhase_t phase; // Состояние радиосвязи
     bool configured;     // Настройка подтвердилась получением адреса
     bool enabled;        // Подтвержденная сеть разрешена после перезапуска
+    bool setup_active;     // Временная точка и страница настройки доступны
+    bool setup_connecting; // Владелец сети проверяет данные из браузера
+    bool setup_failed;     // Последняя попытка настройки завершилась ошибкой
 } NetworkStatus_t;
 
 typedef struct {
     char ssid[20];   // Имя временной точки, байты UTF-8 по позиции
     char key[13];    // Ключ временной точки, символы ASCII по позиции
-    char proof[13];  // Код подтверждения сеанса, символы ASCII по позиции
     char host[NETWORK_SETUP_HOST_BYTES]; // Адрес страницы, пустая строка без серверного режима
 } NetworkSetupInfo_t;
 
@@ -30,6 +32,8 @@ typedef struct {
 bool Network_Init(void);
 /* Передает команду без ожидания драйвера Wi-Fi */
 bool Network_Request(NetworkCommand_t command);
+/* Передает данные одной сети из активного сеанса без ожидания драйвера. */
+bool Network_SetupNetwork(const char *ssid, const char *password);
 /* Копирует снимок состояния без учетных данных */
 void Network_Status(NetworkStatus_t *status);
 /* Копирует секреты активного сеанса для местного экрана настройки */

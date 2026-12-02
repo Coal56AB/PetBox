@@ -2,22 +2,27 @@
 
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "audio/audio.h"
+#include "cJSON.h"
 #include "esp_http_server.h"
+#include "esp_timer.h"
 #include "lwip/sockets.h"
-#include "mbedtls/base64.h"
-#include "mbedtls/constant_time.h"
 #include "mbedtls/platform_util.h"
+#include "network_clock.h"
 #include "sensors/services.h"
+#include "weather_places.h"
+#include "weather_service.h"
 
-enum { AUTH_BYTES = 48 }; // Размер заголовка Basic вместе с завершающим нулем, байты
 enum { PORTAL_PORT = 8080, PORTAL_CONTROL_PORT = 32769 }; // Порты страницы и ее внутреннего сигнала
+enum { FORM_BYTES = 340, QUERY_BYTES = 320, BODY_US = 2000000 }; // Буферы в байтах, срок чтения в мкс
+extern const char setup_html[] asm("_binary_setup_portal_html_start");
 
 static httpd_handle_t server;
 static atomic_bool visible;
 static esp_netif_ip_info_t local;
-static char authorization[AUTH_BYTES]; // Ожидаемые байты заголовка активного сеанса
+static char portal_host[NETWORK_SETUP_HOST_BYTES]; // Адрес из заголовка Host
 
 /* Два семейства сокетов lwIP представляют тот же IPv4-адрес. */
 static bool SocketIpv4(const struct sockaddr_storage *endpoint, uint32_t *address)
@@ -52,89 +57,247 @@ static esp_err_t AcceptLocal(httpd_handle_t instance, int socket)
     return ESP_OK;
 }
 
-/* Страница принимает ключ временной точки. */
-static bool Authorized(httpd_req_t *request)
+static esp_err_t Json(httpd_req_t *request, const char *status, const char *body)
 {
-    size_t length = strlen(authorization);
-    char header[AUTH_BYTES];
-    return httpd_req_get_hdr_value_len(request, "Authorization") == length &&
-        httpd_req_get_hdr_value_str(request, "Authorization", header, sizeof(header)) == ESP_OK &&
-        mbedtls_ct_memcmp(header, authorization, length) == 0;
+    httpd_resp_set_status(request, status);
+    httpd_resp_set_type(request, "application/json; charset=utf-8");
+    return httpd_resp_sendstr(request, body);
 }
 
-/* Страница читает снимки без доступа к драйверам. */
-static esp_err_t ShowStatus(httpd_req_t *request)
+/* Сеть защищает WPA2. Числовой Host и заголовки POST привязывают браузер к этой странице. */
+static bool Allow(httpd_req_t *request)
 {
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(request, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(request, "Referrer-Policy", "no-referrer");
     if (!atomic_load_explicit(&visible, memory_order_acquire)) {
-        httpd_resp_set_status(request, "404 Not Found");
-        return httpd_resp_sendstr(request, "Not found");
+        Json(request, "404 Not Found", "{\"error\":\"closed\"}");
+        return false;
     }
-    if (!Authorized(request)) {
-        httpd_resp_set_status(request, "401 Unauthorized");
-        httpd_resp_set_hdr(request, "WWW-Authenticate", "Basic realm=\"PetBox\"");
-        return httpd_resp_sendstr(request, "PetBox");
+    char host[NETWORK_SETUP_HOST_BYTES];
+    bool allowed = httpd_req_get_hdr_value_str(request, "Host", host, sizeof(host)) == ESP_OK && strcmp(host, portal_host) == 0;
+    if (allowed && request->method == HTTP_POST) {
+        char marker[2], origin[NETWORK_SETUP_HOST_BYTES + 7], expected[sizeof(origin)];
+        snprintf(expected, sizeof(expected), "http://%s", portal_host);
+        allowed = httpd_req_get_hdr_value_str(request, "X-PetBox-Setup", marker, sizeof(marker)) == ESP_OK &&
+            strcmp(marker, "1") == 0 && httpd_req_get_hdr_value_str(request, "Origin", origin, sizeof(origin)) == ESP_OK &&
+            strcmp(origin, expected) == 0;
     }
+    if (!allowed)
+        Json(request, "403 Forbidden", "{\"error\":\"origin\"}");
+    return allowed;
+}
+
+static esp_err_t ShowPage(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+    httpd_resp_set_type(request, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(request, "Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
+        "style-src 'unsafe-inline'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
+    return httpd_resp_sendstr(request, setup_html);
+}
+
+static esp_err_t ShowState(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+    NetworkStatus_t network;
+    WeatherStatus_t weather;
     AudioStatus_t audio;
     Sensors_t sensors;
+    Network_Status(&network);
+    Weather_Status(&weather);
     Audio_Status(&audio);
     Services_Read(&sensors);
-
     char battery[16];
     if (sensors.battery.mode == BAT_CONNECTED)
         snprintf(battery, sizeof(battery), "%d%%", sensors.battery.percent);
     else
-        snprintf(battery, sizeof(battery), "%s", sensors.battery.mode == BAT_USB_ONLY ? "USB" : "—");
-
-    char body[1460];
-    int bytes = snprintf(body, sizeof(body),
-        "<!doctype html><html lang=ru><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">"
-        "<title>PetBox</title><style>"
-        "*{box-sizing:border-box}body{margin:0;background:#142932;color:#f3f2db;font:18px system-ui}"
-        "main{max-width:34rem;margin:10vh auto;padding:0 1.25rem}h1{font-size:2.1rem;margin:0 0 .4rem}"
-        "p{color:#9fe5cd;margin:0 0 1.5rem}dl{background:#254652;padding:0 1rem;border-radius:1rem}"
-        "dl div{display:flex;justify-content:space-between;gap:1rem;padding:1rem 0}"
-        "dl div+div{border-top:1px solid #42616a}dd{color:#9fe5cd;margin:0;text-align:right}"
-        "</style><main><h1>PetBox</h1><p>Настройка Wi-Fi</p>"
-        "<dl><div><dt>Питание</dt><dd>%s</dd></div>"
-        "<div><dt>Звук</dt><dd>%s</dd></div><div><dt>microSD</dt><dd>%s</dd></div></dl></main></html>",
-        battery, audio.ready ? "Готов" : "Недоступен", audio.card ? "Подключена" : "Не найдена");
-    if (bytes < 0 || bytes >= (int)sizeof(body))
-        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, NULL);
-    httpd_resp_set_type(request, "text/html; charset=utf-8");
-    httpd_resp_set_hdr(request, "Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
-    return httpd_resp_send(request, body, bytes);
+        snprintf(battery, sizeof(battery), "%s", sensors.battery.mode == BAT_USB_ONLY ? "USB" : "-");
+    time_t utc;
+    uint32_t serial;
+    bool online = network.phase == NETWORK_ONLINE;
+    cJSON *root = cJSON_CreateObject();
+    bool ok = root && cJSON_AddBoolToObject(root, "online", online) &&
+        cJSON_AddBoolToObject(root, "connecting", network.setup_connecting) &&
+        cJSON_AddBoolToObject(root, "failed", network.setup_failed) &&
+        cJSON_AddBoolToObject(root, "searchReady", online && NetworkClock_Now(&utc, &serial)) &&
+        cJSON_AddNumberToObject(root, "weatherSerial", weather.location_serial) &&
+        cJSON_AddBoolToObject(root, "weatherSaved", weather.location_saved) &&
+        cJSON_AddStringToObject(root, "place", weather.place) && cJSON_AddStringToObject(root, "battery", battery) &&
+        cJSON_AddBoolToObject(root, "audio", audio.ready) && cJSON_AddBoolToObject(root, "card", audio.card);
+    if (ok && weather.configured)
+        ok = cJSON_AddNumberToObject(root, "latitude", weather.latitude_cdeg) &&
+            cJSON_AddNumberToObject(root, "longitude", weather.longitude_cdeg);
+    char body[640];
+    ok = ok && cJSON_PrintPreallocated(root, body, sizeof(body), false);
+    cJSON_Delete(root);
+    return ok ? Json(request, "200 OK", body) : Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
 }
 
-bool SetupPortal_Start(esp_netif_t *access_point, const char *key, char host[NETWORK_SETUP_HOST_BYTES])
+static int Hex(unsigned char byte)
+{
+    if (byte >= '0' && byte <= '9')
+        return byte - '0';
+    byte |= 32;
+    return byte >= 'a' && byte <= 'f' ? byte - 'a' + 10 : -1;
+}
+
+/* Декодирование на месте сохраняет пробелы, пароль и русские названия. */
+static bool Field(const char *form, const char *key, char *out, size_t capacity)
+{
+    char encoded[QUERY_BYTES];
+    if (httpd_query_key_value(form, key, encoded, sizeof(encoded)) != ESP_OK)
+        return false;
+    bool ok = true;
+    for (size_t read = 0, write = 0; ; ++read, ++write) {
+        unsigned char byte = encoded[read];
+        if (write >= capacity) {
+            ok = false;
+            break;
+        }
+        if (byte == '%') {
+            int high = Hex(encoded[read + 1]);
+            int low = high >= 0 ? Hex(encoded[read + 2]) : -1;
+            if (low < 0 || !(high | low)) {
+                ok = false;
+                break;
+            }
+            byte = (high << 4) | low;
+            read += 2;
+        }
+        else if (byte == '+')
+            byte = ' ';
+        out[write] = byte;
+        if (!byte)
+            break;
+    }
+    mbedtls_platform_zeroize(encoded, sizeof(encoded));
+    return ok;
+}
+
+static bool ReceiveForm(httpd_req_t *request, char form[FORM_BYTES])
+{
+    char type[48];
+    if (!request->content_len || request->content_len >= FORM_BYTES ||
+        httpd_req_get_hdr_value_str(request, "Content-Type", type, sizeof(type)) != ESP_OK ||
+        strncmp(type, "application/x-www-form-urlencoded", 33) != 0)
+        return false;
+    int64_t deadline = esp_timer_get_time() + BODY_US;
+    size_t used = 0;
+    while (used < request->content_len) {
+        if (esp_timer_get_time() >= deadline)
+            return false;
+        int bytes = httpd_req_recv(request, form + used, request->content_len - used);
+        if (bytes <= 0)
+            return false;
+        used += bytes;
+    }
+    form[used] = '\0';
+    return !memchr(form, '\0', used);
+}
+
+static esp_err_t InvalidForm(httpd_req_t *request)
+{
+    Json(request, "400 Bad Request", "{\"error\":\"form\"}");
+    return ESP_FAIL;
+}
+
+static esp_err_t SetWifi(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+    char form[FORM_BYTES], ssid[33], password[65];
+    bool valid = ReceiveForm(request, form) && Field(form, "ssid", ssid, sizeof(ssid)) && *ssid &&
+        Field(form, "password", password, sizeof(password));
+    bool queued = valid && Network_SetupNetwork(ssid, password);
+    mbedtls_platform_zeroize(form, sizeof(form));
+    mbedtls_platform_zeroize(password, sizeof(password));
+    if (!valid)
+        return InvalidForm(request);
+    return queued ? Json(request, "202 Accepted", "{}") : Json(request, "409 Conflict", "{\"error\":\"wifi\"}");
+}
+
+static esp_err_t FindPlaces(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+    char form[QUERY_BYTES], query[97], country[3] = {0};
+    if (httpd_req_get_url_query_str(request, form, sizeof(form)) != ESP_OK ||
+        !Field(form, "q", query, sizeof(query)) || strlen(query) < 2)
+        return InvalidForm(request);
+    char encoded_country[12];
+    esp_err_t code = httpd_query_key_value(form, "country", encoded_country, sizeof(encoded_country));
+    if (code != ESP_ERR_NOT_FOUND && (code != ESP_OK || !Field(form, "country", country, sizeof(country))))
+        return InvalidForm(request);
+    char *result = WeatherPlaces_Search(query, country);
+    if (!result)
+        return Json(request, "503 Service Unavailable", "{\"error\":\"search\"}");
+    esp_err_t sent = Json(request, "200 OK", result);
+    cJSON_free(result);
+    return sent;
+}
+
+static bool Coordinate(const char *form, const char *key, int limit, int *out)
+{
+    char text[8], *end;
+    if (!Field(form, key, text, sizeof(text)) || !*text)
+        return false;
+    long value = strtol(text, &end, 10);
+    if (*end || value < -limit || value > limit)
+        return false;
+    *out = value;
+    return true;
+}
+
+static esp_err_t SetWeather(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+    char form[FORM_BYTES], name[WEATHER_PLACE_BYTES];
+    int lat, lon;
+    if (!ReceiveForm(request, form) || !Coordinate(form, "lat", 9000, &lat) ||
+        !Coordinate(form, "lon", 18000, &lon) || !Field(form, "name", name, sizeof(name)) || !*name)
+        return InvalidForm(request);
+    uint32_t serial;
+    if (!Weather_SetNamedLocation(lat, lon, name, &serial))
+        return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
+    char body[32];
+    snprintf(body, sizeof(body), "{\"serial\":%lu}", (unsigned long)serial);
+    return Json(request, "202 Accepted", body);
+}
+
+bool SetupPortal_Start(esp_netif_t *access_point, char host[NETWORK_SETUP_HOST_BYTES])
 {
     if (server || esp_netif_get_ip_info(access_point, &local) != ESP_OK || !local.ip.addr)
         return false;
-    char pair[24];
-    int bytes = snprintf(pair, sizeof(pair), "petbox:%s", key);
-    if (bytes < 0 || bytes >= (int)sizeof(pair))
-        return false;
-    memcpy(authorization, "Basic ", 6);
-    size_t encoded;
-    int error = mbedtls_base64_encode((unsigned char *)authorization + 6, sizeof(authorization) - 6, &encoded,
-        (const unsigned char *)pair, bytes);
-    mbedtls_platform_zeroize(pair, sizeof(pair));
-    if (error)
-        return false;
+    snprintf(portal_host, sizeof(portal_host), IPSTR ":%u", IP2STR(&local.ip), (unsigned)PORTAL_PORT);
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = PORTAL_PORT;
     config.ctrl_port = PORTAL_CONTROL_PORT;
     config.open_fn = AcceptLocal;
-    config.max_open_sockets = 1;
+    config.max_open_sockets = 3;
+    config.stack_size = 7168;
+    config.recv_wait_timeout = 2;
     config.lru_purge_enable = true;
-    const httpd_uri_t root = { .uri = "/", .method = HTTP_GET, .handler = ShowStatus };
-    if (httpd_start(&server, &config) != ESP_OK ||
-        httpd_register_uri_handler(server, &root) != ESP_OK) {
-        SetupPortal_Stop();
+    static const httpd_uri_t routes[] = {
+        { .uri = "/", .method = HTTP_GET, .handler = ShowPage },
+        { .uri = "/api/state", .method = HTTP_GET, .handler = ShowState },
+        { .uri = "/api/wifi", .method = HTTP_POST, .handler = SetWifi },
+        { .uri = "/api/places", .method = HTTP_GET, .handler = FindPlaces },
+        { .uri = "/api/weather", .method = HTTP_POST, .handler = SetWeather }
+    };
+    if (httpd_start(&server, &config) != ESP_OK)
         return false;
+    for (unsigned i = 0; i < sizeof(routes) / sizeof(*routes); ++i) {
+        if (httpd_register_uri_handler(server, &routes[i]) != ESP_OK) {
+            SetupPortal_Stop();
+            return false;
+        }
     }
-    snprintf(host, NETWORK_SETUP_HOST_BYTES, IPSTR ":%u", IP2STR(&local.ip), (unsigned)PORTAL_PORT);
+    strlcpy(host, portal_host, NETWORK_SETUP_HOST_BYTES);
     return true;
 }
 
@@ -151,5 +314,4 @@ void SetupPortal_Stop(void)
             return;
         server = NULL;
     }
-    mbedtls_platform_zeroize(authorization, sizeof(authorization));
 }

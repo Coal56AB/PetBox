@@ -5,6 +5,8 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_random.h"
@@ -14,29 +16,30 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "mbedtls/platform_util.h"
 #include "nvs.h"
-#include "wifi_provisioning/manager.h"
-#include "wifi_provisioning/scheme_softap.h"
 
-enum { CONFIGURED = 1u, ENABLED = 2u, SETUP_MS = 120000, CONNECT_MS = 15000 };
+enum { CONFIGURED = 1u, ENABLED = 2u, SETUP_MS = 300000, CONNECT_MS = 15000 };
+enum { SSID_BYTES = 32, PASSWORD_BYTES = 64 }; // Размеры полей станции, байты
 
 typedef enum {
-    COMMAND, IP_READY, DISCONNECTED, SETUP_FAILED, SETUP_ACCEPTED, SETUP_ENDED
+    COMMAND, IP_READY, DISCONNECTED, CREDENTIALS
 } MessageType_t;
 
 typedef struct {
     MessageType_t type; // Команда или событие стека
-    uintptr_t value;    // Команда, причина отсоединения, интерфейс или номер сеанса по type
+    uintptr_t value;    // Команда, причина отсоединения, интерфейс или пакет данных по type
 } Message_t;
 
 static QueueHandle_t messages, snapshots, setup_snapshots;
-static atomic_bool overflow;
+static atomic_bool overflow, credentials_pending;
 static NetworkStatus_t status;
 static NetworkSetupInfo_t setup_info;
 static nvs_handle_t settings;
 static esp_netif_t *station, *access_point;
-static bool stack_ready, driver_ready, manager_ready;
-static uintptr_t setup_serial;
+static bool stack_ready, driver_ready, local_disconnect;
+static wifi_config_t prior_config; // Подтвержденные данные до проверки новой сети
+static wifi_config_t candidate;    // Временные данные станции до DHCP
 static unsigned failures, auth_failures;
 static int64_t connect_at, setup_until;
 
@@ -59,16 +62,6 @@ static void WifiEvent(void *context, esp_event_base_t base, int32_t event, void 
         Post(DISCONNECTED, ((const wifi_event_sta_disconnected_t *)data)->reason);
     else if (base == IP_EVENT && event == IP_EVENT_STA_GOT_IP)
         Post(IP_READY, (uintptr_t)((const ip_event_got_ip_t *)data)->esp_netif);
-}
-
-static void SetupEvent(void *context, wifi_prov_cb_event_t event, void *data)
-{
-    if (event == WIFI_PROV_CRED_FAIL)
-        Post(SETUP_FAILED, (uintptr_t)context);
-    else if (event == WIFI_PROV_CRED_SUCCESS)
-        Post(SETUP_ACCEPTED, (uintptr_t)context);
-    else if (event == WIFI_PROV_END)
-        Post(SETUP_ENDED, (uintptr_t)context);
 }
 
 /* Флаг успешной настройки отделен от данных станции в NVS драйвера */
@@ -127,6 +120,9 @@ static esp_netif_t *CreateNetif(bool ap)
 static void HideSetup(void)
 {
     SetupPortal_Visible(false);
+    status.setup_active = false;
+    status.setup_connecting = false;
+    status.setup_failed = false;
     NetworkSetupInfo_t empty = {0};
     xQueueOverwrite(setup_snapshots, &empty);
 }
@@ -137,25 +133,27 @@ static void EndSetup(void)
     HideSetup();
     SetupPortal_Stop();
     setup_until = 0;
-    if (manager_ready) {
-        manager_ready = false;
-        wifi_prov_mgr_deinit();
+    mbedtls_platform_zeroize(&setup_info, sizeof(setup_info));
+    mbedtls_platform_zeroize(&candidate, sizeof(candidate));
+    mbedtls_platform_zeroize(&prior_config, sizeof(prior_config));
+    if (access_point) {
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        esp_netif_destroy_default_wifi(access_point);
+        access_point = NULL;
     }
-    setup_info = (NetworkSetupInfo_t){0};
-    esp_netif_destroy_default_wifi(access_point);
-    access_point = NULL;
 }
 
 /* Отключение освобождает драйвер и интерфейсы, общая служба lwIP остается */
 static bool StopRadio(bool forget)
 {
     EndSetup();
+    local_disconnect = false;
     connect_at = 0;
     failures = auth_failures = 0;
     if (!driver_ready)
         return !forget;
     esp_err_t stopped = esp_wifi_stop();
-    bool erased = !forget || esp_wifi_restore() == ESP_OK;
+    bool erased = !forget || (esp_wifi_set_storage(WIFI_STORAGE_FLASH) == ESP_OK && esp_wifi_restore() == ESP_OK);
     esp_netif_destroy_default_wifi(station);
     station = NULL;
     driver_ready = esp_wifi_deinit() != ESP_OK;
@@ -173,6 +171,12 @@ static void Retry(unsigned reason)
 {
     if (reason == WIFI_REASON_AUTH_FAIL || reason == WIFI_REASON_HANDSHAKE_TIMEOUT) {
         if (++auth_failures >= 3) {
+            if (status.setup_active) {
+                connect_at = 0;
+                status.phase = NETWORK_SETUP;
+                status.setup_failed = true;
+                return;
+            }
             Fail();
             return;
         }
@@ -195,6 +199,12 @@ static void Connect(void)
         Retry(0);
 }
 
+/* Собственное отключение не считается потерей новой попытки. */
+static void Disconnect(void)
+{
+    local_disconnect = esp_wifi_disconnect() == ESP_OK;
+}
+
 static void StartStation(void)
 {
     if (!InitDriver() || !(station = CreateNetif(false)) ||
@@ -205,7 +215,7 @@ static void StartStation(void)
     Connect();
 }
 
-/* Имена и два независимых секрета живут в пределах одного активного сеанса */
+/* Имя и ключ временной точки живут в пределах одного сеанса. */
 static void RandomSecret(char *out, unsigned length)
 {
     static const char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -216,50 +226,136 @@ static void RandomSecret(char *out, unsigned length)
 
 static void BeginSetup(void)
 {
-    if (manager_ready || status.configured || !settings)
+    if (status.setup_active || !settings)
         return;
+    if (driver_ready && !StopRadio(false)) {
+        status.phase = NETWORK_ERROR;
+        status.setup_failed = true;
+        return;
+    }
     if (!InitDriver() || !(station = CreateNetif(false)) || !(access_point = CreateNetif(true)) ||
         esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_start() != ESP_OK) {
         Fail();
+        status.setup_failed = true;
         return;
     }
 
     /* Активное радио дает энтропию без вмешательства в измерительный АЦП */
     snprintf(setup_info.ssid, sizeof(setup_info.ssid), "PetBox-%04X", (unsigned)(esp_random() & 0xffff));
     RandomSecret(setup_info.key, sizeof(setup_info.key));
-    RandomSecret(setup_info.proof, sizeof(setup_info.proof));
-    if (esp_wifi_stop() != ESP_OK) {
+    wifi_config_t ap = { .ap = { .channel = 1, .authmode = WIFI_AUTH_WPA2_PSK, .max_connection = 2 } };
+    ap.ap.ssid_len = strlen(setup_info.ssid);
+    memcpy(ap.ap.ssid, setup_info.ssid, ap.ap.ssid_len);
+    memcpy(ap.ap.password, setup_info.key, sizeof(setup_info.key));
+    bool started = esp_wifi_stop() == ESP_OK && esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK &&
+        esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK && esp_wifi_set_config(WIFI_IF_AP, &ap) == ESP_OK &&
+        esp_wifi_start() == ESP_OK && SetupPortal_Start(access_point, setup_info.host);
+    mbedtls_platform_zeroize(&ap, sizeof(ap));
+    if (!started) {
         Fail();
+        if (status.enabled)
+            StartStation();
+        status.setup_failed = true;
         return;
     }
 
-    ++setup_serial;
-    wifi_prov_mgr_config_t config = {
-        .scheme = wifi_prov_scheme_softap,
-        .scheme_event_handler = WIFI_PROV_EVENT_HANDLER_NONE,
-        .app_event_handler = { .event_cb = SetupEvent, .user_data = (void *)setup_serial },
-        .wifi_prov_conn_cfg = { .wifi_conn_attempts = 2 }
-    };
-    manager_ready = wifi_prov_mgr_init(config) == ESP_OK;
-    if (!manager_ready || wifi_prov_mgr_start_provisioning(WIFI_PROV_SECURITY_1,
-        setup_info.proof, setup_info.ssid, setup_info.key) != ESP_OK) {
-        Fail();
+    setup_until = Now() + SETUP_MS;
+    status.setup_active = true;
+    status.setup_failed = false;
+    status.phase = NETWORK_SETUP;
+    SetupPortal_Visible(true);
+    xQueueOverwrite(setup_snapshots, &setup_info);
+    if (status.enabled)
+        Connect();
+}
+
+/* Неудачная попытка освобождает временный пароль и возвращает прежнюю станцию. */
+static void RejectCandidate(void)
+{
+    Disconnect();
+    status.setup_connecting = false;
+    status.setup_failed = true;
+    status.phase = NETWORK_SETUP;
+    connect_at = 0;
+    failures = auth_failures = 0;
+    if (status.configured) {
+        bool restored = esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK &&
+            esp_wifi_set_config(WIFI_IF_STA, &prior_config) == ESP_OK;
+        if (!restored) {
+            bool stopped = StopRadio(false);
+            if (stopped && status.enabled)
+                StartStation();
+            else
+                status.phase = stopped ? NETWORK_OFF : NETWORK_ERROR;
+            status.setup_failed = true;
+            return;
+        }
+        if (status.enabled)
+            Connect();
+    }
+    mbedtls_platform_zeroize(&candidate, sizeof(candidate));
+    mbedtls_platform_zeroize(&prior_config, sizeof(prior_config));
+}
+
+/* Принятые браузером данные до DHCP живут только в RAM драйвера. */
+static void ApplyCredentials(const wifi_config_t *new_config)
+{
+    if (!status.setup_active || status.setup_connecting || Now() >= setup_until)
+        return;
+    if (status.configured && esp_wifi_get_config(WIFI_IF_STA, &prior_config) != ESP_OK) {
+        status.setup_failed = true;
         return;
     }
-    SetupPortal_Start(access_point, setup_info.key, setup_info.host);
     setup_until = Now() + SETUP_MS;
+    status.setup_connecting = true;
+    status.setup_failed = false;
     status.phase = NETWORK_SETUP;
-    SetupPortal_Visible(setup_info.host[0] != '\0');
-    xQueueOverwrite(setup_snapshots, &setup_info);
+    connect_at = Now() + CONNECT_MS;
+    candidate = *new_config;
+    Disconnect();
+    if (esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK || esp_wifi_set_config(WIFI_IF_STA, &candidate) != ESP_OK ||
+        esp_wifi_connect() != ESP_OK)
+        RejectCandidate();
+}
+
+/* DHCP подтверждает адрес именно той сети, которую прислал браузер. */
+static void AcceptCandidate(void)
+{
+    wifi_ap_record_t connected;
+    if (esp_wifi_sta_get_ap_info(&connected) != ESP_OK ||
+        strncmp((const char *)connected.ssid, (const char *)candidate.sta.ssid, SSID_BYTES) != 0)
+        return;
+
+    bool saved = esp_wifi_set_storage(WIFI_STORAGE_FLASH) == ESP_OK &&
+        esp_wifi_set_config(WIFI_IF_STA, &candidate) == ESP_OK;
+    if (!saved || !SaveFlags(true, true)) {
+        if (saved && status.configured)
+            esp_wifi_set_config(WIFI_IF_STA, &prior_config);
+        RejectCandidate();
+        return;
+    }
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    mbedtls_platform_zeroize(&candidate, sizeof(candidate));
+    mbedtls_platform_zeroize(&prior_config, sizeof(prior_config));
+    connect_at = 0;
+    failures = auth_failures = 0;
+    status.setup_connecting = false;
+    status.phase = NETWORK_ONLINE;
 }
 
 /* Уход с экрана закрывает портал, подтвержденная станция продолжает работу */
 static void CancelSetup(void)
 {
-    if (!manager_ready)
+    if (!status.setup_active)
         return;
-    if (!status.configured) {
-        status.phase = StopRadio(true) ? NETWORK_NEEDS_SETUP : NETWORK_ERROR;
+    if (status.setup_connecting) {
+        RejectCandidate();
+        if (!status.setup_active)
+            return;
+    }
+    if (!status.enabled) {
+        status.phase = StopRadio(!status.configured) ?
+            (status.configured ? NETWORK_OFF : NETWORK_NEEDS_SETUP) : NETWORK_ERROR;
         return;
     }
 
@@ -274,11 +370,11 @@ static void Command(NetworkCommand_t command)
     switch (command) {
     case NETWORK_ENABLE:
         if (!status.configured) {
-            if (!manager_ready)
+            if (!status.setup_active)
                 status.phase = NETWORK_NEEDS_SETUP;
             break;
         }
-        if (!manager_ready && !driver_ready) {
+        if (!status.setup_active && !driver_ready) {
             if (SaveFlags(true, true))
                 StartStation();
             else
@@ -311,40 +407,33 @@ static void Command(NetworkCommand_t command)
     }
 }
 
-/* Менеджер подтверждает настройку только после получения адреса DHCP */
-static void SetupMessage(Message_t message)
-{
-    if (!manager_ready || message.value != setup_serial)
-        return;
-    if (message.type == SETUP_ACCEPTED && !status.configured && Now() < setup_until) {
-        if (!SaveFlags(true, true)) {
-            Fail();
-            return;
-        }
-        HideSetup();
-        SetupPortal_Stop();
-        status.phase = NETWORK_ONLINE;
-    }
-    else if (message.type == SETUP_FAILED && !status.configured) {
-        if (wifi_prov_mgr_reset_sm_state_on_failure() != ESP_OK)
-            Fail();
-    }
-    else if (message.type == SETUP_ENDED) {
-        if (!status.configured) {
-            Fail();
-            return;
-        }
-        CancelSetup();
-    }
-}
-
 static void HandleMessage(Message_t message)
 {
+    if (message.type == DISCONNECTED) {
+        bool expected = local_disconnect && message.value == WIFI_REASON_ASSOC_LEAVE;
+        local_disconnect = false;
+        if (expected)
+            return;
+    }
+    else if (message.type == IP_READY)
+        local_disconnect = false;
+
     if (message.type == COMMAND)
         Command((NetworkCommand_t)message.value);
-    else if (message.type >= SETUP_FAILED)
-        SetupMessage(message);
-    else if (!manager_ready && status.enabled && driver_ready) {
+    else if (message.type == CREDENTIALS) {
+        wifi_config_t *incoming = (wifi_config_t *)message.value;
+        ApplyCredentials(incoming);
+        mbedtls_platform_zeroize(incoming, sizeof(*incoming));
+        free(incoming);
+        atomic_store(&credentials_pending, false);
+    }
+    else if (status.setup_connecting) {
+        if (message.type == IP_READY && station == (esp_netif_t *)message.value)
+            AcceptCandidate();
+        else if (message.type == DISCONNECTED)
+            RejectCandidate();
+    }
+    else if (status.enabled && driver_ready) {
         if (message.type == IP_READY && station == (esp_netif_t *)message.value && status.phase == NETWORK_CONNECTING) {
             connect_at = 0;
             failures = auth_failures = 0;
@@ -373,9 +462,9 @@ static void NetworkTask(void *unused)
     if (status.enabled)
         StartStation();
     for (;;) {
-        NetworkClock_Update(status.phase == NETWORK_ONLINE && !manager_ready);
+        NetworkClock_Update(status.phase == NETWORK_ONLINE);
         xQueueOverwrite(snapshots, &status);
-        int64_t deadline = setup_until ? setup_until : connect_at;
+        int64_t deadline = setup_until && (!connect_at || setup_until < connect_at) ? setup_until : connect_at;
         int64_t remaining = deadline - Now();
         TickType_t wait = !deadline ? portMAX_DELAY : remaining <= 0 ? 0 : pdMS_TO_TICKS(remaining);
         Message_t message;
@@ -385,15 +474,13 @@ static void NetworkTask(void *unused)
             Fail();
 
         int64_t now = Now();
-        if (setup_until && now >= setup_until) {
-            if (status.configured)
-                SetupMessage((Message_t){SETUP_ENDED, setup_serial});
-            else
-                Fail();
-        }
+        if (setup_until && now >= setup_until)
+            CancelSetup();
         if (connect_at && now >= connect_at) {
-            if (status.phase == NETWORK_CONNECTING) {
-                esp_wifi_disconnect();
+            if (status.setup_connecting)
+                RejectCandidate();
+            else if (status.phase == NETWORK_CONNECTING) {
+                Disconnect();
                 Retry(0);
             }
             else if (status.phase == NETWORK_RETRY)
@@ -424,6 +511,38 @@ bool Network_Request(NetworkCommand_t command)
 {
     Message_t message = {COMMAND, (uintptr_t)command};
     return messages && xQueueSend(messages, &message, 0) == pdTRUE;
+}
+
+/* SSID и пароль передаются ровно один раз и освобождаются сетевой задачей. */
+bool Network_SetupNetwork(const char *ssid, const char *password)
+{
+    if (!ssid || !password || !messages)
+        return false;
+    size_t name_bytes = strnlen(ssid, SSID_BYTES + 1);
+    size_t key_bytes = strnlen(password, PASSWORD_BYTES + 1);
+    if (!name_bytes || name_bytes > SSID_BYTES || key_bytes > PASSWORD_BYTES || (key_bytes && key_bytes < 8))
+        return false;
+    if (key_bytes == PASSWORD_BYTES && strspn(password, "0123456789ABCDEFabcdef") != PASSWORD_BYTES)
+        return false;
+    NetworkStatus_t state;
+    Network_Status(&state);
+    if (!state.setup_active || state.setup_connecting || atomic_exchange(&credentials_pending, true))
+        return false;
+
+    wifi_config_t *next = calloc(1, sizeof(*next));
+    if (next) {
+        memcpy(next->sta.ssid, ssid, name_bytes);
+        memcpy(next->sta.password, password, key_bytes);
+        next->sta.threshold.authmode = key_bytes ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
+        next->sta.pmf_cfg.capable = true;
+        Message_t message = {CREDENTIALS, (uintptr_t)next};
+        if (xQueueSend(messages, &message, 0) == pdTRUE)
+            return true;
+        mbedtls_platform_zeroize(next, sizeof(*next));
+        free(next);
+    }
+    atomic_store(&credentials_pending, false);
+    return false;
 }
 
 void Network_Status(NetworkStatus_t *snapshot)

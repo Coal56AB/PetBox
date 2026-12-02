@@ -13,14 +13,15 @@ idf_component_register(
          "audio/radio_playback.c"
          "ui/ui.c" "ui/widgets.c" "ui/clock_face.c" "ui/utility_art.c" "diagnostics/performance.c"
          "network/network.c" "network/network_clock.c" "network/network_screen.c" "network/network_https.c" "network/setup_portal.c"
-         "network/weather_data.c" "network/weather_service.c" "network/weather_screen.c"
+         "network/weather_data.c" "network/weather_service.c" "network/weather_screen.c" "network/weather_places.c"
          "network/radio_stream.c" "network/speech_gateway.c"
          "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c"
          "diagnostics/audio_probe.c"
     INCLUDE_DIRS "."
     EMBED_FILES "audio/pet_voice.pcm"
+    EMBED_TXTFILES "network/setup_portal.html"
     REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format
-             esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi wifi_provisioning
+             esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi
              esp_http_client esp_http_server esp-tls mbedtls json)
 
 idf_component_get_property(petbox_lvgl lvgl__lvgl COMPONENT_LIB)

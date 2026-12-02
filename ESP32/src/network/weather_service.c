@@ -3,14 +3,16 @@
 #include "network_clock.h"
 #include "network_https.h"
 
+#include <string.h>
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 
-enum { CACHE_VERSION = 1, REFRESH_MS = 30 * 60000, RETRY_MS = 2 * 60000 };
+enum { CACHE_VERSION = 2, REFRESH_MS = 30 * 60000, RETRY_MS = 2 * 60000 };
 
 typedef struct {
     uint32_t version;          // Версия сохраненного прогноза
@@ -21,13 +23,20 @@ typedef struct {
 } WeatherCache_t;
 
 typedef struct {
+    WeatherCache_t cache;          // Данные прогноза в прежнем размещении
+    char place[WEATHER_PLACE_BYTES]; // Байт имени по позиции
+} NamedWeatherCache_t;
+
+typedef struct {
     bool location;            // Вместе с обновлением выбрано новое место
     int latitude_cdeg;        // Широта, сотые доли градуса
     int longitude_cdeg;       // Долгота, сотые доли градуса
     uint32_t serial;          // Номер команды для подтверждения места
+    char place[WEATHER_PLACE_BYTES]; // Байт имени по позиции
 } WeatherRequest_t;
 
 static QueueHandle_t requests, snapshots;
+static SemaphoreHandle_t submit_lock;
 static WeatherStatus_t status;
 static bool worker_started;
 static uint32_t location_sequence;
@@ -37,11 +46,14 @@ static void Load(void)
     nvs_handle_t handle;
     if (nvs_open("petboxweather", NVS_READONLY, &handle) != ESP_OK)
         return;
-    WeatherCache_t cache;
-    size_t size = sizeof(cache);
-    esp_err_t read = nvs_get_blob(handle, "forecast", &cache, &size);
+    NamedWeatherCache_t data = {0};
+    size_t size = sizeof(data);
+    esp_err_t read = nvs_get_blob(handle, "forecast", &data, &size);
     nvs_close(handle);
-    if (read != ESP_OK || size != sizeof(cache) || cache.version != CACHE_VERSION ||
+    WeatherCache_t cache = data.cache;
+    bool legacy = size == sizeof(cache) && cache.version == 1;
+    bool named = size == sizeof(data) && cache.version == CACHE_VERSION && memchr(data.place, '\0', sizeof(data.place));
+    if (read != ESP_OK || (!legacy && !named) ||
         !WeatherData_ValidLocation(cache.latitude_cdeg, cache.longitude_cdeg))
         return;
     status.latitude_cdeg = cache.latitude_cdeg;
@@ -50,6 +62,8 @@ static void Load(void)
     status.forecast = cache.forecast;
     status.configured = true;
     status.available = cache.received_utc > 0;
+    if (named)
+        memcpy(status.place, data.place, sizeof(status.place));
 }
 
 /* Место и его прогноз сохраняются одним снимком */
@@ -58,12 +72,13 @@ static bool Save(void)
     nvs_handle_t handle;
     if (nvs_open("petboxweather", NVS_READWRITE, &handle) != ESP_OK)
         return false;
-    WeatherCache_t cache = {
+    NamedWeatherCache_t data = {.cache = {
         .version = CACHE_VERSION, .latitude_cdeg = status.latitude_cdeg,
         .longitude_cdeg = status.longitude_cdeg, .received_utc = status.received_utc,
         .forecast = status.forecast
-    };
-    bool ok = nvs_set_blob(handle, "forecast", &cache, sizeof(cache)) == ESP_OK && nvs_commit(handle) == ESP_OK;
+    }};
+    memcpy(data.place, status.place, sizeof(data.place));
+    bool ok = nvs_set_blob(handle, "forecast", &data, sizeof(data)) == ESP_OK && nvs_commit(handle) == ESP_OK;
     nvs_close(handle);
     return ok;
 }
@@ -106,13 +121,16 @@ static void WeatherTask(void *unused)
                     status.longitude_cdeg != request.longitude_cdeg;
                 WeatherStatus_t previous = status;
                 bool saved = true;
-                if (changed) {
+                if (changed || strcmp(status.place, request.place) != 0) {
                     status.configured = true;
                     status.latitude_cdeg = request.latitude_cdeg;
                     status.longitude_cdeg = request.longitude_cdeg;
-                    status.available = false;
-                    status.received_utc = 0;
-                    status.forecast = (WeatherData_t){0};
+                    memcpy(status.place, request.place, sizeof(status.place));
+                    if (changed) {
+                        status.available = false;
+                        status.received_utc = 0;
+                        status.forecast = (WeatherData_t){0};
+                    }
                     saved = Save();
                 }
                 if (!saved) {
@@ -165,12 +183,16 @@ bool Weather_Init(void)
 {
     requests = xQueueCreate(4, sizeof(WeatherRequest_t));
     snapshots = xQueueCreate(1, sizeof(WeatherStatus_t));
-    if (!requests || !snapshots) {
+    submit_lock = xSemaphoreCreateMutex();
+    if (!requests || !snapshots || !submit_lock) {
         if (requests)
             vQueueDelete(requests);
         if (snapshots)
             vQueueDelete(snapshots);
+        if (submit_lock)
+            vSemaphoreDelete(submit_lock);
         requests = snapshots = NULL;
+        submit_lock = NULL;
         return false;
     }
     Load();
@@ -180,21 +202,34 @@ bool Weather_Init(void)
 
 bool Weather_SetLocation(int latitude_cdeg, int longitude_cdeg, uint32_t *serial)
 {
-    if (!WeatherData_ValidLocation(latitude_cdeg, longitude_cdeg) || !Start())
+    return Weather_SetNamedLocation(latitude_cdeg, longitude_cdeg, "", serial);
+}
+
+bool Weather_SetNamedLocation(int latitude_cdeg, int longitude_cdeg, const char *place, uint32_t *serial)
+{
+    if (!WeatherData_ValidLocation(latitude_cdeg, longitude_cdeg) || strlen(place) >= WEATHER_PLACE_BYTES ||
+        !submit_lock || xSemaphoreTake(submit_lock, 0) != pdTRUE)
         return false;
     if (++location_sequence == 0)
         ++location_sequence;
-    WeatherRequest_t request = {true, latitude_cdeg, longitude_cdeg, location_sequence};
-    if (xQueueSend(requests, &request, 0) != pdTRUE)
-        return false;
-    *serial = location_sequence;
-    return true;
+    WeatherRequest_t request = {.location = true, .latitude_cdeg = latitude_cdeg,
+        .longitude_cdeg = longitude_cdeg, .serial = location_sequence};
+    strlcpy(request.place, place, sizeof(request.place));
+    bool queued = Start() && xQueueSend(requests, &request, 0) == pdTRUE;
+    if (queued)
+        *serial = request.serial;
+    xSemaphoreGive(submit_lock);
+    return queued;
 }
 
 bool Weather_Refresh(void)
 {
+    if (!submit_lock || xSemaphoreTake(submit_lock, 0) != pdTRUE)
+        return false;
     WeatherRequest_t request = {0};
-    return Start() && xQueueSend(requests, &request, 0) == pdTRUE;
+    bool queued = Start() && xQueueSend(requests, &request, 0) == pdTRUE;
+    xSemaphoreGive(submit_lock);
+    return queued;
 }
 
 void Weather_Status(WeatherStatus_t *snapshot)
