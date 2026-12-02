@@ -3,6 +3,7 @@
 #include <stdbool.h>
 
 enum { NETWORK_SETUP_HOST_BYTES = 22 }; // Адрес страницы IPv4 с портом, завершающий ноль включен
+enum { NETWORK_HOME_SLOTS = 3, NETWORK_HOME_SSID_BYTES = 33 }; // Число сетей и имя с завершающим нулем
 
 typedef enum {
     NETWORK_ENABLE, NETWORK_DISABLE, NETWORK_BEGIN_SETUP, NETWORK_CANCEL_SETUP, NETWORK_FORGET,
@@ -23,6 +24,7 @@ typedef struct {
     bool setup_failed;     // Последняя попытка настройки завершилась ошибкой
     bool setup_conflict;   // USB закрыт после совпадения с домашней сетью
     char home_ssid[33];     // Имя сохраненной домашней сети по позиции байта
+    char home_networks[NETWORK_HOME_SLOTS][NETWORK_HOME_SSID_BYTES]; // Имена по номеру сети, байты UTF-8
     char home_ip[16];       // Адрес IPv4 станции по позиции символа
 } NetworkStatus_t;
 
@@ -40,7 +42,7 @@ bool Network_Request(NetworkCommand_t command);
 /* Передает состояние приема радио владельцу Wi-Fi без ожидания драйвера. */
 void Network_RadioActive(bool active);
 /* Передает данные одной сети из активного сеанса без ожидания драйвера. */
-bool Network_SetupNetwork(const char *ssid, const char *password);
+bool Network_SetupNetwork(unsigned slot, const char *ssid, const char *password);
 /* Копирует снимок состояния без учетных данных */
 void Network_Status(NetworkStatus_t *status);
 /* Копирует секреты активного сеанса для местного экрана настройки */

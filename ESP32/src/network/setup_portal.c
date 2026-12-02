@@ -218,6 +218,21 @@ static bool AddDiagnostics(cJSON *root, int battery_mv)
         AddFreeMemory(diagnostics, "psramKb", MALLOC_CAP_SPIRAM);
 }
 
+static bool AddHomeNetworks(cJSON *root, const NetworkStatus_t *network)
+{
+    cJSON *entries = cJSON_AddArrayToObject(root, "homeNetworks");
+    if (!entries)
+        return false;
+    for (unsigned slot = 0; slot < NETWORK_HOME_SLOTS; ++slot) {
+        cJSON *name = cJSON_CreateString(network->home_networks[slot]);
+        if (!name || !cJSON_AddItemToArray(entries, name)) {
+            cJSON_Delete(name);
+            return false;
+        }
+    }
+    return true;
+}
+
 static esp_err_t ShowState(httpd_req_t *request)
 {
     if (!Allow(request))
@@ -247,6 +262,7 @@ static esp_err_t ShowState(httpd_req_t *request)
         cJSON_AddBoolToObject(root, "failed", network.setup_failed) &&
         cJSON_AddStringToObject(root, "homeSsid", network.home_ssid) &&
         cJSON_AddStringToObject(root, "homeIp", network.home_ip) &&
+        AddHomeNetworks(root, &network) &&
         cJSON_AddBoolToObject(root, "searchReady", online && NetworkClock_Now(&utc, &serial)) &&
         cJSON_AddNumberToObject(root, "weatherSerial", weather.location_serial) &&
         cJSON_AddBoolToObject(root, "weatherSaved", weather.location_saved) &&
@@ -256,7 +272,7 @@ static esp_err_t ShowState(httpd_req_t *request)
         ok = cJSON_AddNumberToObject(root, "latitude", weather.latitude_cdeg) &&
             cJSON_AddNumberToObject(root, "longitude", weather.longitude_cdeg);
     ok = ok && AddSettings(root) && AddMusic(root, &audio) && AddDiagnostics(root, sensors.battery_mv);
-    char body[1180 + 6 * AUDIO_TRACK_TITLE_BYTES + 768];
+    char body[1180 + 6 * AUDIO_TRACK_TITLE_BYTES + 768 + NETWORK_HOME_SLOTS * (6 * 32 + 3) + 18];
     ok = ok && cJSON_PrintPreallocated(root, body, sizeof(body), false);
     cJSON_Delete(root);
     return ok ? Json(request, "200 OK", body) : Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
@@ -487,14 +503,27 @@ static esp_err_t SetMusic(httpd_req_t *request)
     return Json(request, "202 Accepted", "{\"queued\":true}");
 }
 
+/* Отсутствие позиции сохраняет прежний формат запроса. */
+static bool WifiSlot(const char *form, uint32_t *slot)
+{
+    char encoded[4];
+    esp_err_t code = httpd_query_key_value(form, "slot", encoded, sizeof(encoded));
+    if (code == ESP_ERR_NOT_FOUND) {
+        *slot = 0;
+        return true;
+    }
+    return code == ESP_OK && UnsignedField(form, "slot", slot) && *slot < NETWORK_HOME_SLOTS;
+}
+
 static esp_err_t SetWifi(httpd_req_t *request)
 {
     if (!Allow(request))
         return ESP_FAIL;
     char form[FORM_BYTES], ssid[33], password[65];
+    uint32_t slot;
     bool valid = ReceiveForm(request, form) && Field(form, "ssid", ssid, sizeof(ssid)) && *ssid &&
-        Field(form, "password", password, sizeof(password));
-    bool queued = valid && Network_SetupNetwork(ssid, password);
+        Field(form, "password", password, sizeof(password)) && WifiSlot(form, &slot);
+    bool queued = valid && Network_SetupNetwork(slot, ssid, password);
     mbedtls_platform_zeroize(form, sizeof(form));
     mbedtls_platform_zeroize(password, sizeof(password));
     if (!valid)

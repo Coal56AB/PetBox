@@ -100,6 +100,15 @@
         .home { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .16rem .75rem; margin: 0 0 .85rem; font-size: .83rem; }
         .home dt { color: var(--muted); }
         .home dd { margin: 0; overflow-wrap: anywhere; }
+        .wifi-slots { display: grid; gap: .26rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+        .wifi-slots legend { margin-bottom: .28rem; padding: 0; color: var(--muted); font-size: .84rem; font-weight: 630; }
+        .wifi-slot {
+            display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .55rem;
+            min-height: 36px; margin: 0; padding: .3rem .6rem; border: 1px solid var(--line); border-radius: 9px;
+            background: var(--input); color: var(--text); overflow-wrap: anywhere;
+        }
+        .wifi-slot:has(:checked) { border-color: var(--mint); background: #24413e; }
+        .wifi-slot input { width: 16px; height: 16px; min-height: 0; padding: 0; margin: 0; accent-color: var(--mint); }
         .settings-panel { margin-top: 14px; }
         .music-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
         .music-summary { min-width: 0; overflow-wrap: anywhere; }
@@ -178,12 +187,18 @@
                 <h2 id="wifi-title">Wi-Fi</h2>
             </header>
             <dl class="home" id="home-network" hidden>
-                <dt>Сохраненная сеть</dt><dd id="home-ssid"></dd>
+                <dt>Домашняя сеть</dt><dd id="home-ssid"></dd>
                 <dt id="home-ip-label" hidden>IP-адрес</dt><dd id="home-ip" hidden></dd>
             </dl>
             <form id="wifi">
+                <fieldset class="wifi-slots" id="wifi-slots">
+                    <legend>Сохраненные сети</legend>
+                    <label class="wifi-slot"><input type="radio" name="slot" value="0" checked><span>1. Свободно</span></label>
+                    <label class="wifi-slot"><input type="radio" name="slot" value="1"><span>2. Свободно</span></label>
+                    <label class="wifi-slot"><input type="radio" name="slot" value="2"><span>3. Свободно</span></label>
+                </fieldset>
                 <div>
-                    <label for="ssid">Домашняя сеть</label>
+                    <label for="ssid">Имя сети</label>
                     <input id="ssid" name="ssid" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" required>
                 </div>
                 <div>
@@ -196,6 +211,7 @@
                 <button class="primary" id="connect" type="submit">Подключить</button>
             </form>
             <p class="note" id="wifi-note" role="status"></p>
+            <p class="note" id="wifi-candidate-note" role="status"></p>
         </section>
 
         <section class="panel" aria-labelledby="weather-title">
@@ -319,6 +335,11 @@
 <script>
     const element = id => document.getElementById(id);
     const wifi = element('wifi');
+    const wifiSlots = element('wifi-slots');
+    const wifiNames = [...wifiSlots.querySelectorAll('span')];
+    const wifiSsid = element('ssid');
+    const wifiPassword = element('password');
+    let savedWifiNames = [];
     const settings = element('device-settings');
     const settingFields = [...settings.querySelectorAll('input[name], select[name]')];
     const petName = element('pet-name');
@@ -455,7 +476,9 @@
 
     function controls() {
         const ready = portalAvailable && (latest.usb || (latest.online && latest.searchReady !== false));
-        element('connect').disabled = !portalAvailable || connecting || !!latest.connecting;
+        const wifiBusy = !portalAvailable || connecting || !!latest.connecting;
+        element('connect').disabled = wifiSlots.disabled = wifiSsid.disabled = wifiPassword.disabled =
+            element('reveal').disabled = wifiBusy;
         city.disabled = country.disabled = !ready || searching || saving;
         search.disabled = !ready || searching || saving;
         save.disabled = !ready || saving;
@@ -543,6 +566,7 @@
         element('home-ssid').textContent = state.homeSsid || '';
         element('home-ip-label').hidden = element('home-ip').hidden = !state.homeIp;
         element('home-ip').textContent = state.homeIp || '';
+        showWifiSlots(state.homeNetworks || [state.homeSsid]);
         showSettings();
         if (!settingsBusy && !alarmDrafts.has(Number(alarmSlot.value))) showAlarm();
         const playback = state.music;
@@ -558,7 +582,9 @@
             element('card').textContent = state.card ? 'microSD' : 'Без microSD';
         }
         showDiagnostics(state.diagnostics);
-        if (!connecting && state.failed) note('wifi-note', 'Проверьте имя сети и пароль', 'error');
+        const candidateFailed = !connecting && !state.connecting && state.failed;
+        const candidateNote = state.online ? 'Новая сеть не подключилась' : 'Проверьте имя сети и пароль';
+        note('wifi-candidate-note', candidateFailed ? candidateNote : '', 'error');
         if (!searching && !saving && !results.children.length) {
             const text = element('place-note').textContent;
             if (!state.usb && !state.online) note('place-note', 'Сначала подключите Wi-Fi');
@@ -580,6 +606,7 @@
             const badge = element('status');
             badge.textContent = 'Нет связи';
             badge.dataset.state = 'lost';
+            note('wifi-candidate-note', '');
             controls();
             throw error;
         }
@@ -750,20 +777,42 @@
         button.setAttribute('aria-label', visible ? 'Скрыть пароль' : 'Показать пароль');
     });
 
+    function showWifiSlots(names) {
+        const slot = Number(wifi.elements.slot.value);
+        const next = wifiNames.map((label, index) => {
+            const name = names[index] || '';
+            const text = (index + 1) + '. ' + (name || 'Свободно');
+            if (label.textContent !== text) label.textContent = text;
+            return name;
+        });
+        if (wifiSsid.value === (savedWifiNames[slot] || '') && !wifiPassword.value)
+            wifiSsid.value = next[slot];
+        savedWifiNames = next;
+    }
+
+    function clearWifiPassword() {
+        wifiPassword.value = '';
+        wifiPassword.type = 'password';
+        element('reveal').setAttribute('aria-pressed', 'false');
+        element('reveal').setAttribute('aria-label', 'Показать пароль');
+    }
+
+    wifiSlots.addEventListener('change', () => {
+        wifiSsid.value = savedWifiNames[Number(wifi.elements.slot.value)] || '';
+        clearWifiPassword();
+        note('wifi-note', '');
+    });
+
     wifi.addEventListener('submit', async event => {
         event.preventDefault();
         if (element('connect').disabled) return;
         const data = new FormData(wifi);
-        const password = element('password');
         connecting = true;
         note('wifi-note', '');
         showState({...latest, online: false, failed: false});
         try {
             await request('/api/wifi', data);
-            password.value = '';
-            element('reveal').setAttribute('aria-pressed', 'false');
-            element('reveal').setAttribute('aria-label', 'Показать пароль');
-            password.type = 'password';
+            clearWifiPassword();
         } catch (error) {
             note('wifi-note', error.name === 'AbortError' ? 'Ответ не получен' : error.message, 'error');
         } finally {

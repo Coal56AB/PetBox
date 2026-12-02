@@ -216,6 +216,9 @@ void NetworkSetupScreen_Leave(void)
 static void ClickWifi(lv_event_t *event)
 {
     if (lv_event_get_target(event) == wifi_forget) {
+        NetworkScreen_Refresh();
+        if (!network_state.configured)
+            return;
         if (forget_armed && lv_tick_elaps(forget_started_ms) < FORGET_CONFIRM_MS)
             forget_armed = !Network_Request(NETWORK_FORGET);
         else {
@@ -272,10 +275,11 @@ void NetworkScreen_Refresh(void)
     Network_Status(&next);
     if (network_state.phase != next.phase)
         lv_obj_invalidate(wifi_symbol);
+    if (!next.configured || lv_tick_elaps(forget_started_ms) >= FORGET_CONFIRM_MS ||
+        memcmp(network_state.home_networks, next.home_networks, sizeof(next.home_networks)))
+        forget_armed = false;
     network_state = next;
     ShowConnectionLight(&wifi_light, next.phase == NETWORK_CONNECTING);
-    if (!next.configured || lv_tick_elaps(forget_started_ms) >= FORGET_CONFIRM_MS)
-        forget_armed = false;
 
     static const char *const phases[] = { // Состояние домашней сети по NetworkPhase_t
         [NETWORK_OFF] = "Выключен", [NETWORK_NEEDS_SETUP] = "Нет сети",
@@ -285,8 +289,14 @@ void NetworkScreen_Refresh(void)
     };
     Ui_Text(&wifi_status, "%s", next.configured ? phases[next.phase] : "Нет сети");
     if (next.configured) {
+        unsigned saved = 0;
+        for (unsigned slot = 0; slot < NETWORK_HOME_SLOTS; ++slot)
+            saved += next.home_networks[slot][0] != '\0';
+        const char *forget = saved > 1 ? "Забыть сети" : "Забыть сеть";
+        if (forget_armed)
+            forget = saved > 1 ? "Удалить все" : "Удалить сеть";
         Ui_Text(&toggle_label, next.enabled ? "Выключить" : "Включить");
-        Ui_Text(&forget_label, forget_armed ? "Удалить сеть" : "Забыть сеть");
+        Ui_Text(&forget_label, "%s", forget);
         lv_obj_set_style_text_color(forget_label.object, lv_color_hex(forget_armed ? WIFI_ALERT : MINT), 0);
         lv_obj_clear_flag(wifi_toggle, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(wifi_forget, LV_OBJ_FLAG_HIDDEN);
