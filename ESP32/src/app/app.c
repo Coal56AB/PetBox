@@ -611,12 +611,25 @@ static void UpdateBackup(App_t *app)
 }
 
 /* Одинаковая ориентация для взгляда и индикатора на экране */
-int App_SoundProjection(const App_t *app)
+static int SoundProjection(const App_t *app, SoundBearing_t projection)
 {
-    int projection = app->audio.bearing;
     if (projection == BEARING_UNKNOWN)
         return 0;
     return app->settings.values[SET_MIC_FLIP] ? -projection : projection;
+}
+
+int App_SoundProjection(const App_t *app)
+{
+    return SoundProjection(app, app->audio.bearing);
+}
+
+/* Испуг наклоняет взгляд сильнее тихого фонового звука. */
+static void LookAtSound(App_t *app, SoundBearing_t bearing, int64_t now, bool startled)
+{
+    int projection = SoundProjection(app, bearing);
+    app->pet.gaze_x = projection * (startled ? 32 : 21) / 100;
+    app->pet.gaze_y = -projection * (startled ? 11 : 7) / 100;
+    app->pet.glance_ms = now + 1900;
 }
 
 /* Обслуживает все события без ожидания периферии */
@@ -657,27 +670,30 @@ void App_Update(App_t *app, bool face_visible)
     }
 
     /* Снимок звука обновляется в меню, но события получают реакцию только на лице. */
-    if (face_visible && previous_noise != app->audio.noise_serial && !app->pet.tracking && !app->settings.dnd) {
-        if (app->pet.mood == PET_SLEEP)
-            Contact(app, PET_WAKE, SOUND_WAKE, false);
-        else if (app->audio.noise == NOISE_VOICE)
-            Pet_React(&app->pet, PET_LISTEN, now, true);
-        else if (app->audio.noise == NOISE_CLAP) {
-            if (!app->alarms.ringing) {
-                Pet_React(&app->pet, PET_SURPRISED, now, true);
-                Effect(app, SOUND_SURPRISE);
-            }
+    bool listens = face_visible && !app->pet.tracking && !app->settings.dnd;
+    bool new_startle = false;
+    if (listens && previous_noise != app->audio.noise_serial) {
+        bool sleeping = app->pet.mood == PET_SLEEP;
+        if (app->audio.noise == NOISE_VOICE) {
+            if (sleeping)
+                Contact(app, PET_WAKE, SOUND_WAKE, false);
+            else
+                Pet_React(&app->pet, PET_LISTEN, now, true);
         }
-        else
-            Contact(app, PET_LOUD, SOUND_STARTLE, false);
+        else if (!app->alarms.ringing) {
+            bool clap = app->audio.noise == NOISE_CLAP;
+            Pet_React(&app->pet, clap || sleeping ? PET_SURPRISED : PET_LOUD, now, true);
+            Effect(app, clap && !sleeping ? SOUND_SURPRISE : SOUND_STARTLE);
+            LookAtSound(app, app->audio.noise_bearing, now, true);
+            new_startle = true;
+        }
     }
-    /* Слабый боковой звук ведет взгляд, касание и сон сохраняют приоритет */
-    if (face_visible && previous_look != app->audio.look_serial && !app->pet.tracking && app->pet.mood != PET_SLEEP &&
-        !app->settings.dnd) {
-        int projection = App_SoundProjection(app);
-        app->pet.gaze_x = projection * 21 / 100;
-        app->pet.gaze_y = -projection * 7 / 100;
-        app->pet.glance_ms = now + 1900;
+    /* Испуг принимает позднюю оценку того же звука, дальше взгляд держится до конца реакции. */
+    if (listens && !new_startle && previous_look != app->audio.look_serial && app->pet.mood != PET_SLEEP) {
+        bool startled = app->pet.mood == PET_SURPRISED || app->pet.mood == PET_LOUD;
+        int64_t delay = app->audio.bearing_ms - app->audio.noise_ms;
+        if (!startled || (app->audio.noise_ms && delay >= 0 && delay <= 230))
+            LookAtSound(app, app->audio.bearing, now, startled);
     }
 
     if (!battery_low && app->sensors.battery.mode == BAT_CONNECTED && app->sensors.battery.percent <= 5) {
@@ -703,5 +719,5 @@ void App_Update(App_t *app, bool face_visible)
     UpdateAlarms(app, now);
     if (Pomodoro_Update(&app->pomodoro, now))
         PomodoroNotice(app, now);
-    Audio_PetState(HeldVoice(app, now), PetSounds(app));
+    Audio_PetState(HeldVoice(app, now), PetSounds(app), face_visible && app->pet.mood == PET_SLEEP);
 }

@@ -116,7 +116,6 @@ static EyeKind_t EyeKind(PetMood_t mood, unsigned side)
     case PET_SLEEP: return ARC_EYE;
     case PET_LOVE: return HEART_EYE;
     case PET_DIZZY: return SPIRAL_EYE;
-    case PET_LOUD:
     case PET_GIGGLE: return SQUEEZE_EYE;
     case PET_DANCE: return STAR_EYE;
     default: return OPEN_EYE;
@@ -240,14 +239,11 @@ static void Gift_PlaceEye(unsigned side, int head_x, int head_y, PetMood_t mood)
     int x = 180 + sign * 49 + head_x, y = 158 + head_y;
     EyeKind_t kind = EyeKind(mood, side);
     bool laughing = mood == PET_GIGGLE;
-    bool startled = mood == PET_SURPRISED;
+    bool startled = mood == PET_SURPRISED || mood == PET_LOUD;
     int height = 46, width = 54;
     if (kind == OPEN_EYE) {
-        height = fmaxf(6, fminf(startled ? 81 : 76, pose.eye * 2.60f));
+        height = fmaxf(mood == PET_LOUD ? 47 : 6, fminf(startled ? 81 : 76, pose.eye * 2.60f));
         width = 53 + (int)(pose.width - 24) + (startled ? 4 : 0);
-    }
-    else if (mood == PET_LOUD) {
-        height = 33;
     }
     else if (mood == PET_SLEEP)
         height = 22;
@@ -497,8 +493,8 @@ void Face_Draw(void)
         if (kind == ARC_EYE)
             height = mood == PET_SLEEP ? 12 : 27;
         if (kind == SQUEEZE_EYE)
-            height = mood == PET_LOUD ? 38 : 28;
-        int pupil = fminf(mood == PET_SURPRISED ? 14 : 32, height - 2);
+            height = 28;
+        int pupil = fminf(mood == PET_SURPRISED || mood == PET_LOUD ? 14 : 32, height - 2);
         int shine = fminf(9, pupil / 3);
         int reach_x = LV_MAX(0, pose.width - pupil / 2 - 2);
         int reach_y = LV_MAX(0, (height - pupil) / 2 - 2);
@@ -510,11 +506,12 @@ void Face_Draw(void)
         Place(&cheeks[side], x + sign * 21, 200 + head_y, 25 + pose.blush, 5 + pose.blush / 2);
         Place(&brows[side], x, y - 43 + sign * pose.tilt, 29, 6);
     }
-    int mouth_w = mood == PET_SURPRISED || mood == PET_DIZZY ? 22 : 26 + pose.smile;
+    bool round_mouth = mood == PET_SURPRISED || mood == PET_DIZZY || mood == PET_LOUD;
+    int mouth_w = round_mouth ? 22 : 26 + pose.smile;
     Place(&mouth, 180 + head_x, 213 + head_y, mouth_w, 2 * pose.mouth + pose.smile);
     if (mood == PET_GIGGLE || mood == PET_TALK)
         Place(&tongue, 180 + head_x, 217 + head_y + pose.mouth / 2, mouth_w / 2, fmaxf(4, pose.mouth * 0.6f));
-    Place(&mouth_cover, 180 + head_x, 202 + head_y, 35 + pose.smile, 2 * pose.smile);
+    Place(&mouth_cover, 180 + head_x, 202 + head_y, 35 + pose.smile, round_mouth ? 0 : 2 * pose.smile);
 #endif
 }
 

@@ -112,6 +112,7 @@ enum { PROBE_IDLE, PROBE_PENDING, PROBE_DONE };
 static Sound_t sound;
 static PetVoice_t voice;
 static atomic_int pet_state;
+static atomic_bool pet_sleeping;
 static int observed_pet_state;
 static Sound_t pending_held;
 static bool pending_wink;
@@ -1249,11 +1250,13 @@ static void Analyze(AcousticBlock_t block, bool listen)
         return;
     }
 
+    Acoustics_Sleep(&acoustics, atomic_load_explicit(&pet_sleeping, memory_order_relaxed));
     Noise_t event = Acoustics_Update(&acoustics, ready.block, sensitivity, true,
         Services_PressNear((uint32_t)ready.time_ms), ready.time_ms);
     state.locating = acoustics.warmup >= 25;
+    SoundBearing_t bearing = BEARING_UNKNOWN;
     if (state.locating) {
-        SoundBearing_t bearing = Acoustics_Focus(&focus, ready.bearing, event, ready.time_ms);
+        bearing = Acoustics_Focus(&focus, ready.bearing, event, ready.time_ms);
         if (ready.signal || bearing != BEARING_UNKNOWN)
             state.signal_ms = ready.time_ms;
         if (bearing != BEARING_UNKNOWN) {
@@ -1261,9 +1264,15 @@ static void Analyze(AcousticBlock_t block, bool listen)
             state.bearing_ms = ready.time_ms;
             ++state.look_serial;
         }
+        /* Свежая согласованная оценка удерживает отметку без нового перевода взгляда. */
+        else if (state.bearing_ms && ready.time_ms - state.bearing_ms <= ACOUSTIC_MARK_MS &&
+            Acoustics_SameBearing(ready.bearing, state.bearing))
+            state.bearing_ms = ready.time_ms;
     }
     if (event != NO_NOISE) {
         state.noise = event;
+        state.noise_bearing = bearing;
+        state.noise_ms = ready.time_ms;
         ++state.noise_serial;
     }
 }
@@ -1633,11 +1642,13 @@ void Audio_Alarm(unsigned level)
     atomic_store_explicit(&ring_volume, level, memory_order_relaxed);
 }
 
-void Audio_PetState(Sound_t held, bool enabled)
+void Audio_PetState(Sound_t held, bool enabled, bool sleeping)
 {
     int desired = enabled ? (int)held : PET_MUTED;
     if (atomic_load_explicit(&pet_state, memory_order_relaxed) != desired)
         atomic_store_explicit(&pet_state, desired, memory_order_relaxed);
+    if (atomic_load_explicit(&pet_sleeping, memory_order_relaxed) != sleeping)
+        atomic_store_explicit(&pet_sleeping, sleeping, memory_order_relaxed);
 }
 
 /* Только рабочая задача меняет исходный снимок */

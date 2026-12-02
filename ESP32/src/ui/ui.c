@@ -432,13 +432,13 @@ static void RefreshLocator(View_t *view)
         caption = "Идет запись";
     else if (audio->mode == AUDIO_MUSIC || audio->mode == AUDIO_REPLAY)
         caption = "Идет воспроизведение";
-    else if (audio->bearing_ms && now - audio->bearing_ms <= 500) {
+    else if (audio->bearing_ms && now - audio->bearing_ms <= ACOUSTIC_MARK_MS) {
         projection = App_SoundProjection(app);
         caption = abs(projection) >= 96 ? "Вдоль оси" : "Две позиции";
     }
     else if (!audio->locating)
         caption = "Пауза измерения";
-    else if (audio->signal_ms && now - audio->signal_ms <= 500)
+    else if (audio->signal_ms && now - audio->signal_ms <= ACOUSTIC_MARK_MS)
         caption = "Сторона неясна";
     else
         caption = "Тише порога";

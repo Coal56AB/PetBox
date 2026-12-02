@@ -33,6 +33,14 @@ static void ClearCandidates(AcousticState_t *state)
     state->loud_blocks = 0;
 }
 
+void Acoustics_Sleep(AcousticState_t *state, bool sleeping)
+{
+    if (state->sleeping != sleeping) {
+        state->sleeping = sleeping;
+        state->impulse_blocks = state->bright_blocks = state->loud_blocks = 0;
+    }
+}
+
 /* Нижний порог речи зависит от фона и настройки чувствительности */
 float Acoustics_VoiceGate(float background, unsigned sensitivity)
 {
@@ -68,7 +76,7 @@ Noise_t Acoustics_Update(AcousticState_t *state, AcousticBlock_t block, unsigned
         return NO_NOISE;
 
     /* Вблизи нажатия выше порог испуга, а фон и речь сохраняют свои уставки */
-    float impact_gate = near_press ? 1.8f : 1.0f;
+    float impact_gate = (near_press ? 1.8f : 1.0f) * (state->sleeping ? 0.70f : 1.0f);
     bool bright = block.edge > block.mean * (0.25f + 0.35f * quiet);
     if (block.mean > gate * 1.5f * impact_gate && block.mean > (1200 + 5000 * margin) * impact_gate)
         ++state->loud_blocks;
@@ -201,16 +209,21 @@ SoundBearing_t Acoustics_Locate(AcousticDirection_t *direction, const int16_t *f
     return bearing;
 }
 
+bool Acoustics_SameBearing(SoundBearing_t first, SoundBearing_t second)
+{
+    return first != BEARING_UNKNOWN && second != BEARING_UNKNOWN && abs(first - second) <= 24;
+}
+
 SoundBearing_t Acoustics_Focus(AcousticFocus_t *focus, SoundBearing_t bearing, Noise_t event, int64_t now_ms)
 {
-    enum { FOCUS_WINDOW_MS = 140, CLAP_LOOKBACK_MS = 35 };
+    enum { FOCUS_WINDOW_MS = 140, CLAP_LOOKBACK_MS = 35, LOUD_LOOKBACK_MS = 70 };
     if (focus->blocks && now_ms - focus->start_ms > FOCUS_WINDOW_MS) {
         /* Свежая оценка начинает следующее окно и остается доступна для хлопка. */
         focus->start_ms = focus->last_ms;
         focus->blocks = now_ms - focus->last_ms <= FOCUS_WINDOW_MS ? 1 : 0;
     }
     if (bearing != BEARING_UNKNOWN) {
-        if (!focus->blocks || abs(focus->candidate - bearing) > 24) {
+        if (!focus->blocks || !Acoustics_SameBearing(focus->candidate, bearing)) {
             focus->blocks = 0;
             focus->candidate = bearing;
             focus->start_ms = now_ms;
@@ -221,8 +234,9 @@ SoundBearing_t Acoustics_Focus(AcousticFocus_t *focus, SoundBearing_t bearing, N
         if (focus->blocks < 3)
             ++focus->blocks;
     }
-    if (event != NO_NOISE && (bearing != BEARING_UNKNOWN ||
-        (event == NOISE_CLAP && now_ms - focus->last_ms <= CLAP_LOOKBACK_MS))) {
+    bool recent_impact = (event == NOISE_CLAP && now_ms - focus->last_ms <= CLAP_LOOKBACK_MS) ||
+        (event == NOISE_LOUD && focus->blocks >= 2 && now_ms - focus->last_ms <= LOUD_LOOKBACK_MS);
+    if (event != NO_NOISE && (bearing != BEARING_UNKNOWN || recent_impact)) {
         focus->next_ms = now_ms + 400;
         return focus->blocks ? focus->candidate : BEARING_UNKNOWN;
     }

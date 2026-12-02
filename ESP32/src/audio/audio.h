@@ -22,6 +22,8 @@ typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUD
 typedef struct {
     AudioMode_t mode;         // Текущая операция тракта
     Noise_t noise;            // Тип последнего акустического события
+    SoundBearing_t noise_bearing; // Направление именно последнего звукового события
+    int64_t noise_ms;         // Время последнего звукового события, мс
     SoundBearing_t bearing;   // Направление относительно микрофонов платы
     int64_t bearing_ms;       // Последнее распознанное направление, мс
     int64_t signal_ms;        // Последний блок выше порога, мс
@@ -65,7 +67,7 @@ bool Audio_Init(Board_t *board, int volume, int sensitivity);
 /* Передает команду без ожидания файловой системы */
 bool Audio_Command(AudioCommand_t command, int value);
 /* Передает актуальное состояние долгой реакции и разрешение звуков питомца */
-void Audio_PetState(Sound_t held, bool enabled);
+void Audio_PetState(Sound_t held, bool enabled, bool sleeping);
 /* Передает уровень непрерывного уведомления будильника, 0-100 процентов */
 void Audio_Alarm(unsigned volume);
 /* Копирует согласованный снимок состояния */

@@ -218,6 +218,9 @@ static void ReflectedDirection(void)
 /* Неизвестные блоки сохраняют голоса в окне, противоречащий угол начинает новое окно. */
 static void IntermittentDirection(void)
 {
+    assert(Acoustics_SameBearing(-52, -47));
+    assert(!Acoustics_SameBearing(-52, 50));
+    assert(!Acoustics_SameBearing(BEARING_UNKNOWN, -100));
     AcousticFocus_t focus = {0};
     assert(Acoustics_Focus(&focus, -52, NO_NOISE, 100) == BEARING_UNKNOWN);
     assert(Acoustics_Focus(&focus, BEARING_UNKNOWN, NO_NOISE, 130) == BEARING_UNKNOWN);
@@ -233,6 +236,12 @@ static void IntermittentDirection(void)
     assert(Acoustics_Focus(&focus, -50, NO_NOISE, 280) == BEARING_UNKNOWN);
     assert(Acoustics_Focus(&focus, -50, NO_NOISE, 335) == BEARING_UNKNOWN);
     assert(Acoustics_Focus(&focus, BEARING_UNKNOWN, NOISE_CLAP, 380) == BEARING_UNKNOWN);
+
+    focus = (AcousticFocus_t){0};
+    assert(Acoustics_Focus(&focus, 50, NO_NOISE, 100) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, 54, NO_NOISE, 130) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, BEARING_UNKNOWN, NOISE_LOUD, 190) > 0);
+    assert(Acoustics_Focus(&focus, BEARING_UNKNOWN, NOISE_LOUD, 210) == BEARING_UNKNOWN);
 }
 
 /* Нажатие подавляет стук, сохраняя различимость сильного внешнего импульса */
@@ -258,6 +267,24 @@ static void NearPress(void)
         assert(Acoustics_Update(&state, loud, 50, true, true, 300 + block * 10) == NO_NOISE);
         Noise_t event = Acoustics_Update(&baseline, loud, 50, true, false, 300 + block * 10);
         assert(event == (block == 6 ? NOISE_LOUD : NO_NOISE));
+    }
+}
+
+/* Слабый резкий импульс пугает во сне, нажатие сохраняет защиту от собственного шума. */
+static void SleepStartle(void)
+{
+    const AcousticBlock_t sound = {750, 4100, 440, 16};
+    const AcousticBlock_t quiet = {30, 75, 35, 8};
+    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+        AcousticState_t state = {0};
+        for (int ms = 0; ms < 300; ms += 10)
+            assert(Acoustics_Update(&state, quiet, 50, true, false, ms) == NO_NOISE);
+        Acoustics_Sleep(&state, scenario != 0);
+        unsigned sensitivity = scenario == 3 ? 0 : 50;
+        bool near_press = scenario == 2;
+        assert(Acoustics_Update(&state, sound, sensitivity, true, near_press, 300) == NO_NOISE);
+        Noise_t follow = Acoustics_Update(&state, quiet, sensitivity, true, near_press, 310);
+        assert(follow == (scenario == 1 ? NOISE_CLAP : NO_NOISE));
     }
 }
 
@@ -290,6 +317,7 @@ int main(void)
     ReflectedDirection();
     IntermittentDirection();
     NearPress();
+    SleepStartle();
     puts("acoustics: OK");
     return 0;
 }
