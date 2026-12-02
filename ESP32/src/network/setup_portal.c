@@ -244,8 +244,15 @@ static bool AddUpdate(cJSON *root)
     static const char *const phases[] = { // Состояние по фазе обновления
         [OTA_IDLE] = "idle", [OTA_DOWNLOADING] = "downloading", [OTA_RESTARTING] = "restarting", [OTA_FAILED] = "failed"
     };
+    static const char *const failures[] = { // Причина отказа обновления
+        [OTA_FAILURE_OFFLINE] = "offline", [OTA_FAILURE_CLOCK] = "clock", [OTA_FAILURE_TIMEOUT] = "timeout",
+        [OTA_FAILURE_DOWNLOAD] = "download", [OTA_FAILURE_VARIANT] = "variant", [OTA_FAILURE_IMAGE] = "image",
+        [OTA_FAILURE_STORAGE] = "storage"
+    };
+    OtaUpdateSnapshot_t update = OtaUpdate_Snapshot();
     return item && cJSON_AddBoolToObject(item, "stable", stable) && cJSON_AddBoolToObject(item, "test", test) &&
-        cJSON_AddStringToObject(item, "phase", phases[OtaUpdate_Status()]);
+        cJSON_AddStringToObject(item, "phase", phases[update.status]) &&
+        (update.failure == OTA_FAILURE_NONE || cJSON_AddStringToObject(item, "failure", failures[update.failure]));
 }
 
 static esp_err_t ShowState(httpd_req_t *request)

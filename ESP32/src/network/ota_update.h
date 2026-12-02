@@ -10,8 +10,19 @@ typedef enum {
     OTA_IDLE, OTA_DOWNLOADING, OTA_RESTARTING, OTA_FAILED
 } OtaUpdateStatus_t;
 
+typedef enum {
+    OTA_FAILURE_NONE, OTA_FAILURE_OFFLINE, OTA_FAILURE_CLOCK, OTA_FAILURE_TIMEOUT,
+    OTA_FAILURE_DOWNLOAD, OTA_FAILURE_VARIANT, OTA_FAILURE_IMAGE, OTA_FAILURE_STORAGE
+} OtaUpdateFailure_t;
+
+typedef struct {
+    OtaUpdateStatus_t status;    // Фаза фонового обновления
+    OtaUpdateFailure_t failure;  // Причина отказа в фазе OTA_FAILED
+} OtaUpdateSnapshot_t;
+
 /* Канал доступен, когда в сборке указан адрес подписанного образа. */
 bool OtaUpdate_Available(OtaChannel_t channel);
 /* Один фоновый владелец скачивает и устанавливает образ. */
 bool OtaUpdate_Start(OtaChannel_t channel);
-OtaUpdateStatus_t OtaUpdate_Status(void);
+/* Фаза и причина относятся к одной публикации фоновой задачи. */
+OtaUpdateSnapshot_t OtaUpdate_Snapshot(void);

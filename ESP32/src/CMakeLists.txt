@@ -24,7 +24,8 @@ idf_component_register(
     EMBED_TXTFILES "network/setup_portal.html"
     REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format
              esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi hal
-             esp_http_client esp_http_server esp-tls mbedtls json app_update bootloader_support)
+             esp_http_client esp_http_server esp-tls mbedtls json app_update bootloader_support
+    PRIV_REQUIRES spi_flash)
 
 if(PETBOX_GIFT)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PETBOX_FACE_GIFT)
