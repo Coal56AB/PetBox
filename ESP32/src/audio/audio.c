@@ -1235,10 +1235,11 @@ static void Analyze(AcousticBlock_t block, bool listen)
         return;
     }
 
-    /* Громкий сигнал отмечается и без направления, слабый требует подтвержденного угла. */
+    /* Наличие сигнала не зависит от того, удалось ли определить сторону. */
     float gate = acoustics.background * 1.65f + 150 + (100 - sensitivity) * 4;
-    bool signal = block.mean > gate;
-    ListenBlock_t next = { block, Acoustics_Locate(&direction, input, BLOCK, sensitivity, signal), signal, now_ms };
+    bool strong = block.mean > gate, stereo_signal;
+    SoundBearing_t candidate = Acoustics_Locate(&direction, input, BLOCK, sensitivity, strong, &stereo_signal);
+    ListenBlock_t next = { block, candidate, strong || stereo_signal, now_ms };
     /* Оценка ждет опроса касания, сырой PCM и звуковой вывод не задерживаются. */
     ListenBlock_t ready = listen_blocks[listen_index];
     listen_blocks[listen_index] = next;

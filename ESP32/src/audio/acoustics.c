@@ -147,7 +147,8 @@ SoundBearing_t Acoustics_Bearing(const int16_t *frames, unsigned count)
             best_lag = lag;
     }
     int peak = best_lag + MAX_LAG;
-    if (abs(best_lag) == MAX_LAG || scores[peak] < 0.68f ||
+    // Умеренная корреляция проходит только при обособленном пике и физической задержке.
+    if (abs(best_lag) == MAX_LAG || scores[peak] < 0.55f ||
         first_energy < count * 100.0f || second_energy < count * 100.0f)
         return BEARING_UNKNOWN;
 
@@ -170,8 +171,9 @@ SoundBearing_t Acoustics_Bearing(const int16_t *frames, unsigned count)
 
 /* Фон оценивается по разностям в более тихом канале, без влияния постоянного смещения. */
 SoundBearing_t Acoustics_Locate(AcousticDirection_t *direction, const int16_t *frames,
-    unsigned count, unsigned sensitivity, bool strong)
+    unsigned count, unsigned sensitivity, bool strong, bool *signal)
 {
+    *signal = false;
     if (!sensitivity || count < 24)
         return BEARING_UNKNOWN;
 
@@ -187,27 +189,31 @@ SoundBearing_t Acoustics_Locate(AcousticDirection_t *direction, const int16_t *f
         return BEARING_UNKNOWN;
     }
 
-    float gate = direction->background * 1.30f + 7 + (100 - sensitivity) * 0.14f;
-    SoundBearing_t bearing = strong || level > gate ? Acoustics_Bearing(frames, count) : BEARING_UNKNOWN;
-    /* Согласованный источник не поднимает порог, фоновый всплеск ограничен. */
+    float gate = direction->background * 1.20f + 7 + (100 - sensitivity) * 0.12f;
+    *signal = level > gate;
+    SoundBearing_t bearing = strong || *signal ? Acoustics_Bearing(frames, count) : BEARING_UNKNOWN;
+    /* Активность без направления поднимает фон медленнее, чем тихий неразличимый фон. */
     if (bearing == BEARING_UNKNOWN) {
         float noise = fminf(level, gate * 2);
         direction->background += (noise - direction->background) *
-            (noise > direction->background ? 0.015f : 0.07f);
+            (noise > direction->background ? (*signal ? 0.003f : 0.015f) : 0.07f);
     }
     return bearing;
 }
 
 SoundBearing_t Acoustics_Focus(AcousticFocus_t *focus, SoundBearing_t bearing, Noise_t event, int64_t now_ms)
 {
-    if (now_ms - focus->last_ms > 35) {
-        focus->candidate = BEARING_UNKNOWN;
-        focus->blocks = 0;
+    enum { FOCUS_WINDOW_MS = 140, CLAP_LOOKBACK_MS = 35 };
+    if (focus->blocks && now_ms - focus->start_ms > FOCUS_WINDOW_MS) {
+        /* Свежая оценка начинает следующее окно и остается доступна для хлопка. */
+        focus->start_ms = focus->last_ms;
+        focus->blocks = now_ms - focus->last_ms <= FOCUS_WINDOW_MS ? 1 : 0;
     }
     if (bearing != BEARING_UNKNOWN) {
-        if (!focus->blocks || abs(focus->candidate - bearing) > 24 || now_ms - focus->last_ms > 15) {
+        if (!focus->blocks || abs(focus->candidate - bearing) > 24) {
             focus->blocks = 0;
             focus->candidate = bearing;
+            focus->start_ms = now_ms;
         }
         else
             focus->candidate = (2 * focus->candidate + bearing) / 3;
@@ -215,7 +221,8 @@ SoundBearing_t Acoustics_Focus(AcousticFocus_t *focus, SoundBearing_t bearing, N
         if (focus->blocks < 3)
             ++focus->blocks;
     }
-    if (event != NO_NOISE && (bearing != BEARING_UNKNOWN || event == NOISE_CLAP)) {
+    if (event != NO_NOISE && (bearing != BEARING_UNKNOWN ||
+        (event == NOISE_CLAP && now_ms - focus->last_ms <= CLAP_LOOKBACK_MS))) {
         focus->next_ms = now_ms + 400;
         return focus->blocks ? focus->candidate : BEARING_UNKNOWN;
     }

@@ -18,7 +18,8 @@ typedef struct {
 
 typedef struct {
     SoundBearing_t candidate; // Сглаженная проекция по согласованным блокам, проценты
-    unsigned blocks;          // Число блоков подряд с общей стороной
+    unsigned blocks;          // Число согласованных блоков в текущем окне
+    int64_t start_ms;         // Первая оценка в текущем окне, мс
     int64_t last_ms;          // Последнее подтверждение, мс
     int64_t next_ms;          // Ближайший самостоятельный перевод взгляда, мс
 } AcousticFocus_t;
@@ -54,8 +55,8 @@ Noise_t Acoustics_Update(AcousticState_t *state, AcousticBlock_t block,
 
 /* Сравнивает две микрофонные дорожки одного блока RMNM, результат относительно первой и второй дорожек */
 SoundBearing_t Acoustics_Bearing(const int16_t *frames, unsigned count);
-/* Оценивает направление с отдельным порогом фона двух микрофонов. */
+/* Отдельно оценивает прохождение стереопорога и направление звука. */
 SoundBearing_t Acoustics_Locate(AcousticDirection_t *direction, const int16_t *frames,
-    unsigned count, unsigned sensitivity, bool strong);
+    unsigned count, unsigned sensitivity, bool strong, bool *signal);
 /* Короткий хлопок получает направление своего фронта, длительный звук требует трех блоков */
 SoundBearing_t Acoustics_Focus(AcousticFocus_t *focus, SoundBearing_t bearing, Noise_t event, int64_t now_ms);

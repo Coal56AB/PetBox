@@ -128,10 +128,12 @@ static void WeakDirection(void)
     int16_t input[160 * MIC_FRAME_WORDS] = {0};
     uint32_t random = 101;
     AcousticDirection_t direction = {0};
+    bool signal;
     AcousticFocus_t focus = {0};
     for (unsigned index = 0; index < 80; ++index) {
         DirectionFrames(input, &random, 0, 8);
-        assert(Acoustics_Locate(&direction, input, 160, sensitivity, false) == BEARING_UNKNOWN);
+        assert(Acoustics_Locate(&direction, input, 160, sensitivity, false, &signal) == BEARING_UNKNOWN);
+        assert(!signal);
     }
     float background = direction.background;
     assert(background > 0);
@@ -139,8 +141,8 @@ static void WeakDirection(void)
     /* Слабый источник сохраняет направление после долгого непрерывного звучания. */
     for (int index = 0; index < 200; ++index) {
         DirectionFrames(input, &random, 52, 8);
-        SoundBearing_t bearing = Acoustics_Locate(&direction, input, 160, sensitivity, false);
-        assert(abs(bearing + 50) <= 5);
+        SoundBearing_t bearing = Acoustics_Locate(&direction, input, 160, sensitivity, false, &signal);
+        assert(signal && abs(bearing + 50) <= 5);
         SoundBearing_t confirmed = Acoustics_Focus(&focus, bearing, NO_NOISE, 800 + index * 10);
         if (index < 2)
             assert(confirmed == BEARING_UNKNOWN);
@@ -148,13 +150,14 @@ static void WeakDirection(void)
             assert(abs(confirmed + 50) <= 5);
     }
     assert(direction.background == background);
-    assert(Acoustics_Locate(&direction, input, 160, 0, true) == BEARING_UNKNOWN);
+    assert(Acoustics_Locate(&direction, input, 160, 0, true, &signal) == BEARING_UNKNOWN);
+    assert(!signal);
     assert(direction.background == background);
 
     /* Затухший источник и пауза перестают подтверждать прежний угол. */
-    for (int index = 0; index < 8; ++index) {
+    for (int index = 0; index < 17; ++index) {
         DirectionFrames(input, &random, index < 4 ? 8 : 0, 8);
-        SoundBearing_t bearing = Acoustics_Locate(&direction, input, 160, sensitivity, false);
+        SoundBearing_t bearing = Acoustics_Locate(&direction, input, 160, sensitivity, false, &signal);
         assert(bearing == BEARING_UNKNOWN);
         assert(Acoustics_Focus(&focus, bearing, NO_NOISE, 2800 + index * 10) == BEARING_UNKNOWN);
     }
@@ -162,10 +165,74 @@ static void WeakDirection(void)
 
     for (unsigned index = 0; index < 20; ++index) {
         DirectionFrames(input, &random, 0, 1500);
-        assert(Acoustics_Locate(&direction, input, 160, sensitivity, true) == BEARING_UNKNOWN);
+        assert(Acoustics_Locate(&direction, input, 160, sensitivity, true, &signal) == BEARING_UNKNOWN);
+        assert(signal);
     }
     DirectionFrames(input, &random, 3500, 40);
-    assert(abs(Acoustics_Locate(&direction, input, 160, sensitivity, true) + 50) <= 5);
+    assert(abs(Acoustics_Locate(&direction, input, 160, sensitivity, true, &signal) + 50) <= 5);
+}
+
+/* Периодический звук остается заметным и не выдает неоднозначный угол. */
+static void MusicPresence(void)
+{
+    enum { FRAMES = 160 };
+    int16_t input[FRAMES * MIC_FRAME_WORDS] = {0};
+    AcousticDirection_t direction = { .background = 38, .warmup = 25 };
+    for (unsigned index = 0; index < FRAMES; ++index) {
+        int16_t tone = (int16_t)(160 * sin(index * 1.5707963));
+        input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] = tone;
+        input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT] = -tone;
+    }
+    bool signal;
+    for (unsigned index = 0; index < 120; ++index) {
+        assert(Acoustics_Locate(&direction, input, FRAMES, 50, false, &signal) == BEARING_UNKNOWN);
+        assert(signal);
+    }
+
+    /* Изолированный канал не открывает стереопорог. */
+    for (unsigned index = 0; index < FRAMES; ++index)
+        input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT] = 0;
+    assert(Acoustics_Locate(&direction, input, FRAMES, 50, false, &signal) == BEARING_UNKNOWN);
+    assert(!signal);
+}
+
+/* Отражение и шум снижают корреляцию, сохраняя различимый прямой пик. */
+static void ReflectedDirection(void)
+{
+    enum { FRAMES = 160 };
+    int16_t input[FRAMES * MIC_FRAME_WORDS] = {0}, source[FRAMES + 8];
+    uint32_t random = 131;
+    for (unsigned index = 0; index < FRAMES + 8; ++index)
+        source[index] = (int16_t)Sample(&random, 100);
+    for (unsigned index = 0; index < FRAMES; ++index) {
+        input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] = source[index + 8];
+        input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT] =
+            source[index + 7] + source[index + 1] * 85 / 100 + Sample(&random, 100) * 90 / 100;
+    }
+    AcousticDirection_t direction = { .background = 25, .warmup = 25 };
+    bool signal;
+    SoundBearing_t bearing = Acoustics_Locate(&direction, input, FRAMES, 50, false, &signal);
+    assert(signal && abs(bearing + 50) <= 8);
+}
+
+/* Неизвестные блоки сохраняют голоса в окне, противоречащий угол начинает новое окно. */
+static void IntermittentDirection(void)
+{
+    AcousticFocus_t focus = {0};
+    assert(Acoustics_Focus(&focus, -52, NO_NOISE, 100) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, BEARING_UNKNOWN, NO_NOISE, 130) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, -47, NO_NOISE, 165) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, BEARING_UNKNOWN, NO_NOISE, 220) == BEARING_UNKNOWN);
+    assert(abs(Acoustics_Focus(&focus, -50, NO_NOISE, 235) + 50) <= 4);
+
+    focus = (AcousticFocus_t){0};
+    assert(Acoustics_Focus(&focus, -50, NO_NOISE, 100) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, -52, NO_NOISE, 130) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, 50, NO_NOISE, 150) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, -50, NO_NOISE, 190) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, -50, NO_NOISE, 280) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, -50, NO_NOISE, 335) == BEARING_UNKNOWN);
+    assert(Acoustics_Focus(&focus, BEARING_UNKNOWN, NOISE_CLAP, 380) == BEARING_UNKNOWN);
 }
 
 /* Нажатие подавляет стук, сохраняя различимость сильного внешнего импульса */
@@ -219,6 +286,9 @@ int main(void)
     QuietRoom();
     Bearings();
     WeakDirection();
+    MusicPresence();
+    ReflectedDirection();
+    IntermittentDirection();
     NearPress();
     puts("acoustics: OK");
     return 0;
