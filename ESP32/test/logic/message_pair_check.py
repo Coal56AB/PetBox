@@ -122,9 +122,11 @@ class PairCheck(unittest.TestCase):
         self.consent("d", 1)
         self.assertEqual(self.request("c", "GET", "/messages/pending/audio")[0], 404)
         with self.archive.database() as db:
-            rows = db.execute("SELECT topic,body FROM outbox").fetchall()
+            rows = db.execute("SELECT topic,body FROM outbox ORDER BY seq").fetchall()
         self.assertEqual([(row["topic"], row["body"]) for row in rows],
-                         [("test/b", b'{"event":"messages_changed"}')] * 2)
+                         [("test/" + topic, server_module.PAIR_SIGNAL if pairing else server_module.CHANGE_SIGNAL)
+                          for topic, pairing in (("b", True), ("a", True), ("b", False), ("b", True),
+                                                 ("a", True), ("b", True), ("b", False), ("d", True), ("c", True))])
 
     def test_concurrent_revision(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -132,6 +134,42 @@ class PairCheck(unittest.TestCase):
         self.assertEqual(sorted(status for status, _ in results), [200, 409])
         self.assertTrue(all(body["revision"] == 1 for _, body in results))
         self.assertEqual(self.request("a", "GET", "/messages")[0], 403)
+
+    def test_pair_notification_survives_restart_and_matches_peer_topic(self):
+        self.assertEqual(self.consent("a", 0)[0], 200)
+        self.assertEqual(self.consent("a", 1)[0], 200)
+        self.assertEqual(self.consent("b", 0)[0], 409)
+        self.assertEqual(self.consent("b", 1)[0], 200)
+        self.assertEqual(self.consent("a", 2, False)[0], 200)
+        failed = threading.Event()
+        attempts = []
+
+        def unavailable(topic, signal):
+            attempts.append((topic, signal))
+            failed.set()
+            return False
+
+        self.server.archive.publish_pending(unavailable, failed)
+        self.assertEqual(attempts, [("test/b", server_module.PAIR_SIGNAL)])
+        self.server.archive = server_module.Archive(self.directory)
+
+        stopped = threading.Event()
+        published = []
+
+        def capture(topic, signal):
+            published.append((topic, signal))
+            if len(published) == 3:
+                stopped.set()
+            return True
+
+        worker = threading.Thread(target=self.server.archive.publish_pending, args=(capture, stopped))
+        worker.start()
+        worker.join(timeout=3)
+        stopped.set()
+        worker.join()
+        self.assertEqual(published, [(topic, server_module.PAIR_SIGNAL) for topic in ("test/b", "test/a", "test/b")])
+        with self.server.archive.database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM outbox").fetchone()[0], 0)
 
     def test_legacy_config(self):
         self.server.archive = server_module.Archive(self.directory, consent_required=False)

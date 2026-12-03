@@ -19,7 +19,8 @@
 #include "nvs.h"
 
 enum { URL_BYTES = 256, SECRET_BYTES = 97, ARCHIVE_BODY_BYTES = 1024, RETRY_MS = 5000,
-    SYNC_MS = 60000, PAIR_SYNC_MS = 5000, CURSOR_BYTES = 12, PUBLISH_RESPONSE_MS = 12000 };
+    SYNC_MS = 60000, PAIR_SYNC_MS = 5000, PAIR_ACTIVE_SYNC_MS = 30000,
+    CURSOR_BYTES = 12, PUBLISH_RESPONSE_MS = 12000 };
 
 typedef struct {
     char device[MESSAGE_ID_BYTES]; // ID владельца соединения
@@ -328,12 +329,31 @@ static void MessageTask(void *context)
     uint32_t reconnect = 0, overflow = 0;
     int64_t sync_at = 0, start_at = 0, outgoing_at = 0, receipt_at = 0;
     bool started = false, writing = false, confirm = false;
+    bool mqtt_online = false;
     for (;;) {
         int64_t now = esp_timer_get_time() / 1000;
         bool ready = NetworkReady();
         if (ready != was_ready) {
             pair_at = now;
             was_ready = ready;
+        }
+        MessageTransportStatus_t status;
+        MessageTransport_Status(&status);
+        if (status.reconnect_generation != reconnect || status.overflow_generation != overflow ||
+                status.online != mqtt_online) {
+            reconnect = status.reconnect_generation;
+            overflow = status.overflow_generation;
+            mqtt_online = status.online;
+            sync_at = now;
+            pair_at = now;
+        }
+        static const char hint[] = "{\"event\":\"messages_changed\"}";
+        static const char pair_hint[] = "{\"event\":\"pair_changed\"}";
+        if (MessageTransport_Next(&work->event)) {
+            if (work->event.size == sizeof(hint) - 1 && !memcmp(work->event.data, hint, work->event.size))
+                sync_at = now;
+            else if (work->event.size == sizeof(pair_hint) - 1 && !memcmp(work->event.data, pair_hint, work->event.size))
+                pair_at = now;
         }
         PairAction_t action = atomic_load(&pair_action);
         if (action == PAIR_REVOKE && has_nvs && !revoke_saved && now >= save_revoke_at) {
@@ -366,25 +386,13 @@ static void MessageTask(void *context)
                 sync_at = outgoing_at = receipt_at = now;
             atomic_store(&pair_status, !pair_known ? OfflinePair(&pair) : active ? MESSAGE_PAIR_ACTIVE :
                 pair.consent ? MESSAGE_PAIR_WAITING : MESSAGE_PAIR_AVAILABLE);
-            pair_at = now + PAIR_SYNC_MS;
+            pair_at = now + (active && mqtt_online ? PAIR_ACTIVE_SYNC_MS : PAIR_SYNC_MS);
         }
         if (!started && ready && now >= start_at) {
             started = MessageTransport_Start(&mqtt);
             if (!started)
                 start_at = now + RETRY_MS;
         }
-        MessageTransportStatus_t status;
-        MessageTransport_Status(&status);
-        if (status.reconnect_generation != reconnect || status.overflow_generation != overflow) {
-            reconnect = status.reconnect_generation;
-            overflow = status.overflow_generation;
-            sync_at = now;
-            pair_at = now;
-        }
-        static const char hint[] = "{\"event\":\"messages_changed\"}";
-        if (MessageTransport_Next(&work->event) && work->event.size == sizeof(hint) - 1 &&
-                !memcmp(work->event.data, hint, work->event.size))
-            sync_at = now;
         bool stored;
         if (writing && Audio_StoreMessageResult(&stored)) {
             writing = false;

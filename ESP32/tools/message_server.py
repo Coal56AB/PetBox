@@ -51,6 +51,7 @@ MESSAGE_LOCK_COUNT = 32
 JSON_SAFE_INTEGER = (1 << 53) - 1
 MAX_PAIR_REVISION = (1 << 32) - 1
 CHANGE_SIGNAL = b'{"event":"messages_changed"}'
+PAIR_SIGNAL = b'{"event":"pair_changed"}'
 WISH_GREETING = re.compile(
     r"^(?:с днем рождения|с новым годом|с праздником|спокойной ночи|доброе утро|"
     r"с добрым утром|доброй ночи|сладких снов|хорошего дня|хорошего вечера|"
@@ -259,7 +260,8 @@ class Archive:
                 db.execute("ALTER TABLE uploads ADD COLUMN revision INTEGER")
             if "recipient" not in uploads:
                 db.execute("ALTER TABLE uploads ADD COLUMN recipient TEXT")
-            db.execute("UPDATE outbox SET body = ? WHERE body != ?", (CHANGE_SIGNAL, CHANGE_SIGNAL))
+            db.execute("UPDATE outbox SET body = ? WHERE body NOT IN (?, ?)",
+                       (CHANGE_SIGNAL, CHANGE_SIGNAL, PAIR_SIGNAL))
 
     @contextlib.contextmanager
     def database(self, write=False, snapshot=False):
@@ -285,7 +287,7 @@ class Archive:
         with self.database() as db:
             return self.pair_state(db, device, peer)
 
-    def update_pair(self, device, peer, revision, consent):
+    def update_pair(self, device, peer, revision, consent, peer_topic=None):
         with self.database(write=True) as db:
             state = self.pair_state(db, device, peer)
             if revision != state["revision"]:
@@ -302,6 +304,8 @@ class Archive:
                           ON CONFLICT(first,second) DO UPDATE SET revision=excluded.revision,
                               first_consent=excluded.first_consent, second_consent=excluded.second_consent""",
                        (first, second, revision + 1, first_consent, second_consent))
+            if peer_topic:
+                db.execute("INSERT INTO outbox(topic,body) VALUES(?,?)", (peer_topic, PAIR_SIGNAL))
             return {"peer": peer, "revision": revision + 1, "consent": consent, "peer_consent": other}
 
     def require_pair(self, db, device, peer, revision=None, writing=False):
@@ -513,7 +517,8 @@ class Archive:
                 if not row:
                     stopped.wait(0.25)
                     continue
-                if not publish(row["topic"], CHANGE_SIGNAL):
+                signal = PAIR_SIGNAL if row["body"] == PAIR_SIGNAL else CHANGE_SIGNAL
+                if not publish(row["topic"], signal):
                     stopped.wait(2)
                     continue
                 with self.database(write=True) as db:
@@ -701,7 +706,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if method == "PUT":
                     revision, consent = self.pair_update()
-                    self.json(200, archive.update_pair(device, peer, revision, consent))
+                    peer_topic = self.server.devices[peer]["inbox"]
+                    self.json(200, archive.update_pair(device, peer, revision, consent, peer_topic))
                     return
             if target.path == "/messages":
                 if method == "GET":
