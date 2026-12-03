@@ -217,12 +217,22 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             result = WritePart(client, payload->data, payload->data_size, deadline, payload);
         if (result != NETWORK_HTTPS_OK)
             return result;
-        result = PrepareIo(client, deadline, payload);
-        if (result != NETWORK_HTTPS_OK)
-            return result;
     }
 
-    int64_t length = esp_http_client_fetch_headers(client);
+    int64_t header_deadline = deadline;
+    bool wait = payload && payload->response_wait_ms;
+    if (wait) {
+        int64_t response_deadline = Now() + payload->response_wait_ms;
+        if (response_deadline < header_deadline)
+            header_deadline = response_deadline;
+    }
+    int64_t length;
+    do {
+        result = PrepareIo(client, header_deadline, payload);
+        if (result != NETWORK_HTTPS_OK)
+            return result;
+        length = esp_http_client_fetch_headers(client);
+    } while (wait && length == -ESP_ERR_HTTP_EAGAIN);
     if (length >= 0)
         *http_status = esp_http_client_get_status_code(client);
     result = CheckWindow(deadline, NULL, payload);

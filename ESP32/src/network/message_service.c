@@ -19,7 +19,7 @@
 #include "nvs.h"
 
 enum { URL_BYTES = 256, SECRET_BYTES = 97, ARCHIVE_BODY_BYTES = 1024, RETRY_MS = 5000,
-    SYNC_MS = 60000, PAIR_SYNC_MS = 5000, CURSOR_BYTES = 12 };
+    SYNC_MS = 60000, PAIR_SYNC_MS = 5000, CURSOR_BYTES = 12, PUBLISH_RESPONSE_MS = 12000 };
 
 typedef struct {
     char device[MESSAGE_ID_BYTES]; // ID владельца соединения
@@ -39,6 +39,14 @@ typedef struct {
     uint64_t cursor; // Позиция, подтверждаемая после записи
 } MessageDelivery_t;
 
+typedef struct {
+    MessageConfig_t config; // Опубликованные параметры сетевого подключения
+    MessageDelivery_t delivery; // Входящее до подтверждения записи
+    MessageTransportEvent_t event; // Снимок сигнала MQTT
+    AudioMessageOutgoing_t outgoing; // Переданное сетевой задаче исходящее
+    char archive_body[ARCHIVE_BODY_BYTES]; // Байты временного JSON-ответа
+} MessageTaskContext_t;
+
 static _Atomic(const MessageConfig_t *) configured; // Неизменяемая конфигурация после монтирования
 static atomic_int pair_status; // Последний проверенный снимок пары
 typedef enum { PAIR_IDLE, PAIR_ACCEPT, PAIR_REVOKE } PairAction_t;
@@ -49,6 +57,13 @@ typedef struct {
     bool consent; // Согласие этого устройства
     bool peer_consent; // Согласие второго устройства
 } PairSnapshot_t;
+
+static MessagePairState_t OfflinePair(const PairSnapshot_t *pair)
+{
+    if (!pair->consent)
+        return MESSAGE_PAIR_UNAVAILABLE;
+    return pair->peer_consent ? MESSAGE_PAIR_OFFLINE_ACTIVE : MESSAGE_PAIR_OFFLINE_CONSENT;
+}
 
 /* Проверенный снимок принадлежит устройствам из текущей конфигурации. */
 static bool DecodePair(const char *body, size_t size, const MessageConfig_t *config, PairSnapshot_t *pair)
@@ -170,14 +185,13 @@ static bool NetworkReady(void)
 
 /* Одна запись в запросе ограничивает память и сохраняет серверный порядок. */
 static bool FetchEntry(const MessageConfig_t *config, const NetworkHttpsAuth_t *auth,
-    uint64_t cursor, MessageDelivery_t *delivery, bool *empty)
+    uint64_t cursor, MessageDelivery_t *delivery, bool *empty, char body[ARCHIVE_BODY_BYTES])
 {
     char url[URL_BYTES + 64];
-    char body[ARCHIVE_BODY_BYTES];
     snprintf(url, sizeof(url), "%s/messages?after=%llu&limit=1", config->https_base, (unsigned long long)cursor);
     int status;
     size_t size;
-    if (NetworkHttps_GetAuth(url, auth, body, sizeof(body), &size, &status) != NETWORK_HTTPS_OK)
+    if (NetworkHttps_GetAuth(url, auth, body, ARCHIVE_BODY_BYTES, &size, &status) != NETWORK_HTTPS_OK)
         return false;
     cJSON *root = cJSON_ParseWithLengthOpts(body, size + 1, NULL, true);
     const cJSON *items = cJSON_GetObjectItemCaseSensitive(root, "messages");
@@ -191,7 +205,7 @@ static bool FetchEntry(const MessageConfig_t *config, const NetworkHttpsAuth_t *
         *empty = count == 0;
         if (count != 0) {
             ok = ok && count == 1 && delivery->cursor > cursor &&
-                cJSON_PrintPreallocated(cJSON_GetArrayItem(items, 0), body, sizeof(body), false) &&
+                cJSON_PrintPreallocated(cJSON_GetArrayItem(items, 0), body, ARCHIVE_BODY_BYTES, false) &&
                 MessageWire_Decode(body, strlen(body), config->device, &delivery->envelope) &&
                 !strcmp(config->peer, delivery->envelope.message.sender_id);
         }
@@ -265,19 +279,20 @@ static bool SendOutgoing(const MessageConfig_t *config, const NetworkHttpsAuth_t
             return false;
     }
     NetworkHttpsPayload_t metadata = { .content_type = "application/json", .data = json,
-        .data_size = json_size, .canceled = PairChangePending, .pair_revision = revision_header };
+        .data_size = json_size, .canceled = PairChangePending, .pair_revision = revision_header,
+        .response_wait_ms = PUBLISH_RESPONSE_MS };
     snprintf(url, sizeof(url), "%s/messages", config->https_base);
     return NetworkHttps_SendAuth(url, false, auth, &metadata, body, sizeof(body), &size, &status) == NETWORK_HTTPS_OK;
 }
 
-static bool Delivered(const MessageConfig_t *config, const NetworkHttpsAuth_t *auth, const char *id)
+static bool Delivered(const MessageConfig_t *config, const NetworkHttpsAuth_t *auth, const char *id,
+    char body[ARCHIVE_BODY_BYTES])
 {
     char url[URL_BYTES + MESSAGE_ID_BYTES + 24];
-    char body[ARCHIVE_BODY_BYTES];
     int status;
     size_t size;
     snprintf(url, sizeof(url), "%s/messages/%s", config->https_base, id);
-    if (NetworkHttps_GetAuth(url, auth, body, sizeof(body), &size, &status) != NETWORK_HTTPS_OK)
+    if (NetworkHttps_GetAuth(url, auth, body, ARCHIVE_BODY_BYTES, &size, &status) != NETWORK_HTTPS_OK)
         return false;
     cJSON *root = cJSON_ParseWithLengthOpts(body, size + 1, NULL, true);
     const cJSON *state = cJSON_GetObjectItemCaseSensitive(root, "state");
@@ -292,7 +307,10 @@ static bool Delivered(const MessageConfig_t *config, const NetworkHttpsAuth_t *a
 /* Событие MQTT ускоряет сверку. Пропущенные сообщения восстанавливает архив. */
 static void MessageTask(void *context)
 {
-    MessageConfig_t *config = context;
+    MessageTaskContext_t *work = context;
+    const MessageConfig_t *config = &work->config;
+    MessageDelivery_t *delivery = &work->delivery;
+    AudioMessageOutgoing_t *outgoing = &work->outgoing;
     NetworkHttpsAuth_t auth = { config->device, config->api_token, config->ca };
     MessageTransportConfig_t mqtt = { config->mqtt_uri, config->device, config->mqtt_user,
         config->mqtt_password, config->inbox, config->outbox, config->ca };
@@ -305,23 +323,27 @@ static void MessageTask(void *context)
     if (revoke_saved)
         atomic_store(&pair_action, PAIR_REVOKE);
     PairSnapshot_t pair = {0};
-    bool pair_known = false;
+    bool pair_known = false, was_ready = false;
     int64_t pair_at = 0, save_revoke_at = 0;
     uint32_t reconnect = 0, overflow = 0;
     int64_t sync_at = 0, start_at = 0, outgoing_at = 0, receipt_at = 0;
     bool started = false, writing = false, confirm = false;
-    MessageDelivery_t delivery;
     for (;;) {
         int64_t now = esp_timer_get_time() / 1000;
         bool ready = NetworkReady();
+        if (ready != was_ready) {
+            pair_at = now;
+            was_ready = ready;
+        }
         PairAction_t action = atomic_load(&pair_action);
         if (action == PAIR_REVOKE && has_nvs && !revoke_saved && now >= save_revoke_at) {
             revoke_saved = nvs_set_u32(nvs, "revoke", tag) == ESP_OK && nvs_commit(nvs) == ESP_OK;
             save_revoke_at = now + RETRY_MS;
         }
-        if (!ready)
-            atomic_store(&pair_status, pair.consent ? MESSAGE_PAIR_OFFLINE_CONSENT : MESSAGE_PAIR_UNAVAILABLE);
-        else if (now >= pair_at || (action != PAIR_IDLE && pair_known)) {
+        if (!ready) {
+            pair_known = false;
+            atomic_store(&pair_status, OfflinePair(&pair));
+        } else if (now >= pair_at || (action != PAIR_IDLE && pair_known)) {
             bool was_active = pair_known && pair.consent && pair.peer_consent;
             if (action != PAIR_IDLE && pair_known) {
                 int http;
@@ -342,8 +364,7 @@ static void MessageTask(void *context)
             bool active = pair_known && pair.consent && pair.peer_consent;
             if (!was_active && active)
                 sync_at = outgoing_at = receipt_at = now;
-            atomic_store(&pair_status, !pair_known ? (pair.consent ? MESSAGE_PAIR_OFFLINE_CONSENT :
-                MESSAGE_PAIR_UNAVAILABLE) : active ? MESSAGE_PAIR_ACTIVE :
+            atomic_store(&pair_status, !pair_known ? OfflinePair(&pair) : active ? MESSAGE_PAIR_ACTIVE :
                 pair.consent ? MESSAGE_PAIR_WAITING : MESSAGE_PAIR_AVAILABLE);
             pair_at = now + PAIR_SYNC_MS;
         }
@@ -360,15 +381,10 @@ static void MessageTask(void *context)
             sync_at = now;
             pair_at = now;
         }
-        MessageTransportEvent_t event;
-        if (MessageTransport_Next(&event)) {
-            static const char hint[] = "{\"event\":\"messages_changed\"}";
-            MessageWireEnvelope_t signal;
-            if ((event.size == sizeof(hint) - 1 && !memcmp(event.data, hint, event.size)) ||
-                (MessageWire_Decode(event.data, event.size, config->device, &signal) &&
-                    !strcmp(config->peer, signal.message.sender_id)))
-                sync_at = now;
-        }
+        static const char hint[] = "{\"event\":\"messages_changed\"}";
+        if (MessageTransport_Next(&work->event) && work->event.size == sizeof(hint) - 1 &&
+                !memcmp(work->event.data, hint, work->event.size))
+            sync_at = now;
         bool stored;
         if (writing && Audio_StoreMessageResult(&stored)) {
             writing = false;
@@ -379,8 +395,8 @@ static void MessageTask(void *context)
             atomic_load(&pair_action) == PAIR_IDLE;
         if (exchange && !writing && now >= sync_at) {
             if (confirm) {
-                if (Confirm(config, &auth, delivery.envelope.message.id)) {
-                    cursor = delivery.cursor;
+                if (Confirm(config, &auth, delivery->envelope.message.id)) {
+                    cursor = delivery->cursor;
                     if (has_nvs)
                         SaveCursor(nvs, tag, cursor);
                     confirm = false;
@@ -390,23 +406,22 @@ static void MessageTask(void *context)
                 }
             } else {
                 bool empty;
-                if (!FetchEntry(config, &auth, cursor, &delivery, &empty))
+                if (!FetchEntry(config, &auth, cursor, delivery, &empty, work->archive_body))
                     sync_at = now + RETRY_MS;
                 else if (empty)
                     sync_at = now + SYNC_MS;
-                else if (FetchAndStore(config, &auth, &delivery.envelope.message))
+                else if (FetchAndStore(config, &auth, &delivery->envelope.message))
                     writing = true;
                 else
                     sync_at = now + RETRY_MS;
             }
         }
         if (exchange && now >= outgoing_at) {
-            AudioMessageOutgoing_t outgoing;
-            if (Audio_TakeOutgoing(&outgoing)) {
-                bool sent = SendOutgoing(config, &auth, &outgoing, pair.revision);
-                heap_caps_free(outgoing.wav);
+            if (Audio_TakeOutgoing(outgoing)) {
+                bool sent = SendOutgoing(config, &auth, outgoing, pair.revision);
+                heap_caps_free(outgoing->wav);
                 if (sent)
-                    Audio_MarkOutgoingSaved(outgoing.envelope.message.id);
+                    Audio_MarkOutgoingSaved(outgoing->envelope.message.id);
                 outgoing_at = now + (sent ? 1000 : RETRY_MS);
             } else {
                 Audio_RequestOutgoing();
@@ -416,7 +431,7 @@ static void MessageTask(void *context)
         if (exchange && now >= receipt_at) {
             char id[MESSAGE_ID_BYTES];
             if (Audio_TakeMessageReceipt(id)) {
-                if (Delivered(config, &auth, id))
+                if (Delivered(config, &auth, id, work->archive_body))
                     Audio_MarkMessageDelivered(id);
                 receipt_at = now + RETRY_MS;
             } else {
@@ -432,9 +447,10 @@ bool MessageService_Configure(const char *json, const char *ca_pem)
 {
     if (!json || atomic_load_explicit(&configured, memory_order_acquire))
         return false;
-    MessageConfig_t *config = heap_caps_calloc(1, sizeof(*config), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!config)
+    MessageTaskContext_t *work = heap_caps_calloc(1, sizeof(*work), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!work)
         return false;
+    MessageConfig_t *config = &work->config;
     if (ca_pem) {
         size_t length = strlen(ca_pem) + 1;
         config->ca = heap_caps_malloc(length, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -442,12 +458,12 @@ bool MessageService_Configure(const char *json, const char *ca_pem)
             memcpy(config->ca, ca_pem, length);
     }
     if ((!ca_pem || config->ca) && ParseConfig(json, config) &&
-        xTaskCreate(MessageTask, "message_net", 6144, config, 3, NULL) == pdPASS) {
+        xTaskCreate(MessageTask, "message_net", 6144, work, 3, NULL) == pdPASS) {
         atomic_store_explicit(&configured, config, memory_order_release);
         return true;
     }
     free(config->ca);
-    free(config);
+    free(work);
     return false;
 }
 
@@ -477,7 +493,7 @@ bool MessageService_SetConsent(bool consent)
 {
     MessagePairState_t state = MessageService_PairState();
     if (consent ? state != MESSAGE_PAIR_AVAILABLE : state != MESSAGE_PAIR_ACTIVE &&
-            state != MESSAGE_PAIR_WAITING && state != MESSAGE_PAIR_OFFLINE_CONSENT)
+            state != MESSAGE_PAIR_WAITING && state != MESSAGE_PAIR_OFFLINE_CONSENT && state != MESSAGE_PAIR_OFFLINE_ACTIVE)
         return false;
     int expected = PAIR_IDLE;
     return atomic_compare_exchange_strong(&pair_action, &expected, consent ? PAIR_ACCEPT : PAIR_REVOKE);

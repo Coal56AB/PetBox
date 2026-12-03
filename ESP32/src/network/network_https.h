@@ -26,6 +26,7 @@ typedef struct {
     void *context;                   // Аргумент проверки отмены до возврата функции
     NetworkHttpsVoiceType_t *voice_type; // Необязательный обмен заголовком голосового шлюза
     const char *pair_revision; // Значение ревизии пары в десятичной записи либо NULL
+    unsigned response_wait_ms; // Предельное ожидание заголовков, мс, или один вызов SDK при нуле
 } NetworkHttpsPayload_t;
 
 typedef struct {

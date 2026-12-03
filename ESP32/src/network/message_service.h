@@ -9,7 +9,8 @@ bool MessageService_Configure(const char *json, const char *ca_pem);
 bool MessageService_CopyPair(char device[MESSAGE_ID_BYTES], char peer[MESSAGE_ID_BYTES]);
 /* Пользовательский снимок взаимного согласия и доступности сервера. */
 typedef enum {
-    MESSAGE_PAIR_UNCONFIGURED, MESSAGE_PAIR_UNAVAILABLE, MESSAGE_PAIR_OFFLINE_CONSENT, MESSAGE_PAIR_AVAILABLE,
+    MESSAGE_PAIR_UNCONFIGURED, MESSAGE_PAIR_UNAVAILABLE, MESSAGE_PAIR_OFFLINE_CONSENT, MESSAGE_PAIR_OFFLINE_ACTIVE,
+    MESSAGE_PAIR_AVAILABLE,
     MESSAGE_PAIR_WAITING, MESSAGE_PAIR_ACTIVE, MESSAGE_PAIR_CHANGING
 } MessagePairState_t;
 

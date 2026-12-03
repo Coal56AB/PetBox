@@ -537,7 +537,8 @@ bool App_MessageStop(App_t *app)
 bool App_MessageCanCompose(const App_t *app, bool reply)
 {
     char peer[MESSAGE_ID_BYTES];
-    if (!app->audio.card || !app->audio.ready || MessageService_PairState() != MESSAGE_PAIR_ACTIVE ||
+    MessagePairState_t pair = MessageService_PairState();
+    if (!app->audio.card || !app->audio.ready || (pair != MESSAGE_PAIR_ACTIVE && pair != MESSAGE_PAIR_OFFLINE_ACTIVE) ||
         !MessageService_CopyPair(NULL, peer))
         return false;
     const Message_t *entry = reply ? Messages_Last(&app->messages) : NULL;

@@ -69,15 +69,25 @@ static void Enable(lv_obj_t *button, bool enabled)
         lv_obj_add_state(button, LV_STATE_DISABLED);
 }
 
+static bool CanCompose(void)
+{
+    return new_action && (pair_state == MESSAGE_PAIR_ACTIVE || pair_state == MESSAGE_PAIR_OFFLINE_ACTIVE);
+}
+
+static bool CanRevoke(void)
+{
+    return pair_state == MESSAGE_PAIR_WAITING || pair_state == MESSAGE_PAIR_ACTIVE ||
+        pair_state == MESSAGE_PAIR_OFFLINE_CONSENT || pair_state == MESSAGE_PAIR_OFFLINE_ACTIVE;
+}
+
 static void Controls(void)
 {
     bool modal = confirming || pair_confirming || composing;
     Visible(back_button, shown_before != 0 && !modal);
     Visible(next_button, (older_available || reading_error) && !modal);
-    Visible(new_button, new_action && !modal && pair_state == MESSAGE_PAIR_ACTIVE);
+    Visible(new_button, !modal && CanCompose());
     Visible(pair_accept, !modal && pair_state == MESSAGE_PAIR_AVAILABLE);
-    Visible(pair_cancel, !modal && (pair_state == MESSAGE_PAIR_WAITING || pair_state == MESSAGE_PAIR_ACTIVE ||
-        pair_state == MESSAGE_PAIR_OFFLINE_CONSENT));
+    Visible(pair_cancel, !modal && CanRevoke());
     Enable(back_button, !pending);
     Enable(next_button, !pending);
     Ui_Text(&empty_label, "%s", pending ? "Чтение архива" : reading_error ?
@@ -161,7 +171,7 @@ static void Click(lv_event_t *event)
         Controls();
         return;
     }
-    if (action == CREATE && new_action && pair_state == MESSAGE_PAIR_ACTIVE) {
+    if (action == CREATE && CanCompose()) {
         SetComposePopup(true);
         return;
     }
@@ -405,14 +415,14 @@ void MessageHistory_Pair(MessagePairState_t pair)
     if (pair_state == pair)
         return;
     pair_state = pair;
-    bool can_revoke = pair == MESSAGE_PAIR_WAITING || pair == MESSAGE_PAIR_ACTIVE ||
-        pair == MESSAGE_PAIR_OFFLINE_CONSENT;
+    bool can_revoke = CanRevoke();
     lv_obj_set_width(pair_label.object, can_revoke ? 138 : 216);
     lv_obj_align(pair_label.object, LV_ALIGN_TOP_MID, can_revoke ? -54 : 0, 52);
     const char *label = "Без пары";
     switch (pair) {
     case MESSAGE_PAIR_UNAVAILABLE: label = "Проверяем связь"; break;
-    case MESSAGE_PAIR_OFFLINE_CONSENT: label = "Нет связи"; break;
+    case MESSAGE_PAIR_OFFLINE_CONSENT:
+    case MESSAGE_PAIR_OFFLINE_ACTIVE: label = "Нет связи"; break;
     case MESSAGE_PAIR_AVAILABLE: label = "Готово к сопряжению"; break;
     case MESSAGE_PAIR_WAITING: label = "Ждём ответа"; break;
     case MESSAGE_PAIR_ACTIVE: label = "Подключено"; break;
