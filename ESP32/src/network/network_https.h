@@ -28,6 +28,7 @@ typedef struct {
     NetworkHttpsVoiceHeaders_t *voice; // Необязательные заголовки голосового шлюза
     const char *pair_revision; // Значение ревизии пары в десятичной записи либо NULL
     unsigned response_wait_ms; // Предельное ожидание заголовков, мс, или один вызов SDK при нуле
+    const char *ca_pem; // Необязательный доверенный PEM для запроса без учетных данных
 } NetworkHttpsPayload_t;
 
 typedef struct {

@@ -100,6 +100,7 @@ static atomic_uint personal_clock_day; // ГГГГММДД по достовер
 static char personal_note[PERSONAL_NOTE_BYTES + 1]; // Байты UTF-8 по позиции в записке
 static const char personal_audio_path[] = "/sd/PETBOX/NOTE.WAV";
 static char speech_url[RADIO_URL_BYTES]; // Адрес из VOICE.URL, байты UTF-8
+static const char *speech_ca; // Доверенный PEM из VOICE.CRT живет до выключения
 static bool last_in_ram;
 static unsigned last_recorded_ms;
 static unsigned alarm_left;
@@ -829,7 +830,7 @@ static void SendSpeech(uint32_t request, SpeechMessageKind_t kind)
     if (!state.speech_gateway || state.speech_status != SPEECH_STATUS_READY ||
         state.speech_playing || !speech_pcm)
         return;
-    state.speech_sent = SpeechGateway_Start(speech_url, request, speech_pcm,
+    state.speech_sent = SpeechGateway_Start(speech_url, speech_ca, request, speech_pcm,
         speech.begin * BLOCK, (speech.end - speech.begin) * BLOCK, kind);
     if (state.speech_sent) {
         speech_pcm = NULL;
@@ -1844,6 +1845,22 @@ static void LoadRemoteSettingsConfig(void)
     heap_caps_free(config);
 }
 
+/* Адрес и доверие голосового шлюза читаются один раз с карты владельца. */
+static void LoadSpeechConfig(void)
+{
+    FILE *config = fopen("/sd/VOICE.URL", "rb");
+    if (!config)
+        return;
+    bool valid = ReadMediaUrl(config, speech_url) && !strncmp(speech_url, "https://", 8);
+    fclose(config);
+    if (!valid)
+        return;
+    static const char ca_path[] = "/sd/VOICE.CRT"; // Необязательный PEM с корнем локального сервера
+    speech_ca = ReadServiceConfig(ca_path, SPEECH_GATEWAY_CA_BYTES);
+    struct stat status;
+    state.speech_gateway = speech_ca || (stat(ca_path, &status) != 0 && errno == ENOENT);
+}
+
 static void AudioTask(void *context)
 {
     state.card = Board_MountCard();
@@ -1854,11 +1871,7 @@ static void AudioTask(void *context)
         tracks = heap_caps_calloc(MAX_TRACKS, PATH_BYTES, MALLOC_CAP_SPIRAM);
         recordings = heap_caps_calloc(1, sizeof(*recordings), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         ScanCard();
-        FILE *config = fopen("/sd/VOICE.URL", "rb");
-        if (config) {
-            state.speech_gateway = ReadMediaUrl(config, speech_url) && !strncmp(speech_url, "https://", 8);
-            fclose(config);
-        }
+        LoadSpeechConfig();
     }
     else
         memory = heap_caps_malloc(RAM_SECONDS * RATE * sizeof(*memory), MALLOC_CAP_SPIRAM);

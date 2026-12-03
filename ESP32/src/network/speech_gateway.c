@@ -18,6 +18,7 @@ typedef struct {
     unsigned samples;   // Число отсчетов фразы на 16 кГц
     SpeechMessageKind_t kind; // Выбранный перед отправкой тип
     char url[SPEECH_GATEWAY_URL_BYTES]; // UTF-8 адрес до 255 байт
+    const char *ca_pem; // Постоянный PEM с карты или NULL для встроенных корней
 } SpeechJob_t;
 
 static QueueHandle_t jobs;                    // Вход одного сетевого владельца
@@ -95,6 +96,7 @@ static void SpeechTask(void *context)
             .context = &job,
             .voice = &voice,
             .response_wait_ms = SPEECH_GATEWAY_RESPONSE_WAIT_MS,
+            .ca_pem = job.ca_pem,
         };
         SpeechGatewayResponse_t result = {
             .request = job.request,
@@ -170,8 +172,8 @@ static bool InitGateway(void)
     return false;
 }
 
-bool SpeechGateway_Start(const char *url, uint32_t request, int16_t *allocation, unsigned offset, unsigned samples,
-    SpeechMessageKind_t kind)
+bool SpeechGateway_Start(const char *url, const char *ca_pem, uint32_t request, int16_t *allocation,
+    unsigned offset, unsigned samples, SpeechMessageKind_t kind)
 {
     if (!url || !request || request > INT32_MAX || !allocation || !samples || samples > (UINT32_MAX - 36) / 2 ||
         (unsigned)kind > SPEECH_MESSAGE_WISH)
@@ -185,7 +187,8 @@ bool SpeechGateway_Start(const char *url, uint32_t request, int16_t *allocation,
         return false;
     if (jobs || InitGateway()) {
         SpeechJob_t job = {
-            .request = request, .allocation = allocation, .offset = offset, .samples = samples, .kind = kind
+            .request = request, .allocation = allocation, .offset = offset, .samples = samples,
+            .kind = kind, .ca_pem = ca_pem
         };
         memcpy(job.url, url, length + 1);
         if (xQueueSend(jobs, &job, 0) == pdTRUE)

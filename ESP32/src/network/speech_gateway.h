@@ -9,6 +9,7 @@
 enum {
     SPEECH_GATEWAY_URL_BYTES = 256,
     SPEECH_GATEWAY_TEXT_BYTES = 97,
+    SPEECH_GATEWAY_CA_BYTES = 8192, // Максимальный размер доверенного PEM на карте, байты
     SPEECH_GATEWAY_RESPONSE_WAIT_MS = 12000, // Срок ожидания заголовков после отправки WAV, мс
     SPEECH_GATEWAY_REPLY_MAX_SAMPLES = 16000 * 10, // Отсчеты PCM16 за 10 секунд
     SPEECH_GATEWAY_REPLY_MAX_BYTES = SPEECH_GATEWAY_REPLY_MAX_SAMPLES * sizeof(int16_t) + 1024 // Байты PCM и секций WAV
@@ -34,9 +35,9 @@ typedef struct {
     uint32_t samples; // Число отсчетов PCM16 на 16 кГц
 } SpeechGatewayReply_t;
 
-/* Работник принимает владение буфером. Смещение и длина фразы заданы в отсчетах PCM16. */
-bool SpeechGateway_Start(const char *url, uint32_t request, int16_t *allocation, unsigned offset, unsigned samples,
-    SpeechMessageKind_t kind);
+/* Работник принимает буфер PCM16. Необязательный PEM доступен до конца работы прошивки. */
+bool SpeechGateway_Start(const char *url, const char *ca_pem, uint32_t request, int16_t *allocation,
+    unsigned offset, unsigned samples, SpeechMessageKind_t kind);
 /* Отмечает отмену текущей отправки, сохраняя занятый слот до закрытия клиента. */
 void SpeechGateway_Cancel(uint32_t request);
 /* Читает завершенный ответ без ожидания. */

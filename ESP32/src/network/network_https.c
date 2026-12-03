@@ -291,6 +291,9 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         return NETWORK_HTTPS_CLOCK_UNAVAILABLE;
 
     int64_t deadline = Now() + (payload ? POST_TIMEOUT_MS : GET_TIMEOUT_MS);
+    const char *ca_pem = payload ? payload->ca_pem : NULL;
+    if (auth && auth->ca_pem)
+        ca_pem = auth->ca_pem;
     esp_http_client_config_t config = {
         .url = url,
         .method = method,
@@ -298,8 +301,8 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         .password = auth ? auth->password : NULL,
         .auth_type = auth ? HTTP_AUTH_TYPE_BASIC : HTTP_AUTH_TYPE_NONE,
         .transport_type = HTTP_TRANSPORT_OVER_SSL,
-        .cert_pem = auth ? auth->ca_pem : NULL,
-        .crt_bundle_attach = auth && auth->ca_pem ? NULL : esp_crt_bundle_attach,
+        .cert_pem = ca_pem,
+        .crt_bundle_attach = ca_pem ? NULL : esp_crt_bundle_attach,
         .skip_cert_common_name_check = false,
         .timeout_ms = IO_TIMEOUT_MS,
         .disable_auto_redirect = true,
