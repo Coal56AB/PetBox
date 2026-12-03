@@ -112,9 +112,9 @@ class RemoteSettingsCheck(unittest.TestCase):
             _, queued = self.queue("owner-one", "volume", 35)
             job = queued["pending"]
             self.assertEqual(self.request("device-one", "GET", "/api/device/settings"),
-                             (200, dict(queued, supports_pet_name=True)))
+                             (200, dict(queued, supports_pet_name=True, supports_alarms=True)))
             self.assertEqual(self.request("device-two", "GET", "/api/device/settings"),
-                             (200, {"pending": None, "supports_pet_name": True}))
+                             (200, {"pending": None, "supports_pet_name": True, "supports_alarms": True}))
             self.assertEqual(self.publish("device-two", dict(two, volume=35), job["id"])[0], 409)
             self.assertEqual(self.settings("owner-two")["values"], two)
             self.assertEqual(self.settings("owner-one")["pending"], job)
@@ -151,7 +151,7 @@ class RemoteSettingsCheck(unittest.TestCase):
         with self.server():
             self.assertEqual(self.settings("owner-one")["values"], VALUES)
             self.assertEqual(self.request("device-one", "GET", "/api/device/settings"),
-                             (200, dict(first, supports_pet_name=True)))
+                             (200, dict(first, supports_pet_name=True, supports_alarms=True)))
             old_id = first["pending"]["id"]
             actual = dict(VALUES, brightness=55)
             self.assertEqual(self.publish("device-one", actual, old_id)[0], 200)
@@ -214,6 +214,43 @@ class RemoteSettingsCheck(unittest.TestCase):
             self.assertEqual(self.settings("owner-one")["last_result"], {"id": job, "saved": True})
             self.assertEqual(self.publish("device-one")[0], 200)
             self.assertEqual(self.queue("owner-one", "pet_name", "Другое имя")[0], 409)
+
+    def test_alarm_snapshot_validation_and_pending_command(self):
+        first = dict(hour=0, minute=0, days=0, volume=0, enabled=0)
+        third = dict(hour=23, minute=59, days=127, volume=100, enabled=1)
+        changed = dict(hour=6, minute=7, days=65, volume=42, enabled=1)
+        snapshot = dict(VALUES, alarm_1=first, alarm_2=first, alarm_3=third)
+        for bad in (None, [], 0, dict(first, extra=0), {"hour": 1}, dict(first, hour=24),
+                    dict(first, minute=60), dict(first, volume=-1), dict(first, volume=101),
+                    dict(first, enabled=True), dict(first, enabled=2), dict(first, days=128)):
+            self.assertFalse(SERVICE["valid_setting"]("alarm_1", bad), repr(bad))
+
+        with self.server():
+            self.assertEqual(self.publish("device-one")[0], 200)
+            self.assertEqual(self.queue("owner-one", "alarm_2", changed)[0], 409)
+            self.assertEqual(self.publish("device-one", dict(VALUES, alarm_1=first))[0], 400)
+            self.assertEqual(self.publish("device-one", dict(snapshot, alarm_3=dict(third, days=-1)))[0], 400)
+            self.assertEqual(self.publish("device-one", snapshot)[0], 200)
+            self.assertEqual(self.publish("device-two")[0], 200)
+            self.assertEqual(self.settings("owner-one")["values"], snapshot)
+            self.assertEqual(self.settings("owner-two")["values"], VALUES)
+            self.assertEqual(self.queue("owner-two", "alarm_2", changed)[0], 409)
+            self.assertEqual(self.queue("owner-one", "alarm_4", changed)[0], 400)
+            self.assertEqual(self.queue("owner-one", "alarm_2", dict(changed, volume=42.5))[0], 400)
+            code, queued = self.queue("owner-one", "alarm_2", changed)
+            self.assertEqual(code, 202)
+            self.assertEqual(self.queue("owner-one", "alarm_2", changed), (202, queued))
+            job = queued["pending"]["id"]
+
+        with self.server():
+            self.assertEqual(self.request("device-one", "GET", "/api/device/settings"),
+                             (200, dict(queued, supports_pet_name=True, supports_alarms=True)))
+            self.assertEqual(self.publish("device-one", VALUES, job)[0], 409)
+            self.assertEqual(self.publish("device-one", snapshot, job)[0], 409)
+            updated = dict(snapshot, alarm_2=changed)
+            self.assertEqual(self.publish("device-one", updated, job)[0], 200)
+            self.assertEqual(self.settings("owner-one")["values"], updated)
+            self.assertEqual(self.settings("owner-one")["last_result"], {"id": job, "saved": True})
 
     def register_pair(self, device, code, origin=None):
         return self.request(device, "POST", "/api/device/pair", {"code": code}, origin)

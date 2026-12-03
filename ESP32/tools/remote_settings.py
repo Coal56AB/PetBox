@@ -24,6 +24,10 @@ SETTING_RANGES = {
 }
 PET_NAME_SETTING = "pet_name"
 PET_NAME = re.compile(r"[A-Za-z0-9А-Яа-яЁё]+(?: [A-Za-z0-9А-Яа-яЁё]+)*")
+ALARM_SETTINGS = {"alarm_1", "alarm_2", "alarm_3"}
+ALARM_RANGES = {"hour": (0, 23), "minute": (0, 59), "days": (0, 127),
+                "volume": (0, 100), "enabled": (0, 1)}
+OPTIONAL_SETTINGS = ALARM_SETTINGS | {PET_NAME_SETTING}
 DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,36}")
 OWNER_NAME = re.compile(r"[A-Za-z0-9._-]{1,48}")
 PASSWORD_HASH = re.compile(r"pbkdf2_sha256\$600000\$([a-f0-9]{32})\$([a-f0-9]{64})")
@@ -67,11 +71,26 @@ def owner_hash(password, salt):
     return hashlib.pbkdf2_hmac("sha256", password, salt, HASH_ROUNDS)
 
 
+def valid_integer(value, bounds):
+    return type(value) is int and bounds[0] <= value <= bounds[1]
+
+
 def valid_setting(setting, value):
+    if not isinstance(setting, str):
+        return False
     if setting == PET_NAME_SETTING:
         return isinstance(value, str) and len(value) <= 12 and PET_NAME.fullmatch(value) is not None
-    bounds = SETTING_RANGES.get(setting) if isinstance(setting, str) else None
-    return bounds is not None and type(value) is int and bounds[0] <= value <= bounds[1]
+    if setting in ALARM_SETTINGS:
+        return (isinstance(value, dict) and value.keys() == ALARM_RANGES.keys() and
+                all(valid_integer(value[key], bounds) for key, bounds in ALARM_RANGES.items()))
+    bounds = SETTING_RANGES.get(setting)
+    return bounds is not None and valid_integer(value, bounds)
+
+
+def valid_snapshot(values):
+    return (isinstance(values, dict) and SETTING_RANGES.keys() <= values.keys() and
+            (not ALARM_SETTINGS.intersection(values) or ALARM_SETTINGS <= values.keys()) and
+            all(valid_setting(key, value) for key, value in values.items()))
 
 
 def validate_origin(origin):
@@ -214,7 +233,7 @@ class SettingsStore:
         if row is None:
             return None
         command = dict(row)
-        if command["setting"] == PET_NAME_SETTING:
+        if command["setting"] in OPTIONAL_SETTINGS:
             command["value"] = json.loads(command["value"])
         return command
 
@@ -230,11 +249,11 @@ class SettingsStore:
 
     def next(self, device):
         with self.database() as db:
-            return {"pending": self.pending(db, device), "supports_pet_name": True}
+            return {"pending": self.pending(db, device), "supports_pet_name": True, "supports_alarms": True}
 
     def queue(self, device, setting, value):
         with self.database(write=True) as db:
-            if setting == PET_NAME_SETTING:
+            if setting in OPTIONAL_SETTINGS:
                 snapshot = db.execute("SELECT values_json FROM snapshots WHERE device=?", (device,)).fetchone()
                 if snapshot is None or setting not in json.loads(snapshot["values_json"]):
                     fail(409, "unsupported_setting")
@@ -243,8 +262,8 @@ class SettingsStore:
                 if current["setting"] == setting and current["value"] == value:
                     return current
                 fail(409, "pending")
-            # Кавычки JSON сохраняют строку с цифрами в числовом столбце SQLite.
-            stored_value = json.dumps(value, ensure_ascii=False) if setting == PET_NAME_SETTING else value
+            # JSON сохраняет структуру будильника и строковое имя в числовом столбце SQLite.
+            stored_value = json.dumps(value, ensure_ascii=False) if setting in OPTIONAL_SETTINGS else value
             cursor = db.execute("INSERT INTO pending(device,setting,value) VALUES(?,?,?)",
                                 (device, setting, stored_value))
             if cursor.lastrowid > SAFE_ID:
@@ -361,8 +380,7 @@ class Handler(BaseHTTPRequestHandler):
                     fail(403, "device_origin")
                 body = self.body({"values", "applied", "saved"})
                 values, applied, saved = body["values"], body["applied"], body["saved"]
-                if (not isinstance(values, dict) or not SETTING_RANGES.keys() <= values.keys() or
-                        not all(valid_setting(key, value) for key, value in values.items()) or
+                if (not valid_snapshot(values) or
                         type(saved) is not bool or
                         (applied is not None and (type(applied) is not int or not 1 <= applied <= SAFE_ID))):
                     fail(400, "bad_snapshot")

@@ -10,14 +10,22 @@
     h1 { font-size: 1.8rem; margin-bottom: .35rem; }
     #device { color: #cbc4d7; margin-top: 0; overflow-wrap: anywhere; }
     dl { display: grid; grid-template-columns: 1fr auto; gap: .55rem 1rem; padding: 1.15rem; background: #232031; border-radius: .75rem; }
-    dd { margin: 0; text-align: right; }
+    dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
     form { display: grid; gap: .75rem; margin-top: 1.2rem; }
     label { display: grid; gap: .3rem; }
     button, select, input { font: inherit; padding: .6rem .8rem; color: inherit; background: #2b263c; border: 1px solid #6b617c; border-radius: .4rem; }
     button { background: #4a356a; }
     button:disabled { opacity: .65; }
+    #alarm-editor { display: grid; min-width: 0; gap: .75rem; margin: 0; padding: 0; border: 0; }
+    .alarm-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .65rem; }
+    .alarm-fields input { min-width: 0; }
+    .alarm-enabled { display: flex; align-items: center; gap: .55rem; }
+    .alarm-enabled input, #alarm-days input { accent-color: #b69ed5; width: 1.15rem; height: 1.15rem; margin: 0; }
+    #alarm-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .3rem; }
+    #alarm-days label { justify-items: center; padding: .5rem 0; background: #232031; border-radius: .4rem; }
+    #alarm-once { color: #cbc4d7; margin: 0; }
     #notice { min-height: 1.5em; overflow-wrap: anywhere; }
-    [hidden] { display: none; }
+    [hidden], #alarm-editor[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -35,6 +43,15 @@
         <form id="form">
             <label>Параметр <select id="setting"></select></label>
             <label id="value-label">Значение <input id="value" type="number" step="1" required></label>
+            <fieldset id="alarm-editor" hidden disabled>
+                <div class="alarm-fields">
+                    <label>Время <input id="alarm-time" type="time" step="60" required></label>
+                    <label>Громкость, % <input id="alarm-volume" type="number" min="0" max="100" step="1" inputmode="numeric" required></label>
+                </div>
+                <label class="alarm-enabled"><input id="alarm-enabled" type="checkbox"> Включён</label>
+                <div id="alarm-days" role="group" aria-label="Дни недели"></div>
+                <p id="alarm-once">Разовый будильник</p>
+            </fieldset>
             <button id="submit" disabled>Сохранить</button>
         </form>
     </section>
@@ -44,7 +61,7 @@
     const labels = {
         brightness: 'Яркость', volume: 'Громкость', sensitivity: 'Чувствительность',
         sleep: 'Засыпание через', sounds: 'Звуки', dnd: 'Не беспокоить', temperament: 'Характер',
-        pet_name: 'Имя питомца'
+        pet_name: 'Имя питомца', alarm_1: 'Будильник 1', alarm_2: 'Будильник 2', alarm_3: 'Будильник 3'
     };
     const choices = {
         sounds: ['Выключены', 'Включены'],
@@ -61,17 +78,54 @@
     const pair = document.getElementById('pair');
     const code = document.getElementById('code');
     const pairSubmit = document.getElementById('pair-submit');
+    const alarmKeys = ['alarm_1', 'alarm_2', 'alarm_3'];
+    const days = [
+        ['Пн', 'Понедельник', 1], ['Вт', 'Вторник', 2], ['Ср', 'Среда', 3], ['Чт', 'Четверг', 4],
+        ['Пт', 'Пятница', 5], ['Сб', 'Суббота', 6], ['Вс', 'Воскресенье', 0]
+    ];
+    const alarmEditor = document.getElementById('alarm-editor');
+    const alarmTime = document.getElementById('alarm-time');
+    const alarmVolume = document.getElementById('alarm-volume');
+    const alarmEnabled = document.getElementById('alarm-enabled');
+    const alarmDays = document.getElementById('alarm-days');
+    const alarmOnce = document.getElementById('alarm-once');
+    const dayInputs = days.map(([short, full]) => {
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.setAttribute('aria-label', full);
+        label.append(input, short);
+        alarmDays.append(label);
+        return input;
+    });
     let value = document.getElementById('value');
     let state, dirty = false, sending = false, reading = false, queued, submission = 0;
     for (const [key, name] of Object.entries(labels))
         setting.add(new Option(name, key));
-    const nameOption = setting.querySelector('option[value="pet_name"]');
+    const optionalKeys = ['pet_name', ...alarmKeys];
+
+    function formatTime(alarm) {
+        return [alarm.hour, alarm.minute].map(part => String(part).padStart(2, '0')).join(':');
+    }
+
+    function alarmDayMask() {
+        return dayInputs.reduce((mask, input, index) => input.checked ? mask | (1 << days[index][2]) : mask, 0);
+    }
+
+    alarmEditor.addEventListener('input', () => {
+        dirty = true;
+        alarmOnce.hidden = alarmDayMask() !== 0;
+    });
 
     function format(key, current) {
         if (current === undefined)
             return '—';
         if (key === 'pet_name')
             return current;
+        if (alarmKeys.includes(key)) {
+            const activeDays = days.filter(([, , bit]) => current.days & (1 << bit)).map(([short]) => short);
+            return formatTime(current) + ' · ' + (current.enabled ? activeDays.join(', ') || 'Разово' : 'Выключен');
+        }
         if (choices[key])
             return choices[key][current];
         return current + (key === 'sleep' ? ' мин' : '%');
@@ -79,6 +133,18 @@
 
     function showEditor() {
         const key = setting.value;
+        const alarm = alarmKeys.includes(key);
+        alarmEditor.hidden = alarmEditor.disabled = !alarm;
+        valueLabel.hidden = value.disabled = alarm;
+        if (alarm) {
+            const current = state.values[key];
+            alarmTime.value = formatTime(current);
+            alarmVolume.value = current.volume;
+            alarmEnabled.checked = Boolean(current.enabled);
+            dayInputs.forEach((input, index) => { input.checked = Boolean(current.days & (1 << days[index][2])); });
+            alarmOnce.hidden = Boolean(current.days);
+            return;
+        }
         const options = choices[key];
         const next = document.createElement(options ? 'select' : 'input');
         next.id = 'value';
@@ -106,16 +172,17 @@
     function show() {
         settings.hidden = false;
         document.getElementById('device').textContent = state.device_id;
-        const supportsName = typeof state.values?.pet_name === 'string';
-        nameOption.hidden = nameOption.disabled = !supportsName;
-        if (!supportsName && setting.value === 'pet_name') {
+        const visible = key => !optionalKeys.includes(key) || state.values?.[key] !== undefined;
+        for (const option of setting.options)
+            option.hidden = option.disabled = !visible(option.value);
+        if (!visible(setting.value)) {
             setting.value = 'brightness';
             dirty = false;
             showEditor();
         }
         rows.replaceChildren();
         for (const [key, name] of Object.entries(labels)) {
-            if (key === 'pet_name' && !supportsName)
+            if (!visible(key))
                 continue;
             const title = document.createElement('dt');
             const current = document.createElement('dd');
@@ -123,7 +190,7 @@
             current.textContent = format(key, state.values?.[key]);
             rows.append(title, current);
         }
-        if (!dirty && document.activeElement !== value)
+        if (!dirty && document.activeElement !== value && !alarmEditor.contains(document.activeElement))
             showEditor();
         submit.disabled = sending || !!state.pending || !state.values;
         if (state.pending)
@@ -204,6 +271,15 @@
         dirty = false;
         showEditor();
     });
+
+    function commandValue(key) {
+        if (alarmKeys.includes(key)) {
+            const [hour, minute] = alarmTime.value.split(':').map(Number);
+            return {hour, minute, days: alarmDayMask(), volume: alarmVolume.valueAsNumber, enabled: Number(alarmEnabled.checked)};
+        }
+        return key === 'pet_name' ? value.value : Number(value.value);
+    }
+
     form.addEventListener('submit', async event => {
         event.preventDefault();
         if (!state?.values || state.pending || sending || !form.reportValidity())
@@ -211,12 +287,12 @@
         ++submission;
         sending = true;
         submit.disabled = true;
+        const key = setting.value;
         try {
             const reply = await fetch('/api/settings', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({setting: setting.value,
-                    value: setting.value === 'pet_name' ? value.value : Number(value.value)})
+                body: JSON.stringify({setting: key, value: commandValue(key)})
             });
             if (!reply.ok) throw Error();
             const result = await reply.json();

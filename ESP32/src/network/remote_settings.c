@@ -17,6 +17,7 @@
 
 enum { URL_BYTES = 272, TOKEN_BYTES = 97, RESPONSE_BYTES = 384, POLL_MS = 4000, SAVE_POLL_MS = 250, SNAPSHOT_MS = 30000 };
 enum { PAIR_LIFETIME_MS = 300000, PAIR_CLOCK_WAIT_MS = 20000 };
+enum { ALARM_JSON_BYTES = 96 };
 
 typedef struct {
     const char *key; // Имя настройки в HTTPS
@@ -26,6 +27,9 @@ typedef struct {
 static const RemoteField_t fields[] = { // Порядок значений снимка
     {"brightness", SET_LIGHT}, {"volume", SET_VOLUME}, {"sensitivity", SET_SENSE},
     {"sleep", SET_SLEEP}, {"sounds", SET_SOUNDS}, {"dnd", SET_DND}, {"temperament", SET_TEMPERAMENT}
+};
+static const char *const alarm_keys[ALARM_COUNT] = { // Ключ по номеру будильника
+    "alarm_1", "alarm_2", "alarm_3"
 };
 
 typedef struct {
@@ -39,7 +43,10 @@ typedef struct {
     Setting_t setting; // Текущий параметр команды, SET_COUNT означает имя
     unsigned value; // Значение в единицах параметра
     char name[PET_NAME_BYTES]; // UTF-8 по позиции байта
+    AlarmConfig_t alarm; // Снимок изменяемого расписания
+    unsigned alarm_slot; // Номер будильника либо ALARM_COUNT без расписания
     bool supports_pet_name; // Сервер принимает имя в снимке
+    bool supports_alarms; // Сервер принимает расписания в снимке
     bool complete, saved; // Состояние локального изменения и записи NVS
     int64_t report_at; // Срок следующего снимка, мс с запуска
 } RemoteSettings_t;
@@ -138,14 +145,46 @@ static bool LoadConfig(RemoteSettings_t *remote, const char *json)
     return bytes > 0 && (size_t)bytes < sizeof(remote->url);
 }
 
+static bool AlarmField(const cJSON *object, const char *key, uint8_t *value)
+{
+    const cJSON *field = cJSON_GetObjectItemCaseSensitive(object, key);
+    if (!cJSON_IsNumber(field) || field->valuedouble < 0 || field->valuedouble > UINT8_MAX ||
+            (double)(uint8_t)field->valuedouble != field->valuedouble)
+        return false;
+    *value = (uint8_t)field->valuedouble;
+    return true;
+}
+
+/* Расписание обновляется целиком по номеру будильника. */
+static bool DecodeAlarm(RemoteSettings_t *remote, const char *key, const cJSON *value)
+{
+    AlarmConfig_t config;
+    if (!remote->supports_alarms || !cJSON_IsObject(value) ||
+            !AlarmField(value, "hour", &config.hour) || !AlarmField(value, "minute", &config.minute) ||
+            !AlarmField(value, "days", &config.days) || !AlarmField(value, "volume", &config.volume) ||
+            !AlarmField(value, "enabled", &config.enabled) || !Alarm_Valid(config))
+        return false;
+    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
+        if (!strcmp(key, alarm_keys[slot])) {
+            remote->alarm_slot = slot;
+            remote->alarm = config;
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Сетевая команда использует тот же диапазон и сохранение, что локальная. */
 static bool DecodeJob(RemoteSettings_t *remote, size_t size)
 {
     cJSON *root = cJSON_ParseWithLengthOpts(remote->response, size + 1, NULL, true);
     if (cJSON_IsObject(root)) {
         bool supports_name = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "supports_pet_name"));
-        if (remote->report_at == INT64_MAX || supports_name != remote->supports_pet_name) {
+        bool supports_alarms = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "supports_alarms"));
+        if (remote->report_at == INT64_MAX || supports_name != remote->supports_pet_name ||
+                supports_alarms != remote->supports_alarms) {
             remote->supports_pet_name = supports_name;
+            remote->supports_alarms = supports_alarms;
             remote->report_at = 0;
         }
     }
@@ -159,6 +198,7 @@ static bool DecodeJob(RemoteSettings_t *remote, size_t size)
         remote->job = (uint64_t)id->valuedouble;
         remote->complete = true;
         remote->saved = false;
+        remote->alarm_slot = ALARM_COUNT;
         if (remote->supports_pet_name && !strcmp(name->valuestring, "pet_name") &&
                 cJSON_IsString(value) && Settings_PetNameValid(value->valuestring)) {
             remote->setting = SET_COUNT;
@@ -178,9 +218,26 @@ static bool DecodeJob(RemoteSettings_t *remote, size_t size)
                 }
             }
         }
+        else if (DecodeAlarm(remote, name->valuestring, value))
+            remote->complete = false;
     }
     cJSON_Delete(root);
     return valid;
+}
+
+static bool AlarmsJson(const AlarmConfig_t alarms[ALARM_COUNT], char *json, size_t capacity)
+{
+    size_t offset = 0;
+    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
+        const AlarmConfig_t *alarm = &alarms[slot];
+        int length = snprintf(json + offset, capacity - offset,
+            ",\"%s\":{\"hour\":%u,\"minute\":%u,\"days\":%u,\"volume\":%u,\"enabled\":%u}",
+            alarm_keys[slot], alarm->hour, alarm->minute, alarm->days, alarm->volume, alarm->enabled);
+        if (length < 0 || (size_t)length >= capacity - offset)
+            return false;
+        offset += length;
+    }
+    return true;
 }
 
 static bool Report(RemoteSettings_t *remote, const NetworkHttpsAuth_t *auth, const Settings_t *settings)
@@ -192,12 +249,15 @@ static bool Report(RemoteSettings_t *remote, const NetworkHttpsAuth_t *auth, con
     /* Допустимое имя состоит из букв, цифр и пробелов без управляющих символов JSON. */
     if (remote->supports_pet_name && Settings_PetNameValid(settings->pet_name))
         snprintf(name, sizeof(name), ",\"pet_name\":\"%s\"", settings->pet_name);
-    char json[256 + sizeof(name)]; // Снимок полей по позиции байта JSON
+    char alarms[ALARM_COUNT * ALARM_JSON_BYTES + 1] = ""; // Расписания по позиции байта JSON
+    if (remote->supports_alarms && !AlarmsJson(settings->alarms, alarms, sizeof(alarms)))
+        return false;
+    char json[256 + sizeof(name) + sizeof(alarms)]; // Снимок полей по позиции байта JSON
     int bytes = snprintf(json, sizeof(json), "{\"values\":{\"brightness\":%u,\"volume\":%u,\"sensitivity\":%u,"
-        "\"sleep\":%u,\"sounds\":%u,\"dnd\":%u,\"temperament\":%u%s},\"applied\":%s,\"saved\":%s}",
+        "\"sleep\":%u,\"sounds\":%u,\"dnd\":%u,\"temperament\":%u%s%s},\"applied\":%s,\"saved\":%s}",
         Setting_Value(settings, SET_LIGHT), Setting_Value(settings, SET_VOLUME), Setting_Value(settings, SET_SENSE),
         Setting_Value(settings, SET_SLEEP), Setting_Value(settings, SET_SOUNDS), Setting_Value(settings, SET_DND),
-        Setting_Value(settings, SET_TEMPERAMENT), name, id, remote->saved ? "true" : "false");
+        Setting_Value(settings, SET_TEMPERAMENT), name, alarms, id, remote->saved ? "true" : "false");
     if (bytes < 0 || (size_t)bytes >= sizeof(json))
         return false;
     int status;
@@ -207,6 +267,15 @@ static bool Report(RemoteSettings_t *remote, const NetworkHttpsAuth_t *auth, con
         sizeof(remote->response), &size, &status);
     /* После сброса серверной очереди устройство заново читает ожидающую команду. */
     return reply == NETWORK_HTTPS_OK || (remote->job && status == 409);
+}
+
+static bool Matches(const RemoteSettings_t *remote, const Settings_t *settings)
+{
+    if (remote->alarm_slot < ALARM_COUNT)
+        return !memcmp(&settings->alarms[remote->alarm_slot], &remote->alarm, sizeof(remote->alarm));
+    if (remote->setting == SET_COUNT)
+        return !strcmp(settings->pet_name, remote->name);
+    return Setting_Value(settings, remote->setting) == remote->value;
 }
 
 static void RemoteTask(void *context)
@@ -231,7 +300,9 @@ static void RemoteTask(void *context)
             int64_t now = esp_timer_get_time() / 1000;
             if (remote->job && !remote->complete) {
                 if (!remote->serial) {
-                    if (remote->setting == SET_COUNT)
+                    if (remote->alarm_slot < ALARM_COUNT)
+                        SettingsBrowser_RequestAlarm(remote->alarm_slot, remote->alarm, &remote->serial);
+                    else if (remote->setting == SET_COUNT)
                         SettingsBrowser_RequestPetName(remote->name, &remote->serial);
                     else
                         SettingsBrowser_Request(remote->setting, remote->value, &remote->serial);
@@ -244,8 +315,7 @@ static void RemoteTask(void *context)
             }
             if (remote->complete || (!remote->job && now >= remote->report_at)) {
                 if (remote->saved)
-                    remote->saved = remote->setting == SET_COUNT ? !strcmp(settings.pet_name, remote->name) :
-                        Setting_Value(&settings, remote->setting) == remote->value;
+                    remote->saved = Matches(remote, &settings);
                 bool sent = Report(remote, &auth, &settings);
                 if (sent) {
                     remote->job = 0;
