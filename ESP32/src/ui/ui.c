@@ -1106,6 +1106,7 @@ static void ApplyUtilityStyle(Page_t id)
         Visible(clock_power.object, detailed);
     }
     else if (id == PLAYER) {
+        lv_obj_set_y(view->value.object, detailed ? 185 : 181);
         lv_obj_set_pos(volume_minus, detailed ? 52 : 39, detailed ? 240 : 205);
         lv_obj_set_pos(volume_plus, detailed ? 256 : 269, detailed ? 240 : 205);
     }
