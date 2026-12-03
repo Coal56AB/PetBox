@@ -117,6 +117,7 @@
         .music-controls button { display: grid; width: 44px; height: 44px; place-items: center; padding: 0; }
         .music-controls svg { width: 22px; height: 22px; fill: currentColor; }
         #music-note, #update-note { display: block; min-height: 1.25rem; line-height: 1.25rem; }
+        #music-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .setting-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
         .setting-grid label { display: grid; align-content: space-between; gap: .26rem; margin: 0; }
         .pet-settings { display: grid; gap: .65rem; margin-top: .65rem; }
@@ -383,6 +384,7 @@
     let portalAvailable = false;
     let nameDrafted = false;
     let musicSending = false;
+    const musicCommands = [];
     let latest = {};
     let selected;
     let placeDrafted = false;
@@ -533,9 +535,9 @@
         const running = state === 'playing' || state === 'loading';
         for (const button of musicButtons) {
             const action = button.dataset.action;
-            button.disabled = !portalAvailable || musicSending || !state || state === 'unavailable' ||
+            button.disabled = !portalAvailable || !state || state === 'unavailable' ||
                 (action === 'toggle' && state === 'occupied') ||
-                (action === 'stop' && !running && !playback?.paused) ||
+                (action === 'stop' && !running && !playback?.paused && !musicSending) ||
                 ((action === 'previous' || action === 'next') && !playback?.multiple);
             if (action === 'toggle') {
                 const label = running ? 'Пауза' : 'Воспроизведение';
@@ -686,25 +688,38 @@
         }
     });
 
-    music.addEventListener('click', async event => {
-        const button = event.target.closest('button');
-        if (!button || button.disabled) return;
-
+    async function sendMusicCommands() {
         musicSending = true;
         controls();
-        note('music-note', '');
-        try {
-            await request('/api/music', {action: button.dataset.action});
-        } catch (error) {
-            const text = error.name === 'AbortError' ? 'Ответ не получен' : error.code ? error.message : 'Запрос не выполнен';
-            note('music-note', text, 'error');
-            return;
-        } finally {
-            musicSending = false;
-            controls();
+        while (musicCommands.length) {
+            const action = musicCommands[0];
+            try { await request('/api/music', {action}, 3000); }
+            catch (error) {
+                const text = error.name === 'AbortError' ? 'Ответ не получен' : error.code ? error.message : 'Запрос не выполнен';
+                note('music-note', text, 'error');
+            }
+            musicCommands.shift();
+            if (!musicCommands.length) {
+                try { await readState(); }
+                catch { /* Следующий опрос проверит доступность портала. */ }
+            }
         }
-        try { await readState(); }
-        catch { /* Следующий опрос проверит доступность портала. */ }
+        musicSending = false;
+        controls();
+    }
+
+    music.addEventListener('click', event => {
+        const button = event.target.closest('button');
+        if (!button || button.disabled) return;
+        if (musicCommands.length >= 12) {
+            note('music-note', 'Очередь команд заполнена', 'error');
+            return;
+        }
+        musicCommands.push(button.dataset.action);
+        if (!musicSending) {
+            note('music-note', '');
+            void sendMusicCommands();
+        }
     });
 
     async function waitForSettings(serial) {
