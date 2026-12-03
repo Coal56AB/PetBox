@@ -15,7 +15,7 @@
             --text: #f0f3e8;
             --muted: #a7b9b7;
             --mint: #a7ebc9;
-            --ink: #122a24;
+            --primary-ink: #122a24;
             --amber: #ffcd8b;
             --coral: #ffaba2;
         }
@@ -79,7 +79,7 @@
         .reveal svg { vertical-align: middle; width: 20px; height: 20px; }
         .reveal[aria-pressed="true"] { color: var(--mint); }
         .primary, .secondary { min-height: 44px; border-radius: 11px; font-size: .92rem; font-weight: 720; }
-        .primary { border: 1px solid transparent; background: var(--mint); color: var(--ink); }
+        .primary { border: 1px solid transparent; background: var(--mint); color: var(--primary-ink); }
         .primary:hover:not(:disabled) { background: #c5f5da; }
         .secondary { border: 1px solid #557c71; background: #27433e; color: #d7f4e3; }
         .secondary:hover:not(:disabled) { background: #34554d; }
@@ -117,7 +117,7 @@
         .music-controls button { display: grid; width: 44px; height: 44px; place-items: center; padding: 0; }
         .music-controls svg { width: 22px; height: 22px; fill: currentColor; }
         #music-note, #update-note { display: block; min-height: 1.25rem; line-height: 1.25rem; }
-        #music-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #music-note { height: 1.25rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .setting-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
         .setting-grid label { display: grid; align-content: space-between; gap: .26rem; margin: 0; }
         .pet-settings { display: grid; gap: .65rem; margin-top: .65rem; }
@@ -135,7 +135,7 @@
         .alarm-days label { position: relative; margin: 0; }
         .alarm-days input { position: absolute; inset: 0; min-height: 36px; margin: 0; opacity: 0; cursor: pointer; }
         .alarm-days span { display: grid; min-height: 36px; place-items: center; border: 1px solid var(--line); border-radius: 8px; }
-        .alarm-days input:checked + span { background: var(--mint); color: var(--ink); }
+        .alarm-days input:checked + span { background: var(--mint); color: var(--primary-ink); }
         .alarm-days input:focus-visible + span { outline: 2px solid var(--mint); outline-offset: 2px; }
         .alarm-days input:disabled + span { opacity: .56; }
         .device-state { display: flex; flex-wrap: wrap; gap: .45rem .9rem; margin: 17px 5px 0; color: var(--muted); font-size: .79rem; }
@@ -151,6 +151,68 @@
         .diagnostics dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
         .attribution { display: block; margin: 9px 5px 0; color: var(--muted); font-size: .73rem; }
         .attribution a { color: inherit; }
+
+        :root[data-device-theme] {
+            --panel: var(--card);
+            --input: var(--field);
+            --text: var(--card-ink);
+            --muted: var(--card-muted);
+            --mint: var(--success);
+            --amber: var(--warning);
+            --coral: var(--error);
+        }
+        :root[data-device-theme=light] { color-scheme: light; }
+        [data-device-theme] body { color: var(--ink); }
+        [data-device-theme] :is(.hero, .panel) { color: var(--card-ink); background: var(--card); border-color: var(--line); }
+        [data-device-theme] :is(.badge, .glyph, .sun) { color: var(--field-ink); background: var(--field); border-color: var(--line); }
+        [data-device-theme] .badge::before { background: var(--field-muted); }
+        [data-device-theme] .badge[data-state="online"]::before { background: var(--accent); }
+        [data-device-theme] .badge[data-state="connecting"]::before { background: var(--warning); }
+        [data-device-theme] .badge:is([data-state="failed"], [data-state="lost"])::before { background: var(--error); }
+        [data-device-theme] .portrait {
+            background: var(--page);
+            border-color: var(--line);
+            box-shadow: inset 0 0 0 6px var(--card), inset 0 0 0 8px var(--field);
+        }
+        [data-device-theme] .portrait i { background: var(--ink); box-shadow: none; }
+        [data-device-theme] .portrait b { border-color: var(--ink); }
+        [data-device-theme] :is(input, select, .wifi-slot, .result, .secondary) {
+            background: var(--field); color: var(--field-ink); border-color: var(--line);
+        }
+        [data-device-theme] input::placeholder { opacity: 1; color: var(--field-muted); }
+        [data-device-theme] .reveal { color: var(--field-muted); }
+        [data-device-theme] .reveal[aria-pressed="true"] { color: var(--field-ink); }
+        [data-device-theme] .primary,
+        [data-device-theme] .wifi-slot:has(:checked),
+        [data-device-theme] .result[aria-pressed="true"],
+        [data-device-theme] .alarm-days input:checked + span {
+            background: var(--action); color: var(--action-ink); border-color: var(--accent);
+        }
+        [data-device-theme] :is(.primary, .secondary, .result):hover:not(:disabled) {
+            background: var(--hover); color: var(--hover-ink);
+        }
+        [data-device-theme] .result small { color: var(--field-muted); }
+        [data-device-theme] .result[aria-pressed="true"] small { color: var(--action-muted); }
+        [data-device-theme] .result:hover small { color: var(--hover-ink); }
+        [data-device-theme] .alarm-days span { color: var(--card-ink); background: var(--card); }
+        [data-device-theme] input[type="checkbox"], [data-device-theme] input[type="radio"] { accent-color: var(--accent); }
+        [data-device-theme] :is(button, input, select):disabled,
+        [data-device-theme] .alarm-days input:not(:checked):disabled + span {
+            opacity: 1; background: var(--inactive); color: var(--inactive-ink); border-color: var(--line);
+        }
+        [data-device-theme] .alarm-days input:checked:disabled + span { opacity: 1; }
+        [data-device-theme] .reveal:disabled { background: transparent; color: var(--field-muted); }
+        [data-device-theme] .backup-link:disabled { background: transparent; color: var(--page-muted); }
+        [data-device-theme] :is(a, button, input, select, summary):focus-visible,
+        [data-device-theme] .alarm-days input:focus-visible + span {
+            outline: 2px solid var(--focus); outline-offset: 1px; box-shadow: 0 0 0 4px var(--focus-edge);
+        }
+        [data-device-theme] :is(.device-state, .attribution, .device-state .note),
+        [data-device-theme] .device-state span + span::before { color: var(--page-muted); }
+        [data-device-theme] .diagnostics dd { color: var(--ink); }
+        [data-device-theme] :is(.backup-link, .diagnostics summary, .device-state .note[data-tone="success"]) { color: var(--page-accent); }
+        [data-device-theme] .device-state .note[data-tone="error"] { color: var(--page-error); }
+        [data-device-theme] .backup-link[aria-disabled="true"] { opacity: 1; color: var(--page-muted); }
 
         @media (max-width: 350px) {
             main { width: min(100% - 24px, 920px); margin-top: 16px; }
@@ -342,6 +404,7 @@
         <a href="https://www.geonames.org/" target="_blank" rel="noopener noreferrer">GeoNames</a>
     </span>
 </main>
+<script src="/theme.js"></script>
 <script>
     const element = id => document.getElementById(id);
     const wifi = element('wifi');
@@ -625,6 +688,7 @@
 
     function showState(state) {
         latest = state;
+        PetBoxTheme.apply(state.face_background);
         const badge = element('status');
         const mode = state.online ? 'online' : state.connecting || connecting ? 'connecting' : state.failed ? 'failed' : 'offline';
         const caption = {online: 'Wi-Fi подключен', connecting: 'Подключение', failed: 'Сеть недоступна', offline: 'Временная сеть'}[mode];

@@ -18,6 +18,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+PORTAL_THEME = Path(__file__).resolve().parents[1] / "src" / "network" / "portal_theme.js"
+
+
 SETTING_RANGES = {
     "brightness": (5, 100), "volume": (0, 100), "sensitivity": (0, 100),
     "sleep": (1, 30), "sounds": (0, 1), "dnd": (0, 1), "temperament": (0, 2),
@@ -325,7 +328,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                         "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; "
                          "connect-src 'self' https://photon.komoot.io; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
         super().end_headers()
 
@@ -369,6 +372,8 @@ class Handler(BaseHTTPRequestHandler):
         store = self.server.store
         if self.path == "/settings" and method == "GET":
             return self.respond(200, self.server.page, "text/html; charset=utf-8")
+        if self.path == "/theme.js" and method == "GET":
+            return self.respond(200, self.server.theme, "text/javascript; charset=utf-8")
         if self.path in ("/api/pair", "/api/device/pair") and method == "POST":
             origins = self.headers.get_all("Origin", [])
             if self.path == "/api/device/pair":
@@ -431,7 +436,7 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def dispatch(self, method):
-        roles = {"/settings": None, "/api/settings": "owner", "/api/device/settings": "device",
+        roles = {"/settings": None, "/theme.js": None, "/api/settings": "owner", "/api/device/settings": "device",
                  "/api/pair": None, "/api/device/pair": "device"}
         if self.path not in roles:
             return self.respond(404, {"error": "not_found"})
@@ -478,6 +483,7 @@ def main(path):
         server.store = store
         server.origin = origin
         server.page = Path(__file__).with_suffix(".html").read_bytes()
+        server.theme = PORTAL_THEME.read_bytes()
         server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
         try:
             server.serve_forever()

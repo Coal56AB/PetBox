@@ -87,6 +87,7 @@
     </section>
     <p id="notice" role="status">Загрузка настроек…</p>
 </main>
+<script src="/theme.js"></script>
 <script>
     const labels = {
         brightness: 'Яркость', volume: 'Громкость', sensitivity: 'Чувствительность',
@@ -144,70 +145,9 @@
     });
     let value = document.getElementById('value');
     let state, dirty = false, sending = false, reading = false, queued, submission = 0;
-    let activeBackground;
     for (const [key, name] of Object.entries(labels))
         setting.add(new Option(name, key));
     const optionalKeys = ['pet_name', ...alarmKeys, weatherKey];
-
-    function luminance(rgb) {
-        const [r, g, b] = rgb.map(byte => {
-            const channel = byte / 255;
-            return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
-        });
-        return .2126 * r + .7152 * g + .0722 * b;
-    }
-
-    function contrast(first, second) {
-        const [a, b] = [luminance(first), luminance(second)];
-        return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
-    }
-
-    function mixColor(from, toward, weight) {
-        return from.map((channel, index) => Math.round(channel + (toward[index] - channel) * weight));
-    }
-
-    function readableInk(surface, tint, weight) {
-        const white = [255, 255, 255];
-        const black = [0, 0, 0];
-        const neutral = contrast(surface, black) >= contrast(surface, white) ? black : white;
-        const tinted = mixColor(neutral, tint, weight);
-        return contrast(surface, tinted) >= 4.5 ? tinted : neutral;
-    }
-
-    function applyTheme(background) {
-        if (!Number.isInteger(background) || background < 0 || background > 0xffffff)
-            background = undefined;
-        if (background === activeBackground) return;
-        activeBackground = background;
-        const root = document.documentElement;
-        if (background === undefined) {
-            root.removeAttribute('style');
-            delete root.dataset.deviceTheme;
-            return;
-        }
-
-        const page = [background >> 16, (background >> 8) & 255, background & 255];
-        const neutral = readableInk(page, page, 0);
-        const light = neutral[0] === 0;
-        const shade = weight => mixColor(page, neutral, weight);
-        const ink = (surface, weight = .08) => readableInk(surface, page, weight);
-        const card = shade(.08);
-        const field = shade(.12);
-        const action = shade(.31);
-        const hover = shade(.39);
-        const inactive = shade(.17);
-        const focus = ink(page, .16);
-        const colors = {
-            page, ink: ink(page), 'page-muted': ink(page, .24),
-            card, 'card-ink': ink(card), field, 'field-ink': ink(field), 'field-muted': ink(field, .24),
-            action, 'action-ink': ink(action), 'action-muted': ink(action, .24), hover, 'hover-ink': ink(hover),
-            inactive, 'inactive-ink': ink(inactive, .24), line: shade(.58),
-            accent: ink(field, .23), focus, 'focus-edge': ink(focus, 0)
-        };
-        for (const [name, rgb] of Object.entries(colors))
-            root.style.setProperty('--' + name, 'rgb(' + rgb.join(', ') + ')');
-        root.dataset.deviceTheme = light ? 'light' : 'dark';
-    }
 
     function countryName(code) {
         return code && (regionNames?.of(code) || code);
@@ -488,7 +428,7 @@
     }
 
     function show() {
-        applyTheme(state.values?.face_background);
+        PetBoxTheme.apply(state.values?.face_background);
         settings.hidden = false;
         document.getElementById('device').textContent = state.device_id;
         reverseWeather(state.values?.[weatherKey]);
@@ -533,7 +473,7 @@
             if (version !== submission)
                 return;
             if (reply.status === 401) {
-                applyTheme();
+                PetBoxTheme.apply();
                 state = undefined;
                 dirty = false;
                 queued = undefined;

@@ -25,7 +25,7 @@ idf_component_register(
          "diagnostics/audio_probe.c" "diagnostics/ota_boot.c"
     INCLUDE_DIRS "."
     EMBED_FILES "audio/pet_voice.pcm"
-    EMBED_TXTFILES "network/setup_portal.html"
+    EMBED_TXTFILES "network/setup_portal.html" "network/portal_theme.js"
     REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format
              esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi hal
              esp_http_client esp_http_server esp-tls mbedtls json app_update bootloader_support

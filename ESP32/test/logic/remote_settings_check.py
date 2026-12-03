@@ -49,6 +49,7 @@ class RemoteSettingsCheck(unittest.TestCase):
             server.origin = ORIGIN
             server.store = SERVICE["SettingsStore"](self.directory)
             server.page = SOURCE.with_suffix(".html").read_bytes()
+            server.theme = SERVICE["PORTAL_THEME"].read_bytes()
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             self.port = server.server_port
@@ -86,6 +87,18 @@ class RemoteSettingsCheck(unittest.TestCase):
         status, data = self.request(owner, "GET", "/api/settings")
         self.assertEqual(status, 200)
         return data
+
+    def test_theme_script_is_served_on_the_same_origin(self):
+        with self.server():
+            headers = {}
+            status, body = self.request(None, "GET", "/theme.js", reply_headers=headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(body, SERVICE["PORTAL_THEME"].read_bytes())
+            self.assertEqual(headers["Content-Type"], "text/javascript; charset=utf-8")
+            self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+            self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
+            self.assertIn(b'src="/theme.js"', self.request(None, "GET", "/settings")[1])
+            self.assertEqual(self.request(None, "POST", "/theme.js")[0], 405)
 
     def queue(self, owner, name, value):
         return self.request(owner, "POST", "/api/settings", {"setting": name, "value": value}, ORIGIN)
