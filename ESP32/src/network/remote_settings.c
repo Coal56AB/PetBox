@@ -7,6 +7,7 @@
 #include "app/settings_browser.h"
 #include "cJSON.h"
 #include "esp_heap_caps.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
@@ -15,6 +16,7 @@
 #include "network_https.h"
 
 enum { URL_BYTES = 272, TOKEN_BYTES = 97, RESPONSE_BYTES = 384, POLL_MS = 4000, SAVE_POLL_MS = 250, SNAPSHOT_MS = 30000 };
+enum { PAIR_LIFETIME_MS = 300000, PAIR_CLOCK_WAIT_MS = 20000 };
 
 typedef struct {
     const char *key; // Имя настройки в HTTPS
@@ -40,7 +42,74 @@ typedef struct {
     int64_t report_at; // Срок следующего снимка, мс с запуска
 } RemoteSettings_t;
 
-static bool configured; // Карта передает конфигурацию один раз при запуске
+static portMUX_TYPE pair_guard = portMUX_INITIALIZER_UNLOCKED;
+static TaskHandle_t remote_task; // Задача получает уведомление от экрана
+static RemotePairStatus_t pair_status; // Состояние запроса в снимке экрана
+static int64_t pair_requested_at; // Метка запроса кода, мс с запуска
+static int64_t pair_until; // Время истечения кода, мс с запуска
+static char pair_code[REMOTE_PAIR_CODE_BYTES]; // Код по позиции символа
+
+void RemoteSettings_RequestPair(void)
+{
+    int64_t now = esp_timer_get_time() / 1000;
+    taskENTER_CRITICAL(&pair_guard);
+    if (pair_status != REMOTE_PAIR_DISABLED && pair_status != REMOTE_PAIR_WAIT) {
+        pair_status = REMOTE_PAIR_WAIT;
+        pair_requested_at = now;
+        memset(pair_code, 0, sizeof(pair_code));
+    }
+    TaskHandle_t notify = remote_task;
+    taskEXIT_CRITICAL(&pair_guard);
+    if (notify)
+        xTaskNotifyGive(notify);
+}
+
+RemotePairStatus_t RemoteSettings_PairStatus(char code[REMOTE_PAIR_CODE_BYTES])
+{
+    int64_t now = esp_timer_get_time() / 1000;
+    taskENTER_CRITICAL(&pair_guard);
+    if (pair_status == REMOTE_PAIR_READY && now >= pair_until) {
+        pair_status = REMOTE_PAIR_IDLE;
+        memset(pair_code, 0, sizeof(pair_code));
+    }
+    RemotePairStatus_t status = pair_status;
+    if (code)
+        memcpy(code, pair_code, sizeof(pair_code));
+    taskEXIT_CRITICAL(&pair_guard);
+    return status;
+}
+
+/* Код становится видимым после подтверждения от сервера. */
+static void RegisterPair(RemoteSettings_t *remote, const NetworkHttpsAuth_t *auth)
+{
+    static const char alphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    unsigned char random[12]; // Случайные биты по индексу символа
+    char code[REMOTE_PAIR_CODE_BYTES] = {0}; // Код с двумя разделителями
+    esp_fill_random(random, sizeof(random));
+    for (unsigned index = 0; index < sizeof(random); ++index)
+        code[index + index / 4] = alphabet[random[index] & 31];
+    code[4] = code[9] = '-';
+    char url[URL_BYTES]; // Адрес регистрации кода по позиции байта
+    size_t base = strlen(remote->url) - sizeof("/api/device/settings") + 1;
+    snprintf(url, sizeof(url), "%.*s/api/device/pair", (int)base, remote->url);
+    char json[32]; // Тело запроса по позиции байта
+    size_t length = snprintf(json, sizeof(json), "{\"code\":\"%s\"}", code);
+    NetworkHttpsPayload_t payload = { .content_type = "application/json", .data = json, .data_size = length };
+    size_t received;
+    int status;
+    int64_t now = esp_timer_get_time() / 1000;
+    NetworkHttpsResult_t reply = NetworkHttps_SendAuth(url, false, auth, &payload,
+        remote->response, sizeof(remote->response), &received, &status);
+    taskENTER_CRITICAL(&pair_guard);
+    if (reply == NETWORK_HTTPS_OK) {
+        memcpy(pair_code, code, sizeof(pair_code));
+        pair_until = now + PAIR_LIFETIME_MS;
+        pair_status = REMOTE_PAIR_READY;
+    }
+    else if (reply != NETWORK_HTTPS_CLOCK_UNAVAILABLE || now - pair_requested_at >= PAIR_CLOCK_WAIT_MS)
+        pair_status = REMOTE_PAIR_FAILED;
+    taskEXIT_CRITICAL(&pair_guard);
+}
 
 static bool CopyString(const cJSON *object, const char *key, char *out, size_t capacity)
 {
@@ -127,6 +196,15 @@ static void RemoteTask(void *context)
         NetworkStatus_t network;
         Network_Status(&network);
         bool online = network.phase == NETWORK_ONLINE && !network.setup_active;
+        if (RemoteSettings_PairStatus(NULL) == REMOTE_PAIR_WAIT) {
+            if (online)
+                RegisterPair(remote, &auth);
+            else {
+                taskENTER_CRITICAL(&pair_guard);
+                pair_status = REMOTE_PAIR_FAILED;
+                taskEXIT_CRITICAL(&pair_guard);
+            }
+        }
         if (online && SettingsBrowser_Snapshot(&settings)) {
             int64_t now = esp_timer_get_time() / 1000;
             if (remote->job && !remote->complete) {
@@ -157,13 +235,14 @@ static void RemoteTask(void *context)
                     DecodeJob(remote, size);
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(online && remote->job && !remote->complete ? SAVE_POLL_MS : POLL_MS));
+        ulTaskNotifyTake(pdTRUE,
+            pdMS_TO_TICKS(online && remote->job && !remote->complete ? SAVE_POLL_MS : POLL_MS));
     }
 }
 
 bool RemoteSettings_Configure(const char *json, const char *ca_pem)
 {
-    if (!json || configured)
+    if (!json || RemoteSettings_PairStatus(NULL) != REMOTE_PAIR_DISABLED)
         return false;
     RemoteSettings_t *remote = heap_caps_calloc(1, sizeof(*remote), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!remote)
@@ -174,10 +253,14 @@ bool RemoteSettings_Configure(const char *json, const char *ca_pem)
         if (remote->ca)
             memcpy(remote->ca, ca_pem, length);
     }
+    TaskHandle_t task;
     if ((!ca_pem || remote->ca) && LoadConfig(remote, json) &&
-            xTaskCreateWithCaps(RemoteTask, "remote_settings", 6144, remote, 3, NULL,
+            xTaskCreateWithCaps(RemoteTask, "remote_settings", 6144, remote, 3, &task,
                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
-        configured = true;
+        taskENTER_CRITICAL(&pair_guard);
+        remote_task = task;
+        pair_status = REMOTE_PAIR_IDLE;
+        taskEXIT_CRITICAL(&pair_guard);
         return true;
     }
     heap_caps_free(remote->ca);

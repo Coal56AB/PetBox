@@ -17,18 +17,27 @@
     button { background: #4a356a; }
     button:disabled { opacity: .65; }
     #notice { min-height: 1.5em; overflow-wrap: anywhere; }
+    [hidden] { display: none; }
 </style>
 </head>
 <body>
 <main>
     <h1>Настройки PetBox</h1>
-    <p id="device"></p>
-    <dl id="values"></dl>
-    <form id="form">
-        <label>Параметр <select id="setting"></select></label>
-        <label id="value-label">Значение <input id="value" type="number" step="1" required></label>
-        <button id="submit" disabled>Сохранить</button>
+    <form id="pair" hidden>
+        <p>Введите одноразовый код с экрана PetBox.</p>
+        <label>Код <input id="code" placeholder="XXXX-XXXX-XXXX" maxlength="24"
+                          autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
+        <button id="pair-submit">Привязать</button>
     </form>
+    <section id="settings" hidden>
+        <p id="device"></p>
+        <dl id="values"></dl>
+        <form id="form">
+            <label>Параметр <select id="setting"></select></label>
+            <label id="value-label">Значение <input id="value" type="number" step="1" required></label>
+            <button id="submit" disabled>Сохранить</button>
+        </form>
+    </section>
     <p id="notice" role="status">Загрузка настроек…</p>
 </main>
 <script>
@@ -47,6 +56,10 @@
     const valueLabel = document.getElementById('value-label');
     const submit = document.getElementById('submit');
     const notice = document.getElementById('notice');
+    const settings = document.getElementById('settings');
+    const pair = document.getElementById('pair');
+    const code = document.getElementById('code');
+    const pairSubmit = document.getElementById('pair-submit');
     let value = document.getElementById('value');
     let state, dirty = false, sending = false, reading = false, queued, submission = 0;
     for (const [key, name] of Object.entries(labels))
@@ -82,6 +95,7 @@
     }
 
     function show() {
+        settings.hidden = false;
         document.getElementById('device').textContent = state.device_id;
         rows.replaceChildren();
         for (const [key, name] of Object.entries(labels)) {
@@ -103,12 +117,23 @@
     }
 
     async function read() {
-        if (reading || sending)
+        if (reading || sending || !pair.hidden)
             return;
         reading = true;
         const version = submission;
         try {
             const reply = await fetch('/api/settings', {cache: 'no-store'});
+            if (version !== submission)
+                return;
+            if (reply.status === 401) {
+                state = undefined;
+                dirty = false;
+                queued = undefined;
+                settings.hidden = true;
+                pair.hidden = false;
+                notice.textContent = '';
+                return;
+            }
             if (!reply.ok) throw Error();
             const snapshot = await reply.json();
             if (version !== submission)
@@ -124,6 +149,38 @@
             reading = false;
         }
     }
+
+    pair.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (pairSubmit.disabled)
+            return;
+        const plain = code.value.toUpperCase().replace(/[-\s]/g, '');
+        if (!/^[0-9A-HJKMNP-TV-Z]{12}$/.test(plain)) {
+            notice.textContent = 'Проверьте код на экране PetBox';
+            return;
+        }
+        pairSubmit.disabled = true;
+        try {
+            const reply = await fetch('/api/pair', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({code: plain.match(/.{4}/g).join('-')})
+            });
+            if (reply.status === 404) {
+                notice.textContent = 'Код не найден или уже использован. Запросите новый на PetBox';
+                return;
+            }
+            if (!reply.ok) throw Error();
+            code.value = '';
+            pair.hidden = true;
+            notice.textContent = 'Загрузка настроек…';
+            await read();
+        } catch {
+            notice.textContent = 'Связь с сервером недоступна';
+        } finally {
+            pairSubmit.disabled = false;
+        }
+    });
 
     setting.addEventListener('change', () => {
         dirty = false;

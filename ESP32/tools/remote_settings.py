@@ -13,6 +13,7 @@ import ssl
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -27,6 +28,11 @@ PASSWORD_HASH = re.compile(r"pbkdf2_sha256\$600000\$([a-f0-9]{32})\$([a-f0-9]{64
 HASH_ROUNDS = 600_000
 SAFE_ID = (1 << 53) - 1
 MAX_JSON = 1024
+PAIR_CODE = re.compile(r"[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){2}")
+PAIR_SECONDS = 5 * 60
+SESSION_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+SESSION_COOKIE = "__Host-petbox"
+SESSION_SECONDS = 365 * 24 * 60 * 60
 
 
 class RequestError(Exception):
@@ -100,8 +106,8 @@ class Accounts:
                 raise ValueError("Пароль владельца и токен устройства должны различаться")
             self.owners[name] = (device, salt, digest)
             devices_owned.add(device)
-        if not devices_owned or devices_owned != set(self.tokens):
-            raise ValueError("Каждому устройству нужен один владелец")
+        if not self.tokens:
+            raise ValueError("Нужно зарегистрировать хотя бы одно устройство")
 
     def authenticate(self, authorization, role):
         scheme, _, encoded = authorization.partition(" ")
@@ -118,6 +124,8 @@ class Accounts:
             token = self.tokens.get(name)
             valid = hmac.compare_digest(token if token is not None else bytes(32), password)
             return name if token is not None and valid else None
+        if not self.owners:
+            return None
         device, salt, digest = self.owners.get(name, (None, bytes(16), bytes(32)))
         return device if hmac.compare_digest(owner_hash(password, salt), digest) else None
 
@@ -138,6 +146,14 @@ class SettingsStore:
                     id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL UNIQUE,
                     setting TEXT NOT NULL, value INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS pairing (
+                    code_hash TEXT PRIMARY KEY, device TEXT NOT NULL, expires_at INTEGER NOT NULL,
+                    consumed INTEGER NOT NULL CHECK(consumed IN (0,1))
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS pairing_active_device ON pairing(device) WHERE consumed=0;
+                CREATE TABLE IF NOT EXISTS browser_sessions (
+                    token_hash TEXT PRIMARY KEY, device TEXT NOT NULL, expires_at INTEGER NOT NULL
+                );
                 COMMIT;
             """)
 
@@ -148,6 +164,45 @@ class SettingsStore:
             with db:
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 yield db
+
+    def register_pair(self, device, code):
+        digest = hashlib.sha256(code.encode("ascii")).hexdigest()
+        now = int(time.time())
+        with self.database(write=True) as db:
+            db.execute("DELETE FROM pairing WHERE expires_at<=?", (now,))
+            current = db.execute("SELECT device FROM pairing WHERE code_hash=?", (digest,)).fetchone()
+            if current:
+                if current["device"] != device:
+                    fail(409, "pair_collision")
+                return
+            db.execute("UPDATE pairing SET consumed=1 WHERE device=? AND consumed=0", (device,))
+            db.execute("INSERT INTO pairing(code_hash,device,expires_at,consumed) VALUES(?,?,?,0)",
+                       (digest, device, now + PAIR_SECONDS))
+
+    def pair_browser(self, code, devices):
+        digest = hashlib.sha256(code.encode("ascii")).hexdigest()
+        token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
+        now = int(time.time())
+        with self.database(write=True) as db:
+            current = db.execute("SELECT device FROM pairing WHERE code_hash=? AND consumed=0 AND expires_at>?",
+                                 (digest, now)).fetchone()
+            if current is None or current["device"] not in devices:
+                fail(404, "pair_code")
+            db.execute("UPDATE pairing SET consumed=1 WHERE code_hash=?", (digest,))
+            db.execute("DELETE FROM browser_sessions WHERE expires_at<=?", (now,))
+            db.execute("INSERT INTO browser_sessions(token_hash,device,expires_at) VALUES(?,?,?)",
+                       (token_hash, current["device"], now + SESSION_SECONDS))
+        return token
+
+    def browser_device(self, token):
+        if not SESSION_TOKEN.fullmatch(token):
+            return None
+        digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+        with self.database() as db:
+            row = db.execute("SELECT device FROM browser_sessions WHERE token_hash=? AND expires_at>?",
+                             (digest, int(time.time()))).fetchone()
+            return row["device"] if row else None
 
     @staticmethod
     def pending(db, device):
@@ -217,12 +272,15 @@ class Handler(BaseHTTPRequestHandler):
                          "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
         super().end_headers()
 
-    def respond(self, status, data, kind="application/json; charset=utf-8", role=None):
+    def respond(self, status, data, kind="application/json; charset=utf-8", role=None, session=None):
         if not isinstance(data, bytes):
             data = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
-        if status == 401:
+        if status == 401 and role == "device":
             self.send_header("WWW-Authenticate", f'Basic realm="PetBox {role}", charset="UTF-8"')
+        if session is not None:
+            self.send_header("Set-Cookie", f"{SESSION_COOKIE}={session}; Path=/; Max-Age={SESSION_SECONDS}; "
+                             "Secure; HttpOnly; SameSite=Strict")
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -254,6 +312,21 @@ class Handler(BaseHTTPRequestHandler):
         store = self.server.store
         if self.path == "/settings" and method == "GET":
             return self.respond(200, self.server.page, "text/html; charset=utf-8")
+        if self.path in ("/api/pair", "/api/device/pair") and method == "POST":
+            origins = self.headers.get_all("Origin", [])
+            if self.path == "/api/device/pair":
+                if origins:
+                    fail(403, "device_origin")
+            elif origins != [self.server.origin]:
+                fail(403, "bad_origin")
+            code = self.body({"code"})["code"]
+            if not isinstance(code, str) or not PAIR_CODE.fullmatch(code):
+                fail(400, "bad_code")
+            if self.path == "/api/device/pair":
+                store.register_pair(device, code)
+                return self.respond(200, {})
+            session = store.pair_browser(code, self.server.accounts.tokens)
+            return self.respond(200, {}, session=session)
         if self.path == "/api/settings":
             if method == "GET":
                 return self.respond(200, store.status(device))
@@ -282,15 +355,35 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, {})
         fail(405, "method")
 
-    def dispatch(self, method):
-        role = {"/settings": "owner", "/api/settings": "owner", "/api/device/settings": "device"}.get(self.path)
-        if role is None:
-            return self.respond(404, {"error": "not_found"})
+    def authenticate(self, role):
         authorization = self.headers.get_all("Authorization", [])
-        device = self.server.accounts.authenticate(authorization[0], role) if len(authorization) == 1 else None
-        if device is None:
-            return self.respond(401, {"error": "authorization"}, role=role)
+        if len(authorization) == 1:
+            device = self.server.accounts.authenticate(authorization[0], role)
+            if device:
+                return device
+        if role == "owner":
+            cookies = SimpleCookie()
+            try:
+                cookies.load("; ".join(self.headers.get_all("Cookie", [])))
+            except CookieError:
+                return None
+            session = cookies.get(SESSION_COOKIE)
+            if session:
+                device = self.server.store.browser_device(session.value)
+                if device in self.server.accounts.tokens:
+                    return device
+        return None
+
+    def dispatch(self, method):
+        roles = {"/settings": None, "/api/settings": "owner", "/api/device/settings": "device",
+                 "/api/pair": None, "/api/device/pair": "device"}
+        if self.path not in roles:
+            return self.respond(404, {"error": "not_found"})
+        role = roles[self.path]
         try:
+            device = self.authenticate(role) if role else None
+            if role and device is None:
+                return self.respond(401, {"error": "authorization"}, role=role)
             self.execute(method, device)
         except RequestError as error:
             self.respond(error.status, {"error": error.code})
@@ -319,7 +412,7 @@ def main(path):
     config = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=json_object)
     listen = config["listen"]
     origin = validate_origin(config["origin"])
-    accounts = Accounts(config["owners"], config["devices"])
+    accounts = Accounts(config.get("owners", {}), config["devices"])
     store = SettingsStore(path.parent / config["data_dir"])
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2

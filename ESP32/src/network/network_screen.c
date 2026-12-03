@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "network.h"
+#include "remote_settings.h"
 #include "usb_setup.h"
 #include "ui/widgets.h"
 
@@ -28,6 +29,9 @@ static uint32_t forget_started_ms;
 static bool forget_armed;
 
 static lv_obj_t *ap_button, *usb_button, *close_button, *boot_hint;
+static lv_obj_t *pair_button, *pair_back;
+static Label_t pair_text;
+static bool pair_visible;
 static lv_obj_t *portal_address, *portal_qr_frame, *portal_qr;
 static Label_t setup_status, ssid_label, key_label, portal_label;
 static char qr_host[NETWORK_SETUP_HOST_BYTES]; // Последний IP-адрес QR по позиции байта
@@ -254,6 +258,7 @@ void NetworkScreen_Leave(void)
 
 void NetworkSetupScreen_Leave(void)
 {
+    pair_visible = false;
     ShowConnectionLight(&setup_light, false);
     NetworkStatus_t status;
     Network_Status(&status);
@@ -296,6 +301,14 @@ static void ClickSetup(lv_event_t *event)
             setup_started = true;
     }
 
+    NetworkSetupScreen_Refresh();
+}
+
+static void ClickPair(lv_event_t *event)
+{
+    pair_visible = lv_event_get_target(event) == pair_button;
+    if (pair_visible)
+        RemoteSettings_RequestPair();
     NetworkSetupScreen_Refresh();
 }
 
@@ -400,6 +413,14 @@ void NetworkSetupScreen_Build(lv_obj_t *screen)
     close_button = lv_obj_get_parent(Ui_Button(screen, 180, 317, 146, "Закрыть"));
     lv_obj_add_event_cb(close_button, ClickSetup, LV_EVENT_CLICKED, NULL);
     boot_hint = Ui_Label(screen, 265, 240, "Прошивка\nBOOT + RST");
+    pair_button = lv_obj_get_parent(Ui_Button(screen, 180, 249, 218, "Код доступа"));
+    lv_obj_add_event_cb(pair_button, ClickPair, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(pair_button, LV_OBJ_FLAG_HIDDEN);
+    pair_text.object = Ui_Label(screen, 164, 276, "");
+    lv_obj_add_flag(pair_text.object, LV_OBJ_FLAG_HIDDEN);
+    pair_back = lv_obj_get_parent(Ui_Button(screen, 180, 264, 146, "Назад"));
+    lv_obj_add_event_cb(pair_back, ClickPair, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(pair_back, LV_OBJ_FLAG_HIDDEN);
     BuildConnectionLight(&setup_light, screen);
 }
 
@@ -407,6 +428,11 @@ void NetworkSetupScreen_Refresh(void)
 {
     NetworkStatus_t status;
     Network_Status(&status);
+    char code[REMOTE_PAIR_CODE_BYTES]; // Снимок кода по позиции символа
+    RemotePairStatus_t pair = RemoteSettings_PairStatus(code);
+    lv_obj_add_flag(pair_button, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(pair_back, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(pair_text.object, LV_OBJ_FLAG_HIDDEN);
     if (status.setup_active || status.setup_failed || status.setup_conflict)
         setup_requested = false;
     if (!status.setup_active && !cancel_pending)
@@ -456,11 +482,31 @@ void NetworkSetupScreen_Refresh(void)
     }
 
     ClearSetup();
+    if (pair_visible) {
+        lv_obj_add_flag(ap_button, LV_OBJ_FLAG_HIDDEN);
+        if (usb_button)
+            lv_obj_add_flag(usb_button, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(boot_hint, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(close_button, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_y(setup_status.object, 89 - 13);
+        Ui_Text(&setup_status, "Код привязки");
+        Ui_Text(&pair_text, "%s", pair == REMOTE_PAIR_READY ? code :
+            pair == REMOTE_PAIR_WAIT ? "Получение кода" :
+            pair == REMOTE_PAIR_IDLE ? "Код истёк" : "Сервис недоступен");
+        lv_obj_clear_flag(pair_text.object, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(pair_back, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
     lv_obj_set_y(setup_status.object, 89 - 13);
     Ui_Text(&setup_status, status.setup_conflict ? "Повторите USB" : status.setup_failed ? "Ошибка" : "");
     lv_obj_clear_flag(ap_button, LV_OBJ_FLAG_HIDDEN);
     if (usb_button)
         lv_obj_clear_flag(usb_button, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(boot_hint, LV_OBJ_FLAG_HIDDEN);
+    if (pair != REMOTE_PAIR_DISABLED && status.phase == NETWORK_ONLINE) {
+        lv_obj_clear_flag(pair_button, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(boot_hint, LV_OBJ_FLAG_HIDDEN);
+    }
+    else
+        lv_obj_clear_flag(boot_hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(close_button, LV_OBJ_FLAG_HIDDEN);
 }

@@ -41,9 +41,9 @@ class RemoteSettingsCheck(unittest.TestCase):
         self.directory = Path(directory.name)
 
     @contextlib.contextmanager
-    def server(self):
+    def server(self, accounts=None):
         with SERVICE["Server"](("127.0.0.1", 0), SERVICE["Handler"]) as server:
-            server.accounts = self.accounts
+            server.accounts = accounts if accounts is not None else self.accounts
             server.origin = ORIGIN
             server.store = SERVICE["SettingsStore"](self.directory)
             server.page = SOURCE.with_suffix(".html").read_bytes()
@@ -57,7 +57,7 @@ class RemoteSettingsCheck(unittest.TestCase):
                 thread.join()
 
     def request(self, role, method, path, data=None, origin=None, content="application/json", secret=None,
-                headers=None):
+                headers=None, reply_headers=None):
         authors = {"Content-Type": content}
         if role:
             password = SECRETS[role] if secret is None else secret
@@ -74,6 +74,8 @@ class RemoteSettingsCheck(unittest.TestCase):
             with connection.getresponse() as response:
                 raw = response.read()
                 self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                if reply_headers is not None:
+                    reply_headers.update(response.headers)
                 if response.getheader("Content-Type").startswith("application/json"):
                     raw = json.loads(raw)
                 return response.status, raw
@@ -92,13 +94,14 @@ class RemoteSettingsCheck(unittest.TestCase):
 
     def test_role_separation_and_cross_device_ack(self):
         with self.server():
-            self.assertEqual(self.request(None, "GET", "/settings")[0], 401)
-            self.assertEqual(self.request("device-one", "GET", "/settings")[0], 401)
+            self.assertEqual(self.request(None, "GET", "/api/settings")[0], 401)
+            self.assertEqual(self.request("device-one", "GET", "/api/settings")[0], 401)
             self.assertEqual(self.request("owner-one", "GET", "/api/device/settings")[0], 401)
-            self.assertEqual(self.request("owner-one", "GET", "/settings", secret=SECRETS["device-one"])[0], 401)
-            code, page = self.request("owner-one", "GET", "/settings")
+            self.assertEqual(self.request("owner-one", "GET", "/api/settings", secret=SECRETS["device-one"])[0], 401)
+            code, page = self.request(None, "GET", "/settings")
             self.assertEqual(code, 200)
             self.assertIn(b'id="values"', page)
+            self.assertIn(b'id="pair"', page)
             self.assertNotIn(SECRETS["owner-one"].encode(), page)
             one = dict(VALUES, volume=14)
             two = dict(VALUES, volume=91)
@@ -170,6 +173,73 @@ class RemoteSettingsCheck(unittest.TestCase):
             self.assertEqual(sorted(status for status, _ in replies), [202, 409])
             self.assertIn(self.settings("owner-one")["pending"]["value"], (10, 20))
             self.assertIsNone(self.settings("owner-two")["pending"])
+
+    def register_pair(self, device, code, origin=None):
+        return self.request(device, "POST", "/api/device/pair", {"code": code}, origin)
+
+    def pair(self, code, origin=ORIGIN, headers=None):
+        replies = {}
+        status, _ = self.request(None, "POST", "/api/pair", {"code": code}, origin,
+                                 headers=headers, reply_headers=replies)
+        return status, replies.get("Set-Cookie")
+
+    def test_browser_cookie_pairing_persists_and_targets_only_bound_device(self):
+        code = "1234-ABCD-EFGH"
+        other_code = "7890-JKMN-PQRS"
+        accounts = SERVICE["Accounts"]({}, self.devices)
+        with self.server(accounts):
+            unknown = {}
+            self.assertEqual(self.request(None, "GET", "/api/settings", reply_headers=unknown)[0], 401)
+            self.assertNotIn("WWW-Authenticate", unknown)
+            self.assertEqual(self.request("owner-one", "GET", "/api/settings")[0], 401)
+            self.assertEqual(self.register_pair("owner-one", code)[0], 401)
+            self.assertEqual(self.register_pair("device-one", code, ORIGIN)[0], 403)
+            self.assertEqual(self.register_pair("device-one", code)[0], 200)
+            self.assertEqual(self.register_pair("device-two", code)[0], 409)
+            self.assertEqual(self.register_pair("device-two", other_code)[0], 200)
+            self.assertEqual(self.pair(code, "https://example.net"), (403, None))
+            self.assertEqual(self.request(None, "POST", "/api/pair", {"code": code, "device": "device-two"}, ORIGIN)[0], 400)
+            status, cookie = self.pair(code)
+            self.assertEqual(status, 200)
+            for attribute in ("__Host-petbox=", "Path=/", "Max-Age=31536000", "Secure", "HttpOnly", "SameSite=Strict"):
+                self.assertIn(attribute, cookie)
+            self.assertNotIn("Domain=", cookie)
+            self.assertEqual(self.register_pair("device-one", code)[0], 200)
+            self.assertEqual(self.pair(code), (404, None))
+            other_status, other_cookie = self.pair(other_code)
+            self.assertEqual(other_status, 200)
+            self.assertNotEqual(other_cookie, cookie)
+        with self.server(accounts):
+            browser = {"Cookie": cookie.split(";", 1)[0]}
+            other = {"Cookie": other_cookie.split(";", 1)[0]}
+            for name, headers in (("device-one", browser), ("device-two", other)):
+                self.assertEqual(self.request(None, "GET", "/api/settings", headers=headers)[1]["device_id"], name)
+            self.assertEqual(self.request(None, "GET", "/api/device/settings", headers=browser)[0], 401)
+            self.assertEqual(self.request(None, "POST", "/api/settings", {"setting": "volume", "value": 55},
+                                          ORIGIN, headers=browser)[0], 202)
+            self.assertIsNotNone(self.request(None, "GET", "/api/settings", headers=browser)[1]["pending"])
+            self.assertIsNone(self.request(None, "GET", "/api/settings", headers=other)[1]["pending"])
+
+    def test_pairing_codes_expire_replace_and_redeem_once(self):
+        expired = "1234-ABCD-EFGH"
+        replaced = "7890-JKMN-PQRS"
+        current = "AAAA-BBBB-CCCC"
+        with self.server() as server, concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(self.register_pair("device-one", expired)[0], 200)
+            with server.store.database(write=True) as db:
+                db.execute("UPDATE pairing SET expires_at=0")
+            self.assertEqual(self.pair(expired), (404, None))
+            self.assertEqual(self.register_pair("device-one", "IIIJ-KKLK-PQRS")[0], 400)
+            self.assertEqual(self.register_pair("device-one", replaced)[0], 200)
+            self.assertEqual(self.register_pair("device-one", current)[0], 200)
+            self.assertEqual(self.pair(replaced), (404, None))
+            results = list(pool.map(self.pair, (current, current)))
+            self.assertEqual(sorted(status for status, _ in results), [200, 404])
+            cookie = next(cookie for status, cookie in results if status == 200)
+            with server.store.database(write=True) as db:
+                db.execute("UPDATE browser_sessions SET expires_at=0")
+            browser = {"Cookie": cookie.split(";", 1)[0]}
+            self.assertEqual(self.request(None, "GET", "/api/settings", headers=browser)[0], 401)
 
 
 if __name__ == "__main__":
