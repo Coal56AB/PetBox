@@ -4,6 +4,8 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#include "diagnostics/ota_boot.h"
+
 #if CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT && CONFIG_SECURE_SIGNED_ON_UPDATE && CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
 #include "network.h"
 #include "ota_https.h"
@@ -133,10 +135,15 @@ bool OtaUpdate_Start(OtaChannel_t channel)
 
 OtaUpdateSnapshot_t OtaUpdate_Snapshot(void)
 {
+    OtaUpdateSnapshot_t snapshot = { .status = OTA_IDLE, .failure = OTA_FAILURE_NONE };
 #if CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT && CONFIG_SECURE_SIGNED_ON_UPDATE && CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
     unsigned state = atomic_load(&update);
-    return (OtaUpdateSnapshot_t){ .status = state & STATUS_MASK, .failure = state >> FAILURE_SHIFT };
-#else
-    return (OtaUpdateSnapshot_t){ .status = OTA_IDLE, .failure = OTA_FAILURE_NONE };
+    snapshot.status = state & STATUS_MASK;
+    snapshot.failure = state >> FAILURE_SHIFT;
 #endif
+    if (snapshot.status == OTA_IDLE && OtaBoot_RolledBack()) {
+        snapshot.status = OTA_FAILED;
+        snapshot.failure = OTA_FAILURE_ROLLBACK;
+    }
+    return snapshot;
 }

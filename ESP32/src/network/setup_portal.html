@@ -724,9 +724,12 @@
                 download: 'Не удалось получить файл обновления',
                 variant: 'Файл для другого варианта PetBox',
                 image: 'Файл повреждён или подпись неверна',
-                storage: 'Не удалось сохранить обновление'
+                storage: 'Не удалось сохранить обновление',
+                rollback: 'Обновление не удалось. Восстановлена предыдущая версия'
             };
             updateNotes.failed = failures[state.update.failure] || updateNotes.failed;
+            if (state.update.failure === 'rollback' && element('update-note').textContent !== failures.rollback)
+                updates.open = true;
         }
         if (phase)
             note('update-note', updateNotes[phase] || (!state.searchReady ? 'Подключите Wi-Fi и дождитесь синхронизации времени' : ''),

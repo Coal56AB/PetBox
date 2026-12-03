@@ -1,5 +1,6 @@
 #include "services.h"
 #include "diagnostics/audio_probe.h"
+#include "diagnostics/ota_boot.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -163,6 +164,7 @@ static void ServiceTask(void *context)
 #ifdef PETBOX_FACE_GIFT
                 StoreWelcome(true);
 #endif
+                OtaBoot_PrepareRestart();
                 esp_restart();
             }
             sensors.restore_failed = restore.request;

@@ -12,7 +12,8 @@ typedef enum {
 
 typedef enum {
     OTA_FAILURE_NONE, OTA_FAILURE_OFFLINE, OTA_FAILURE_CLOCK, OTA_FAILURE_TIMEOUT,
-    OTA_FAILURE_DOWNLOAD, OTA_FAILURE_VARIANT, OTA_FAILURE_IMAGE, OTA_FAILURE_STORAGE
+    OTA_FAILURE_DOWNLOAD, OTA_FAILURE_VARIANT, OTA_FAILURE_IMAGE, OTA_FAILURE_STORAGE,
+    OTA_FAILURE_ROLLBACK
 } OtaUpdateFailure_t;
 
 typedef struct {
@@ -24,5 +25,5 @@ typedef struct {
 bool OtaUpdate_Available(OtaChannel_t channel);
 /* Один фоновый владелец скачивает и устанавливает образ. */
 bool OtaUpdate_Start(OtaChannel_t channel);
-/* Фаза и причина относятся к одной публикации фоновой задачи. */
+/* В состоянии покоя снимок также отражает сохраненный факт отката. */
 OtaUpdateSnapshot_t OtaUpdate_Snapshot(void);

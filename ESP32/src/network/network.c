@@ -3,6 +3,7 @@
 #include "setup_captive_dns.h"
 #include "setup_portal.h"
 #include "usb_setup.h"
+#include "diagnostics/ota_boot.h"
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -596,6 +597,7 @@ static void HandleMessage(Message_t message)
 {
     if (message.type == RESTART) {
         EndSetup();
+        OtaBoot_PrepareRestart();
         esp_restart();
     }
     if (message.type == RADIO_WAKE)
@@ -764,8 +766,10 @@ bool Network_Request(NetworkCommand_t command)
 void Network_Restart(void)
 {
     const Message_t message = {RESTART, 0};
-    if (!messages || xQueueSendToFront(messages, &message, portMAX_DELAY) != pdTRUE)
+    if (!messages || xQueueSendToFront(messages, &message, portMAX_DELAY) != pdTRUE) {
+        OtaBoot_PrepareRestart();
         esp_restart();
+    }
 }
 
 void Network_RadioActive(bool active)
