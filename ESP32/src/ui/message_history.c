@@ -43,6 +43,7 @@ static size_t row_count;              // Число заполненных ст�
 static uint64_t shown_before, requested_before; // Границы показанной и ожидаемой страниц
 static PageMove_t pending_move;       // Направление еще не завершенного перехода
 static bool older_available, active, pending, reading_error, confirming, refresh_deferred;
+static bool card_available = true; // Снимок смонтированной карты при входе на экран
 static char delete_id[MESSAGE_ID_BYTES]; // ID выбранного удаления по индексу байта
 static void (*new_action)(void);
 static bool (*page_action)(uint64_t before);
@@ -71,7 +72,8 @@ static void Enable(lv_obj_t *button, bool enabled)
 
 static bool CanCompose(void)
 {
-    return new_action && (pair_state == MESSAGE_PAIR_ACTIVE || pair_state == MESSAGE_PAIR_OFFLINE_ACTIVE);
+    return card_available && new_action &&
+        (pair_state == MESSAGE_PAIR_ACTIVE || pair_state == MESSAGE_PAIR_OFFLINE_ACTIVE);
 }
 
 static bool CanRevoke(void)
@@ -83,14 +85,15 @@ static bool CanRevoke(void)
 static void Controls(void)
 {
     bool modal = confirming || pair_confirming || composing;
-    Visible(back_button, shown_before != 0 && !modal);
-    Visible(next_button, (older_available || reading_error) && !modal);
+    Visible(back_button, card_available && shown_before != 0 && !modal);
+    Visible(next_button, card_available && (older_available || reading_error) && !modal);
     Visible(new_button, !modal && CanCompose());
     Visible(pair_accept, !modal && pair_state == MESSAGE_PAIR_AVAILABLE);
     Visible(pair_cancel, !modal && CanRevoke());
     Enable(back_button, !pending);
     Enable(next_button, !pending);
-    Ui_Text(&empty_label, "%s", pending ? "Чтение архива" : reading_error ?
+    Ui_Text(&empty_label, "%s", !card_available ? "Вставьте microSD\nи перезапустите" :
+        pending ? "Чтение архива" : reading_error ?
         "Архив недоступен" : "Нет сообщений");
     Visible(empty_label.object, row_count == 0 && !modal);
     for (unsigned index = 0; index < MESSAGE_HISTORY_PAGE_COUNT; ++index) {
@@ -116,7 +119,7 @@ static void SetComposePopup(bool visible)
 /* Старый снимок остается доступен до принятия новой страницы. */
 static void Request(uint64_t before, PageMove_t move)
 {
-    if (pending)
+    if (pending || !card_available)
         return;
     requested_before = before;
     pending_move = move;
@@ -267,6 +270,7 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     pair_label.object = Ui_Label(root, 65, 216, "");
     Ui_ThemeStyle(pair_label.object, UI_TONE_MUTED, LV_PART_MAIN);
     empty_label.object = Ui_Label(root, 170, 240, "");
+    lv_label_set_long_mode(empty_label.object, LV_LABEL_LONG_WRAP);
 
     for (unsigned index = 0; index < MESSAGE_HISTORY_PAGE_COUNT; ++index)
         BuildRow(root, index);
@@ -326,8 +330,9 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     }
 }
 
-void MessageHistory_Enter(void)
+void MessageHistory_Enter(bool card)
 {
+    card_available = card;
     active = true;
     cursor_count = row_count = 0;
     shown_before = 0;
@@ -337,7 +342,10 @@ void MessageHistory_Enter(void)
         Visible(rows[index].item, false);
         Visible(rows[index].remove, false);
     }
-    Request(0, PAGE_SAME);
+    if (card_available)
+        Request(0, PAGE_SAME);
+    else
+        Controls();
 }
 
 void MessageHistory_Leave(void)

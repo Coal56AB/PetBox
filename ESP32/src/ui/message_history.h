@@ -10,8 +10,8 @@ enum { MESSAGE_HISTORY_PAGE_COUNT = 4 }; // Число видимых запис
 void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     bool (*request_page)(uint64_t before), void (*open)(const MessageArchiveEntry_t *),
     bool (*remove)(const char *id), bool (*consent)(bool), bool (*send_event)(MessageEvent_t));
-/* Каждый вход открывает первую страницу. */
-void MessageHistory_Enter(void);
+/* Каждый вход открывает первую страницу доступного тома. */
+void MessageHistory_Enter(bool card_available);
 /* Закрывает подтверждение и игнорирует запоздалые снимки. */
 void MessageHistory_Leave(void);
 /* Повторно читает показанную страницу после изменения архива. */

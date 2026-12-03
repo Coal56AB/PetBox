@@ -776,11 +776,6 @@ static void Build(Page_t id)
         SpeechScreen_Build(view->root, ToggleSpeechCapture, ToggleSpeechReplay, SendSpeechClip, ChangeSpeechKind);
         return;
     }
-    if (id == MESSAGE_HISTORY) {
-        MessageHistory_Build(view->root, NewHistoryMessage, Audio_RequestMessageHistory, OpenHistoryEntry,
-            DeleteHistoryEntry, MessageService_SetConsent, SendHistoryEvent);
-        return;
-    }
     view->root = lv_obj_create(NULL);
     lv_obj_add_event_cb(view->root, ScreenLoaded, LV_EVENT_SCREEN_LOADED, NULL);
     lv_obj_remove_style_all(view->root);
@@ -790,6 +785,11 @@ static void Build(Page_t id)
     lv_obj_clear_flag(view->root, LV_OBJ_FLAG_SCROLLABLE);
     if (id == FACE)
         return;
+    if (id == MESSAGE_HISTORY) {
+        MessageHistory_Build(view->root, NewHistoryMessage, Audio_RequestMessageHistory, OpenHistoryEntry,
+            DeleteHistoryEntry, MessageService_SetConsent, SendHistoryEvent);
+        return;
+    }
     static const char *const titles[] = { [TIMER] = "Таймер", [RECORDER] = "Диктофон", [PLAYER] = "Музыка",
         [SETTINGS] = "Настройки", [CONNECTIONS] = "Связь", [EDITOR] = "Дата и время", [DIAGNOSTICS] = "Устройство" };
     if (id == GAME_LIST) {
@@ -1813,7 +1813,7 @@ void Ui_Update(void)
         if (page == SPEECH_PAGE)
             SpeechScreen_Visible(true);
         if (page == MESSAGE_HISTORY)
-            MessageHistory_Enter();
+            MessageHistory_Enter(app->audio.card);
         if (page != FACE) {
             Face_Messages(false, 0, false, false, false, false, false);
             if (previous_root == pages[FACE].root && page != SPEECH_PAGE)
