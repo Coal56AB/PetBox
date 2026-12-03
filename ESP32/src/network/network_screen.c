@@ -1,5 +1,6 @@
 #include "network_screen.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "network.h"
@@ -8,6 +9,11 @@
 
 enum { FORGET_CONFIRM_MS = 8000 };
 enum { LIGHT_DOTS = 3, LIGHT_FRAME_MS = 32, LIGHT_RADIUS = 165, LIGHT_CENTER = 180, LIGHT_HEAD_SIZE = 8 };
+enum {
+    SETUP_QR_SIZE = 116, // Размер матрицы в пикселях
+    SETUP_QR_MARGIN = 16, // Белое поле вокруг матрицы в пикселях
+    SETUP_QR_FRAME = SETUP_QR_SIZE + 2 * SETUP_QR_MARGIN
+};
 
 typedef struct {
     lv_obj_t *dots[LIGHT_DOTS]; // Точки от ведущей до последней
@@ -22,7 +28,10 @@ static uint32_t forget_started_ms;
 static bool forget_armed;
 
 static lv_obj_t *ap_button, *usb_button, *close_button, *boot_hint;
+static lv_obj_t *portal_address, *portal_qr_frame, *portal_qr;
 static Label_t setup_status, ssid_label, key_label, portal_label;
+static char qr_host[NETWORK_SETUP_HOST_BYTES]; // Последний IP-адрес QR по позиции байта
+static bool qr_selected;
 static bool setup_requested, setup_started, setup_closing, cancel_pending;
 static bool animation_enabled = true;
 static ConnectionLight_t wifi_light, setup_light;
@@ -172,12 +181,53 @@ void NetworkScreen_StyleLink(lv_obj_t *label, ConnectionLink_t link)
 /* Стертые строки LVGL остаются пустыми при повторном входе. */
 static void ClearSetup(void)
 {
+    qr_selected = false;
+    qr_host[0] = '\0';
+    if (portal_qr) {
+        lv_qrcode_delete(portal_qr);
+        portal_qr = NULL;
+    }
+    lv_obj_add_flag(portal_address, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(portal_qr_frame, LV_OBJ_FLAG_HIDDEN);
     Ui_Text(&ssid_label, "");
     Ui_Text(&key_label, "");
     Ui_Text(&portal_label, "");
     memset(ssid_label.text, 0, sizeof(ssid_label.text));
     memset(key_label.text, 0, sizeof(key_label.text));
     memset(portal_label.text, 0, sizeof(portal_label.text));
+}
+
+/* Код следует за IP-адресом текущего сеанса и не зависит от разрешения имени. */
+static bool UpdatePortalQr(const char *host)
+{
+    if (portal_qr && !strcmp(qr_host, host))
+        return true;
+    char url[sizeof("http://") - 1 + NETWORK_SETUP_HOST_BYTES]; // URL с завершающим нулем, байты
+    int bytes = snprintf(url, sizeof(url), "http://%s", host);
+    if (!host[0] || bytes <= 0 || (size_t)bytes >= sizeof(url))
+        return false;
+    if (!portal_qr) {
+        portal_qr = lv_qrcode_create(portal_qr_frame, SETUP_QR_SIZE, lv_color_black(), lv_color_white());
+        if (!portal_qr)
+            return false;
+        lv_obj_clear_flag(portal_qr, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_center(portal_qr);
+    }
+    qr_host[0] = '\0';
+    if (!lv_canvas_get_img(portal_qr)->data || lv_qrcode_update(portal_qr, url, (uint32_t)bytes) != LV_RES_OK) {
+        lv_qrcode_delete(portal_qr);
+        portal_qr = NULL;
+        return false;
+    }
+    strcpy(qr_host, host);
+    return true;
+}
+
+static void ClickPortal(lv_event_t *event)
+{
+    (void)event;
+    qr_selected = !qr_selected;
+    NetworkSetupScreen_Refresh();
 }
 
 void NetworkSetupScreen_Update(void)
@@ -315,9 +365,31 @@ void NetworkSetupScreen_Build(lv_obj_t *screen)
 {
     Ui_Label(screen, 39, 230, "Подключение");
     setup_status.object = Ui_Label(screen, 89, 260, "");
-    ssid_label.object = Ui_Label(screen, 135, 320, "");
-    key_label.object = Ui_Label(screen, 175, 320, "");
-    portal_label.object = Ui_Label(screen, 215, 260, "");
+    ssid_label.object = Ui_Label(screen, 91, 250, "");
+    key_label.object = Ui_Label(screen, 116, 244, "");
+
+    portal_label.object = Ui_Button(screen, 180, 206, 232, "");
+    portal_address = lv_obj_get_parent(portal_label.object);
+    lv_obj_set_size(portal_address, 232, 90);
+    lv_obj_set_y(portal_address, 161);
+    lv_obj_set_width(portal_label.object, 222);
+    lv_obj_set_style_text_align(portal_label.object, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_align(portal_label.object, LV_ALIGN_TOP_MID, 0, 7);
+    lv_obj_t *qr_hint = lv_label_create(portal_address);
+    lv_label_set_text_static(qr_hint, "Показать QR");
+    lv_obj_align(qr_hint, LV_ALIGN_BOTTOM_MID, 0, -6);
+    lv_obj_add_event_cb(portal_address, ClickPortal, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(portal_address, LV_OBJ_FLAG_HIDDEN);
+
+    portal_qr_frame = lv_obj_create(screen);
+    lv_obj_remove_style_all(portal_qr_frame);
+    lv_obj_set_size(portal_qr_frame, SETUP_QR_FRAME, SETUP_QR_FRAME);
+    lv_obj_align(portal_qr_frame, LV_ALIGN_TOP_MID, 0, 134);
+    lv_obj_set_style_bg_color(portal_qr_frame, lv_color_white(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(portal_qr_frame, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_clear_flag(portal_qr_frame, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(portal_qr_frame, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(portal_qr_frame, ClickPortal, LV_EVENT_CLICKED, NULL);
 
     ap_button = lv_obj_get_parent(Ui_Button(screen, 180, USB_SETUP_AVAILABLE ? 137 : 166, 166, "Wi-Fi"));
     lv_obj_add_event_cb(ap_button, ClickSetup, LV_EVENT_CLICKED, NULL);
@@ -325,7 +397,7 @@ void NetworkSetupScreen_Build(lv_obj_t *screen)
         usb_button = lv_obj_get_parent(Ui_Button(screen, 180, 193, 166, "USB"));
         lv_obj_add_event_cb(usb_button, ClickSetup, LV_EVENT_CLICKED, NULL);
     }
-    close_button = lv_obj_get_parent(Ui_Button(screen, 180, 278, 166, "Закрыть"));
+    close_button = lv_obj_get_parent(Ui_Button(screen, 180, 317, 146, "Закрыть"));
     lv_obj_add_event_cb(close_button, ClickSetup, LV_EVENT_CLICKED, NULL);
     boot_hint = Ui_Label(screen, 265, 240, "Прошивка\nBOOT + RST");
     BuildConnectionLight(&setup_light, screen);
@@ -353,16 +425,30 @@ void NetworkSetupScreen_Refresh(void)
 
         NetworkSetupInfo_t info;
         if (status.setup_active && !setup_closing && Network_SetupInfo(&info)) {
+            lv_obj_set_y(setup_status.object, 66 - 13);
             Ui_Text(&setup_status, info.usb ? "USB" : "Wi-Fi");
             Ui_Text(&ssid_label, "%s", info.usb ? "" : info.ssid);
             if (info.usb)
                 Ui_Text(&key_label, "");
             else
                 Ui_Text(&key_label, "Ключ %s", info.key);
-            lv_obj_set_y(portal_label.object, (info.usb ? 175 : 215) - 13);
-            Ui_Text(&portal_label, "%s", info.host);
+            if (info.named)
+                Ui_Text(&portal_label, "%s\n%s", NETWORK_SETUP_NAME, info.host);
+            else
+                Ui_Text(&portal_label, "%s", info.host);
+            if (qr_selected && !UpdatePortalQr(info.host))
+                qr_selected = false;
+            if (qr_selected) {
+                lv_obj_add_flag(portal_address, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_clear_flag(portal_qr_frame, LV_OBJ_FLAG_HIDDEN);
+            }
+            else {
+                lv_obj_clear_flag(portal_address, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(portal_qr_frame, LV_OBJ_FLAG_HIDDEN);
+            }
         }
         else {
+            lv_obj_set_y(setup_status.object, 89 - 13);
             Ui_Text(&setup_status, setup_closing ? "Закрытие" : "Подготовка");
             ClearSetup();
         }
@@ -370,6 +456,7 @@ void NetworkSetupScreen_Refresh(void)
     }
 
     ClearSetup();
+    lv_obj_set_y(setup_status.object, 89 - 13);
     Ui_Text(&setup_status, status.setup_conflict ? "Повторите USB" : status.setup_failed ? "Ошибка" : "");
     lv_obj_clear_flag(ap_button, LV_OBJ_FLAG_HIDDEN);
     if (usb_button)

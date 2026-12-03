@@ -1,5 +1,6 @@
 #include "network.h"
 #include "network_clock.h"
+#include "setup_captive_dns.h"
 #include "setup_portal.h"
 #include "usb_setup.h"
 
@@ -64,6 +65,7 @@ static nvs_handle_t settings;
 static StationList_t saved_stations;
 static bool legacy_stations;
 static esp_netif_t *station, *access_point;
+static bool captive_dns_ready; // DNS привязан к активной точке настройки
 static bool stack_ready, driver_ready, local_disconnect;
 static bool radio_power_applied;
 static wifi_ps_type_t saved_power_save;
@@ -281,6 +283,8 @@ static void HideSetup(void)
 static void EndSetup(void)
 {
     HideSetup();
+    SetupCaptiveDns_Stop();
+    captive_dns_ready = false;
     SetupPortal_Stop();
     if (setup_info.usb)
         UsbSetup_Stop();
@@ -419,6 +423,14 @@ static esp_netif_t *StartSetupAp(void)
     ap.ap.ssid_len = strlen(setup_info.ssid);
     memcpy(ap.ap.ssid, setup_info.ssid, ap.ap.ssid_len);
     memcpy(ap.ap.password, setup_info.key, sizeof(setup_info.key));
+    esp_netif_ip_info_t address;
+    if (esp_netif_get_ip_info(access_point, &address) == ESP_OK && address.ip.addr) {
+        esp_netif_dns_info_t dns = { .ip = { .u_addr.ip4 = address.ip, .type = ESP_IPADDR_TYPE_V4 } };
+        uint8_t enabled = 1;
+        if (esp_netif_set_dns_info(access_point, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK)
+            esp_netif_dhcps_option(access_point, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
+                &enabled, sizeof(enabled));
+    }
     bool started = esp_wifi_stop() == ESP_OK && esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK &&
         esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK && esp_wifi_set_config(WIFI_IF_AP, &ap) == ESP_OK &&
         esp_wifi_start() == ESP_OK;
@@ -450,7 +462,7 @@ static void BeginSetup(bool over_usb)
 
     setup_info.usb = over_usb;
     esp_netif_t *transport = over_usb ? UsbSetup_Start(&previous) : StartSetupAp();
-    bool started = transport && SetupPortal_Start(transport, setup_info.host);
+    bool started = transport && SetupPortal_Start(transport, &setup_info);
     if (!started) {
         Fail();
         if (status.enabled)
@@ -658,6 +670,24 @@ static void HomeSnapshot(void)
     }
 }
 
+/* Сокет стартует после события подъема интерфейса точки доступа. */
+static void PollCaptiveDns(void)
+{
+    if (!status.setup_active || !access_point)
+        return;
+    if (!captive_dns_ready && esp_netif_is_netif_up(access_point)) {
+        esp_netif_ip_info_t address;
+        captive_dns_ready = esp_netif_get_ip_info(access_point, &address) == ESP_OK &&
+            SetupCaptiveDns_Start(access_point, address.ip.addr);
+        if (captive_dns_ready && !setup_info.named) {
+            setup_info.named = true;
+            xQueueOverwrite(setup_snapshots, &setup_info);
+        }
+    }
+    if (captive_dns_ready)
+        SetupCaptiveDns_Poll();
+}
+
 /* При остановленной сети владелец спит до команды без периодического опроса */
 static void NetworkTask(void *unused)
 {
@@ -681,11 +711,14 @@ static void NetworkTask(void *unused)
             deadline = clock_retry_at;
         int64_t remaining = deadline - Now();
         TickType_t wait = !deadline ? portMAX_DELAY : remaining <= 0 ? 0 : pdMS_TO_TICKS(remaining);
+        if (status.setup_active && access_point && wait > pdMS_TO_TICKS(100))
+            wait = pdMS_TO_TICKS(100);
         Message_t message;
         if (xQueueReceive(messages, &message, wait) == pdTRUE)
             HandleMessage(message);
         if (atomic_exchange(&overflow, false))
             Fail();
+        PollCaptiveDns();
 
         int64_t now = Now();
         if (setup_until && now >= setup_until)

@@ -2,7 +2,9 @@
 
 #include <stdbool.h>
 
-enum { NETWORK_SETUP_HOST_BYTES = 22 }; // Адрес страницы IPv4 с портом, завершающий ноль включен
+#define NETWORK_SETUP_HOSTNAME "petbox"
+#define NETWORK_SETUP_NAME NETWORK_SETUP_HOSTNAME ".local"
+enum { NETWORK_SETUP_HOST_BYTES = 22 }; // Адрес страницы до завершающего нуля
 enum { NETWORK_HOME_SLOTS = 3, NETWORK_HOME_SSID_BYTES = 33 }; // Число сетей и имя с завершающим нулем
 
 typedef enum {
@@ -30,6 +32,7 @@ typedef struct {
 
 typedef struct {
     bool usb;        // Режим настройки по USB
+    bool named;      // Временный интерфейс публикует локальное имя
     char ssid[20];   // Имя временной точки, байты UTF-8 по позиции
     char key[13];    // Ключ временной точки, символы ASCII по позиции
     char host[NETWORK_SETUP_HOST_BYTES]; // Адрес страницы, пустая строка без серверного режима

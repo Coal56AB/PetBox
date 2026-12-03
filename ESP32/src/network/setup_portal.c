@@ -14,13 +14,15 @@
 #include "esp_timer.h"
 #include "lwip/sockets.h"
 #include "mbedtls/platform_util.h"
+#include "mdns.h"
 #include "network_clock.h"
 #include "ota_update.h"
+#include "setup_captive_dns.h"
 #include "sensors/services.h"
 #include "weather_places.h"
 #include "weather_service.h"
 
-enum { PORTAL_PORT = 8080, PORTAL_CONTROL_PORT = 32769 }; // Порты страницы и ее внутреннего сигнала
+enum { PORTAL_PORT = 80, PORTAL_CONTROL_PORT = 32769 }; // Порты страницы и ее внутреннего сигнала
 enum { FORM_BYTES = 340, QUERY_BYTES = 320, BODY_US = 2000000 }; // Буферы в байтах, срок чтения в мкс
 extern const char setup_html[] asm("_binary_setup_portal_html_start");
 
@@ -29,6 +31,7 @@ static atomic_bool visible;
 static esp_netif_ip_info_t local;
 static esp_netif_t *portal_transport;
 static char portal_host[NETWORK_SETUP_HOST_BYTES]; // Адрес из заголовка Host
+static bool portal_wifi, portal_mdns;
 
 /* Два семейства сокетов lwIP представляют тот же IPv4-адрес. */
 static bool SocketIpv4(const struct sockaddr_storage *endpoint, uint32_t *address)
@@ -76,7 +79,7 @@ static esp_err_t Json(httpd_req_t *request, const char *status, const char *body
     return httpd_resp_sendstr(request, body);
 }
 
-/* Числовой Host и заголовки POST привязывают браузер к странице настройки. */
+/* Разрешенные Host и заголовки POST привязывают браузер к странице настройки. */
 static bool Allow(httpd_req_t *request)
 {
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
@@ -87,10 +90,11 @@ static bool Allow(httpd_req_t *request)
         return false;
     }
     char host[NETWORK_SETUP_HOST_BYTES];
-    bool allowed = httpd_req_get_hdr_value_str(request, "Host", host, sizeof(host)) == ESP_OK && strcmp(host, portal_host) == 0;
+    bool allowed = httpd_req_get_hdr_value_str(request, "Host", host, sizeof(host)) == ESP_OK &&
+        (!strcmp(host, portal_host) || !strcmp(host, NETWORK_SETUP_NAME));
     if (allowed && request->method == HTTP_POST) {
         char marker[2], origin[NETWORK_SETUP_HOST_BYTES + 7], expected[sizeof(origin)];
-        snprintf(expected, sizeof(expected), "http://%s", portal_host);
+        snprintf(expected, sizeof(expected), "http://%s", host);
         allowed = httpd_req_get_hdr_value_str(request, "X-PetBox-Setup", marker, sizeof(marker)) == ESP_OK &&
             strcmp(marker, "1") == 0 && httpd_req_get_hdr_value_str(request, "Origin", origin, sizeof(origin)) == ESP_OK &&
             strcmp(origin, expected) == 0;
@@ -109,6 +113,24 @@ static esp_err_t ShowPage(httpd_req_t *request)
         "style-src 'unsafe-inline'; connect-src 'self' https://photon.komoot.io; img-src data:; "
         "form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
     return httpd_resp_sendstr(request, setup_html);
+}
+
+/* Системная проверка получает ссылку на локальный портал только во временной сети Wi-Fi. */
+static esp_err_t CaptiveProbe(httpd_req_t *request)
+{
+    if (!portal_wifi || !atomic_load_explicit(&visible, memory_order_acquire))
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, NULL);
+    char host[64]; // Имя проверяемого узла по позиции символа
+    if (httpd_req_get_hdr_value_str(request, "Host", host, sizeof(host)) != ESP_OK ||
+            !SetupCaptiveDns_IsProbeHost(host))
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, NULL);
+    char url[NETWORK_SETUP_HOST_BYTES + sizeof("http:///")]; // Локальный URL по позиции символа
+    snprintf(url, sizeof(url), "http://%s/", portal_host);
+    httpd_resp_set_status(request, "302 Found");
+    httpd_resp_set_hdr(request, "Location", url);
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    httpd_resp_set_type(request, "text/plain; charset=utf-8");
+    return httpd_resp_sendstr(request, "PetBox");
 }
 
 static esp_err_t DownloadBackup(httpd_req_t *request)
@@ -629,12 +651,13 @@ static esp_err_t SetWeather(httpd_req_t *request)
     return Json(request, "202 Accepted", body);
 }
 
-bool SetupPortal_Start(esp_netif_t *transport, char host[NETWORK_SETUP_HOST_BYTES])
+bool SetupPortal_Start(esp_netif_t *transport, NetworkSetupInfo_t *info)
 {
     if (server || esp_netif_get_ip_info(transport, &local) != ESP_OK || !local.ip.addr)
         return false;
     portal_transport = transport;
-    snprintf(portal_host, sizeof(portal_host), IPSTR ":%u", IP2STR(&local.ip), (unsigned)PORTAL_PORT);
+    portal_wifi = !info->usb;
+    snprintf(portal_host, sizeof(portal_host), IPSTR, IP2STR(&local.ip));
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = PORTAL_PORT;
@@ -646,6 +669,10 @@ bool SetupPortal_Start(esp_netif_t *transport, char host[NETWORK_SETUP_HOST_BYTE
     config.lru_purge_enable = true;
     static const httpd_uri_t routes[] = {
         { .uri = "/", .method = HTTP_GET, .handler = ShowPage },
+        { .uri = "/generate_204", .method = HTTP_GET, .handler = CaptiveProbe },
+        { .uri = "/gen_204", .method = HTTP_GET, .handler = CaptiveProbe },
+        { .uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = CaptiveProbe },
+        { .uri = "/library/test/success.html", .method = HTTP_GET, .handler = CaptiveProbe },
         { .uri = "/api/state", .method = HTTP_GET, .handler = ShowState },
         { .uri = "/api/backup", .method = HTTP_GET, .handler = DownloadBackup },
         { .uri = "/api/backup", .method = HTTP_POST, .handler = StageBackup },
@@ -667,7 +694,15 @@ bool SetupPortal_Start(esp_netif_t *transport, char host[NETWORK_SETUP_HOST_BYTE
             return false;
         }
     }
-    strlcpy(host, portal_host, NETWORK_SETUP_HOST_BYTES);
+    if (mdns_init() == ESP_OK) {
+        portal_mdns = mdns_register_netif(transport) == ESP_OK &&
+            mdns_hostname_set(NETWORK_SETUP_HOSTNAME) == ESP_OK &&
+            mdns_netif_action(transport, MDNS_EVENT_ENABLE_IP4) == ESP_OK;
+        if (!portal_mdns)
+            mdns_free();
+    }
+    info->named = portal_mdns;
+    strlcpy(info->host, portal_host, sizeof(info->host));
     return true;
 }
 
@@ -684,5 +719,9 @@ void SetupPortal_Stop(void)
             return;
         server = NULL;
         portal_transport = NULL;
+    }
+    if (portal_mdns) {
+        mdns_free();
+        portal_mdns = false;
     }
 }

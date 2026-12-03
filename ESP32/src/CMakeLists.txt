@@ -14,6 +14,7 @@ idf_component_register(
          "audio/message_storage.c" "audio/message_outbox.c"
          "ui/ui.c" "ui/widgets.c" "ui/palette_picker.c" "ui/clock_face.c" "ui/utility_art.c" "ui/message_history.c" "diagnostics/performance.c"
          "network/network.c" "network/network_clock.c" "network/network_screen.c" "network/network_https.c" "network/setup_portal.c"
+         "network/setup_captive_dns.c"
          "network/usb_setup.c" "network/usb_setup_descriptors.c"
          "network/weather_data.c" "network/weather_service.c" "network/weather_screen.c" "network/weather_places.c"
          "network/radio_stream.c" "network/speech_gateway.c"
@@ -27,7 +28,7 @@ idf_component_register(
     REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format
              esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi hal
              esp_http_client esp_http_server esp-tls mbedtls json app_update bootloader_support
-    PRIV_REQUIRES spi_flash mqtt)
+    PRIV_REQUIRES spi_flash mqtt espressif__mdns)
 
 if(PETBOX_GIFT)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PETBOX_FACE_GIFT)
