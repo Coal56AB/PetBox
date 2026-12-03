@@ -111,8 +111,10 @@ class RemoteSettingsCheck(unittest.TestCase):
             self.assertEqual(self.settings("owner-two")["values"], two)
             _, queued = self.queue("owner-one", "volume", 35)
             job = queued["pending"]
-            self.assertEqual(self.request("device-one", "GET", "/api/device/settings"), (200, queued))
-            self.assertEqual(self.request("device-two", "GET", "/api/device/settings"), (200, {"pending": None}))
+            self.assertEqual(self.request("device-one", "GET", "/api/device/settings"),
+                             (200, dict(queued, supports_pet_name=True)))
+            self.assertEqual(self.request("device-two", "GET", "/api/device/settings"),
+                             (200, {"pending": None, "supports_pet_name": True}))
             self.assertEqual(self.publish("device-two", dict(two, volume=35), job["id"])[0], 409)
             self.assertEqual(self.settings("owner-two")["values"], two)
             self.assertEqual(self.settings("owner-one")["pending"], job)
@@ -148,7 +150,8 @@ class RemoteSettingsCheck(unittest.TestCase):
             self.assertEqual(self.queue("owner-one", "volume", 40)[0], 409)
         with self.server():
             self.assertEqual(self.settings("owner-one")["values"], VALUES)
-            self.assertEqual(self.request("device-one", "GET", "/api/device/settings"), (200, first))
+            self.assertEqual(self.request("device-one", "GET", "/api/device/settings"),
+                             (200, dict(first, supports_pet_name=True)))
             old_id = first["pending"]["id"]
             actual = dict(VALUES, brightness=55)
             self.assertEqual(self.publish("device-one", actual, old_id)[0], 200)
@@ -173,6 +176,44 @@ class RemoteSettingsCheck(unittest.TestCase):
             self.assertEqual(sorted(status for status, _ in replies), [202, 409])
             self.assertIn(self.settings("owner-one")["pending"]["value"], (10, 20))
             self.assertIsNone(self.settings("owner-two")["pending"])
+
+    def test_pet_name_requires_device_support_and_survives_restart(self):
+        current = dict(VALUES, pet_name="Луна Ёж 1")
+        for invalid in ("", " Имя", "Имя ", "Имя  1", "Имя\n", "НеизвестныйИмя", "A-1", "é",
+                        "A😀", "A\x00B", "A\u00a0B", "Ө", 42, False, None):
+            self.assertFalse(SERVICE["valid_setting"]("pet_name", invalid), repr(invalid))
+        for valid in ("Я", "Ёж", "007", "Zz 19", "Я" * 12):
+            self.assertTrue(SERVICE["valid_setting"]("pet_name", valid), repr(valid))
+
+        with self.server():
+            self.assertEqual(self.queue("owner-one", "pet_name", "007")[0], 409)
+            self.assertEqual(self.publish("device-one")[0], 200)
+            self.assertEqual(self.queue("owner-one", "pet_name", "007")[0], 409)
+            self.assertEqual(self.publish("device-one", dict(current, pet_name="А Б "))[0], 400)
+            self.assertEqual(self.publish("device-one", dict(current, extra=5))[0], 400)
+            self.assertEqual(self.publish("device-one", current)[0], 200)
+            self.assertEqual(self.publish("device-two")[0], 200)
+            self.assertEqual(self.settings("owner-one")["values"], current)
+            self.assertEqual(self.settings("owner-two")["values"], VALUES)
+            self.assertEqual(self.queue("owner-two", "pet_name", "007")[0], 409)
+            self.assertEqual(self.queue("owner-one", "pet_name", "A-1")[0], 400)
+            code, queued = self.queue("owner-one", "pet_name", "007")
+            self.assertEqual(code, 202)
+            job = queued["pending"]["id"]
+            self.assertEqual(self.queue("owner-one", "pet_name", "007"), (202, queued))
+
+        with self.server():
+            code, reply = self.request("device-one", "GET", "/api/device/settings")
+            self.assertEqual(code, 200)
+            self.assertEqual(reply["pending"], {"id": job, "setting": "pet_name", "value": "007"})
+            self.assertEqual(self.publish("device-one", VALUES, job)[0], 409)
+            self.assertEqual(self.publish("device-one", current, job)[0], 409)
+            updated = dict(current, pet_name="007")
+            self.assertEqual(self.publish("device-one", updated, job)[0], 200)
+            self.assertEqual(self.settings("owner-one")["values"], updated)
+            self.assertEqual(self.settings("owner-one")["last_result"], {"id": job, "saved": True})
+            self.assertEqual(self.publish("device-one")[0], 200)
+            self.assertEqual(self.queue("owner-one", "pet_name", "Другое имя")[0], 409)
 
     def register_pair(self, device, code, origin=None):
         return self.request(device, "POST", "/api/device/pair", {"code": code}, origin)

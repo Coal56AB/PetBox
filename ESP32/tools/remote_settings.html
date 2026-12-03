@@ -43,7 +43,8 @@
 <script>
     const labels = {
         brightness: 'Яркость', volume: 'Громкость', sensitivity: 'Чувствительность',
-        sleep: 'Засыпание через', sounds: 'Звуки', dnd: 'Не беспокоить', temperament: 'Характер'
+        sleep: 'Засыпание через', sounds: 'Звуки', dnd: 'Не беспокоить', temperament: 'Характер',
+        pet_name: 'Имя питомца'
     };
     const choices = {
         sounds: ['Выключены', 'Включены'],
@@ -64,13 +65,16 @@
     let state, dirty = false, sending = false, reading = false, queued, submission = 0;
     for (const [key, name] of Object.entries(labels))
         setting.add(new Option(name, key));
+    const nameOption = setting.querySelector('option[value="pet_name"]');
 
-    function format(key, number) {
-        if (number === undefined)
+    function format(key, current) {
+        if (current === undefined)
             return '—';
+        if (key === 'pet_name')
+            return current;
         if (choices[key])
-            return choices[key][number];
-        return number + (key === 'sleep' ? ' мин' : '%');
+            return choices[key][current];
+        return current + (key === 'sleep' ? ' мин' : '%');
     }
 
     function showEditor() {
@@ -82,6 +86,11 @@
         if (options) {
             for (const [index, title] of options.entries())
                 next.add(new Option(title, index));
+        } else if (key === 'pet_name') {
+            next.type = 'text';
+            next.maxLength = 12;
+            next.pattern = '[A-Za-z0-9А-Яа-яЁё]+( [A-Za-z0-9А-Яа-яЁё]+)*';
+            next.title = 'До 12 букв или цифр. Между словами один пробел.';
         } else {
             next.type = 'number';
             next.step = 1;
@@ -97,8 +106,17 @@
     function show() {
         settings.hidden = false;
         document.getElementById('device').textContent = state.device_id;
+        const supportsName = typeof state.values?.pet_name === 'string';
+        nameOption.hidden = nameOption.disabled = !supportsName;
+        if (!supportsName && setting.value === 'pet_name') {
+            setting.value = 'brightness';
+            dirty = false;
+            showEditor();
+        }
         rows.replaceChildren();
         for (const [key, name] of Object.entries(labels)) {
+            if (key === 'pet_name' && !supportsName)
+                continue;
             const title = document.createElement('dt');
             const current = document.createElement('dd');
             title.textContent = name;
@@ -197,7 +215,8 @@
             const reply = await fetch('/api/settings', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({setting: setting.value, value: Number(value.value)})
+                body: JSON.stringify({setting: setting.value,
+                    value: setting.value === 'pet_name' ? value.value : Number(value.value)})
             });
             if (!reply.ok) throw Error();
             const result = await reply.json();

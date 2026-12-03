@@ -36,8 +36,10 @@ typedef struct {
     char response[RESPONSE_BYTES]; // Байты временного JSON-ответа
     uint64_t job; // ID текущей удаленной команды либо 0
     uint32_t serial; // Номер команды в локальной очереди либо 0
-    Setting_t setting; // Текущий параметр команды
+    Setting_t setting; // Текущий параметр команды, SET_COUNT означает имя
     unsigned value; // Значение в единицах параметра
+    char name[PET_NAME_BYTES]; // UTF-8 по позиции байта
+    bool supports_pet_name; // Сервер принимает имя в снимке
     bool complete, saved; // Состояние локального изменения и записи NVS
     int64_t report_at; // Срок следующего снимка, мс с запуска
 } RemoteSettings_t;
@@ -140,24 +142,40 @@ static bool LoadConfig(RemoteSettings_t *remote, const char *json)
 static bool DecodeJob(RemoteSettings_t *remote, size_t size)
 {
     cJSON *root = cJSON_ParseWithLengthOpts(remote->response, size + 1, NULL, true);
+    if (cJSON_IsObject(root)) {
+        bool supports_name = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "supports_pet_name"));
+        if (remote->report_at == INT64_MAX || supports_name != remote->supports_pet_name) {
+            remote->supports_pet_name = supports_name;
+            remote->report_at = 0;
+        }
+    }
     const cJSON *pending = cJSON_GetObjectItemCaseSensitive(root, "pending");
     const cJSON *id = cJSON_GetObjectItemCaseSensitive(pending, "id");
     const cJSON *name = cJSON_GetObjectItemCaseSensitive(pending, "setting");
     const cJSON *value = cJSON_GetObjectItemCaseSensitive(pending, "value");
     bool valid = cJSON_IsNumber(id) && id->valuedouble >= 1 && id->valuedouble <= 9007199254740991.0 &&
-        (double)(uint64_t)id->valuedouble == id->valuedouble && cJSON_IsString(name) && cJSON_IsNumber(value);
+        (double)(uint64_t)id->valuedouble == id->valuedouble && cJSON_IsString(name);
     if (valid) {
         remote->job = (uint64_t)id->valuedouble;
         remote->complete = true;
         remote->saved = false;
-        for (size_t index = 0; index < sizeof(fields) / sizeof(*fields); ++index) {
-            Setting_t setting = fields[index].id;
-            if (!strcmp(fields[index].key, name->valuestring) && value->valuedouble >= Setting_Min(setting) &&
-                    value->valuedouble <= Setting_Max(setting) && (double)(unsigned)value->valuedouble == value->valuedouble) {
-                remote->setting = setting;
-                remote->value = (unsigned)value->valuedouble;
-                remote->complete = false;
-                break;
+        if (remote->supports_pet_name && !strcmp(name->valuestring, "pet_name") &&
+                cJSON_IsString(value) && Settings_PetNameValid(value->valuestring)) {
+            remote->setting = SET_COUNT;
+            strlcpy(remote->name, value->valuestring, sizeof(remote->name));
+            remote->complete = false;
+        }
+        else if (cJSON_IsNumber(value)) {
+            for (size_t index = 0; index < sizeof(fields) / sizeof(*fields); ++index) {
+                Setting_t setting = fields[index].id;
+                if (!strcmp(fields[index].key, name->valuestring) && value->valuedouble >= Setting_Min(setting) &&
+                        value->valuedouble <= Setting_Max(setting) &&
+                        (double)(unsigned)value->valuedouble == value->valuedouble) {
+                    remote->setting = setting;
+                    remote->value = (unsigned)value->valuedouble;
+                    remote->complete = false;
+                    break;
+                }
             }
         }
     }
@@ -170,12 +188,16 @@ static bool Report(RemoteSettings_t *remote, const NetworkHttpsAuth_t *auth, con
     char id[24] = "null"; // ID подтверждения по позиции цифры либо null
     if (remote->job)
         snprintf(id, sizeof(id), "%" PRIu64, remote->job);
-    char json[256]; // Снимок полей по позиции байта JSON
+    char name[PET_NAME_BYTES + 16] = ""; // Необязательное поле по позиции байта JSON
+    /* Допустимое имя состоит из букв, цифр и пробелов без управляющих символов JSON. */
+    if (remote->supports_pet_name && Settings_PetNameValid(settings->pet_name))
+        snprintf(name, sizeof(name), ",\"pet_name\":\"%s\"", settings->pet_name);
+    char json[256 + sizeof(name)]; // Снимок полей по позиции байта JSON
     int bytes = snprintf(json, sizeof(json), "{\"values\":{\"brightness\":%u,\"volume\":%u,\"sensitivity\":%u,"
-        "\"sleep\":%u,\"sounds\":%u,\"dnd\":%u,\"temperament\":%u},\"applied\":%s,\"saved\":%s}",
+        "\"sleep\":%u,\"sounds\":%u,\"dnd\":%u,\"temperament\":%u%s},\"applied\":%s,\"saved\":%s}",
         Setting_Value(settings, SET_LIGHT), Setting_Value(settings, SET_VOLUME), Setting_Value(settings, SET_SENSE),
         Setting_Value(settings, SET_SLEEP), Setting_Value(settings, SET_SOUNDS), Setting_Value(settings, SET_DND),
-        Setting_Value(settings, SET_TEMPERAMENT), id, remote->saved ? "true" : "false");
+        Setting_Value(settings, SET_TEMPERAMENT), name, id, remote->saved ? "true" : "false");
     if (bytes < 0 || (size_t)bytes >= sizeof(json))
         return false;
     int status;
@@ -208,8 +230,12 @@ static void RemoteTask(void *context)
         if (online && SettingsBrowser_Snapshot(&settings)) {
             int64_t now = esp_timer_get_time() / 1000;
             if (remote->job && !remote->complete) {
-                if (!remote->serial)
-                    SettingsBrowser_Request(remote->setting, remote->value, &remote->serial);
+                if (!remote->serial) {
+                    if (remote->setting == SET_COUNT)
+                        SettingsBrowser_RequestPetName(remote->name, &remote->serial);
+                    else
+                        SettingsBrowser_Request(remote->setting, remote->value, &remote->serial);
+                }
                 else if (SettingsBrowser_Result(remote->serial, &remote->saved)) {
                     SettingsBrowser_Snapshot(&settings);
                     remote->serial = 0;
@@ -217,8 +243,9 @@ static void RemoteTask(void *context)
                 }
             }
             if (remote->complete || (!remote->job && now >= remote->report_at)) {
-                if (remote->saved && Setting_Value(&settings, remote->setting) != remote->value)
-                    remote->saved = false;
+                if (remote->saved)
+                    remote->saved = remote->setting == SET_COUNT ? !strcmp(settings.pet_name, remote->name) :
+                        Setting_Value(&settings, remote->setting) == remote->value;
                 bool sent = Report(remote, &auth, &settings);
                 if (sent) {
                     remote->job = 0;
@@ -247,6 +274,7 @@ bool RemoteSettings_Configure(const char *json, const char *ca_pem)
     RemoteSettings_t *remote = heap_caps_calloc(1, sizeof(*remote), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!remote)
         return false;
+    remote->report_at = INT64_MAX; /* Первый ответ сервера сообщает состав снимка. */
     if (ca_pem) {
         size_t length = strlen(ca_pem) + 1;
         remote->ca = heap_caps_malloc(length, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

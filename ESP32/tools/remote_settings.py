@@ -22,6 +22,8 @@ SETTING_RANGES = {
     "brightness": (5, 100), "volume": (0, 100), "sensitivity": (0, 100),
     "sleep": (1, 30), "sounds": (0, 1), "dnd": (0, 1), "temperament": (0, 2),
 }
+PET_NAME_SETTING = "pet_name"
+PET_NAME = re.compile(r"[A-Za-z0-9А-Яа-яЁё]+(?: [A-Za-z0-9А-Яа-яЁё]+)*")
 DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,36}")
 OWNER_NAME = re.compile(r"[A-Za-z0-9._-]{1,48}")
 PASSWORD_HASH = re.compile(r"pbkdf2_sha256\$600000\$([a-f0-9]{32})\$([a-f0-9]{64})")
@@ -66,6 +68,8 @@ def owner_hash(password, salt):
 
 
 def valid_setting(setting, value):
+    if setting == PET_NAME_SETTING:
+        return isinstance(value, str) and len(value) <= 12 and PET_NAME.fullmatch(value) is not None
     bounds = SETTING_RANGES.get(setting) if isinstance(setting, str) else None
     return bounds is not None and type(value) is int and bounds[0] <= value <= bounds[1]
 
@@ -207,7 +211,12 @@ class SettingsStore:
     @staticmethod
     def pending(db, device):
         row = db.execute("SELECT id,setting,value FROM pending WHERE device=?", (device,)).fetchone()
-        return dict(row) if row else None
+        if row is None:
+            return None
+        command = dict(row)
+        if command["setting"] == PET_NAME_SETTING:
+            command["value"] = json.loads(command["value"])
+        return command
 
     def status(self, device):
         with self.database() as db:
@@ -221,17 +230,23 @@ class SettingsStore:
 
     def next(self, device):
         with self.database() as db:
-            return {"pending": self.pending(db, device)}
+            return {"pending": self.pending(db, device), "supports_pet_name": True}
 
     def queue(self, device, setting, value):
         with self.database(write=True) as db:
+            if setting == PET_NAME_SETTING:
+                snapshot = db.execute("SELECT values_json FROM snapshots WHERE device=?", (device,)).fetchone()
+                if snapshot is None or setting not in json.loads(snapshot["values_json"]):
+                    fail(409, "unsupported_setting")
             current = self.pending(db, device)
             if current is not None:
                 if current["setting"] == setting and current["value"] == value:
                     return current
                 fail(409, "pending")
+            # Кавычки JSON сохраняют строку с цифрами в числовом столбце SQLite.
+            stored_value = json.dumps(value, ensure_ascii=False) if setting == PET_NAME_SETTING else value
             cursor = db.execute("INSERT INTO pending(device,setting,value) VALUES(?,?,?)",
-                                (device, setting, value))
+                                (device, setting, stored_value))
             if cursor.lastrowid > SAFE_ID:
                 fail(503, "id_exhausted")
             return {"id": cursor.lastrowid, "setting": setting, "value": value}
@@ -248,7 +263,7 @@ class SettingsStore:
                     if previous and previous["ack_id"] == applied:
                         return
                     fail(409, "unknown_request")
-                if saved and values[current["setting"]] != current["value"]:
+                if saved and values.get(current["setting"]) != current["value"]:
                     fail(409, "value_mismatch")
                 db.execute("DELETE FROM pending WHERE device=? AND id=?", (device, applied))
                 ack, outcome = applied, saved
@@ -346,7 +361,7 @@ class Handler(BaseHTTPRequestHandler):
                     fail(403, "device_origin")
                 body = self.body({"values", "applied", "saved"})
                 values, applied, saved = body["values"], body["applied"], body["saved"]
-                if (not isinstance(values, dict) or set(values) != set(SETTING_RANGES) or
+                if (not isinstance(values, dict) or not SETTING_RANGES.keys() <= values.keys() or
                         not all(valid_setting(key, value) for key, value in values.items()) or
                         type(saved) is not bool or
                         (applied is not None and (type(applied) is not int or not 1 <= applied <= SAFE_ID))):
