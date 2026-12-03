@@ -15,6 +15,7 @@ typedef struct {
     int16_t *allocation; // Переданный буфер захвата в PSRAM
     unsigned offset;    // Первый отсчет фразы от начала буфера
     unsigned samples;   // Число отсчетов фразы на 16 кГц
+    SpeechMessageKind_t kind; // Выбранный перед отправкой тип
     char url[SPEECH_GATEWAY_URL_BYTES]; // UTF-8 адрес до 255 байт
 } SpeechJob_t;
 
@@ -23,6 +24,12 @@ static QueueHandle_t returned;                // Буфер неудавшейс
 static QueueHandle_t replies;                 // Проверенный WAV для аудиозадачи
 static _Atomic(QueueHandle_t) responses;      // Снимок ответа для прикладной задачи
 static _Atomic uint32_t active;               // Номер запроса, старший бит отмечает отмену
+
+static const char *const voice_types[] = { // Значения заголовка по типу отправки
+    [SPEECH_MESSAGE_AUTO] = "auto",
+    [SPEECH_MESSAGE_MESSAGE] = "message",
+    [SPEECH_MESSAGE_WISH] = "wish"
+};
 
 /* Между сетевыми вызовами проверяется номер переданного запроса. */
 static bool Canceled(void *context)
@@ -63,6 +70,7 @@ static void SpeechTask(void *context)
         if (xQueueReceive(inbox, &job, portMAX_DELAY) != pdTRUE)
             continue;
         uint8_t header[WAV_HEADER_BYTES];
+        NetworkHttpsVoiceType_t voice_type = { .request = voice_types[job.kind] };
         NetworkHttpsPayload_t payload = {
             .content_type = "audio/wav",
             .prefix = header,
@@ -71,8 +79,13 @@ static void SpeechTask(void *context)
             .data_size = job.samples * sizeof(*job.allocation),
             .canceled = Canceled,
             .context = &job,
+            .voice_type = &voice_type,
         };
-        SpeechGatewayResponse_t result = { .request = job.request, .result = NETWORK_HTTPS_INVALID_ARGUMENT };
+        SpeechGatewayResponse_t result = {
+            .request = job.request,
+            .result = NETWORK_HTTPS_INVALID_ARGUMENT,
+            .kind = job.kind == SPEECH_MESSAGE_AUTO ? SPEECH_MESSAGE_MESSAGE : job.kind,
+        };
         char *body = heap_caps_malloc(SPEECH_GATEWAY_REPLY_MAX_BYTES + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         int status = 0;
         size_t received = 0;
@@ -99,7 +112,11 @@ static void SpeechTask(void *context)
         }
         heap_caps_free(body);
 
-        if (result.result != NETWORK_HTTPS_OK) {
+        if (result.result == NETWORK_HTTPS_OK) {
+            if (job.kind == SPEECH_MESSAGE_AUTO && !strcmp(voice_type.response, voice_types[SPEECH_MESSAGE_WISH]))
+                result.kind = SPEECH_MESSAGE_WISH;
+        }
+        else {
             result.text[0] = 0;
             SpeechGatewayClip_t clip = { .request = job.request, .allocation = job.allocation };
             if (!Canceled(&job) && xQueueSend(returned, &clip, 0) == pdTRUE)
@@ -136,9 +153,11 @@ static bool InitGateway(void)
     return false;
 }
 
-bool SpeechGateway_Start(const char *url, uint32_t request, int16_t *allocation, unsigned offset, unsigned samples)
+bool SpeechGateway_Start(const char *url, uint32_t request, int16_t *allocation, unsigned offset, unsigned samples,
+    SpeechMessageKind_t kind)
 {
-    if (!url || !request || request > INT32_MAX || !allocation || !samples || samples > (UINT32_MAX - 36) / 2)
+    if (!url || !request || request > INT32_MAX || !allocation || !samples || samples > (UINT32_MAX - 36) / 2 ||
+        (unsigned)kind > SPEECH_MESSAGE_WISH)
         return false;
     size_t length = strnlen(url, SPEECH_GATEWAY_URL_BYTES);
     if (length <= 8 || length >= SPEECH_GATEWAY_URL_BYTES || strncmp(url, "https://", 8))
@@ -148,7 +167,9 @@ bool SpeechGateway_Start(const char *url, uint32_t request, int16_t *allocation,
         memory_order_acq_rel, memory_order_acquire))
         return false;
     if (jobs || InitGateway()) {
-        SpeechJob_t job = { .request = request, .allocation = allocation, .offset = offset, .samples = samples };
+        SpeechJob_t job = {
+            .request = request, .allocation = allocation, .offset = offset, .samples = samples, .kind = kind
+        };
         memcpy(job.url, url, length + 1);
         if (xQueueSend(jobs, &job, 0) == pdTRUE)
             return true;

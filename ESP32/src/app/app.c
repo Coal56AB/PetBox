@@ -427,6 +427,7 @@ void App_CancelSpeech(App_t *app)
     app->speech_pending = false;
     app->speech_report = SPEECH_STATUS_IDLE;
     app->speech_answer[0] = 0;
+    app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
     App_Audio(app, AUDIO_SPEECH_CANCEL);
 }
 
@@ -439,6 +440,7 @@ void App_ToggleSpeech(App_t *app)
     else {
         app->speech_report = SPEECH_STATUS_IDLE;
         app->speech_answer[0] = 0;
+        app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
         App_Audio(app, AUDIO_SPEECH_START);
     }
 }
@@ -456,7 +458,8 @@ void App_SendSpeech(App_t *app)
     if (!App_CanSendSpeech(app))
         return;
     app->speech_serial = app->speech_serial == INT32_MAX ? 1 : app->speech_serial + 1;
-    app->speech_pending = Audio_Command(AUDIO_SPEECH_SEND, (int)app->speech_serial);
+    app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
+    app->speech_pending = Audio_SendSpeech(app->speech_serial, app->speech_kind);
     app->speech_report = app->speech_pending ? SPEECH_STATUS_SENDING : SPEECH_STATUS_GATEWAY_ERROR;
 }
 
@@ -493,6 +496,7 @@ static void UpdateSpeech(App_t *app)
     SpeechGatewayResponse_t response;
     if (SpeechGateway_Response(&response) && app->speech_pending && response.request == app->speech_serial) {
         app->speech_pending = false;
+        app->speech_reply_kind = response.result == NETWORK_HTTPS_OK ? response.kind : SPEECH_MESSAGE_AUTO;
         if (response.result != NETWORK_HTTPS_OK) {
             switch (response.result) {
             case NETWORK_HTTPS_OFFLINE:

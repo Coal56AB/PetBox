@@ -9,6 +9,13 @@ typedef enum {
     NETWORK_HTTPS_HTTP_ERROR, NETWORK_HTTPS_TRANSPORT_ERROR, NETWORK_HTTPS_CANCELED
 } NetworkHttpsResult_t;
 
+enum { NETWORK_HTTPS_VOICE_TYPE_BYTES = 8 };
+
+typedef struct {
+    const char *request; // Значение X-PetBox-Voice-Type в POST, строчные латинские буквы
+    char response[NETWORK_HTTPS_VOICE_TYPE_BYTES]; // Значение заголовка ответа в байтах ASCII либо пустая строка
+} NetworkHttpsVoiceType_t;
+
 typedef struct {
     const char *content_type; // Content-Type запроса, строка ASCII
     const void *prefix;       // Первый участок тела, доступный до возврата функции
@@ -17,6 +24,7 @@ typedef struct {
     size_t data_size;         // Размер второго участка, байты
     bool (*canceled)(void *context); // Неблокирующая проверка отмены либо NULL
     void *context;                   // Аргумент проверки отмены до возврата функции
+    NetworkHttpsVoiceType_t *voice_type; // Необязательный обмен заголовком голосового шлюза
 } NetworkHttpsPayload_t;
 
 /* Фоновый владелец читает один ответ HTTPS. Емкость в байтах учитывает завершающий нуль */

@@ -4,6 +4,7 @@
 #include <time.h>
 #include "board/board.h"
 #include "acoustics.h"
+#include "speech_message.h"
 #include "speech_status.h"
 #include "track_page.h"
 
@@ -66,6 +67,8 @@ typedef struct {
 bool Audio_Init(Board_t *board, int volume, int sensitivity);
 /* Передает команду без ожидания файловой системы */
 bool Audio_Command(AudioCommand_t command, int value);
+/* Передает номер фразы и выбор типа одним сообщением очереди. */
+bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind);
 /* Передает актуальное состояние долгой реакции и разрешение звуков питомца */
 void Audio_PetState(Sound_t held, bool enabled, bool sleeping);
 /* Передает уровень непрерывного уведомления будильника, 0-100 процентов */

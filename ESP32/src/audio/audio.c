@@ -42,6 +42,7 @@ typedef struct {
     AudioCommand_t command; // Операция рабочего потока
     int value;              // Параметр операции, для перемотки в секундах
     int64_t queued_us;      // Монотонное время команды, мкс
+    SpeechMessageKind_t speech_kind; // Тип голосового сообщения для отправки
 } Request_t;
 
 typedef struct {
@@ -754,7 +755,7 @@ static void CancelSpeech(void)
 }
 
 /* Ручная отправка передает буфер работнику только после приема его запроса. */
-static void SendSpeech(uint32_t request)
+static void SendSpeech(uint32_t request, SpeechMessageKind_t kind)
 {
     state.speech_request = request;
     state.speech_sent = false;
@@ -762,7 +763,7 @@ static void SendSpeech(uint32_t request)
         state.speech_playing || !speech_pcm)
         return;
     state.speech_sent = SpeechGateway_Start(speech_url, request, speech_pcm,
-        speech.begin * BLOCK, (speech.end - speech.begin) * BLOCK);
+        speech.begin * BLOCK, (speech.end - speech.begin) * BLOCK, kind);
     if (state.speech_sent) {
         speech_pcm = NULL;
         state.speech_status = SPEECH_STATUS_SENDING;
@@ -1122,7 +1123,7 @@ static void Command(Request_t request)
         return;
     case AUDIO_SPEECH_SEND:
         if (request.value > 0)
-            SendSpeech((uint32_t)request.value);
+            SendSpeech((uint32_t)request.value, request.speech_kind);
         return;
     case AUDIO_SPEECH_REPLY:
         StartSpeechReply(request.value);
@@ -1698,8 +1699,14 @@ bool Audio_Command(AudioCommand_t command, int value)
         atomic_store_explicit(&speech_cancel, true, memory_order_release);
         return true;
     }
-    Request_t request = { command, value, Now() };
+    Request_t request = { .command = command, .value = value, .queued_us = Now() };
     return requests && xQueueSend(requests, &request, 0) == pdTRUE;
+}
+
+bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind)
+{
+    Request_t job = { .command = AUDIO_SPEECH_SEND, .value = (int)request, .speech_kind = kind };
+    return requests && xQueueSend(requests, &job, 0) == pdTRUE;
 }
 
 void Audio_Alarm(unsigned level)

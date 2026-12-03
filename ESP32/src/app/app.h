@@ -15,6 +15,8 @@ typedef struct {
     SpeechStatus_t speech_report; // Состояние отправки и разбора фразы
     char speech_answer[SPEECH_GATEWAY_TEXT_BYTES]; // Короткий ответ шлюза, UTF-8 по позиции байта
     uint32_t speech_serial;    // Номер последнего запроса голосового шлюза
+    SpeechMessageKind_t speech_kind; // Выбор перед отправкой
+    SpeechMessageKind_t speech_reply_kind; // Тип принятого ответа
     bool speech_pending;       // Ответ еще может исполнить команду
     SettingsBackupStatus_t backup_status; // Состояние работы с копией
     Settings_t backup_settings; // Проверенный снимок до подтверждения

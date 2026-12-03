@@ -2,6 +2,7 @@
 
 #include <limits.h>
 #include <string.h>
+#include <strings.h>
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_timer.h"
@@ -11,6 +12,42 @@
 
 enum { IO_TIMEOUT_MS = 2000, GET_TIMEOUT_MS = 10000, POST_TIMEOUT_MS = 20000,
     READ_BYTES = 512, WRITE_BYTES = 1024, TYPE_BYTES = 128 };
+
+static const char voice_type_header[] = "X-PetBox-Voice-Type"; // Имя заголовка HTTP в ASCII
+
+typedef struct {
+    NetworkHttpsVoiceType_t *voice; // Владелец буфера ответа остается в стеке запроса
+    bool seen;   // Заголовок уже встретился до тела
+    bool closed; // Началось чтение тела, хвостовые поля не учитываются
+} VoiceHeaderReader_t;
+
+/* Неоднозначный или слишком длинный заголовок оставляет тип пустым. */
+static esp_err_t ReadVoiceHeader(esp_http_client_event_t *event)
+{
+    VoiceHeaderReader_t *reader = event->user_data;
+    if (event->event_id == HTTP_EVENT_ON_DATA) {
+        reader->closed = true;
+        return ESP_OK;
+    }
+    if (event->event_id != HTTP_EVENT_ON_HEADER || reader->closed ||
+        strcasecmp(event->header_key, voice_type_header))
+        return ESP_OK;
+
+    char *response = reader->voice->response;
+    response[0] = 0;
+    if (!reader->seen) {
+        const char *value = event->header_value + strspn(event->header_value, " \t");
+        size_t length = strlen(value);
+        while (length && (value[length - 1] == ' ' || value[length - 1] == '\t'))
+            --length;
+        if (length < sizeof(reader->voice->response)) {
+            memcpy(response, value, length);
+            response[length] = 0;
+        }
+    }
+    reader->seen = true;
+    return ESP_OK;
+}
 
 /* Адрес задает HTTPS и не включает учетные данные */
 static bool ValidUrl(const char *url)
@@ -36,6 +73,14 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
     for (size_t i = 0; i < length; ++i) {
         unsigned char ch = payload->content_type[i];
         if (ch < 32 || ch >= 127)
+            return false;
+    }
+    if (payload->voice_type) {
+        const char *request = payload->voice_type->request;
+        if (!request || !request[0])
+            return false;
+        size_t voice_length = strnlen(request, NETWORK_HTTPS_VOICE_TYPE_BYTES);
+        if (voice_length == NETWORK_HTTPS_VOICE_TYPE_BYTES || strspn(request, "abcdefghijklmnopqrstuvwxyz") != voice_length)
             return false;
     }
     return true;
@@ -146,6 +191,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         return result;
     if (payload) {
         esp_err_t header = esp_http_client_set_header(client, "Content-Type", payload->content_type);
+        if (header == ESP_OK && payload->voice_type)
+            header = esp_http_client_set_header(client, voice_type_header, payload->voice_type->request);
         result = PrepareIo(client, deadline, payload);
         if (result != NETWORK_HTTPS_OK)
             return result;
@@ -194,6 +241,9 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
 static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t method,
     const NetworkHttpsPayload_t *payload, char *body, size_t capacity, size_t *received, int *http_status)
 {
+    VoiceHeaderReader_t reader = { .voice = payload ? payload->voice_type : NULL };
+    if (reader.voice)
+        reader.voice->response[0] = 0;
     if (received)
         *received = 0;
     if (http_status)
@@ -223,7 +273,9 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         .timeout_ms = IO_TIMEOUT_MS,
         .disable_auto_redirect = true,
         .max_authorization_retries = -1,
-        .buffer_size = READ_BYTES
+        .buffer_size = READ_BYTES,
+        .event_handler = reader.voice ? ReadVoiceHeader : NULL,
+        .user_data = reader.voice ? &reader : NULL
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client)
@@ -236,8 +288,11 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         result = NETWORK_HTTPS_CANCELED;
     else if (result == NETWORK_HTTPS_OK)
         result = CheckWindow(deadline, NULL, payload);
-    if (result != NETWORK_HTTPS_OK)
+    if (result != NETWORK_HTTPS_OK) {
         *received = 0;
+        if (reader.voice)
+            reader.voice->response[0] = 0;
+    }
     body[*received] = '\0';
     return result;
 }

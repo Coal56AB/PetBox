@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "audio/speech_message.h"
 #include "network_https.h"
 
 enum {
@@ -15,6 +16,7 @@ enum {
 typedef struct {
     uint32_t request; // Номер ручной отправки фразы
     NetworkHttpsResult_t result; // Итог запроса или проверки ответа
+    SpeechMessageKind_t kind; // Ручной выбор либо тип, определенный шлюзом
     bool audio; // Очередь приняла проверенный WAV для этой отправки
     char text[SPEECH_GATEWAY_TEXT_BYTES]; // UTF-8 по позиции байта с завершающим нулем
 } SpeechGatewayResponse_t;
@@ -32,7 +34,8 @@ typedef struct {
 } SpeechGatewayReply_t;
 
 /* Работник принимает владение буфером. Смещение и длина фразы заданы в отсчетах PCM16. */
-bool SpeechGateway_Start(const char *url, uint32_t request, int16_t *allocation, unsigned offset, unsigned samples);
+bool SpeechGateway_Start(const char *url, uint32_t request, int16_t *allocation, unsigned offset, unsigned samples,
+    SpeechMessageKind_t kind);
 /* Отмечает отмену текущей отправки, сохраняя занятый слот до закрытия клиента. */
 void SpeechGateway_Cancel(uint32_t request);
 /* Читает завершенный ответ без ожидания. */

@@ -264,12 +264,14 @@ static void Gift_PlaceEye(unsigned side, int head_x, int head_y, PetMood_t mood)
 }
 #endif
 
+/* Контур сердца используется на лице и во время пожелания. */
+static const lv_point_t heart[] = {{50,98},{14,63},{2,43},{1,26},{9,11},{25,5},{39,9},{50,22},
+    {61,9},{75,5},{91,11},{99,26},{98,43},{86,63},{50,98}};
+
 /* Контуры занимают малую область каждого глаза, точки заданы в процентах */
 static void DrawEye(lv_event_t *event)
 {
     static const lv_point_t arch[] = {{0,80},{18,41},{35,20},{50,16},{65,20},{82,41},{100,80}};
-    static const lv_point_t heart[] = {{50,98},{14,63},{2,43},{1,26},{9,11},{25,5},{39,9},{50,22},
-        {61,9},{75,5},{91,11},{99,26},{98,43},{86,63},{50,98}};
     static const lv_point_t spiral[] = {{51,49},{57,44},{64,51},{62,62},{49,69},{36,62},{32,49},
         {38,33},{52,25},{70,29},{81,43},{80,64},{66,81},{45,86},{24,76},{11,57},{13,32},
         {29,12},{54,4},{78,12},{98,33}};
@@ -366,6 +368,38 @@ static void HintShape(lv_draw_ctx_t *context, lv_area_t box, int radius, lv_colo
     fill.bg_opa = LV_OPA_COVER;
     fill.radius = radius;
     lv_draw_rect(context, &fill, &box);
+}
+
+void Face_DrawSpeech(lv_draw_ctx_t *context, const lv_area_t *box,
+    const lv_color_t colors[PET_COLOR_COUNT], bool hearts, unsigned mouth)
+{
+    static const lv_point_t brow[] = {{0,66},{25,35},{55,25},{81,36},{100,58}};
+    static const lv_point_t smile[] = {{0,30},{18,65},{35,72},{50,45},{65,72},{82,65},{100,30}};
+    int x = (box->x1 + box->x2 + 1) / 2;
+    int y = box->y1;
+    for (int side = -1; side <= 1; side += 2) {
+        int eye = x + side * 48;
+        lv_area_t arch = {eye - 17, y + 6, eye + 17, y + 18};
+        FaceCurve_Draw(context, &arch, brow, sizeof(brow) / sizeof(*brow), colors[COLOR_BROWS], 3, false, side > 0);
+        if (hearts) {
+            lv_area_t love = {eye - 22, y + 26, eye + 22, y + 65};
+            FaceCurve_Draw(context, &love, heart, sizeof(heart) / sizeof(*heart), colors[COLOR_EYES], 3, true, side > 0);
+        } else {
+            HintShape(context, (lv_area_t){eye - 18, y + 22, eye + 18, y + 74}, LV_RADIUS_CIRCLE, colors[COLOR_EYES]);
+            HintShape(context, (lv_area_t){eye - 7, y + 38, eye + 7, y + 58}, LV_RADIUS_CIRCLE,
+                Face_PupilColor(colors[COLOR_EYES]));
+        }
+        int cheek = x + side * 65;
+        HintShape(context, (lv_area_t){cheek - 16, y + 81, cheek + 16, y + 93}, LV_RADIUS_CIRCLE, colors[COLOR_CHEEKS]);
+    }
+    if (mouth) {
+        int half = (int)LV_MIN(mouth, 12);
+        HintShape(context, (lv_area_t){x - 18, y + 100 - half, x + 18, y + 100 + half}, LV_RADIUS_CIRCLE,
+            colors[COLOR_EXPRESSION]);
+    } else {
+        lv_area_t lip = {x - 20, y + 94, x + 20, y + 108};
+        FaceCurve_Draw(context, &lip, smile, sizeof(smile) / sizeof(*smile), colors[COLOR_EXPRESSION], 4, false, false);
+    }
 }
 
 static void HintGear(lv_draw_ctx_t *context, lv_point_t center, lv_color_t color)

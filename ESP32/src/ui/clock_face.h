@@ -1,11 +1,18 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <time.h>
 #include "lvgl.h"
 
 /* Вид циферблата выбирает размер времени, подробный вид добавляет обод секунд. */
 void ClockFace_Build(lv_obj_t *screen);
+/* Повторный вход сразу показывает часы. */
+void ClockFace_ResetTransition(void);
+/* Пока виды сменяются, графическая задача рисует чаще. */
+bool ClockFace_Animating(void);
+/* Общая непрозрачность содержимого в текущем кадре. */
+lv_opa_t ClockFace_Opacity(void);
 /* Возвращает признак показа крупной погоды с малым временем. */
 bool ClockFace_Update(lv_obj_t *screen, const struct tm *date, bool valid, bool text_font, bool show_weather,
-    bool weather_focus);
+    bool weather_focus, int64_t now_ms);

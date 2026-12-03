@@ -503,6 +503,12 @@ static void SendSpeechClip(void)
         App_SendSpeech(app);
 }
 
+static void ChangeSpeechKind(void)
+{
+    if (!screen_loading && !touch.skip_click && target == SPEECH_PAGE && App_CanSendSpeech(app))
+        app->speech_kind = app->speech_kind == SPEECH_MESSAGE_WISH ? SPEECH_MESSAGE_AUTO : app->speech_kind + 1;
+}
+
 static bool NameInputAllowed(void)
 {
     return !screen_loading && !touch.skip_click && target == PET_NAME_PAGE;
@@ -751,7 +757,7 @@ static void Build(Page_t id)
         return;
     }
     if (id == SPEECH_PAGE) {
-        SpeechScreen_Build(view->root, ToggleSpeechCapture, ToggleSpeechReplay, SendSpeechClip);
+        SpeechScreen_Build(view->root, ToggleSpeechCapture, ToggleSpeechReplay, SendSpeechClip, ChangeSpeechKind);
         return;
     }
     if (id == PET_NAME_PAGE) {
@@ -1392,7 +1398,14 @@ static void Refresh(View_t *view, int64_t now)
         if (!touch.down)
             weather_focus = (flags & UTILITY_CLOCK_SLIDESHOW) && ((now - clock_slide_started_ms) / period_ms) % 2;
         clock_weather_focus = ClockFace_Update(view->root, date, app->sensors.clock_valid,
-            (flags & UTILITY_CLOCK_TEXT) != 0, (flags & UTILITY_CLOCK_NO_WEATHER) == 0, weather_focus);
+            (flags & UTILITY_CLOCK_TEXT) != 0, (flags & UTILITY_CLOCK_NO_WEATHER) == 0, weather_focus, now);
+        lv_obj_t *clock_details[] = {clock_power.object, view->value.object, view->detail.object,
+            lv_obj_get_parent(view->action.object), clock_alarm_button}; // Подписи и кнопки по позиции
+        lv_opa_t opacity = ClockFace_Opacity();
+        for (unsigned index = 0; index < sizeof(clock_details) / sizeof(*clock_details); ++index) {
+            if (lv_obj_get_style_opa(clock_details[index], LV_PART_MAIN) != opacity)
+                lv_obj_set_style_opa(clock_details[index], opacity, LV_PART_MAIN);
+        }
         Visible(clock_power.object, !clock_weather_focus && Setting_Value(&app->settings, SET_DETAIL));
         Visible(view->value.object, !clock_weather_focus);
         Visible(view->detail.object, !clock_weather_focus);
@@ -1683,6 +1696,7 @@ void Ui_Update(void)
         if (page == CLOCK) {
             clock_slide_started_ms = now;
             clock_weather_focus = false;
+            ClockFace_ResetTransition();
         }
         if (page == WEATHER_PAGE)
             WeatherScreen_SetCompact((app->settings.utility_flags & UTILITY_WEATHER_COMPACT) != 0);
@@ -1749,10 +1763,17 @@ void Ui_Update(void)
             .playback_allowed = app->audio.ready && app->audio.mode == AUDIO_QUIET && !app->alarms.ringing };
         PersonalScreen_Update(&snapshot);
     }
-    else if (page == SPEECH_PAGE)
+    else if (page == SPEECH_PAGE) {
+        uint32_t palette[PET_COLOR_COUNT]; // Текущие цвета по деталям лица
+        Settings_GetPalette(&app->settings, palette);
+        SpeechMessageKind_t kind = app->speech_reply_kind == SPEECH_MESSAGE_AUTO ?
+            app->speech_kind : app->speech_reply_kind;
         SpeechScreen_Show(App_SpeechStatus(app), app->audio.level, app->audio.speech_ms,
-            app->audio.speech_playing, App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer);
+            app->audio.speech_playing, App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer,
+            app->speech_kind, kind == SPEECH_MESSAGE_WISH, palette);
+    }
     else
         Refresh(&pages[page], now);
-    next_frame = now + (page == FACE ? 16 : page == DIAGNOSTICS ? 500 : 80);
+    bool animated = page == SPEECH_PAGE || (page == CLOCK && ClockFace_Animating());
+    next_frame = now + (page == FACE ? 16 : animated ? 25 : page == DIAGNOSTICS ? 500 : 80);
 }
