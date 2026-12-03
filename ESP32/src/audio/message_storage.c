@@ -70,17 +70,23 @@ static MessageArchiveResult_t MatchVoice(const char *path, const uint8_t *wav, s
 /* Каждый временный файл принадлежит текущему вызову только после успешного O_EXCL. */
 static int CreateVoiceTemp(const char *path, char temporary[STORAGE_PATH_BYTES])
 {
+    int bytes = snprintf(temporary, STORAGE_PATH_BYTES, "%s.part00", path);
+    if (bytes <= 0 || bytes >= STORAGE_PATH_BYTES)
+        return -1;
     for (unsigned slot = 0; slot < STORAGE_TEMP_SLOTS; ++slot) {
-        int bytes = snprintf(temporary, STORAGE_PATH_BYTES, "%s.part%02u", path, slot);
-        if (bytes <= 0 || bytes >= STORAGE_PATH_BYTES)
-            break;
+        temporary[bytes - 2] = '0' + slot / 10;
+        temporary[bytes - 1] = '0' + slot % 10;
         int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0666);
-        if (fd >= 0)
+        if (fd >= 0 || errno != EEXIST)
             return fd;
-        if (errno != EEXIST)
-            break;
     }
-    return -1;
+
+    /* Единственный владелец microSD повторно использует черновик после исчерпания имен. */
+    temporary[bytes - 2] = temporary[bytes - 1] = '0';
+    struct stat status;
+    if (stat(temporary, &status) || !S_ISREG(status.st_mode) || unlink(temporary))
+        return -1;
+    return open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0666);
 }
 
 static bool WriteVoiceTemp(int fd, const uint8_t *wav, size_t size)

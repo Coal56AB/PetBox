@@ -106,6 +106,23 @@ int main(void)
     Remove(directory, "a-436c6970.WAV");
     Remove(directory, "a-636c6970.WAV.part00");
     Remove(directory, "a-636c6970.WAV");
+
+    /* Заполненные имена после перезапусков не блокируют повторную доставку. */
+    char temporary[32]; // Имя черновика по позиции символа
+    for (unsigned slot = 0; slot < 32; ++slot) {
+        snprintf(temporary, sizeof(temporary), "a-636c6970.WAV.part%02u", slot);
+        Write(directory, temporary, stale, sizeof(stale));
+    }
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav)) == MESSAGE_ARCHIVE_OK);
+    AssertFile(directory, "a-636c6970.WAV", wav, sizeof(wav));
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav)) == MESSAGE_ARCHIVE_DUPLICATE);
+    for (unsigned slot = 1; slot < 32; ++slot) {
+        snprintf(temporary, sizeof(temporary), "a-636c6970.WAV.part%02u", slot);
+        AssertFile(directory, temporary, stale, sizeof(stale));
+        Remove(directory, temporary);
+    }
+    Remove(directory, "a-636c6970.WAV");
+    Remove(directory, "0000000000000001-41.msg");
     assert(!rmdir(directory) && !rmdir(scratch));
     puts("Message storage OK");
     return 0;
