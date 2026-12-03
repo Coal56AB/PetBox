@@ -327,6 +327,12 @@ static void UpdateWifiPower(void)
 /* Отключение освобождает драйвер и интерфейсы, общая служба lwIP остается */
 static bool StopRadio(bool forget)
 {
+    /* Сокеты могут завершиться внутри esp_wifi_stop, поэтому снимок меняется до остановки драйвера. */
+    if (status.phase == NETWORK_ONLINE) {
+        status.phase = NETWORK_OFF;
+        status.home_ip[0] = '\0';
+        xQueueOverwrite(snapshots, &status);
+    }
     if (driver_ready)
         RestoreWifiPower();
     EndSetup();
