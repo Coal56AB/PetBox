@@ -457,8 +457,12 @@
         updateSubmit();
         if (state.pending)
             notice.textContent = 'Ожидает подтверждения устройства';
-        else if (queued && state.last_result?.id === queued)
-            notice.textContent = state.last_result.saved ? 'Настройка сохранена' : 'Устройство не сохранило настройку';
+        else if (state.last_result) {
+            const ownRequest = state.last_result.id === queued;
+            notice.textContent = state.last_result.saved ?
+                (ownRequest ? 'Настройка сохранена' : 'Последняя настройка сохранена') :
+                (ownRequest ? 'Устройство не сохранило настройку' : 'Последняя настройка не сохранена');
+        }
         else
             notice.textContent = state.values ? '' : 'Ожидает первый снимок устройства';
     }
