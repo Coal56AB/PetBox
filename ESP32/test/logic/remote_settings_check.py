@@ -16,6 +16,7 @@ SOURCE = Path(__file__).resolve().parents[2] / "tools" / "remote_settings.py"
 SERVICE = runpy.run_path(str(SOURCE))
 ORIGIN = "https://settings.example.net:9444"
 VALUES = dict(brightness=65, volume=45, sensitivity=50, sleep=5, sounds=1, dnd=0, temperament=1)
+CAPABILITIES = dict(supports_pet_name=True, supports_alarms=True, supports_weather_place=True)
 SECRETS = {
     "owner-one": "local-test-owner-secret-one", "owner-two": "local-test-owner-secret-two",
     "device-one": "local-test-device-token-one", "device-two": "local-test-device-token-two",
@@ -112,9 +113,9 @@ class RemoteSettingsCheck(unittest.TestCase):
             _, queued = self.queue("owner-one", "volume", 35)
             job = queued["pending"]
             self.assertEqual(self.request("device-one", "GET", "/api/device/settings"),
-                             (200, dict(queued, supports_pet_name=True, supports_alarms=True)))
+                             (200, dict(queued, **CAPABILITIES)))
             self.assertEqual(self.request("device-two", "GET", "/api/device/settings"),
-                             (200, {"pending": None, "supports_pet_name": True, "supports_alarms": True}))
+                             (200, dict(pending=None, **CAPABILITIES)))
             self.assertEqual(self.publish("device-two", dict(two, volume=35), job["id"])[0], 409)
             self.assertEqual(self.settings("owner-two")["values"], two)
             self.assertEqual(self.settings("owner-one")["pending"], job)
@@ -151,7 +152,7 @@ class RemoteSettingsCheck(unittest.TestCase):
         with self.server():
             self.assertEqual(self.settings("owner-one")["values"], VALUES)
             self.assertEqual(self.request("device-one", "GET", "/api/device/settings"),
-                             (200, dict(first, supports_pet_name=True, supports_alarms=True)))
+                             (200, dict(first, **CAPABILITIES)))
             old_id = first["pending"]["id"]
             actual = dict(VALUES, brightness=55)
             self.assertEqual(self.publish("device-one", actual, old_id)[0], 200)
@@ -244,12 +245,51 @@ class RemoteSettingsCheck(unittest.TestCase):
 
         with self.server():
             self.assertEqual(self.request("device-one", "GET", "/api/device/settings"),
-                             (200, dict(queued, supports_pet_name=True, supports_alarms=True)))
+                             (200, dict(queued, **CAPABILITIES)))
             self.assertEqual(self.publish("device-one", VALUES, job)[0], 409)
             self.assertEqual(self.publish("device-one", snapshot, job)[0], 409)
             updated = dict(snapshot, alarm_2=changed)
             self.assertEqual(self.publish("device-one", updated, job)[0], 200)
             self.assertEqual(self.settings("owner-one")["values"], updated)
+            self.assertEqual(self.settings("owner-one")["last_result"], {"id": job, "saved": True})
+
+    def test_weather_place_snapshot_bounds_and_pending_command(self):
+        place = dict(lat=5974, lon=3032, name="Санкт-Петербург", country="RU")
+        legacy = dict(place, name="", country="")
+        for bad in (None, {}, dict(place, extra="district"), dict(place, lat=-9001), dict(place, lon=18001),
+                    dict(place, lat=59.74), dict(place, lon=True), dict(place, name=""),
+                    dict(place, name="Я" * 33), dict(place, name="A\nB"), dict(place, name="A\x7fB"),
+                    dict(place, name="A\x85B"), dict(place, name="A\ud800B"),
+                    dict(place, country="ru"), dict(place, country="RUS"), dict(place, country=False)):
+            self.assertFalse(SERVICE["valid_setting"]("weather_place", bad), repr(bad))
+        edge = dict(place, lat=-9000, lon=18000, name="Я" * 32, country="")
+        self.assertTrue(SERVICE["valid_setting"]("weather_place", edge))
+
+        with self.server():
+            headers = {}
+            self.assertEqual(self.request(None, "GET", "/settings", reply_headers=headers)[0], 200)
+            self.assertIn("connect-src 'self' https://photon.komoot.io;", headers["Content-Security-Policy"])
+            self.assertEqual(self.publish("device-one")[0], 200)
+            self.assertEqual(self.queue("owner-one", "weather_place", place)[0], 409)
+            self.assertEqual(self.publish("device-one", dict(VALUES, weather_place=None))[0], 200)
+            self.assertIsNone(self.settings("owner-one")["values"]["weather_place"])
+            self.assertEqual(self.publish("device-two", dict(VALUES, weather_place=legacy))[0], 200)
+            self.assertEqual(self.settings("owner-two")["values"]["weather_place"], legacy)
+            self.assertEqual(self.queue("owner-one", "weather_place", legacy)[0], 400)
+            self.assertEqual(self.queue("owner-one", "weather_place", None)[0], 400)
+            code, queued = self.queue("owner-one", "weather_place", place)
+            self.assertEqual(code, 202)
+            job = queued["pending"]["id"]
+            self.assertEqual(self.queue("owner-one", "weather_place", place), (202, queued))
+            self.assertIsNone(self.settings("owner-two")["pending"])
+
+        with self.server():
+            self.assertEqual(self.request("device-one", "GET", "/api/device/settings"),
+                             (200, dict(queued, **CAPABILITIES)))
+            self.assertEqual(self.publish("device-one", dict(VALUES, weather_place=legacy), job)[0], 409)
+            self.assertEqual(self.publish("device-one", VALUES, job)[0], 409)
+            self.assertEqual(self.publish("device-one", dict(VALUES, weather_place=place), job)[0], 200)
+            self.assertEqual(self.settings("owner-one")["values"]["weather_place"], place)
             self.assertEqual(self.settings("owner-one")["last_result"], {"id": job, "saved": True})
 
     def register_pair(self, device, code, origin=None):

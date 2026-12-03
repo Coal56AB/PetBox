@@ -1,6 +1,7 @@
 #include "remote_settings.h"
 
 #include <inttypes.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include "app/messages.h"
@@ -14,15 +15,23 @@
 #include "freertos/task.h"
 #include "network.h"
 #include "network_https.h"
+#include "weather_service.h"
 
 enum { URL_BYTES = 272, TOKEN_BYTES = 97, RESPONSE_BYTES = 384, POLL_MS = 4000, SAVE_POLL_MS = 250, SNAPSHOT_MS = 30000 };
 enum { PAIR_LIFETIME_MS = 300000, PAIR_CLOCK_WAIT_MS = 20000 };
-enum { ALARM_JSON_BYTES = 96 };
+enum { SNAPSHOT_JSON_BYTES = 1024 };
 
 typedef struct {
     const char *key; // Имя настройки в HTTPS
     Setting_t id; // Параметр общей очереди настроек
 } RemoteField_t;
+
+typedef struct {
+    int latitude; // Сотые доли градуса
+    int longitude; // Сотые доли градуса
+    char name[WEATHER_PLACE_BYTES]; // UTF-8 по позиции байта
+    char country[WEATHER_COUNTRY_BYTES]; // Код страны по позиции байта
+} RemotePlace_t;
 
 static const RemoteField_t fields[] = { // Порядок значений снимка
     {"brightness", SET_LIGHT}, {"volume", SET_VOLUME}, {"sensitivity", SET_SENSE},
@@ -38,6 +47,7 @@ typedef struct {
     char url[URL_BYTES]; // Адрес HTTPS API настроек
     char *ca; // Локальный доверенный сертификат PEM либо NULL
     char response[RESPONSE_BYTES]; // Байты временного JSON-ответа
+    char payload[SNAPSHOT_JSON_BYTES]; // Байты снимка для HTTPS
     uint64_t job; // ID текущей удаленной команды либо 0
     uint32_t serial; // Номер команды в локальной очереди либо 0
     Setting_t setting; // Текущий параметр команды, SET_COUNT означает имя
@@ -45,8 +55,11 @@ typedef struct {
     char name[PET_NAME_BYTES]; // UTF-8 по позиции байта
     AlarmConfig_t alarm; // Снимок изменяемого расписания
     unsigned alarm_slot; // Номер будильника либо ALARM_COUNT без расписания
+    RemotePlace_t place; // Место прогноза в текущей команде
+    bool weather_change; // Команда передается владельцу прогноза
     bool supports_pet_name; // Сервер принимает имя в снимке
     bool supports_alarms; // Сервер принимает расписания в снимке
+    bool supports_weather; // Сервер принимает место прогноза в снимке
     bool complete, saved; // Состояние локального изменения и записи NVS
     int64_t report_at; // Срок следующего снимка, мс с запуска
 } RemoteSettings_t;
@@ -174,6 +187,51 @@ static bool DecodeAlarm(RemoteSettings_t *remote, const char *key, const cJSON *
     return false;
 }
 
+static bool PlaceText(const char *text, size_t capacity)
+{
+    size_t size = strnlen(text, capacity);
+    if (size == capacity)
+        return false;
+    for (size_t index = 0; index < size; ++index) {
+        unsigned byte = (unsigned char)text[index];
+        unsigned next = index + 1 < size ? (unsigned char)text[index + 1] : 0;
+        if (byte < 32 || byte == 127 || (byte == 0xc2 && next >= 128 && next < 160))
+            return false;
+    }
+    return true;
+}
+
+static bool PlaceCountry(const char *country)
+{
+    return !country[0] || (strnlen(country, WEATHER_COUNTRY_BYTES) == 2 &&
+        country[0] >= 'A' && country[0] <= 'Z' && country[1] >= 'A' && country[1] <= 'Z');
+}
+
+static bool Coordinate(const cJSON *object, const char *key, int limit, int *out)
+{
+    const cJSON *value = cJSON_GetObjectItemCaseSensitive(object, key);
+    if (!cJSON_IsNumber(value) || value->valuedouble < -limit || value->valuedouble > limit ||
+            (double)(int)value->valuedouble != value->valuedouble)
+        return false;
+    *out = (int)value->valuedouble;
+    return true;
+}
+
+static bool DecodePlace(RemotePlace_t *place, const cJSON *value)
+{
+    const cJSON *name = cJSON_GetObjectItemCaseSensitive(value, "name");
+    const cJSON *country = cJSON_GetObjectItemCaseSensitive(value, "country");
+    if (!cJSON_IsObject(value) || !cJSON_IsString(name) || !name->valuestring[0] ||
+            !PlaceText(name->valuestring, sizeof(place->name)) || !cJSON_IsString(country) ||
+            !PlaceCountry(country->valuestring) ||
+            !Coordinate(value, "lat", WEATHER_LAT_LIMIT, &place->latitude) ||
+            !Coordinate(value, "lon", WEATHER_LON_LIMIT, &place->longitude))
+        return false;
+    strlcpy(place->name, name->valuestring, sizeof(place->name));
+    strlcpy(place->country, country->valuestring, sizeof(place->country));
+    return true;
+}
+
 /* Сетевая команда использует тот же диапазон и сохранение, что локальная. */
 static bool DecodeJob(RemoteSettings_t *remote, size_t size)
 {
@@ -181,10 +239,12 @@ static bool DecodeJob(RemoteSettings_t *remote, size_t size)
     if (cJSON_IsObject(root)) {
         bool supports_name = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "supports_pet_name"));
         bool supports_alarms = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "supports_alarms"));
+        bool supports_weather = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "supports_weather_place"));
         if (remote->report_at == INT64_MAX || supports_name != remote->supports_pet_name ||
-                supports_alarms != remote->supports_alarms) {
+                supports_alarms != remote->supports_alarms || supports_weather != remote->supports_weather) {
             remote->supports_pet_name = supports_name;
             remote->supports_alarms = supports_alarms;
+            remote->supports_weather = supports_weather;
             remote->report_at = 0;
         }
     }
@@ -199,6 +259,7 @@ static bool DecodeJob(RemoteSettings_t *remote, size_t size)
         remote->complete = true;
         remote->saved = false;
         remote->alarm_slot = ALARM_COUNT;
+        remote->weather_change = false;
         if (remote->supports_pet_name && !strcmp(name->valuestring, "pet_name") &&
                 cJSON_IsString(value) && Settings_PetNameValid(value->valuestring)) {
             remote->setting = SET_COUNT;
@@ -220,62 +281,132 @@ static bool DecodeJob(RemoteSettings_t *remote, size_t size)
         }
         else if (DecodeAlarm(remote, name->valuestring, value))
             remote->complete = false;
+        else if (remote->supports_weather && !strcmp(name->valuestring, "weather_place") &&
+                DecodePlace(&remote->place, value)) {
+            remote->weather_change = true;
+            remote->complete = false;
+        }
     }
     cJSON_Delete(root);
     return valid;
 }
 
-static bool AlarmsJson(const AlarmConfig_t alarms[ALARM_COUNT], char *json, size_t capacity)
+static bool AppendJson(RemoteSettings_t *remote, size_t *offset, const char *format, ...)
 {
-    size_t offset = 0;
+    size_t available = sizeof(remote->payload) - *offset;
+    va_list arguments;
+    va_start(arguments, format);
+    int length = vsnprintf(remote->payload + *offset, available, format, arguments);
+    va_end(arguments);
+    if (length < 0 || (size_t)length >= available)
+        return false;
+    *offset += length;
+    return true;
+}
+
+static bool AlarmsJson(RemoteSettings_t *remote, size_t *offset, const AlarmConfig_t alarms[ALARM_COUNT])
+{
     for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
         const AlarmConfig_t *alarm = &alarms[slot];
-        int length = snprintf(json + offset, capacity - offset,
+        if (!AppendJson(remote, offset,
             ",\"%s\":{\"hour\":%u,\"minute\":%u,\"days\":%u,\"volume\":%u,\"enabled\":%u}",
-            alarm_keys[slot], alarm->hour, alarm->minute, alarm->days, alarm->volume, alarm->enabled);
-        if (length < 0 || (size_t)length >= capacity - offset)
+            alarm_keys[slot], alarm->hour, alarm->minute, alarm->days, alarm->volume, alarm->enabled))
             return false;
-        offset += length;
     }
     return true;
 }
 
-static bool Report(RemoteSettings_t *remote, const NetworkHttpsAuth_t *auth, const Settings_t *settings)
+static bool WeatherJson(RemoteSettings_t *remote, size_t *offset, const WeatherStatus_t *weather)
+{
+    if (!weather->configured)
+        return AppendJson(remote, offset, ",\"weather_place\":null");
+    if (!AppendJson(remote, offset, ",\"weather_place\":{\"lat\":%d,\"lon\":%d,\"name\":",
+            weather->latitude_cdeg, weather->longitude_cdeg))
+        return false;
+    const char *name = PlaceText(weather->place, sizeof(weather->place)) ? weather->place : "";
+    cJSON *string = cJSON_CreateString(name);
+    bool encoded = string && cJSON_PrintPreallocated(string, remote->payload + *offset,
+        sizeof(remote->payload) - *offset, false);
+    cJSON_Delete(string);
+    if (!encoded)
+        return false;
+    *offset += strlen(remote->payload + *offset);
+    return AppendJson(remote, offset, ",\"country\":\"%s\"}",
+        PlaceCountry(weather->country) ? weather->country : "");
+}
+
+static bool Report(RemoteSettings_t *remote, const NetworkHttpsAuth_t *auth, const Settings_t *settings,
+    const WeatherStatus_t *weather)
 {
     char id[24] = "null"; // ID подтверждения по позиции цифры либо null
     if (remote->job)
         snprintf(id, sizeof(id), "%" PRIu64, remote->job);
-    char name[PET_NAME_BYTES + 16] = ""; // Необязательное поле по позиции байта JSON
-    /* Допустимое имя состоит из букв, цифр и пробелов без управляющих символов JSON. */
-    if (remote->supports_pet_name && Settings_PetNameValid(settings->pet_name))
-        snprintf(name, sizeof(name), ",\"pet_name\":\"%s\"", settings->pet_name);
-    char alarms[ALARM_COUNT * ALARM_JSON_BYTES + 1] = ""; // Расписания по позиции байта JSON
-    if (remote->supports_alarms && !AlarmsJson(settings->alarms, alarms, sizeof(alarms)))
+    size_t bytes = 0;
+    if (!AppendJson(remote, &bytes, "{\"values\":{"))
         return false;
-    char json[256 + sizeof(name) + sizeof(alarms)]; // Снимок полей по позиции байта JSON
-    int bytes = snprintf(json, sizeof(json), "{\"values\":{\"brightness\":%u,\"volume\":%u,\"sensitivity\":%u,"
-        "\"sleep\":%u,\"sounds\":%u,\"dnd\":%u,\"temperament\":%u%s%s},\"applied\":%s,\"saved\":%s}",
-        Setting_Value(settings, SET_LIGHT), Setting_Value(settings, SET_VOLUME), Setting_Value(settings, SET_SENSE),
-        Setting_Value(settings, SET_SLEEP), Setting_Value(settings, SET_SOUNDS), Setting_Value(settings, SET_DND),
-        Setting_Value(settings, SET_TEMPERAMENT), name, alarms, id, remote->saved ? "true" : "false");
-    if (bytes < 0 || (size_t)bytes >= sizeof(json))
+    for (size_t index = 0; index < sizeof(fields) / sizeof(*fields); ++index) {
+        if (!AppendJson(remote, &bytes, "%s\"%s\":%u", index ? "," : "", fields[index].key,
+                Setting_Value(settings, fields[index].id)))
+            return false;
+    }
+    /* Допустимое имя питомца не содержит символов, экранируемых в JSON. */
+    if (remote->supports_pet_name && Settings_PetNameValid(settings->pet_name) &&
+            !AppendJson(remote, &bytes, ",\"pet_name\":\"%s\"", settings->pet_name))
+        return false;
+    if (remote->supports_alarms && !AlarmsJson(remote, &bytes, settings->alarms))
+        return false;
+    if (remote->supports_weather && !WeatherJson(remote, &bytes, weather))
+        return false;
+    if (!AppendJson(remote, &bytes, "},\"applied\":%s,\"saved\":%s}", id, remote->saved ? "true" : "false"))
         return false;
     int status;
     size_t size;
-    NetworkHttpsPayload_t payload = { .content_type = "application/json", .data = json, .data_size = (size_t)bytes };
+    NetworkHttpsPayload_t payload = { .content_type = "application/json", .data = remote->payload, .data_size = bytes };
     NetworkHttpsResult_t reply = NetworkHttps_SendAuth(remote->url, true, auth, &payload, remote->response,
         sizeof(remote->response), &size, &status);
     /* После сброса серверной очереди устройство заново читает ожидающую команду. */
     return reply == NETWORK_HTTPS_OK || (remote->job && status == 409);
 }
 
-static bool Matches(const RemoteSettings_t *remote, const Settings_t *settings)
+static bool Matches(const RemoteSettings_t *remote, const Settings_t *settings, const WeatherStatus_t *weather)
 {
+    if (remote->weather_change)
+        return weather->configured && weather->latitude_cdeg == remote->place.latitude &&
+            weather->longitude_cdeg == remote->place.longitude && !strcmp(weather->place, remote->place.name) &&
+            !strcmp(weather->country, remote->place.country);
     if (remote->alarm_slot < ALARM_COUNT)
         return !memcmp(&settings->alarms[remote->alarm_slot], &remote->alarm, sizeof(remote->alarm));
     if (remote->setting == SET_COUNT)
         return !strcmp(settings->pet_name, remote->name);
     return Setting_Value(settings, remote->setting) == remote->value;
+}
+
+static void Apply(RemoteSettings_t *remote, Settings_t *settings, const WeatherStatus_t *weather)
+{
+    if (!remote->serial) {
+        if (remote->weather_change)
+            Weather_SetNamedLocation(remote->place.latitude, remote->place.longitude, remote->place.name,
+                remote->place.country, &remote->serial);
+        else if (remote->alarm_slot < ALARM_COUNT)
+            SettingsBrowser_RequestAlarm(remote->alarm_slot, remote->alarm, &remote->serial);
+        else if (remote->setting == SET_COUNT)
+            SettingsBrowser_RequestPetName(remote->name, &remote->serial);
+        else
+            SettingsBrowser_Request(remote->setting, remote->value, &remote->serial);
+        return;
+    }
+    if (remote->weather_change) {
+        if (!weather->location_serial || (int32_t)(weather->location_serial - remote->serial) < 0)
+            return;
+        remote->saved = weather->location_serial == remote->serial && weather->location_saved;
+    }
+    else {
+        if (!SettingsBrowser_Result(remote->serial, &remote->saved))
+            return;
+        SettingsBrowser_Snapshot(settings);
+    }
+    remote->serial = 0;
+    remote->complete = true;
 }
 
 static void RemoteTask(void *context)
@@ -298,25 +429,15 @@ static void RemoteTask(void *context)
         }
         if (online && SettingsBrowser_Snapshot(&settings)) {
             int64_t now = esp_timer_get_time() / 1000;
-            if (remote->job && !remote->complete) {
-                if (!remote->serial) {
-                    if (remote->alarm_slot < ALARM_COUNT)
-                        SettingsBrowser_RequestAlarm(remote->alarm_slot, remote->alarm, &remote->serial);
-                    else if (remote->setting == SET_COUNT)
-                        SettingsBrowser_RequestPetName(remote->name, &remote->serial);
-                    else
-                        SettingsBrowser_Request(remote->setting, remote->value, &remote->serial);
-                }
-                else if (SettingsBrowser_Result(remote->serial, &remote->saved)) {
-                    SettingsBrowser_Snapshot(&settings);
-                    remote->serial = 0;
-                    remote->complete = true;
-                }
-            }
+            WeatherStatus_t weather = {0};
+            if (remote->supports_weather)
+                Weather_Status(&weather);
+            if (remote->job && !remote->complete)
+                Apply(remote, &settings, &weather);
             if (remote->complete || (!remote->job && now >= remote->report_at)) {
                 if (remote->saved)
-                    remote->saved = Matches(remote, &settings);
-                bool sent = Report(remote, &auth, &settings);
+                    remote->saved = Matches(remote, &settings, &weather);
+                bool sent = Report(remote, &auth, &settings, &weather);
                 if (sent) {
                     remote->job = 0;
                     remote->complete = false;

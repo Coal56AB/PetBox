@@ -27,7 +27,11 @@ PET_NAME = re.compile(r"[A-Za-z0-9А-Яа-яЁё]+(?: [A-Za-z0-9А-Яа-яЁё]+
 ALARM_SETTINGS = {"alarm_1", "alarm_2", "alarm_3"}
 ALARM_RANGES = {"hour": (0, 23), "minute": (0, 59), "days": (0, 127),
                 "volume": (0, 100), "enabled": (0, 1)}
-OPTIONAL_SETTINGS = ALARM_SETTINGS | {PET_NAME_SETTING}
+WEATHER_SETTING = "weather_place"
+WEATHER_KEYS = {"lat", "lon", "name", "country"}
+WEATHER_NAME_INVALID = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+COUNTRY_CODE = re.compile(r"[A-Z]{2}")
+OPTIONAL_SETTINGS = ALARM_SETTINGS | {PET_NAME_SETTING, WEATHER_SETTING}
 DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,36}")
 OWNER_NAME = re.compile(r"[A-Za-z0-9._-]{1,48}")
 PASSWORD_HASH = re.compile(r"pbkdf2_sha256\$600000\$([a-f0-9]{32})\$([a-f0-9]{64})")
@@ -75,11 +79,25 @@ def valid_integer(value, bounds):
     return type(value) is int and bounds[0] <= value <= bounds[1]
 
 
-def valid_setting(setting, value):
+def valid_weather(value, allow_legacy):
+    if value is None:
+        return allow_legacy
+    if not isinstance(value, dict) or value.keys() != WEATHER_KEYS:
+        return False
+    name, country = value["name"], value["country"]
+    return (valid_integer(value["lat"], (-9000, 9000)) and valid_integer(value["lon"], (-18000, 18000)) and
+            isinstance(name, str) and (allow_legacy or bool(name)) and WEATHER_NAME_INVALID.search(name) is None and
+            len(name.encode("utf-8")) <= 64 and
+            isinstance(country, str) and (not country or COUNTRY_CODE.fullmatch(country) is not None))
+
+
+def valid_setting(setting, value, snapshot=False):
     if not isinstance(setting, str):
         return False
     if setting == PET_NAME_SETTING:
         return isinstance(value, str) and len(value) <= 12 and PET_NAME.fullmatch(value) is not None
+    if setting == WEATHER_SETTING:
+        return valid_weather(value, snapshot)
     if setting in ALARM_SETTINGS:
         return (isinstance(value, dict) and value.keys() == ALARM_RANGES.keys() and
                 all(valid_integer(value[key], bounds) for key, bounds in ALARM_RANGES.items()))
@@ -90,7 +108,7 @@ def valid_setting(setting, value):
 def valid_snapshot(values):
     return (isinstance(values, dict) and SETTING_RANGES.keys() <= values.keys() and
             (not ALARM_SETTINGS.intersection(values) or ALARM_SETTINGS <= values.keys()) and
-            all(valid_setting(key, value) for key, value in values.items()))
+            all(valid_setting(key, value, snapshot=True) for key, value in values.items()))
 
 
 def validate_origin(origin):
@@ -249,7 +267,8 @@ class SettingsStore:
 
     def next(self, device):
         with self.database() as db:
-            return {"pending": self.pending(db, device), "supports_pet_name": True, "supports_alarms": True}
+            return {"pending": self.pending(db, device), "supports_pet_name": True,
+                    "supports_alarms": True, "supports_weather_place": True}
 
     def queue(self, device, setting, value):
         with self.database(write=True) as db:
@@ -262,7 +281,7 @@ class SettingsStore:
                 if current["setting"] == setting and current["value"] == value:
                     return current
                 fail(409, "pending")
-            # JSON сохраняет структуру будильника и строковое имя в числовом столбце SQLite.
+            # JSON сохраняет составные настройки и строковое имя в числовом столбце SQLite.
             stored_value = json.dumps(value, ensure_ascii=False) if setting in OPTIONAL_SETTINGS else value
             cursor = db.execute("INSERT INTO pending(device,setting,value) VALUES(?,?,?)",
                                 (device, setting, stored_value))
@@ -303,7 +322,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                         "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+                         "connect-src 'self' https://photon.komoot.io; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
         super().end_headers()
 
     def respond(self, status, data, kind="application/json; charset=utf-8", role=None, session=None):

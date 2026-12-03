@@ -16,7 +16,7 @@
     button, select, input { font: inherit; padding: .6rem .8rem; color: inherit; background: #2b263c; border: 1px solid #6b617c; border-radius: .4rem; }
     button { background: #4a356a; }
     button:disabled { opacity: .65; }
-    #alarm-editor { display: grid; min-width: 0; gap: .75rem; margin: 0; padding: 0; border: 0; }
+    #alarm-editor, #weather-editor { display: grid; min-width: 0; gap: .75rem; margin: 0; padding: 0; border: 0; }
     .alarm-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .65rem; }
     .alarm-fields input { min-width: 0; }
     .alarm-enabled { display: flex; align-items: center; gap: .55rem; }
@@ -24,8 +24,13 @@
     #alarm-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .3rem; }
     #alarm-days label { justify-items: center; padding: .5rem 0; background: #232031; border-radius: .4rem; }
     #alarm-once { color: #cbc4d7; margin: 0; }
+    #weather-results { display: grid; gap: .4rem; margin: 0; padding: 0; list-style: none; }
+    #weather-results button { width: 100%; text-align: left; background: #2b263c; }
+    #weather-results button[aria-pressed=true] { border-color: #b69ed5; background: #4a356a; }
+    #weather-results small { display: block; color: #cbc4d7; }
+    #weather-status { color: #cbc4d7; margin: 0; min-height: 1.5em; }
     #notice { min-height: 1.5em; overflow-wrap: anywhere; }
-    [hidden], #alarm-editor[hidden] { display: none; }
+    [hidden], #alarm-editor[hidden], #weather-editor[hidden], #weather-results[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -52,6 +57,14 @@
                 <div id="alarm-days" role="group" aria-label="Дни недели"></div>
                 <p id="alarm-once">Разовый будильник</p>
             </fieldset>
+            <fieldset id="weather-editor" hidden disabled>
+                <label>Страна <input id="weather-country" list="weather-countries" placeholder="Любая" autocomplete="off"></label>
+                <datalist id="weather-countries"></datalist>
+                <label>Город или район <input id="weather-city" type="search" maxlength="64" autocomplete="off"></label>
+                <button id="weather-search" type="button">Найти</button>
+                <ul id="weather-results" aria-label="Результаты поиска" hidden></ul>
+                <p id="weather-status" role="status" hidden></p>
+            </fieldset>
             <button id="submit" disabled>Сохранить</button>
         </form>
     </section>
@@ -61,7 +74,8 @@
     const labels = {
         brightness: 'Яркость', volume: 'Громкость', sensitivity: 'Чувствительность',
         sleep: 'Засыпание через', sounds: 'Звуки', dnd: 'Не беспокоить', temperament: 'Характер',
-        pet_name: 'Имя питомца', alarm_1: 'Будильник 1', alarm_2: 'Будильник 2', alarm_3: 'Будильник 3'
+        pet_name: 'Имя питомца', alarm_1: 'Будильник 1', alarm_2: 'Будильник 2', alarm_3: 'Будильник 3',
+        weather_place: 'Место для погоды'
     };
     const choices = {
         sounds: ['Выключены', 'Включены'],
@@ -78,6 +92,19 @@
     const pair = document.getElementById('pair');
     const code = document.getElementById('code');
     const pairSubmit = document.getElementById('pair-submit');
+    const weatherKey = 'weather_place';
+    const weatherEditor = document.getElementById('weather-editor');
+    const weatherCountry = document.getElementById('weather-country');
+    const weatherCountries = document.getElementById('weather-countries');
+    const weatherCity = document.getElementById('weather-city');
+    const weatherSearch = document.getElementById('weather-search');
+    const weatherResults = document.getElementById('weather-results');
+    const weatherStatus = document.getElementById('weather-status');
+    const regionNames = typeof Intl.DisplayNames === 'function' ?
+        new Intl.DisplayNames(['ru'], {type: 'region', fallback: 'none'}) : null;
+    const placeLayers = ['district', 'locality', 'city', 'county', 'state'];
+    const encoder = new TextEncoder();
+    let weatherLookup, weatherRequest, selectedPlace, regionCodes;
     const alarmKeys = ['alarm_1', 'alarm_2', 'alarm_3'];
     const days = [
         ['Пн', 'Понедельник', 1], ['Вт', 'Вторник', 2], ['Ср', 'Среда', 3], ['Чт', 'Четверг', 4],
@@ -102,7 +129,212 @@
     let state, dirty = false, sending = false, reading = false, queued, submission = 0;
     for (const [key, name] of Object.entries(labels))
         setting.add(new Option(name, key));
-    const optionalKeys = ['pet_name', ...alarmKeys];
+    const optionalKeys = ['pet_name', ...alarmKeys, weatherKey];
+
+    function countryName(code) {
+        return code && (regionNames?.of(code) || code);
+    }
+
+    function canonicalCountry(code) {
+        return typeof Intl.Locale === 'function' ? new Intl.Locale('und-' + code).region : code;
+    }
+
+    function prepareCountries() {
+        if (regionCodes) return;
+        const regions = [];
+        for (const first of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+            for (const second of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+                const code = first + second;
+                const name = regionNames?.of(code);
+                if (name && canonicalCountry(code) === code)
+                    regions.push([name, code]);
+            }
+        }
+        regions.sort(([first], [second]) => first.localeCompare(second, 'ru'));
+        regionCodes = new Map(regions.map(([name, code]) => [name.toLocaleLowerCase('ru'), code]));
+        weatherCountries.replaceChildren(...regions.map(([name]) => new Option(name, name)));
+    }
+
+    function countryFilter() {
+        const entered = weatherCountry.value.trim();
+        if (!entered) return '';
+        if (/^[A-Za-z]{2}$/.test(entered))
+            return canonicalCountry(entered.toUpperCase());
+        return regionCodes?.get(entered.toLocaleLowerCase('ru'));
+    }
+
+    function weatherNote(message) {
+        weatherStatus.textContent = message;
+        weatherStatus.hidden = !message;
+    }
+
+    function updateSubmit() {
+        submit.disabled = sending || !!state?.pending || !state?.values ||
+            (setting.value === weatherKey && !selectedPlace);
+    }
+
+    function clearPlaceSearch() {
+        weatherRequest?.abort();
+        weatherRequest = selectedPlace = undefined;
+        weatherSearch.disabled = false;
+        weatherResults.replaceChildren();
+        weatherResults.hidden = true;
+        weatherNote('');
+    }
+
+    async function photon(path, parameters, controller) {
+        const url = new URL(path, 'https://photon.komoot.io');
+        for (const [key, value] of Object.entries(parameters))
+            url.searchParams.set(key, value);
+        for (const layer of placeLayers)
+            url.searchParams.append('layer', layer);
+        const deadline = setTimeout(() => controller.abort(), 4500);
+        try {
+            const response = await fetch(url, {signal: controller.signal, referrerPolicy: 'no-referrer'});
+            if (!response.ok) throw Error();
+            const {features} = await response.json();
+            if (!Array.isArray(features)) throw Error();
+            return features;
+        } finally {
+            clearTimeout(deadline);
+        }
+    }
+
+    function photonCountry(properties) {
+        return /^[A-Za-z]{2}$/.test(properties?.countrycode || '') ? canonicalCountry(properties.countrycode.toUpperCase()) : '';
+    }
+
+    function placeName(value) {
+        if (typeof value !== 'string')
+            return '';
+        let name = '';
+        for (const character of value.replace(/[\x00-\x1f\x7f-\x9f\ud800-\udfff]/gu, '').trim()) {
+            if (encoder.encode(name + character).length > 64)
+                break;
+            name += character;
+        }
+        return name;
+    }
+
+    function weatherCaption(place) {
+        if (!place) return 'Не задано';
+        const inferred = weatherLookup?.place === placeKey(place) ? weatherLookup : undefined;
+        const coordinates = [place.lat, place.lon].map(value => (value / 100).toFixed(2) + '°').join(', ');
+        return [place.name || inferred?.name || coordinates, countryName(place.country || inferred?.country)].filter(Boolean).join(', ');
+    }
+
+    function placeKey(place) {
+        return place && place.lat + ',' + place.lon;
+    }
+
+    function reverseWeather(place) {
+        const key = placeKey(place);
+        if (!place || place.name) {
+            weatherLookup = undefined;
+            return;
+        }
+        if (weatherLookup?.place === key) return;
+        const lookup = weatherLookup = {place: key};
+        const controller = new AbortController();
+        void photon('/reverse', {lat: (place.lat / 100).toFixed(2), lon: (place.lon / 100).toFixed(2),
+            limit: 1, radius: 20}, controller).then(features => {
+            if (weatherLookup !== lookup) return;
+            const properties = features[0]?.properties;
+            lookup.name = placeName(properties?.city || properties?.name);
+            lookup.country = photonCountry(properties);
+            show();
+        }).catch(() => { /* При недоступном геокодировании видны координаты. */ });
+    }
+
+    function fillWeatherEditor(place) {
+        prepareCountries();
+        const inferred = weatherLookup?.place === placeKey(place) ? weatherLookup : undefined;
+        weatherCity.value = place?.name || inferred?.name || '';
+        weatherCountry.value = countryName(place?.country || inferred?.country) || '';
+    }
+
+    function showPlaces(features, filter) {
+        for (const feature of features.slice(0, 8)) {
+            const properties = feature?.properties;
+            const coordinates = feature?.geometry?.coordinates;
+            if (!Array.isArray(coordinates)) continue;
+            const [lon, lat] = coordinates;
+            const name = placeName(properties?.name);
+            const country = photonCountry(properties) || filter;
+            if (!Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || Math.abs(lon) > 180 ||
+                !name || (filter && country !== filter))
+                continue;
+            const place = {lat: Math.round(lat * 100), lon: Math.round(lon * 100), name, country};
+            const details = [properties?.district, properties?.city, properties?.county, properties?.state, countryName(country)]
+                .filter(value => typeof value === 'string' && value && value !== name);
+            const item = document.createElement('li');
+            const button = document.createElement('button');
+            const area = document.createElement('small');
+            button.type = 'button';
+            button.textContent = name;
+            button.setAttribute('aria-pressed', 'false');
+            area.textContent = [...new Set(details)].join(', ');
+            if (area.textContent) button.append(area);
+            button.addEventListener('click', () => {
+                weatherResults.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false');
+                button.setAttribute('aria-pressed', 'true');
+                selectedPlace = place;
+                updateSubmit();
+            });
+            item.append(button);
+            weatherResults.append(item);
+        }
+        weatherResults.hidden = !weatherResults.children.length;
+        weatherNote(weatherResults.hidden ? 'Место не найдено' : '');
+    }
+
+    async function findWeather() {
+        clearPlaceSearch();
+        dirty = true;
+        updateSubmit();
+        const query = weatherCity.value.trim();
+        const country = countryFilter();
+        if (query.length < 2) {
+            weatherNote('Введите хотя бы два символа');
+            return;
+        }
+        if (country === undefined) {
+            weatherNote('Выберите страну из списка или введите её код');
+            return;
+        }
+        const controller = weatherRequest = new AbortController();
+        const parameters = {q: query, limit: 8};
+        if (country) parameters.countrycode = country;
+        weatherSearch.disabled = true;
+        weatherNote('Поиск…');
+        try {
+            const features = await photon('/api/', parameters, controller);
+            if (weatherRequest === controller)
+                showPlaces(features, country);
+        } catch {
+            if (weatherRequest === controller)
+                weatherNote('Поиск недоступен');
+        } finally {
+            if (weatherRequest === controller) {
+                weatherRequest = undefined;
+                weatherSearch.disabled = false;
+            }
+        }
+    }
+
+    weatherSearch.addEventListener('click', findWeather);
+    for (const input of [weatherCity, weatherCountry])
+        input.addEventListener('input', () => {
+            dirty = true;
+            clearPlaceSearch();
+            updateSubmit();
+        });
+    weatherCity.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.isComposing) {
+            event.preventDefault();
+            if (!weatherSearch.disabled) void findWeather();
+        }
+    });
 
     function formatTime(alarm) {
         return [alarm.hour, alarm.minute].map(part => String(part).padStart(2, '0')).join(':');
@@ -120,6 +352,8 @@
     function format(key, current) {
         if (current === undefined)
             return '—';
+        if (key === weatherKey)
+            return weatherCaption(current);
         if (key === 'pet_name')
             return current;
         if (alarmKeys.includes(key)) {
@@ -134,8 +368,14 @@
     function showEditor() {
         const key = setting.value;
         const alarm = alarmKeys.includes(key);
+        const weather = key === weatherKey;
         alarmEditor.hidden = alarmEditor.disabled = !alarm;
-        valueLabel.hidden = value.disabled = alarm;
+        weatherEditor.hidden = weatherEditor.disabled = !weather;
+        valueLabel.hidden = value.disabled = alarm || weather;
+        if (weather) {
+            fillWeatherEditor(state.values[key]);
+            return;
+        }
         if (alarm) {
             const current = state.values[key];
             alarmTime.value = formatTime(current);
@@ -172,12 +412,14 @@
     function show() {
         settings.hidden = false;
         document.getElementById('device').textContent = state.device_id;
+        reverseWeather(state.values?.[weatherKey]);
         const visible = key => !optionalKeys.includes(key) || state.values?.[key] !== undefined;
         for (const option of setting.options)
             option.hidden = option.disabled = !visible(option.value);
         if (!visible(setting.value)) {
             setting.value = 'brightness';
             dirty = false;
+            clearPlaceSearch();
             showEditor();
         }
         rows.replaceChildren();
@@ -190,9 +432,10 @@
             current.textContent = format(key, state.values?.[key]);
             rows.append(title, current);
         }
-        if (!dirty && document.activeElement !== value && !alarmEditor.contains(document.activeElement))
+        if (!dirty && document.activeElement !== value && !alarmEditor.contains(document.activeElement) &&
+            !weatherEditor.contains(document.activeElement))
             showEditor();
-        submit.disabled = sending || !!state.pending || !state.values;
+        updateSubmit();
         if (state.pending)
             notice.textContent = 'Ожидает подтверждения устройства';
         else if (queued && state.last_result?.id === queued)
@@ -214,6 +457,8 @@
                 state = undefined;
                 dirty = false;
                 queued = undefined;
+                weatherLookup = undefined;
+                clearPlaceSearch();
                 settings.hidden = true;
                 pair.hidden = false;
                 notice.textContent = '';
@@ -269,10 +514,14 @@
 
     setting.addEventListener('change', () => {
         dirty = false;
+        clearPlaceSearch();
         showEditor();
+        updateSubmit();
     });
 
     function commandValue(key) {
+        if (key === weatherKey)
+            return selectedPlace;
         if (alarmKeys.includes(key)) {
             const [hour, minute] = alarmTime.value.split(':').map(Number);
             return {hour, minute, days: alarmDayMask(), volume: alarmVolume.valueAsNumber, enabled: Number(alarmEnabled.checked)};
@@ -282,7 +531,7 @@
 
     form.addEventListener('submit', async event => {
         event.preventDefault();
-        if (!state?.values || state.pending || sending || !form.reportValidity())
+        if (submit.disabled || !form.reportValidity())
             return;
         ++submission;
         sending = true;
@@ -299,12 +548,13 @@
             queued = result.pending.id;
             state.pending = result.pending;
             dirty = false;
+            clearPlaceSearch();
             notice.textContent = 'Ожидает подтверждения устройства';
         } catch {
             notice.textContent = 'Запрос не принят';
         } finally {
             sending = false;
-            submit.disabled = !!state.pending;
+            updateSubmit();
         }
     });
 
