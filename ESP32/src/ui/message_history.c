@@ -14,7 +14,8 @@ enum {
 };
 
 typedef enum { PAGE_SAME, PAGE_OLDER, PAGE_NEWER } PageMove_t;
-typedef enum { MOVE_BACK, MOVE_FORWARD, CREATE, DELETE_CANCEL, DELETE_ACCEPT } Action_t;
+typedef enum { MOVE_BACK, MOVE_FORWARD, CREATE, DELETE_CANCEL, DELETE_ACCEPT,
+    PAIR_ACCEPT, PAIR_CANCEL, PAIR_KEEP, PAIR_REVOKE } Action_t;
 
 typedef struct {
     lv_obj_t *item;             // Область выбора сообщения
@@ -26,7 +27,10 @@ typedef struct {
 
 static Row_t rows[MESSAGE_HISTORY_PAGE_COUNT]; // Строки от новой к старой
 static lv_obj_t *back_button, *next_button, *new_button, *confirmation;
+static lv_obj_t *pair_accept, *pair_cancel, *pair_confirmation;
 static Label_t pair_label, empty_label;
+static MessagePairState_t pair_state = -1; // Состояние до первого снимка
+static bool pair_confirming;
 static uint64_t cursors[CURSOR_COUNT]; // Предыдущие курсоры по порядку переходов
 static size_t cursor_count;           // Число сохраненных курсоров
 static size_t row_count;              // Число заполненных строк
@@ -38,6 +42,7 @@ static void (*new_action)(void);
 static bool (*page_action)(uint64_t before);
 static void (*open_action)(const MessageArchiveEntry_t *);
 static bool (*remove_action)(const char *id);
+static bool (*consent_action)(bool);
 
 static void Visible(lv_obj_t *object, bool visible)
 {
@@ -59,14 +64,18 @@ static void Enable(lv_obj_t *button, bool enabled)
 
 static void Controls(void)
 {
-    Visible(back_button, shown_before != 0 && !confirming);
-    Visible(next_button, (older_available || reading_error) && !confirming);
-    Visible(new_button, new_action && !confirming);
+    bool modal = confirming || pair_confirming;
+    Visible(back_button, shown_before != 0 && !modal);
+    Visible(next_button, (older_available || reading_error) && !modal);
+    Visible(new_button, new_action && !modal && pair_state == MESSAGE_PAIR_ACTIVE);
+    Visible(pair_accept, !modal && pair_state == MESSAGE_PAIR_AVAILABLE);
+    Visible(pair_cancel, !modal && (pair_state == MESSAGE_PAIR_WAITING || pair_state == MESSAGE_PAIR_ACTIVE ||
+        pair_state == MESSAGE_PAIR_OFFLINE_CONSENT));
     Enable(back_button, !pending);
     Enable(next_button, !pending);
     Ui_Text(&empty_label, "%s", pending ? "Чтение архива" : reading_error ?
         "Архив недоступен" : "Нет сообщений");
-    Visible(empty_label.object, row_count == 0 && !confirming);
+    Visible(empty_label.object, row_count == 0 && !modal);
 }
 
 static void CancelDelete(void)
@@ -93,6 +102,14 @@ static void Click(lv_event_t *event)
     if (!active)
         return;
     Action_t action = (Action_t)(uintptr_t)lv_event_get_user_data(event);
+    if (action == PAIR_KEEP || action == PAIR_REVOKE) {
+        if (pair_confirming && action == PAIR_REVOKE && consent_action)
+            consent_action(false);
+        pair_confirming = false;
+        Visible(pair_confirmation, false);
+        Controls();
+        return;
+    }
     if (action == DELETE_CANCEL || action == DELETE_ACCEPT) {
         if (!confirming)
             return;
@@ -103,8 +120,18 @@ static void Click(lv_event_t *event)
         return;
     }
 
-    if (confirming)
+    if (confirming || pair_confirming)
         return;
+    if (action == PAIR_ACCEPT && consent_action) {
+        consent_action(true);
+        return;
+    }
+    if (action == PAIR_CANCEL) {
+        pair_confirming = true;
+        Visible(pair_confirmation, true);
+        Controls();
+        return;
+    }
     if (action == CREATE && new_action) {
         new_action();
         return;
@@ -122,7 +149,7 @@ static void Click(lv_event_t *event)
 static void OpenRow(lv_event_t *event)
 {
     size_t index = (size_t)(uintptr_t)lv_event_get_user_data(event);
-    if (active && !pending && !confirming && open_action && index < row_count)
+    if (active && !pending && !confirming && !pair_confirming && open_action && index < row_count)
         open_action(&rows[index].entry);
 }
 
@@ -130,7 +157,7 @@ static void OpenRow(lv_event_t *event)
 static void DeleteRow(lv_event_t *event)
 {
     size_t index = (size_t)(uintptr_t)lv_event_get_user_data(event);
-    if (!active || pending || confirming || !remove_action || index >= row_count)
+    if (!active || pending || confirming || pair_confirming || !remove_action || index >= row_count)
         return;
     strcpy(delete_id, rows[index].entry.message.id);
     confirming = true;
@@ -188,12 +215,13 @@ static void BuildRow(lv_obj_t *root, unsigned index)
 
 void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     bool (*request_page)(uint64_t before), void (*open)(const MessageArchiveEntry_t *),
-    bool (*remove)(const char *id))
+    bool (*remove)(const char *id), bool (*consent)(bool))
 {
     new_action = new_message;
     page_action = request_page;
     open_action = open;
     remove_action = remove;
+    consent_action = consent;
     confirmation = NULL;
     Ui_Label(root, 36, 185, "Сообщения");
     pair_label.object = Ui_Label(root, 65, 216, "");
@@ -205,6 +233,20 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     back_button = Button(root, 101, 302, 43, "<", MOVE_BACK);
     new_button = Button(root, 180, 302, 105, "Новое", CREATE);
     next_button = Button(root, 259, 302, 43, ">", MOVE_FORWARD);
+    pair_accept = Button(root, 180, 302, 108, "Связать", PAIR_ACCEPT);
+    pair_cancel = Button(root, 250, 60, 104, "Отвязать", PAIR_CANCEL);
+
+    pair_confirmation = lv_obj_create(root);
+    lv_obj_remove_style_all(pair_confirmation);
+    lv_obj_set_size(pair_confirmation, 248, 126);
+    lv_obj_center(pair_confirmation);
+    lv_obj_clear_flag(pair_confirmation, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_radius(pair_confirmation, 17, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(pair_confirmation, LV_OPA_COVER, LV_PART_MAIN);
+    Ui_ThemeStyle(pair_confirmation, UI_TONE_CARD, LV_PART_MAIN);
+    Ui_Label(pair_confirmation, 35, 223, "Разорвать пару?");
+    Ui_ThemeStyle(Button(pair_confirmation, 63, 85, 84, "Нет", PAIR_KEEP), UI_TONE_SCREEN, LV_PART_MAIN);
+    Ui_ThemeStyle(Button(pair_confirmation, 177, 85, 108, "Отвязать", PAIR_REVOKE), UI_TONE_ACTIVE, LV_PART_MAIN);
 
     if (remove_action) {
         confirmation = lv_obj_create(root);
@@ -220,6 +262,8 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
         Button(confirmation, 177, 85, 108, "Удалить", DELETE_ACCEPT);
     }
     MessageHistory_Leave();
+    pair_state = -1;
+    MessageHistory_Pair(MESSAGE_PAIR_UNCONFIGURED);
     for (unsigned index = 0; index < MESSAGE_HISTORY_PAGE_COUNT; ++index) {
         Visible(rows[index].item, false);
         Visible(rows[index].remove, false);
@@ -243,6 +287,8 @@ void MessageHistory_Enter(void)
 void MessageHistory_Leave(void)
 {
     active = pending = refresh_deferred = false;
+    pair_confirming = false;
+    Visible(pair_confirmation, false);
     CancelDelete();
 }
 
@@ -303,13 +349,34 @@ static void RefreshRow(Row_t *row, const MessageArchiveEntry_t *entry)
     Visible(row->unheard, !message->heard);
 }
 
+void MessageHistory_Pair(MessagePairState_t pair)
+{
+    if (pair_state == pair)
+        return;
+    pair_state = pair;
+    bool can_revoke = pair == MESSAGE_PAIR_WAITING || pair == MESSAGE_PAIR_ACTIVE ||
+        pair == MESSAGE_PAIR_OFFLINE_CONSENT;
+    lv_obj_set_width(pair_label.object, can_revoke ? 138 : 216);
+    lv_obj_align(pair_label.object, LV_ALIGN_TOP_MID, can_revoke ? -54 : 0, 52);
+    const char *label = "Без пары";
+    switch (pair) {
+    case MESSAGE_PAIR_UNAVAILABLE: label = "Проверяем связь"; break;
+    case MESSAGE_PAIR_OFFLINE_CONSENT: label = "Нет связи"; break;
+    case MESSAGE_PAIR_AVAILABLE: label = "Готово к сопряжению"; break;
+    case MESSAGE_PAIR_WAITING: label = "Ждём ответа"; break;
+    case MESSAGE_PAIR_ACTIVE: label = "Подключено"; break;
+    case MESSAGE_PAIR_CHANGING: label = "Ожидаем сервер"; break;
+    default: break;
+    }
+    Ui_Text(&pair_label, "%s", label);
+    Controls();
+}
+
 void MessageHistory_Show(uint64_t before, const MessageArchiveEntry_t *entries, size_t count,
-    bool has_older, MessageHistoryPair_t pair)
+    bool has_older)
 {
     if (!active)
         return;
-    Ui_Text(&pair_label, "%s", pair == MESSAGE_HISTORY_PAIR_ONLINE ? "Пара подключена" :
-        pair == MESSAGE_HISTORY_PAIR_CONFIGURED ? "Пара настроена" : "Без пары");
     if (before != (pending ? requested_before : shown_before))
         return;
     if (!entries)

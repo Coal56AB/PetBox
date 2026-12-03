@@ -193,6 +193,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         esp_err_t header = esp_http_client_set_header(client, "Content-Type", payload->content_type);
         if (header == ESP_OK && payload->voice_type)
             header = esp_http_client_set_header(client, voice_type_header, payload->voice_type->request);
+        if (header == ESP_OK && payload->pair_revision)
+            header = esp_http_client_set_header(client, "X-PetBox-Pair-Revision", payload->pair_revision);
         result = PrepareIo(client, deadline, payload);
         if (result != NETWORK_HTTPS_OK)
             return result;

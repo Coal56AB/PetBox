@@ -485,8 +485,10 @@ void App_SendSpeech(App_t *app)
 MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry)
 {
     MessageReceive_t result = Messages_Receive(&app->messages, entry);
-    if (result == MESSAGE_ACCEPTED)
+    if (result == MESSAGE_ACCEPTED) {
         app->message_notice = entry->type;
+        app->message_notice_handled = false;
+    }
     return result;
 }
 
@@ -535,7 +537,8 @@ bool App_MessageStop(App_t *app)
 bool App_MessageCanCompose(const App_t *app, bool reply)
 {
     char peer[MESSAGE_ID_BYTES];
-    if (!app->audio.card || !app->audio.ready || !MessageService_CopyPair(NULL, peer))
+    if (!app->audio.card || !app->audio.ready || MessageService_PairState() != MESSAGE_PAIR_ACTIVE ||
+        !MessageService_CopyPair(NULL, peer))
         return false;
     const Message_t *entry = reply ? Messages_Last(&app->messages) : NULL;
     return !reply || (entry && !strcmp(entry->sender_id, peer));
@@ -572,13 +575,24 @@ static void UpdateMessages(App_t *app)
             app->message_error = app->audio.message_status == AUDIO_MESSAGE_ERROR;
         }
     }
-    if (!app->pet_face_visible || app->message_notice == SPEECH_MESSAGE_AUTO ||
+    if (app->message_notice == SPEECH_MESSAGE_AUTO ||
         Messages_Current(&app->messages) || app->alarms.ringing || app->audio.mode != AUDIO_QUIET)
         return;
+    if (!app->pet_face_visible) {
+        if (!app->message_notice_handled)
+            app->message_notice_handled = Night(app) || !PetSounds(app) ||
+                Audio_Command(AUDIO_NOTICE, app->settings.values[SET_VOLUME]);
+        return;
+    }
     SpeechMessageKind_t kind = app->message_notice;
     app->message_notice = SPEECH_MESSAGE_AUTO;
-    if (!Night(app) && !app->settings.dnd)
-        Contact(app, kind == SPEECH_MESSAGE_WISH ? PET_LOVE : PET_HAPPY, SOUND_JOY, false);
+    if (!Night(app) && !app->settings.dnd) {
+        PetMood_t mood = kind == SPEECH_MESSAGE_WISH ? PET_LOVE : PET_HAPPY;
+        if (app->message_notice_handled)
+            Pet_React(&app->pet, mood, App_Now(), true);
+        else
+            Contact(app, mood, SOUND_JOY, false);
+    }
 }
 
 /* Подтвержденный текст выбирает действие через обычные прикладные команды. */

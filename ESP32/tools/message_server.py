@@ -5,6 +5,7 @@ devices сопоставляет ID устройств с полями token, pe
 mqtt задает library, host, port, ca, username и password службы доставки.
 Необязательный tts_command задает массив аргументов программы синтеза.
 Она принимает текст UTF-8 на stdin и выводит моно PCM16 16 кГц WAV на stdout.
+consent_required=false оставляет прежнее поведение изолированного стенда.
 Относительные пути отсчитываются от файла конфигурации.
 """
 
@@ -44,12 +45,15 @@ WAV_FRAMES = WAV_RATE * 60
 WAV_BYTES = WAV_FRAMES * 2 + 1024
 TTS_TIMEOUT = 3
 JSON_SAFE_INTEGER = (1 << 53) - 1
+MAX_PAIR_REVISION = (1 << 32) - 1
+CHANGE_SIGNAL = b'{"event":"messages_changed"}'
 
 
 class RequestError(Exception):
-    def __init__(self, status, code):
+    def __init__(self, status, code, body=None):
         super().__init__(code)
         self.status = status
+        self.body = body
 
 
 def fail(status, code):
@@ -166,8 +170,9 @@ def synthesize(command, text):
 
 
 class Archive:
-    def __init__(self, path, tts_command=None):
+    def __init__(self, path, tts_command=None, consent_required=True):
         self.tts_command = tts_command
+        self.consent_required = consent_required
         self.audio = path / "audio"
         self.audio.mkdir(parents=True, exist_ok=True)
         self.path = path / "history.sqlite3"
@@ -186,42 +191,100 @@ class Archive:
                 CREATE TABLE IF NOT EXISTS outbox (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, body BLOB NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS pairs (
+                    first TEXT NOT NULL, second TEXT NOT NULL, revision INTEGER NOT NULL,
+                    first_consent INTEGER NOT NULL, second_consent INTEGER NOT NULL,
+                    PRIMARY KEY(first, second)
+                );
             """)
         with self.database(write=True) as db:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(messages)")}
             if "tts_source" not in columns:
                 db.execute("ALTER TABLE messages ADD COLUMN tts_source BLOB")
+            uploads = {row["name"] for row in db.execute("PRAGMA table_info(uploads)")}
+            if "revision" not in uploads:
+                db.execute("ALTER TABLE uploads ADD COLUMN revision INTEGER")
+            if "recipient" not in uploads:
+                db.execute("ALTER TABLE uploads ADD COLUMN recipient TEXT")
+            db.execute("UPDATE outbox SET body = ? WHERE body != ?", (CHANGE_SIGNAL, CHANGE_SIGNAL))
 
     @contextlib.contextmanager
-    def database(self, write=False):
+    def database(self, write=False, snapshot=False):
         with contextlib.closing(sqlite3.connect(self.path, isolation_level=None)) as db:
             db.row_factory = sqlite3.Row
             with db:
                 if write:
                     db.execute("BEGIN IMMEDIATE")
+                elif snapshot:
+                    db.execute("BEGIN")
                 yield db
+
+    def pair_state(self, db, device, peer):
+        first, second = sorted((device, peer))
+        row = db.execute("SELECT * FROM pairs WHERE first = ? AND second = ?", (first, second)).fetchone()
+        flags = ((bool(row["first_consent"]), bool(row["second_consent"])) if row else
+                 (not self.consent_required, not self.consent_required))
+        own, other = flags if device == first else flags[::-1]
+        return {"peer": peer, "revision": row["revision"] if row else 0,
+                "consent": own, "peer_consent": other}
+
+    def pair(self, device, peer):
+        with self.database() as db:
+            return self.pair_state(db, device, peer)
+
+    def update_pair(self, device, peer, revision, consent):
+        with self.database(write=True) as db:
+            state = self.pair_state(db, device, peer)
+            if revision != state["revision"]:
+                raise RequestError(409, "pair_revision", state)
+            other = state["peer_consent"] if consent else False
+            if state["consent"] == consent and state["peer_consent"] == other:
+                return state
+            # Последняя ревизия остается доступной для отмены согласия.
+            if revision == MAX_PAIR_REVISION or (consent and revision == MAX_PAIR_REVISION - 1):
+                fail(503, "pair_revision_exhausted")
+            first, second = sorted((device, peer))
+            first_consent, second_consent = (consent, other) if device == first else (other, consent)
+            db.execute("""INSERT INTO pairs VALUES(?,?,?,?,?)
+                          ON CONFLICT(first,second) DO UPDATE SET revision=excluded.revision,
+                              first_consent=excluded.first_consent, second_consent=excluded.second_consent""",
+                       (first, second, revision + 1, first_consent, second_consent))
+            return {"peer": peer, "revision": revision + 1, "consent": consent, "peer_consent": other}
+
+    def require_pair(self, db, device, peer, revision=None, writing=False):
+        state = self.pair_state(db, device, peer)
+        if not (state["consent"] and state["peer_consent"]):
+            fail(403, "pair_inactive")
+        # Только исходный стенд без записей согласия принимает старые запросы без ревизии.
+        if writing and revision is None and (self.consent_required or state["revision"] != 0):
+            fail(400, "pair_revision_required")
+        if revision is not None and revision != state["revision"]:
+            fail(409, "pair_revision")
+        return state["revision"]
 
     def audio_path(self, message_id):
         return self.audio / (message_id + ".wav")
 
-    def stage_audio(self, message_id, sender, data):
+    def stage_audio(self, message_id, sender, peer, data, revision=None):
         duration = wav_duration(data)
         digest = hashlib.sha256(data).digest()
         destination = self.audio_path(message_id)
         with self.database(write=True) as db:
-            row = db.execute("SELECT sender,digest FROM uploads WHERE id = ?", (message_id,)).fetchone()
-            if row and (row["sender"] != sender or row["digest"] != digest):
+            current = self.require_pair(db, sender, peer, revision, writing=True)
+            row = db.execute("SELECT * FROM uploads WHERE id = ?", (message_id,)).fetchone()
+            if row and (row["sender"] != sender or row["digest"] != digest or row["recipient"] not in (None, peer)):
                 fail(409, "id_conflict")
-            if row and destination.is_file():
-                return False
-
-            existing = db.execute("SELECT sender,audio FROM messages WHERE id = ?", (message_id,)).fetchone()
-            if existing and (existing["sender"] != sender or not existing["audio"] or not row):
+            existing = db.execute("SELECT sender,recipient,audio FROM messages WHERE id = ?", (message_id,)).fetchone()
+            if existing and (existing["sender"] != sender or existing["recipient"] != peer or not existing["audio"] or not row):
                 fail(409, "id_conflict")
-            self.write_audio(destination, data)
+            already_staged = bool(row and destination.is_file())
+            if not already_staged:
+                self.write_audio(destination, data)
             if not row:
-                db.execute("INSERT INTO uploads VALUES(?,?,?,?)", (message_id, sender, digest, duration))
-        return True
+                db.execute("INSERT INTO uploads VALUES(?,?,?,?,?,?)", (message_id, sender, digest, duration, current, peer))
+            elif row["revision"] != current or row["recipient"] != peer:
+                db.execute("UPDATE uploads SET revision = ?, recipient = ? WHERE id = ?", (current, peer, message_id))
+        return not already_staged
 
     def write_audio(self, destination, data):
         pending = tempfile.NamedTemporaryFile(dir=self.audio, delete=False)
@@ -241,9 +304,10 @@ class Archive:
         finally:
             path.unlink(missing_ok=True)
 
-    def store(self, message, topic):
+    def store(self, message, topic, revision=None):
         message_id, sender, peer = (message[key] for key in ("id", "sender_id", "recipient_id"))
         with self.database(write=True) as db:
+            current = self.require_pair(db, sender, peer, revision, writing=True)
             existing = db.execute("SELECT body,received,tts_source FROM messages WHERE id = ?",
                                   (message_id,)).fetchone()
             if existing and existing["tts_source"] is not None:
@@ -255,9 +319,12 @@ class Archive:
                 if original["sender"] != peer or original["recipient"] != sender:
                     fail(403, "invalid_reply")
             if message["audio_id"]:
-                audio = db.execute("SELECT sender,duration_ms FROM uploads WHERE id = ?", (message_id,)).fetchone()
-                if not audio or audio["sender"] != sender or not self.audio_path(message_id).is_file():
+                audio = db.execute("SELECT * FROM uploads WHERE id = ?", (message_id,)).fetchone()
+                if (not audio or audio["sender"] != sender or audio["recipient"] not in (None, peer)
+                        or not self.audio_path(message_id).is_file()):
                     fail(409, "audio_missing")
+                if audio["revision"] != current and (current != 0 or self.consent_required):
+                    fail(409, "audio_revision")
                 if message["duration_ms"] and abs(message["duration_ms"] - audio["duration_ms"]) > 1:
                     fail(400, "duration_mismatch")
                 message["duration_ms"] = audio["duration_ms"]
@@ -280,7 +347,7 @@ class Archive:
                 self.write_audio(self.audio_path(message_id), generated)
             db.execute("INSERT INTO messages(id,sender,recipient,body,audio,tts_source) VALUES(?,?,?,?,?,?)",
                        (message_id, sender, peer, payload, bool(message["audio_id"]), tts_source))
-            db.execute("INSERT INTO outbox(topic,body) VALUES(?,?)", (topic, payload))
+            db.execute("INSERT INTO outbox(topic,body) VALUES(?,?)", (topic, CHANGE_SIGNAL))
         return True, "server_saved"
 
     @staticmethod
@@ -291,29 +358,42 @@ class Archive:
             fail(404, "not_found")
         return row
 
-    def state(self, message_id, device):
-        with self.database() as db:
+    def state(self, message_id, device, peer):
+        with self.database(snapshot=True) as db:
+            self.require_pair(db, device, peer)
             row = self.participant(db, message_id, device)
+            self.require_participants(row, device, peer)
         return {"message": json.loads(row["body"]), "state": "device_saved" if row["received"] else "server_saved"}
 
-    def received(self, message_id, device):
+    def received(self, message_id, device, peer):
         with self.database(write=True) as db:
+            self.require_pair(db, device, peer)
             row = self.participant(db, message_id, device)
+            self.require_participants(row, device, peer)
             if row["recipient"] != device:
                 fail(403, "not_recipient")
             db.execute("UPDATE messages SET received = 1 WHERE id = ?", (message_id,))
 
-    def download(self, message_id, device):
-        with self.database() as db:
+    def download(self, message_id, device, peer):
+        with self.database(snapshot=True) as db:
+            self.require_pair(db, device, peer)
             row = self.participant(db, message_id, device)
+            self.require_participants(row, device, peer)
         if not row["audio"]:
             fail(404, "not_found")
         return self.audio_path(message_id)
 
-    def page(self, device, after, limit):
-        with self.database() as db:
-            rows = db.execute("SELECT seq,body FROM messages WHERE recipient = ? AND seq > ? ORDER BY seq LIMIT ?",
-                              (device, after, limit)).fetchall()
+    @staticmethod
+    def require_participants(row, device, peer):
+        if {row["sender"], row["recipient"]} != {device, peer}:
+            fail(404, "not_found")
+
+    def page(self, device, peer, after, limit):
+        with self.database(snapshot=True) as db:
+            self.require_pair(db, device, peer)
+            rows = db.execute("""SELECT seq,body FROM messages
+                                 WHERE recipient = ? AND sender = ? AND seq > ? ORDER BY seq LIMIT ?""",
+                              (device, peer, after, limit)).fetchall()
         return {"messages": [json.loads(row["body"]) for row in rows],
                 "next_cursor": rows[-1]["seq"] if rows else after}
 
@@ -325,7 +405,7 @@ class Archive:
                 if not row:
                     stopped.wait(0.25)
                     continue
-                if not publish(row["topic"], row["body"]):
+                if not publish(row["topic"], CHANGE_SIGNAL):
                     stopped.wait(2)
                     continue
                 with self.database(write=True) as db:
@@ -454,7 +534,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def page(self, query, device):
+    def page(self, query, device, peer):
         try:
             values = parse_qs(query, strict_parsing=True, max_num_fields=2) if query else {}
             after = values.get("after", ["0"])
@@ -466,7 +546,27 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except ValueError:
             fail(400, "invalid_page")
-        self.json(200, self.server.archive.page(device, after, limit))
+        self.json(200, self.server.archive.page(device, peer, after, limit))
+
+    def pair_update(self):
+        try:
+            data = self.body(128, "application/json")
+            body = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object)
+        except (ValueError, UnicodeError, RecursionError):
+            fail(400, "invalid_pair_update")
+        if (not isinstance(body, dict) or set(body) != {"revision", "consent"} or
+                type(body["revision"]) is not int or not 0 <= body["revision"] <= MAX_PAIR_REVISION or
+                type(body["consent"]) is not bool):
+            fail(400, "invalid_pair_update")
+        return body["revision"], body["consent"]
+
+    def pair_revision(self):
+        header = self.headers.get_all("X-PetBox-Pair-Revision", [])
+        if not header:
+            return None
+        if len(header) != 1 or not re.fullmatch(r"[0-9]{1,10}", header[0]) or int(header[0]) > MAX_PAIR_REVISION:
+            fail(400, "invalid_pair_revision")
+        return int(header[0])
 
     def audio(self, path):
         try:
@@ -484,16 +584,26 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self, method):
         try:
             device, settings = self.device()
+            peer = settings["peer"]
             target = urlsplit(self.path)
             archive = self.server.archive
+            if target.path == "/pair" and not target.query:
+                if method == "GET":
+                    self.json(200, archive.pair(device, peer))
+                    return
+                if method == "PUT":
+                    revision, consent = self.pair_update()
+                    self.json(200, archive.update_pair(device, peer, revision, consent))
+                    return
             if target.path == "/messages":
                 if method == "GET":
-                    self.page(target.query, device)
+                    self.page(target.query, device, peer)
                     return
                 if method == "POST" and not target.query:
-                    message = validate_metadata(self.body(MESSAGE_BYTES, "application/json"), device, settings["peer"])
-                    topic = self.server.devices[settings["peer"]]["inbox"]
-                    created, state = archive.store(message, topic)
+                    revision = self.pair_revision()
+                    message = validate_metadata(self.body(MESSAGE_BYTES, "application/json"), device, peer)
+                    topic = self.server.devices[peer]["inbox"]
+                    created, state = archive.store(message, topic, revision)
                     self.json(201 if created else 200, {"id": message["id"], "state": state})
                     return
 
@@ -502,21 +612,22 @@ class Handler(BaseHTTPRequestHandler):
                 fail(404, "not_found")
             message_id, action = match.groups()
             if method == "PUT" and action == "audio":
-                created = archive.stage_audio(message_id, device, self.body(WAV_BYTES, "audio/wav"))
+                revision = self.pair_revision()
+                created = archive.stage_audio(message_id, device, peer, self.body(WAV_BYTES, "audio/wav"), revision)
                 self.json(201 if created else 200, {"id": message_id, "state": "audio_saved"})
             elif method == "GET" and action == "audio":
-                self.audio(archive.download(message_id, device))
+                self.audio(archive.download(message_id, device, peer))
             elif method == "POST" and action == "received":
                 if self.headers.get("Transfer-Encoding") or self.headers.get_all("Content-Length", ["0"]) != ["0"]:
                     fail(400, "unexpected_body")
-                archive.received(message_id, device)
+                archive.received(message_id, device, peer)
                 self.json(200, {"id": message_id, "state": "device_saved"})
             elif method == "GET" and not action:
-                self.json(200, archive.state(message_id, device))
+                self.json(200, archive.state(message_id, device, peer))
             else:
                 fail(404, "not_found")
         except RequestError as error:
-            self.json(error.status, {"error": str(error)})
+            self.json(error.status, error.body if error.body is not None else {"error": str(error)})
         except (TimeoutError, BrokenPipeError, ConnectionResetError):
             return
         except (OSError, sqlite3.Error):
@@ -574,7 +685,10 @@ def main(path):
         binary = Path(tts_command[0])
         if binary.parent != Path(".") or tts_command[0].startswith("./"):
             tts_command[0] = str(path.parent / binary)
-    archive = Archive(path.parent / config["data_dir"], tts_command)
+    consent_required = config.get("consent_required", True)
+    if type(consent_required) is not bool:
+        raise ValueError("Неверный режим согласия пары")
+    archive = Archive(path.parent / config["data_dir"], tts_command, consent_required)
     mqtt = config["mqtt"]
     if mqtt.get("library") and Path(mqtt["library"]).parent != Path("."):
         mqtt["library"] = str(path.parent / mqtt["library"])

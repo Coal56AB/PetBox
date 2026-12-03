@@ -25,6 +25,7 @@ typedef struct {
     bool (*canceled)(void *context); // Неблокирующая проверка отмены либо NULL
     void *context;                   // Аргумент проверки отмены до возврата функции
     NetworkHttpsVoiceType_t *voice_type; // Необязательный обмен заголовком голосового шлюза
+    const char *pair_revision; // Значение ревизии пары в десятичной записи либо NULL
 } NetworkHttpsPayload_t;
 
 typedef struct {

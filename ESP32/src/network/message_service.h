@@ -7,5 +7,13 @@
 bool MessageService_Configure(const char *json, const char *ca_pem);
 /* Долгоживущая пара опубликована после успешного старта сетевого владельца. */
 bool MessageService_CopyPair(char device[MESSAGE_ID_BYTES], char peer[MESSAGE_ID_BYTES]);
-/* Подписка MQTT подтверждена брокером. */
-bool MessageService_Connected(void);
+/* Пользовательский снимок взаимного согласия и доступности сервера. */
+typedef enum {
+    MESSAGE_PAIR_UNCONFIGURED, MESSAGE_PAIR_UNAVAILABLE, MESSAGE_PAIR_OFFLINE_CONSENT, MESSAGE_PAIR_AVAILABLE,
+    MESSAGE_PAIR_WAITING, MESSAGE_PAIR_ACTIVE, MESSAGE_PAIR_CHANGING
+} MessagePairState_t;
+
+/* Снимок согласия обновляется сетевой задачей. */
+MessagePairState_t MessageService_PairState(void);
+/* Графика передает запрос, а сетевая задача выполняет HTTPS. */
+bool MessageService_SetConsent(bool consent);

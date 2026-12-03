@@ -22,6 +22,7 @@ typedef struct {
     bool speech_pending;       // Ответ еще может исполнить команду
     Messages_t messages;       // Текущие метаданные личных сообщений
     SpeechMessageKind_t message_notice; // Самая свежая ожидающая реакция
+    bool message_notice_handled; // Звуковое уведомление обработано в утилите
     bool message_actions;      // Доступны команды только что прослушанного сообщения
     bool message_error;        // Вложение не удалось воспроизвести
     bool message_composing;    // Речь адресована сопряженному устройству

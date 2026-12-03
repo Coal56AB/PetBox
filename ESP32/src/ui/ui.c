@@ -762,7 +762,8 @@ static void Build(Page_t id)
         return;
     }
     if (id == MESSAGE_HISTORY) {
-        MessageHistory_Build(view->root, NewHistoryMessage, Audio_RequestMessageHistory, OpenHistoryEntry, DeleteHistoryEntry);
+        MessageHistory_Build(view->root, NewHistoryMessage, Audio_RequestMessageHistory, OpenHistoryEntry,
+            DeleteHistoryEntry, MessageService_SetConsent);
         return;
     }
     view->root = lv_obj_create(NULL);
@@ -1881,11 +1882,10 @@ void Ui_Update(void)
         RecordingsScreen_Refresh();
     else if (page == MESSAGE_HISTORY) {
         static AudioMessageHistory_t history; // Последняя полученная страница
+        MessageHistory_Pair(MessageService_PairState());
         if (Audio_TakeMessageHistory(&history)) {
-            MessageHistoryPair_t pair = MessageService_Connected() ? MESSAGE_HISTORY_PAIR_ONLINE :
-                MessageService_CopyPair(NULL, NULL) ? MESSAGE_HISTORY_PAIR_CONFIGURED : MESSAGE_HISTORY_PAIR_NONE;
             if (history.ready)
-                MessageHistory_Show(history.before, history.entries, history.count, history.has_older, pair);
+                MessageHistory_Show(history.before, history.entries, history.count, history.has_older);
             else
                 MessageHistory_Error(history.before);
         }
