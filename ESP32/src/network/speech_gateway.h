@@ -9,6 +9,7 @@
 enum {
     SPEECH_GATEWAY_URL_BYTES = 256,
     SPEECH_GATEWAY_TEXT_BYTES = 97,
+    SPEECH_GATEWAY_RESPONSE_WAIT_MS = 12000, // Срок ожидания заголовков после отправки WAV, мс
     SPEECH_GATEWAY_REPLY_MAX_SAMPLES = 16000 * 10, // Отсчеты PCM16 за 10 секунд
     SPEECH_GATEWAY_REPLY_MAX_BYTES = SPEECH_GATEWAY_REPLY_MAX_SAMPLES * sizeof(int16_t) + 1024 // Байты PCM и секций WAV
 };

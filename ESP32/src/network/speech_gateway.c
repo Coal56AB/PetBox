@@ -80,6 +80,7 @@ static void SpeechTask(void *context)
             .canceled = Canceled,
             .context = &job,
             .voice_type = &voice_type,
+            .response_wait_ms = SPEECH_GATEWAY_RESPONSE_WAIT_MS,
         };
         SpeechGatewayResponse_t result = {
             .request = job.request,
