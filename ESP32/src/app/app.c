@@ -433,7 +433,8 @@ void App_CancelSpeech(App_t *app)
 void App_ToggleSpeech(App_t *app)
 {
     SpeechStatus_t status = App_SpeechStatus(app);
-    if (status == SPEECH_STATUS_SENDING || status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE)
+    if (app->audio.speech_reply || status == SPEECH_STATUS_SENDING ||
+        status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE)
         App_CancelSpeech(app);
     else {
         app->speech_report = SPEECH_STATUS_IDLE;
@@ -507,6 +508,10 @@ static void UpdateSpeech(App_t *app)
                 app->speech_report = SPEECH_STATUS_GATEWAY_ERROR;
                 break;
             }
+        }
+        else if (response.audio) {
+            app->speech_answer[0] = 0;
+            app->speech_report = SPEECH_STATUS_ANSWER;
         }
         else {
             const char *answer = VoiceCommand_Answer(response.text);

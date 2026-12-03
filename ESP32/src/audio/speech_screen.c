@@ -156,7 +156,8 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseco
         [SPEECH_STATUS_GATEWAY_ERROR] = "Ошибка шлюза",
         [SPEECH_STATUS_OFFLINE] = "Нет Wi-Fi",
         [SPEECH_STATUS_SYNC_TIME] = "Сверка времени",
-        [SPEECH_STATUS_TIMEOUT] = "Нет ответа"
+        [SPEECH_STATUS_TIMEOUT] = "Нет ответа",
+        [SPEECH_STATUS_ANSWER] = "Голосовой ответ"
     };
     bool listening = status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE;
     bool ready = status == SPEECH_STATUS_READY;
@@ -187,12 +188,12 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned level, unsigned milliseco
     }
     lv_bar_set_value(meter, listening ? (level > 100 ? 100 : level) : 0, LV_ANIM_OFF);
     unsigned index = (unsigned)status;
-    const char *title = index < sizeof(labels) / sizeof(*labels) ? labels[index] : "";
+    const char *title = !answering && index < sizeof(labels) / sizeof(*labels) ? labels[index] : "";
     if (ready)
         Ui_Text(&caption, "%s  %u,%u с", title, milliseconds / 1000, milliseconds / 100 % 10);
     else
         Ui_Text(&caption, "%s", title);
-    Ui_Text(&capture_label, "%s", listening || status == SPEECH_STATUS_SENDING ? "Отмена" : "Запись");
+    Ui_Text(&capture_label, "%s", replying ? "Стоп" : listening || status == SPEECH_STATUS_SENDING ? "Отмена" : "Запись");
 
     lv_obj_set_x(lv_obj_get_parent(capture_label.object), (ready ? CAPTURE_X : 180) - CAPTURE_WIDTH / 2);
     if (ready)

@@ -2,13 +2,20 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include "network_https.h"
 
-enum { SPEECH_GATEWAY_URL_BYTES = 256, SPEECH_GATEWAY_TEXT_BYTES = 97 };
+enum {
+    SPEECH_GATEWAY_URL_BYTES = 256,
+    SPEECH_GATEWAY_TEXT_BYTES = 97,
+    SPEECH_GATEWAY_REPLY_MAX_SAMPLES = 16000 * 10, // Отсчеты PCM16 за 10 секунд
+    SPEECH_GATEWAY_REPLY_MAX_BYTES = SPEECH_GATEWAY_REPLY_MAX_SAMPLES * sizeof(int16_t) + 1024 // Байты PCM и секций WAV
+};
 
 typedef struct {
     uint32_t request; // Номер ручной отправки фразы
     NetworkHttpsResult_t result; // Итог запроса или проверки ответа
+    bool audio; // Очередь приняла проверенный WAV для этой отправки
     char text[SPEECH_GATEWAY_TEXT_BYTES]; // UTF-8 по позиции байта с завершающим нулем
 } SpeechGatewayResponse_t;
 
@@ -16,6 +23,13 @@ typedef struct {
     uint32_t request;    // Номер отправки, которой принадлежал буфер
     int16_t *allocation; // Возвращенный буфер захвата в PSRAM
 } SpeechGatewayClip_t;
+
+typedef struct {
+    uint32_t request; // Номер отправки, которой принадлежит ответ
+    FILE *stream;     // Поток в памяти на первом отсчете
+    void *allocation; // Буфер WAV в PSRAM до закрытия потока
+    uint32_t samples; // Число отсчетов PCM16 на 16 кГц
+} SpeechGatewayReply_t;
 
 /* Работник принимает владение буфером. Смещение и длина фразы заданы в отсчетах PCM16. */
 bool SpeechGateway_Start(const char *url, uint32_t request, int16_t *allocation, unsigned offset, unsigned samples);
@@ -25,3 +39,5 @@ void SpeechGateway_Cancel(uint32_t request);
 bool SpeechGateway_Response(SpeechGatewayResponse_t *response);
 /* Передает аудиозадаче буфер после неуспешной отправки. */
 bool SpeechGateway_TakeClip(SpeechGatewayClip_t *clip);
+/* Передает аудиозадаче поток. Она закрывает его до освобождения буфера. */
+bool SpeechGateway_TakeReply(SpeechGatewayReply_t *reply);

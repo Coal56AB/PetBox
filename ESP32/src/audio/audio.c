@@ -95,6 +95,7 @@ static unsigned cue_left;
 static int cue_volume;
 static atomic_uint ring_volume;
 static FILE *stream;
+static void *speech_reply_buffer; // Буфер HTTPS WAV, который читает текущий поток
 static MusicSource_t music; // Источник текущего потока плеера
 static MusicPause_t paused_music;
 static RadioPlayback_t station; // Единственное сетевое воспроизведение, включая паузу
@@ -288,6 +289,8 @@ static void Stop(void)
         fclose(stream);
         stream = NULL;
     }
+    heap_caps_free(speech_reply_buffer);
+    speech_reply_buffer = NULL;
 
     /* Ошибка карты или пустая попытка оставляет длительность предыдущей записи */
     if (state.mode == AUDIO_RECORD)
@@ -779,6 +782,33 @@ static void ReturnSpeech(void)
     }
     else
         heap_caps_free(clip.allocation);
+}
+
+/* Аудиозадача забирает поток WAV только для текущей отправленной фразы. */
+static void PlayGatewayReply(void)
+{
+    SpeechGatewayReply_t reply;
+    if (!SpeechGateway_TakeReply(&reply))
+        return;
+    if (state.speech_status == SPEECH_STATUS_SENDING && state.speech_sent &&
+        state.speech_request == reply.request) {
+        state.speech_status = SPEECH_STATUS_ANSWER;
+        if (volume && AudioIdle() && !alarm_left &&
+            atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED &&
+            !atomic_load_explicit(&speech_cancel, memory_order_relaxed)) {
+            stream = reply.stream;
+            speech_reply_buffer = reply.allocation;
+            total = reply.samples;
+            sound = SOUND_NONE;
+            cue_left = 0;
+            state.error = false;
+            state.speech_reply = true;
+            state.mode = AUDIO_EFFECT;
+            return;
+        }
+    }
+    fclose(reply.stream);
+    heap_caps_free(reply.allocation);
 }
 
 /* Прослушивание ограничено границами выделенной фразы. */
@@ -1548,6 +1578,7 @@ static void AudioTask(void *context)
         if (atomic_exchange_explicit(&speech_cancel, false, memory_order_acquire))
             CancelSpeech();
         ReturnSpeech();
+        PlayGatewayReply();
         if (BackupIo_Poll(state.card, AudioIdle() && !cue_left && !alarm_left))
             quiet_until = Now() + 350000;
         ApplyPetState();

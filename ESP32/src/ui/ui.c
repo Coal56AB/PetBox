@@ -33,7 +33,7 @@ typedef enum { FACE, WEATHER_PAGE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, CON
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, NETWORK_SETUP_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
     SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, UTILITY_PREFS, PERSONAL_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
-    GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, GO_PERSONAL, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
+    GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, GO_PERSONAL, GO_SPEECH, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
     DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PICK_BACKGROUND, PICK_BROWS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO, CLOCK_ZONE_CITY, CLOCK_ZONE_MANUAL, SEEK_BACK, SEEK_FORWARD } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
@@ -100,6 +100,9 @@ static lv_obj_t *clock_auto_button, *clock_city_button, *clock_manual_button, *c
 static int64_t next_frame;
 static PetMood_t drawn_mood; // Последняя отрисованная эмоция на лице
 static Label_t clock_power, replay_action, device_version;
+#ifdef PETBOX_FACE_GIFT
+static lv_obj_t *recorder_archive, *recorder_speech; // Ссылки диктофона с настроенным шлюзом
+#endif
 static bool device_expanded;
 static bool device_has_personal;
 static TransportButton_t timer_control, player_control, player_stop, record_control, replay_control;
@@ -253,9 +256,10 @@ static void Click(lv_event_t *event)
         return;
     }
     static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE,
-        ARCHIVE_PAGE, TRACKS_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, DIAGNOSTICS, NETWORK_SETUP_PAGE, PERSONAL_PAGE };
-    if (action <= GO_PERSONAL) {
-        if (action != GO_PERSONAL || PersonalAvailable())
+        ARCHIVE_PAGE, TRACKS_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, DIAGNOSTICS, NETWORK_SETUP_PAGE, PERSONAL_PAGE,
+        SPEECH_PAGE };
+    if (action <= GO_SPEECH) {
+        if ((action != GO_PERSONAL || PersonalAvailable()) && (action != GO_SPEECH || app->audio.speech_gateway))
             target = destination[action];
         return;
     }
@@ -816,7 +820,14 @@ static void Build(Page_t id)
         Ui_TransportAttach(&record_control, view->action.object, TRANSPORT_RECORD);
         replay_action.object = Button(view, 125, 302, 110, "Прослушка", SECONDARY);
         Ui_TransportAttach(&replay_control, replay_action.object, TRANSPORT_PLAY);
-        Button(view, 242, 302, 94, "Записи", GO_RECORDINGS);
+        lv_obj_t *archive = Button(view, 242, 302, 94, "Записи", GO_RECORDINGS);
+#ifdef PETBOX_FACE_GIFT
+        recorder_archive = lv_obj_get_parent(archive);
+        recorder_speech = lv_obj_get_parent(Button(view, 270, 302, 54, "Речь", GO_SPEECH));
+        lv_obj_add_flag(recorder_speech, LV_OBJ_FLAG_HIDDEN);
+#else
+        (void)archive;
+#endif
     }
     else if (id == PLAYER) {
         UtilityArt_Attach(view->root, ART_PLAYER);
@@ -1477,6 +1488,13 @@ static void Refresh(View_t *view, int64_t now)
         break;
     }
     case RECORDER:
+#ifdef PETBOX_FACE_GIFT
+        Visible(recorder_speech, app->audio.speech_gateway);
+        lv_obj_set_x(lv_obj_get_parent(replay_action.object), app->audio.speech_gateway ? 62 : 70);
+        lv_obj_set_width(lv_obj_get_parent(replay_action.object), app->audio.speech_gateway ? 97 : 110);
+        lv_obj_set_x(recorder_archive, app->audio.speech_gateway ? 163 : 195);
+        lv_obj_set_width(recorder_archive, app->audio.speech_gateway ? 76 : 94);
+#endif
         RecorderArt_Update(view->root, app->audio.level,
             !(app->settings.utility_flags & UTILITY_RECORDER_NO_METER) && app->audio.ready &&
             (app->audio.mode == AUDIO_QUIET || app->audio.mode == AUDIO_RECORD), app->audio.mode == AUDIO_RECORD, App_Now());

@@ -20,6 +20,7 @@ typedef struct {
 
 static QueueHandle_t jobs;                    // Вход одного сетевого владельца
 static QueueHandle_t returned;                // Буфер неудавшейся отправки для аудиозадачи
+static QueueHandle_t replies;                 // Проверенный WAV для аудиозадачи
 static _Atomic(QueueHandle_t) responses;      // Снимок ответа для прикладной задачи
 static _Atomic uint32_t active;               // Номер запроса, старший бит отмечает отмену
 
@@ -28,6 +29,29 @@ static bool Canceled(void *context)
 {
     const SpeechJob_t *job = context;
     return atomic_load_explicit(&active, memory_order_acquire) != job->request;
+}
+
+/* Аудиозадача получает готовый поток вместе с буфером WAV. */
+static NetworkHttpsResult_t QueueReply(SpeechJob_t *job, char *body, size_t received)
+{
+    SpeechGatewayReply_t reply = { .request = job->request, .allocation = body };
+    reply.stream = fmemopen(body, received, "rb");
+    if (!reply.stream)
+        return NETWORK_HTTPS_TRANSPORT_ERROR;
+
+    NetworkHttpsResult_t result = NETWORK_HTTPS_INVALID_ARGUMENT;
+    if (Wav_Open(reply.stream, &reply.samples)) {
+        if (reply.samples > SPEECH_GATEWAY_REPLY_MAX_SAMPLES)
+            result = NETWORK_HTTPS_BODY_TOO_LARGE;
+        else if (Canceled(job))
+            result = NETWORK_HTTPS_CANCELED;
+        else if (xQueueSend(replies, &reply, 0) == pdTRUE)
+            return NETWORK_HTTPS_OK;
+        else
+            result = NETWORK_HTTPS_TRANSPORT_ERROR;
+    }
+    fclose(reply.stream);
+    return result;
 }
 
 /* Сетевой поток владеет принятым буфером и собирает WAV из двух частей. */
@@ -49,13 +73,32 @@ static void SpeechTask(void *context)
             .context = &job,
         };
         SpeechGatewayResponse_t result = { .request = job.request, .result = NETWORK_HTTPS_INVALID_ARGUMENT };
+        char *body = heap_caps_malloc(SPEECH_GATEWAY_REPLY_MAX_BYTES + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         int status = 0;
         size_t received = 0;
-        if (Wav_MakeHeader(header, job.samples)) {
-            result.result = NetworkHttps_Post(job.url, &payload, result.text, sizeof(result.text), &received, &status);
-            if (result.result == NETWORK_HTTPS_OK && memchr(result.text, '\0', received))
+        if (!body)
+            result.result = NETWORK_HTTPS_TRANSPORT_ERROR;
+        else if (Wav_MakeHeader(header, job.samples))
+            result.result = NetworkHttps_Post(job.url, &payload, body, SPEECH_GATEWAY_REPLY_MAX_BYTES + 1, &received, &status);
+
+        if (result.result == NETWORK_HTTPS_OK) {
+            if (Canceled(&job))
+                result.result = NETWORK_HTTPS_CANCELED;
+            else if (received >= 4 && !memcmp(body, "RIFF", 4)) {
+                result.result = QueueReply(&job, body, received);
+                result.audio = result.result == NETWORK_HTTPS_OK;
+                if (result.audio)
+                    body = NULL;
+            }
+            else if (received >= sizeof(result.text))
+                result.result = NETWORK_HTTPS_BODY_TOO_LARGE;
+            else if (memchr(body, '\0', received))
                 result.result = NETWORK_HTTPS_INVALID_ARGUMENT;
+            else
+                memcpy(result.text, body, received + 1);
         }
+        heap_caps_free(body);
+
         if (result.result != NETWORK_HTTPS_OK) {
             result.text[0] = 0;
             SpeechGatewayClip_t clip = { .request = job.request, .allocation = job.allocation };
@@ -63,8 +106,8 @@ static void SpeechTask(void *context)
                 job.allocation = NULL;
         }
         heap_caps_free(job.allocation);
-        atomic_store_explicit(&active, 0, memory_order_release);
         xQueueOverwrite(atomic_load_explicit(&responses, memory_order_acquire), &result);
+        atomic_store_explicit(&active, 0, memory_order_release);
     }
 }
 
@@ -74,9 +117,11 @@ static bool InitGateway(void)
     QueueHandle_t inbox = xQueueCreate(1, sizeof(SpeechJob_t));
     QueueHandle_t outbox = xQueueCreate(1, sizeof(SpeechGatewayResponse_t));
     QueueHandle_t clips = xQueueCreate(1, sizeof(SpeechGatewayClip_t));
-    if (inbox && outbox && clips && xTaskCreate(SpeechTask, "speech_net", 6144, inbox, 3, NULL) == pdPASS) {
+    QueueHandle_t audio = xQueueCreate(1, sizeof(SpeechGatewayReply_t));
+    if (inbox && outbox && clips && audio && xTaskCreate(SpeechTask, "speech_net", 6144, inbox, 3, NULL) == pdPASS) {
         jobs = inbox;
         returned = clips;
+        replies = audio;
         atomic_store_explicit(&responses, outbox, memory_order_release);
         return true;
     }
@@ -86,6 +131,8 @@ static bool InitGateway(void)
         vQueueDelete(outbox);
     if (clips)
         vQueueDelete(clips);
+    if (audio)
+        vQueueDelete(audio);
     return false;
 }
 
@@ -128,4 +175,9 @@ bool SpeechGateway_Response(SpeechGatewayResponse_t *response)
 bool SpeechGateway_TakeClip(SpeechGatewayClip_t *clip)
 {
     return returned && xQueueReceive(returned, clip, 0) == pdTRUE;
+}
+
+bool SpeechGateway_TakeReply(SpeechGatewayReply_t *reply)
+{
+    return replies && reply && xQueueReceive(replies, reply, 0) == pdTRUE;
 }
