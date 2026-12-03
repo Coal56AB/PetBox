@@ -19,11 +19,11 @@
     dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
     form { display: grid; gap: .75rem; margin-top: 1.2rem; }
     label { display: grid; gap: .3rem; }
-    button, select, input { font: inherit; padding: .6rem .8rem; color: var(--field-ink, inherit); background: var(--field, #2b263c); border: 1px solid var(--line, #6b617c); border-radius: .4rem; }
+    button, select, input { font: inherit; padding: .6rem .8rem; color: var(--field-ink, inherit); background: var(--field, #2b263c); border: 1px solid var(--control-line, #6b617c); border-radius: .4rem; }
     button { background: var(--action, #4a356a); color: var(--action-ink, inherit); }
     button:disabled { opacity: .65; }
     [data-device-theme] button:not(:disabled):hover { background: var(--hover); color: var(--hover-ink); }
-    [data-device-theme] button:disabled { opacity: 1; background: var(--inactive); color: var(--inactive-ink); }
+    [data-device-theme] button:disabled { opacity: 1; background: var(--inactive); color: var(--inactive-ink); border-color: var(--line); }
     [data-device-theme] input::placeholder { opacity: 1; color: var(--field-muted); }
     [data-device-theme] :is(button, select, input):focus-visible {
         outline: 2px solid var(--focus);

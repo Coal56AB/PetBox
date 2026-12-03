@@ -177,7 +177,7 @@
         [data-device-theme] .portrait i { background: var(--ink); box-shadow: none; }
         [data-device-theme] .portrait b { border-color: var(--ink); }
         [data-device-theme] :is(input, select, .wifi-slot, .result, .secondary) {
-            background: var(--field); color: var(--field-ink); border-color: var(--line);
+            background: var(--field); color: var(--field-ink); border-color: var(--control-line);
         }
         [data-device-theme] input::placeholder { opacity: 1; color: var(--field-muted); }
         [data-device-theme] .reveal { color: var(--field-muted); }
@@ -194,7 +194,7 @@
         [data-device-theme] .result small { color: var(--field-muted); }
         [data-device-theme] .result[aria-pressed="true"] small { color: var(--action-muted); }
         [data-device-theme] .result:hover small { color: var(--hover-ink); }
-        [data-device-theme] .alarm-days span { color: var(--card-ink); background: var(--card); }
+        [data-device-theme] .alarm-days span { color: var(--card-ink); background: var(--card); border-color: var(--control-line); }
         [data-device-theme] input[type="checkbox"], [data-device-theme] input[type="radio"] { accent-color: var(--accent); }
         [data-device-theme] :is(button, input, select):disabled,
         [data-device-theme] .alarm-days input:not(:checked):disabled + span {

@@ -51,6 +51,9 @@
         const action = shade(.31);
         const hover = shade(.39);
         const inactive = shade(.17);
+        const line = shade(.58);
+        const controlLine = [line, shade(.72), shade(.86), neutral].find(color =>
+            contrast(color, page) >= 3 && contrast(color, card) >= 3) ?? neutral;
         const focus = ink(page, .16);
         const errorTint = mixColor(page, [240, 79, 91], .72);
         const successTint = mixColor(page, [55, 190, 122], .65);
@@ -61,7 +64,7 @@
             card, 'card-ink': ink(card), 'card-muted': ink(card, .24),
             field, 'field-ink': ink(field), 'field-muted': ink(field, .24),
             action, 'action-ink': ink(action), 'action-muted': ink(action, .24), hover, 'hover-ink': ink(hover),
-            inactive, 'inactive-ink': ink(inactive, .24), line: shade(.58),
+            inactive, 'inactive-ink': ink(inactive, .24), line, 'control-line': controlLine,
             accent: ink(field, .23), focus, 'focus-edge': ink(focus, 0),
             success: readableInk(card, successTint, .28), error: readableInk(card, errorTint, .28),
             warning: readableInk(card, warningTint, .28)
