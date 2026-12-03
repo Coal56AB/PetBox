@@ -81,10 +81,9 @@ int main(void)
     assert(MessageArchive_ReadUnheardAfter(directory, page[0].sequence, page, 2, &count) == MESSAGE_ARCHIVE_OK && count == 1);
     assert(page[0].sequence == 3 && !strcmp(page[0].message.id, third.id));
 
-    /* Поврежденная запись отсутствует в странице и не подтверждается как дубликат. */
+    /* До повторной доставки поврежденная запись отсутствует на странице. */
     WriteBroken(directory, "0000000000000003-33.msg");
     assert(MessageArchive_Get(directory, third.id, &page[0]) == MESSAGE_ARCHIVE_INVALID);
-    assert(MessageArchive_Save(directory, &third) == MESSAGE_ARCHIVE_INVALID);
     assert(MessageArchive_ReadPage(directory, 0, page, 2, &count) == MESSAGE_ARCHIVE_OK && count == 2);
     assert(page[0].sequence == 2 && page[1].sequence == 1 && page[1].message.heard);
     assert(MessageArchive_ReadUnheardAfter(directory, 0, page, 2, &count) == MESSAGE_ARCHIVE_OK && count == 1);

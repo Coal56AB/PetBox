@@ -154,7 +154,7 @@ MessageArchiveResult_t MessageStorage_Save(const char *directory, const Message_
         return MESSAGE_ARCHIVE_DUPLICATE;
     if (known == MESSAGE_ARCHIVE_OK && !SameMessage(&previous.message, &accepted))
         return MESSAGE_ARCHIVE_INVALID;
-    if (known != MESSAGE_ARCHIVE_OK && known != MESSAGE_ARCHIVE_NOT_FOUND)
+    if (known != MESSAGE_ARCHIVE_OK && known != MESSAGE_ARCHIVE_NOT_FOUND && known != MESSAGE_ARCHIVE_INVALID)
         return known;
     if (has_audio) {
         char path[STORAGE_PATH_BYTES]; // Путь опубликованного звука по позиции символа

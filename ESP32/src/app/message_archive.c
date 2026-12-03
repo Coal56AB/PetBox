@@ -289,13 +289,13 @@ static MessageArchiveResult_t ReadRecord(const char *directory, const char *name
 }
 
 /* Публикация FAT идет в свободное имя после синхронизации и закрытия. */
-static bool Publish(const char *path, const char *temporary, const void *data, size_t size)
+static bool Publish(const char *path, const char *temporary, const void *data, size_t size, bool replace_invalid)
 {
     FILE *file = fopen(temporary, "wb");
     if (!file)
         return false;
     bool flushed = fwrite(data, 1, size, file) == size && fflush(file) == 0 && fsync(fileno(file)) == 0;
-    if (!fclose(file) && flushed && !rename(temporary, path))
+    if (!fclose(file) && flushed && (!replace_invalid || !unlink(path)) && !rename(temporary, path))
         return true;
     unlink(temporary);
     return false;
@@ -311,22 +311,33 @@ MessageArchiveResult_t MessageArchive_Save(const char *directory, const Message_
     char name[ARCHIVE_NAME_BYTES]; // Имя опубликованной записи по позиции символа
     uint64_t sequence = 0;
     MessageArchiveResult_t result = Locate(directory, entry->id, name, &sequence);
+    bool replace_invalid = false;
     if (result == MESSAGE_ARCHIVE_DELETED)
         return MESSAGE_ARCHIVE_DUPLICATE;
     if (result == MESSAGE_ARCHIVE_OK) {
         MessageArchiveEntry_t previous;
         result = ReadRecord(directory, name, sequence, &previous);
-        return result == MESSAGE_ARCHIVE_OK ? MESSAGE_ARCHIVE_DUPLICATE : result;
+        if (result == MESSAGE_ARCHIVE_OK || result == MESSAGE_ARCHIVE_DELETED)
+            return MESSAGE_ARCHIVE_DUPLICATE;
+        if (result != MESSAGE_ARCHIVE_INVALID)
+            return result;
+        replace_invalid = true;
+    } else {
+        if (result != MESSAGE_ARCHIVE_NOT_FOUND || sequence == UINT64_MAX)
+            return MESSAGE_ARCHIVE_IO;
+        char key[KEY_BYTES]; // Шестнадцатеричный ID по позиции символа
+        EncodeKey(entry->id, key);
+        ++sequence;
+        snprintf(name, sizeof(name), "%016" PRIx64 "-%s.msg", sequence, key);
     }
-    if (result != MESSAGE_ARCHIVE_NOT_FOUND || sequence == UINT64_MAX)
-        return MESSAGE_ARCHIVE_IO;
-
-    char key[KEY_BYTES]; // Шестнадцатеричный ID по позиции символа
-    EncodeKey(entry->id, key);
-    ++sequence;
-    snprintf(name, sizeof(name), "%016" PRIx64 "-%s.msg", sequence, key);
     if (!BuildPath(path, directory, name))
         return MESSAGE_ARCHIVE_INVALID;
+    /* Повторная доставка заменяет только поврежденный файл записи. */
+    if (replace_invalid) {
+        struct stat status;
+        if (stat(path, &status) || !S_ISREG(status.st_mode))
+            return MESSAGE_ARCHIVE_IO;
+    }
 
     ArchiveRecord_t record = {0};
     memcpy(record.format, record_format, sizeof(record_format));
@@ -339,7 +350,7 @@ MessageArchiveResult_t MessageArchive_Save(const char *directory, const Message_
     strcpy(record.audio_id, entry->audio_id);
     strcpy(record.text, entry->text);
     PutNumber(record.checksum, sizeof(record.checksum), RecordChecksum(&record));
-    return Publish(path, temporary, &record, sizeof(record)) ? MESSAGE_ARCHIVE_OK : MESSAGE_ARCHIVE_IO;
+    return Publish(path, temporary, &record, sizeof(record), replace_invalid) ? MESSAGE_ARCHIVE_OK : MESSAGE_ARCHIVE_IO;
 }
 
 MessageArchiveResult_t MessageArchive_Get(const char *directory, const char *id, MessageArchiveEntry_t *entry)
@@ -377,7 +388,7 @@ MessageArchiveResult_t MessageArchive_MarkHeard(const char *directory, const cha
         if (stat(path, &status) || !S_ISREG(status.st_mode) || unlink(path))
             return MESSAGE_ARCHIVE_IO;
     }
-    return Publish(path, temporary, heard_format, sizeof(heard_format)) ? MESSAGE_ARCHIVE_OK : MESSAGE_ARCHIVE_IO;
+    return Publish(path, temporary, heard_format, sizeof(heard_format), false) ? MESSAGE_ARCHIVE_OK : MESSAGE_ARCHIVE_IO;
 }
 
 MessageArchiveResult_t MessageArchive_Delete(const char *directory, const char *id)
@@ -404,7 +415,7 @@ MessageArchiveResult_t MessageArchive_Delete(const char *directory, const char *
         if (stat(path, &status) || !S_ISREG(status.st_mode) || unlink(path))
             return MESSAGE_ARCHIVE_IO;
     }
-    if (result != MESSAGE_ARCHIVE_OK && !Publish(path, temporary, deleted_format, sizeof(deleted_format)))
+    if (result != MESSAGE_ARCHIVE_OK && !Publish(path, temporary, deleted_format, sizeof(deleted_format), false))
         return MESSAGE_ARCHIVE_IO;
     if (!BuildPath(path, directory, name) || unlink(path))
         return MESSAGE_ARCHIVE_IO;

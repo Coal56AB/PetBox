@@ -94,6 +94,26 @@ int main(void)
     assert(MessageStorage_Save(directory, &text, NULL, 0) == MESSAGE_ARCHIVE_DUPLICATE);
     strcpy(text.text, "Другой текст");
     assert(MessageStorage_Save(directory, &text, NULL, 0) == MESSAGE_ARCHIVE_INVALID);
+
+    /* Повторная доставка исправляет оборванную запись на прежнем месте архива. */
+    assert(MessageArchive_MarkHeard(directory, entry.id) == MESSAGE_ARCHIVE_OK);
+    Write(directory, "0000000000000001-41.msg", stale, sizeof(stale));
+    assert(MessageArchive_Get(directory, entry.id, &actual) == MESSAGE_ARCHIVE_INVALID);
+    wav[WAV_HEADER_BYTES] = 4;
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav)) == MESSAGE_ARCHIVE_INVALID);
+    AssertFile(directory, "0000000000000001-41.msg", stale, sizeof(stale));
+    wav[WAV_HEADER_BYTES] = 3;
+    assert(!mkdir(blocked, 0777));
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav)) == MESSAGE_ARCHIVE_IO);
+    AssertFile(directory, "0000000000000001-41.msg", stale, sizeof(stale));
+    assert(!rmdir(blocked));
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav)) == MESSAGE_ARCHIVE_OK);
+    assert(MessageArchive_Get(directory, entry.id, &actual) == MESSAGE_ARCHIVE_OK);
+    assert(actual.sequence == 1 && actual.message.heard);
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav)) == MESSAGE_ARCHIVE_DUPLICATE);
+    assert(MessageArchive_Get(directory, text.id, &actual) == MESSAGE_ARCHIVE_OK && actual.sequence == 2);
+    AssertFile(directory, "a-636c6970.WAV", wav, sizeof(wav));
+    Remove(directory, "0000000000000001-41.heard");
     Remove(directory, "0000000000000002-42.msg");
     Remove(directory, "0000000000000001-41.msg");
     Message_t upper = {.id = "C", .sender_id = "sender", .audio_id = "Clip", .type = SPEECH_MESSAGE_MESSAGE};
