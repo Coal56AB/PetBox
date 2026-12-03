@@ -15,8 +15,9 @@ import wave
 from pathlib import Path
 
 
-SPEC = importlib.util.spec_from_file_location(
-    "message_server", Path(__file__).resolve().parents[2] / "tools" / "message_server.py")
+TOOLS = Path(__file__).resolve().parents[2] / "tools"
+sys.path.insert(0, str(TOOLS))
+SPEC = importlib.util.spec_from_file_location("message_server", TOOLS / "message_server.py")
 server_module = importlib.util.module_from_spec(SPEC)
 sys.dont_write_bytecode = True
 SPEC.loader.exec_module(server_module)
@@ -36,7 +37,7 @@ class PairCheck(unittest.TestCase):
         self.addCleanup(data.cleanup)
         self.directory = Path(data.name)
         self.archive = server_module.Archive(self.directory)
-        self.server = server_module.ThreadingHTTPServer(("127.0.0.1", 0), server_module.Handler)
+        self.server = server_module.BoundedHttpServer(("127.0.0.1", 0), server_module.Handler)
         self.server.archive = self.archive
         self.server.devices = {
             "a": {"peer": "b", "token": "token-a", "inbox": "test/a"},

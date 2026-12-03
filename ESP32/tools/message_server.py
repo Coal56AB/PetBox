@@ -36,6 +36,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from https_server import BoundedHttpServer
+
 
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,36}")
 MESSAGE_PATH = re.compile(r"/messages/([A-Za-z0-9_-]{1,36})(?:/(audio|received))?")
@@ -817,8 +819,9 @@ def main(path):
     stopped = threading.Event()
     delivery = threading.Thread(target=archive.publish_pending, args=(publisher.publish, stopped), daemon=True)
     try:
-        with TlsServer((listen.get("host", "127.0.0.1"), int(listen.get("port", 9443))), Handler) as server:
-            server.tls = context
+        with BoundedHttpServer((listen.get("host", "127.0.0.1"), int(listen.get("port", 9443))), Handler) as server:
+            # Рукопожатие начинается при чтении в обработчике, после получения места.
+            server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
             server.devices = config["devices"]
             server.archive = archive
             delivery.start()

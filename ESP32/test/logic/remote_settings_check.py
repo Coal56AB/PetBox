@@ -7,6 +7,7 @@ import http.client
 import json
 import runpy
 import socket
+import sys
 import tempfile
 import threading
 import unittest
@@ -14,6 +15,7 @@ from pathlib import Path
 
 
 SOURCE = Path(__file__).resolve().parents[2] / "tools" / "remote_settings.py"
+sys.path.insert(0, str(SOURCE.parent))
 SERVICE = runpy.run_path(str(SOURCE))
 ORIGIN = "https://settings.example.net:9444"
 VALUES = dict(brightness=65, volume=45, sensitivity=50, sleep=5, sounds=1, dnd=0, temperament=1)
