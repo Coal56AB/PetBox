@@ -239,7 +239,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
 
 /* GET и POST используют одинаковые проверки TLS, чтение и освобождение клиента. */
 static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t method,
-    const NetworkHttpsPayload_t *payload, char *body, size_t capacity, size_t *received, int *http_status)
+    const NetworkHttpsPayload_t *payload, const NetworkHttpsAuth_t *auth,
+    char *body, size_t capacity, size_t *received, int *http_status)
 {
     VoiceHeaderReader_t reader = { .voice = payload ? payload->voice_type : NULL };
     if (reader.voice)
@@ -252,7 +253,9 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         return NETWORK_HTTPS_INVALID_ARGUMENT;
     body[0] = '\0';
     if (!received || !http_status || !ValidUrl(url) ||
-        (method == HTTP_METHOD_POST && !ValidPayload(payload)))
+        (method != HTTP_METHOD_GET && !ValidPayload(payload)) ||
+        (auth && (!auth->username || !auth->username[0] || strchr(auth->username, ':') ||
+            !auth->password || !auth->password[0])))
         return NETWORK_HTTPS_INVALID_ARGUMENT;
     if (Canceled(payload))
         return NETWORK_HTTPS_CANCELED;
@@ -267,8 +270,12 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     esp_http_client_config_t config = {
         .url = url,
         .method = method,
+        .username = auth ? auth->username : NULL,
+        .password = auth ? auth->password : NULL,
+        .auth_type = auth ? HTTP_AUTH_TYPE_BASIC : HTTP_AUTH_TYPE_NONE,
         .transport_type = HTTP_TRANSPORT_OVER_SSL,
-        .crt_bundle_attach = esp_crt_bundle_attach,
+        .cert_pem = auth ? auth->ca_pem : NULL,
+        .crt_bundle_attach = auth && auth->ca_pem ? NULL : esp_crt_bundle_attach,
         .skip_cert_common_name_check = false,
         .timeout_ms = IO_TIMEOUT_MS,
         .disable_auto_redirect = true,
@@ -300,11 +307,28 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
 NetworkHttpsResult_t NetworkHttps_Get(const char *url, char *body, size_t capacity,
     size_t *received, int *http_status)
 {
-    return Request(url, HTTP_METHOD_GET, NULL, body, capacity, received, http_status);
+    return Request(url, HTTP_METHOD_GET, NULL, NULL, body, capacity, received, http_status);
 }
 
 NetworkHttpsResult_t NetworkHttps_Post(const char *url, const NetworkHttpsPayload_t *payload,
     char *response, size_t capacity, size_t *received, int *http_status)
 {
-    return Request(url, HTTP_METHOD_POST, payload, response, capacity, received, http_status);
+    return Request(url, HTTP_METHOD_POST, payload, NULL, response, capacity, received, http_status);
+}
+
+NetworkHttpsResult_t NetworkHttps_GetAuth(const char *url, const NetworkHttpsAuth_t *auth,
+    char *response, size_t capacity, size_t *received, int *http_status)
+{
+    if (!auth)
+        return NETWORK_HTTPS_INVALID_ARGUMENT;
+    return Request(url, HTTP_METHOD_GET, NULL, auth, response, capacity, received, http_status);
+}
+
+NetworkHttpsResult_t NetworkHttps_SendAuth(const char *url, bool put, const NetworkHttpsAuth_t *auth,
+    const NetworkHttpsPayload_t *payload, char *response, size_t capacity, size_t *received, int *http_status)
+{
+    if (!auth)
+        return NETWORK_HTTPS_INVALID_ARGUMENT;
+    return Request(url, put ? HTTP_METHOD_PUT : HTTP_METHOD_POST, payload, auth,
+        response, capacity, received, http_status);
 }

@@ -1,5 +1,6 @@
 #include "messages.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* Ограниченный алфавит не допускает разделителей пути в идентификаторах. */
@@ -16,6 +17,24 @@ bool Messages_ValidId(const char id[MESSAGE_ID_BYTES], bool empty_allowed)
             return false;
     }
     return false;
+}
+
+bool Messages_AudioPath(char *path, size_t capacity, const char *directory, const char *id)
+{
+    if (!path || !capacity || !directory || !*directory || !id || !Messages_ValidId(id, false))
+        return false;
+    static const char digits[] = "0123456789abcdef";
+    char name[2 * (MESSAGE_ID_BYTES - 1) + 1]; // Шестнадцатеричные байты имени по позиции
+    size_t index = 0;
+    for (; id[index]; ++index) {
+        unsigned value = (unsigned char)id[index];
+        name[2 * index] = digits[value >> 4];
+        name[2 * index + 1] = digits[value & 15];
+    }
+    name[2 * index] = 0;
+    const char *separator = directory[strlen(directory) - 1] == '/' ? "" : "/";
+    int bytes = snprintf(path, capacity, "%s%sa-%s.WAV", directory, separator, name);
+    return bytes > 0 && (size_t)bytes < capacity;
 }
 
 /* Позиция с единицы оставляет ноль для отсутствующего сообщения. */
@@ -36,6 +55,21 @@ bool Messages_Validate(const Message_t *entry)
         (entry->type == SPEECH_MESSAGE_MESSAGE || entry->type == SPEECH_MESSAGE_WISH);
 }
 
+/* Полная история остается на карте. Вытесняется только прочитанная запись. */
+static unsigned Reclaimable(const Messages_t *messages)
+{
+    for (unsigned index = 0; index < messages->count; ++index) {
+        if (messages->entries[index].heard && index + 1 != messages->current && index + 1 != messages->last)
+            return index + 1;
+    }
+    return 0;
+}
+
+bool Messages_CanReceive(const Messages_t *messages)
+{
+    return messages->count < MESSAGES_CAPACITY || Reclaimable(messages);
+}
+
 MessageReceive_t Messages_Receive(Messages_t *messages, const Message_t *entry)
 {
     if (!entry || !Messages_ValidId(entry->id, false))
@@ -44,8 +78,18 @@ MessageReceive_t Messages_Receive(Messages_t *messages, const Message_t *entry)
         return MESSAGE_DUPLICATE;
     if (!Messages_Validate(entry))
         return MESSAGE_INVALID;
-    if (messages->count == MESSAGES_CAPACITY)
-        return MESSAGE_FULL;
+    if (messages->count == MESSAGES_CAPACITY) {
+        unsigned discard = Reclaimable(messages);
+        if (!discard)
+            return MESSAGE_FULL;
+        if (messages->current > discard)
+            --messages->current;
+        if (messages->last > discard)
+            --messages->last;
+        memmove(&messages->entries[discard - 1], &messages->entries[discard],
+            (messages->count - discard) * sizeof(*messages->entries));
+        --messages->count;
+    }
 
     messages->entries[messages->count] = *entry;
     messages->entries[messages->count].heard = false;
@@ -111,4 +155,20 @@ bool Messages_Finish(Messages_t *messages, uint32_t attempt)
     messages->entries[position - 1].heard = true;
     messages->last = position;
     return true;
+}
+
+void Messages_Forget(Messages_t *messages, const char *id)
+{
+    unsigned position = id ? Find(messages, id) : 0;
+    if (!position || messages->current == position)
+        return;
+    if (messages->current > position)
+        --messages->current;
+    if (messages->last == position)
+        messages->last = 0;
+    else if (messages->last > position)
+        --messages->last;
+    memmove(&messages->entries[position - 1], &messages->entries[position],
+        (messages->count - position) * sizeof(*messages->entries));
+    --messages->count;
 }

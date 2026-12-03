@@ -24,6 +24,8 @@ typedef struct {
     SpeechMessageKind_t message_notice; // Самая свежая ожидающая реакция
     bool message_actions;      // Доступны команды только что прослушанного сообщения
     bool message_error;        // Вложение не удалось воспроизвести
+    bool message_composing;    // Речь адресована сопряженному устройству
+    char message_reply_to[MESSAGE_ID_BYTES]; // ID исходного сообщения, пусто для нового
     SettingsBackupStatus_t backup_status; // Состояние работы с копией
     Settings_t backup_settings; // Проверенный снимок до подтверждения
     uint32_t backup_request;   // Номер последнего запроса записи копии в NVS
@@ -106,8 +108,12 @@ void App_ToggleSpeech(App_t *app);
 void App_SendSpeech(App_t *app);
 MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry);
 bool App_MessagePlay(App_t *app, bool repeat);
+bool App_MessagePlayArchive(App_t *app, const MessageArchiveEntry_t *entry);
 bool App_MessageStop(App_t *app);
+bool App_MessageCanCompose(const App_t *app, bool reply);
+bool App_MessageCompose(App_t *app, bool reply);
 void App_CancelSpeech(App_t *app);
+void App_LeaveSpeech(App_t *app);
 SpeechStatus_t App_SpeechStatus(const App_t *app);
 /* Готовая локальная фраза доступна для отправки или повтора. */
 bool App_CanSendSpeech(const App_t *app);

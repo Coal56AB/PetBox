@@ -27,6 +27,12 @@ typedef struct {
     NetworkHttpsVoiceType_t *voice_type; // Необязательный обмен заголовком голосового шлюза
 } NetworkHttpsPayload_t;
 
+typedef struct {
+    const char *username; // Имя устройства для Basic auth внутри TLS
+    const char *password; // Пароль устройства, доступный до возврата
+    const char *ca_pem; // Корневой сертификат PEM либо NULL для штатного пакета
+} NetworkHttpsAuth_t;
+
 /* Фоновый владелец читает один ответ HTTPS. Емкость в байтах учитывает завершающий нуль */
 NetworkHttpsResult_t NetworkHttps_Get(const char *url, char *body, size_t capacity,
     size_t *received, int *http_status);
@@ -34,3 +40,9 @@ NetworkHttpsResult_t NetworkHttps_Get(const char *url, char *body, size_t capaci
 /* Фоновый владелец отправляет участки тела одним HTTPS POST. Емкость ответа учитывает завершающий нуль */
 NetworkHttpsResult_t NetworkHttps_Post(const char *url, const NetworkHttpsPayload_t *payload,
     char *response, size_t capacity, size_t *received, int *http_status);
+
+/* Обращения к архиву аутентифицируют устройство только внутри проверенного TLS. */
+NetworkHttpsResult_t NetworkHttps_GetAuth(const char *url, const NetworkHttpsAuth_t *auth,
+    char *response, size_t capacity, size_t *received, int *http_status);
+NetworkHttpsResult_t NetworkHttps_SendAuth(const char *url, bool put, const NetworkHttpsAuth_t *auth,
+    const NetworkHttpsPayload_t *payload, char *response, size_t capacity, size_t *received, int *http_status);

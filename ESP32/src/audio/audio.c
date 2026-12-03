@@ -9,6 +9,11 @@
 #include "network/radio_stream.h"
 #include "network/speech_gateway.h"
 #include "app/messages.h"
+#include "app/message_archive.h"
+#include "message_storage.h"
+#include "message_outbox.h"
+#include "network/message_service.h"
+#include "network/network_clock.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -46,6 +51,7 @@ typedef struct {
     SpeechMessageKind_t speech_kind; // Тип голосового сообщения для отправки
     uint32_t message_attempt; // Номер попытки проигрывания вложения
     char message_audio[MESSAGE_ID_BYTES]; // ID вложения по позиции байта
+    char message_id[MESSAGE_ID_BYTES]; // ID сообщения по позиции байта
 } Request_t;
 
 typedef struct {
@@ -99,6 +105,25 @@ static unsigned cue_left;
 static int cue_volume;
 static atomic_uint ring_volume;
 static FILE *stream;
+static const char message_directory[] = "/sd/PETBOX/MESSAGES"; // Каталог общего архива
+static const char message_outbox_directory[] = "/sd/PETBOX/MESSAGES/OUTBOX"; // Каталог исходящих
+static char playing_message_id[MESSAGE_ID_BYTES]; // ID файла метаданных активного WAV
+static char last_draft_id[MESSAGE_ID_BYTES]; // ID записи, статус которой открыт на лице
+static QueueHandle_t message_store_jobs, message_store_results, message_unheard; // Обмен с сетью и приложением
+static QueueHandle_t message_outgoing, message_sent; // Вложение для сети и отметка сервера
+static QueueHandle_t message_receipt, message_delivered; // ID для сверки и отметка доставки
+static QueueHandle_t message_history_jobs, message_history_results; // Курсор и страница истории
+typedef struct {
+    uint64_t before; // Курсор запрошенной страницы
+    uint32_t serial; // Поколение запроса от графической задачи
+} MessageHistoryRequest_t;
+static atomic_uint message_history_serial; // Последний поставленный запрос истории
+static QueueHandle_t message_delete_jobs, message_delete_results; // Подтвержденное удаление и итог
+static atomic_bool message_outgoing_requested; // Сетевой владелец готов принять одну запись
+static atomic_bool message_receipt_requested; // Сетевой владелец готов сверить доставку
+static uint64_t message_sequence; // Последняя опубликованная позиция очереди
+static uint64_t message_notice_sequence; // Первая запись текущего сеанса, 0 до появления
+static int64_t message_scan_at; // Следующий опрос карты, мкс
 static void *speech_reply_buffer; // Буфер HTTPS WAV, который читает текущий поток
 static MusicSource_t music; // Источник текущего потока плеера
 static MusicPause_t paused_music;
@@ -397,11 +422,24 @@ static void StartMessage(const Request_t *request)
         Stop();
     state.message_attempt = request->message_attempt;
     state.message_status = AUDIO_MESSAGE_ERROR;
+    if (!request->message_audio[0]) {
+        MessageArchiveResult_t result = MessageArchive_MarkHeard(message_directory, request->message_id);
+        if (result == MESSAGE_ARCHIVE_OK || result == MESSAGE_ARCHIVE_NOT_FOUND)
+            state.message_status = AUDIO_MESSAGE_FINISHED;
+        return;
+    }
     if (!state.card || !volume || !AudioIdle() || alarm_left)
         return;
-    char path[sizeof("/sd/PETBOX/MESSAGES/.WAV") + MESSAGE_ID_BYTES - 1];
-    snprintf(path, sizeof(path), "/sd/PETBOX/MESSAGES/%s.WAV", request->message_audio);
-    if (StartWavReplay(path, PERSONAL_AUDIO_FRAMES)) {
+    char path[sizeof("/sd/PETBOX/MESSAGES/a-.WAV") + 2 * (MESSAGE_ID_BYTES - 1)];
+    bool opened = Messages_AudioPath(path, sizeof(path), message_directory, request->message_audio) &&
+        StartWavReplay(path, PERSONAL_AUDIO_FRAMES);
+    if (!opened) {
+        /* Ранние образы еще использовали исходное имя WAV. */
+        snprintf(path, sizeof(path), "%s/%s.WAV", message_directory, request->message_audio);
+        opened = StartWavReplay(path, PERSONAL_AUDIO_FRAMES);
+    }
+    if (opened) {
+        memcpy(playing_message_id, request->message_id, sizeof(playing_message_id));
         state.message_status = AUDIO_MESSAGE_PLAYING;
         state.error = false;
         cue_left = 0;
@@ -800,6 +838,45 @@ static void SendSpeech(uint32_t request, SpeechMessageKind_t kind)
     }
 }
 
+/* Идентификатор создается только при явном сохранении записи в исходящие. */
+static void SaveMessageDraft(const Request_t *request)
+{
+    if (!speech_pcm || state.speech_status != SPEECH_STATUS_READY || !state.card || !AudioIdle())
+        return;
+    MessageWireEnvelope_t draft = { .message.type = request->speech_kind };
+    if (!MessageService_CopyPair(draft.message.sender_id, draft.recipient_id))
+        return;
+    uint8_t random[16]; // Случайные байты идентификатора по позиции
+    static const char hex[] = "0123456789abcdef";
+    esp_fill_random(random, sizeof(random));
+    for (unsigned index = 0; index < sizeof(random); ++index) {
+        draft.message.id[index * 2] = hex[random[index] >> 4];
+        draft.message.id[index * 2 + 1] = hex[random[index] & 15];
+    }
+    memcpy(draft.reply_to, request->message_id, sizeof(draft.reply_to));
+    time_t utc;
+    uint32_t serial;
+    if (NetworkClock_Now(&utc, &serial))
+        draft.message.created_at = utc;
+    unsigned samples = (speech.end - speech.begin) * BLOCK;
+    size_t bytes = WAV_HEADER_BYTES + (size_t)samples * sizeof(*speech_pcm);
+    uint8_t *wav = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!wav) {
+        state.error = true;
+        return;
+    }
+    MessageArchiveResult_t result = MessageOutbox_Save(message_outbox_directory, &draft,
+        speech_pcm + speech.begin * BLOCK, samples, wav, bytes);
+    heap_caps_free(wav);
+    state.error = result != MESSAGE_ARCHIVE_OK && result != MESSAGE_ARCHIVE_DUPLICATE;
+    if (!state.error) {
+        memcpy(last_draft_id, draft.message.id, sizeof(last_draft_id));
+        heap_caps_free(speech_pcm);
+        speech_pcm = NULL;
+        state.speech_status = SPEECH_STATUS_DRAFT_SAVED;
+    }
+}
+
 /* Ошибка возвращает фразу той же сессии, отмененная фраза освобождается. */
 static void ReturnSpeech(void)
 {
@@ -1023,8 +1100,13 @@ static unsigned ShuffleMusic(void)
 /* Только штатный конец локальной композиции запускает следующий источник. */
 static void FinishPlayback(bool error)
 {
-    if (state.message_status == AUDIO_MESSAGE_PLAYING)
+    if (state.message_status == AUDIO_MESSAGE_PLAYING) {
+        if (!error) {
+            MessageArchiveResult_t result = MessageArchive_MarkHeard(message_directory, playing_message_id);
+            error = result != MESSAGE_ARCHIVE_OK && result != MESSAGE_ARCHIVE_NOT_FOUND;
+        }
         state.message_status = error ? AUDIO_MESSAGE_ERROR : AUDIO_MESSAGE_FINISHED;
+    }
     bool advance = !error && state.mode == AUDIO_MUSIC && !music.radio && state.play_order != PLAY_ORDER_SINGLE;
     bool wink = pending_wink && !error && !PlaybackBlocked() &&
         atomic_load_explicit(&pet_on_face, memory_order_relaxed) &&
@@ -1127,6 +1209,9 @@ static void Command(Request_t request)
         if (state.message_status == AUDIO_MESSAGE_PLAYING && state.message_attempt == request.message_attempt)
             Stop();
         return;
+    case AUDIO_MESSAGE_DRAFT:
+        SaveMessageDraft(&request);
+        return;
     case AUDIO_PERSONAL_TOGGLE:
         TogglePersonalAudio();
         return;
@@ -1186,11 +1271,13 @@ static void Command(Request_t request)
         return;
     }
     if (request.command == AUDIO_VOLUME || request.command == AUDIO_NOTICE) {
-        if (request.command == AUDIO_VOLUME)
+        if (request.command == AUDIO_VOLUME) {
             volume = request.value;
+            if (!atomic_load_explicit(&pet_on_face, memory_order_relaxed))
+                return;
+        }
         cue_volume = request.value;
-        bool audible = request.command == AUDIO_NOTICE || atomic_load_explicit(&pet_on_face, memory_order_relaxed);
-        cue_left = audible && cue_volume && state.mode != AUDIO_RECORD && state.mode != AUDIO_SPEECH ? CUE_FRAMES : 0;
+        cue_left = cue_volume && state.mode != AUDIO_RECORD && state.mode != AUDIO_SPEECH ? CUE_FRAMES : 0;
         return;
     }
     if (request.command == AUDIO_SENSITIVITY) {
@@ -1580,10 +1667,139 @@ static void PublishAudio(void)
 }
 
 /* Обе физические микрофонные дорожки занимают позиции 1 и 3 формата RMNM */
+/* Поллинг не читает и не пишет карту во время вывода очередного блока PCM. */
+static void PollMessageArchive(void)
+{
+    AudioMessageDeletion_t deletion = {0};
+    if (xQueueReceive(message_delete_jobs, deletion.id, 0) == pdTRUE) {
+        MessageArchiveResult_t result = state.card ? MessageArchive_Delete(message_directory, deletion.id) : MESSAGE_ARCHIVE_IO;
+        deletion.removed = result == MESSAGE_ARCHIVE_OK || result == MESSAGE_ARCHIVE_DELETED;
+        if (deletion.removed) {
+            AudioMessageIncoming_t pending;
+            if (xQueuePeek(message_unheard, &pending, 0) == pdTRUE && !strcmp(pending.entry.id, deletion.id))
+                xQueueReceive(message_unheard, &pending, 0);
+        }
+        xQueueOverwrite(message_delete_results, &deletion);
+    }
+    MessageHistoryRequest_t history;
+    if (xQueueReceive(message_history_jobs, &history, 0) == pdTRUE) {
+        AudioMessageHistory_t page = { .before = history.before, .serial = history.serial };
+        MessageArchiveEntry_t entries[AUDIO_MESSAGE_HISTORY_PAGE + 1]; // Последняя позиция отмечает еще одну страницу
+        size_t count = 0;
+        MessageArchiveResult_t result = state.card ?
+            MessageArchive_ReadPage(message_directory, history.before, entries, AUDIO_MESSAGE_HISTORY_PAGE + 1, &count) :
+            MESSAGE_ARCHIVE_IO;
+        page.ready = result == MESSAGE_ARCHIVE_OK || result == MESSAGE_ARCHIVE_NOT_FOUND;
+        if (page.ready) {
+            page.has_older = count > AUDIO_MESSAGE_HISTORY_PAGE;
+            page.count = count < AUDIO_MESSAGE_HISTORY_PAGE ? count : AUDIO_MESSAGE_HISTORY_PAGE;
+            memcpy(page.entries, entries, page.count * sizeof(*entries));
+        }
+        xQueueOverwrite(message_history_results, &page);
+    }
+    AudioMessageStore_t job;
+    if (uxQueueSpacesAvailable(message_store_results) && xQueueReceive(message_store_jobs, &job, 0) == pdTRUE) {
+        MessageArchiveResult_t result = state.card ?
+            MessageStorage_Save(message_directory, &job.entry, job.wav, job.wav_size) : MESSAGE_ARCHIVE_IO;
+        bool stored = result == MESSAGE_ARCHIVE_OK || result == MESSAGE_ARCHIVE_DUPLICATE;
+        heap_caps_free(job.wav);
+        xQueueSend(message_store_results, &stored, 0);
+        if (result == MESSAGE_ARCHIVE_OK) {
+            message_scan_at = 0;
+            MessageArchiveEntry_t archived;
+            if (!message_notice_sequence && MessageArchive_Get(message_directory, job.entry.id, &archived) == MESSAGE_ARCHIVE_OK)
+                message_notice_sequence = archived.sequence;
+        }
+    }
+
+    int64_t now = Now();
+    if (!state.card || now < message_scan_at || !uxQueueSpacesAvailable(message_unheard))
+        return;
+    MessageArchiveEntry_t entry;
+    size_t count = 0;
+    if (MessageArchive_ReadUnheardAfter(message_directory, message_sequence, &entry, 1, &count) == MESSAGE_ARCHIVE_OK && count) {
+        AudioMessageIncoming_t incoming = { .entry = entry.message,
+            .notify = message_notice_sequence && entry.sequence >= message_notice_sequence };
+        if (xQueueSend(message_unheard, &incoming, 0) == pdTRUE) {
+            message_sequence = entry.sequence;
+            return;
+        }
+    }
+    message_scan_at = INT64_MAX;
+}
+
+static void PollMessageOutbox(void)
+{
+    char id[MESSAGE_ID_BYTES];
+    if (xQueueReceive(message_sent, id, 0) == pdTRUE && state.card) {
+        MessageArchiveResult_t result = MessageOutbox_MarkServerSaved(message_outbox_directory, id);
+        if ((result == MESSAGE_ARCHIVE_OK || result == MESSAGE_ARCHIVE_DUPLICATE) &&
+            state.speech_status == SPEECH_STATUS_DRAFT_SAVED && !strcmp(id, last_draft_id))
+            state.speech_status = SPEECH_STATUS_DRAFT_SENT;
+    }
+    if (xQueueReceive(message_delivered, id, 0) == pdTRUE && state.card) {
+        MessageArchiveResult_t result = MessageOutbox_MarkDeviceSaved(message_outbox_directory, id);
+        if ((result == MESSAGE_ARCHIVE_OK || result == MESSAGE_ARCHIVE_DUPLICATE) &&
+            state.speech_status == SPEECH_STATUS_DRAFT_SENT && !strcmp(id, last_draft_id))
+            state.speech_status = SPEECH_STATUS_DRAFT_DELIVERED;
+    }
+    if (state.card && atomic_exchange(&message_receipt_requested, false) && uxQueueSpacesAvailable(message_receipt)) {
+        MessageOutboxEntry_t pending;
+        if (MessageOutbox_PeekAwaitingReceipt(message_outbox_directory, &pending) == MESSAGE_ARCHIVE_OK)
+            xQueueSend(message_receipt, pending.envelope.message.id, 0);
+    }
+    if (!state.card || !atomic_exchange(&message_outgoing_requested, false) ||
+        !uxQueueSpacesAvailable(message_outgoing))
+        return;
+    MessageOutboxEntry_t entry;
+    if (MessageOutbox_Peek(message_outbox_directory, &entry) != MESSAGE_ARCHIVE_OK)
+        return;
+    AudioMessageOutgoing_t next = { .envelope = entry.envelope };
+    next.wav = heap_caps_malloc(MESSAGE_STORAGE_MAX_WAV_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!next.wav)
+        return;
+    if (MessageOutbox_ReadWav(message_outbox_directory, entry.envelope.message.id, next.wav,
+            MESSAGE_STORAGE_MAX_WAV_BYTES, &next.wav_size) != MESSAGE_ARCHIVE_OK ||
+        xQueueSend(message_outgoing, &next, 0) != pdTRUE)
+        heap_caps_free(next.wav);
+}
+
+static char *ReadMessageConfig(const char *path, size_t limit)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return NULL;
+    char *text = heap_caps_malloc(limit + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (text) {
+        size_t length = fread(text, 1, limit + 1, file);
+        if (!length || length > limit || ferror(file) || memchr(text, 0, length)) {
+            heap_caps_free(text);
+            text = NULL;
+        } else {
+            text[length] = 0;
+        }
+    }
+    fclose(file);
+    return text;
+}
+
+/* Пара и ее CA остаются на карте и не попадают в общий образ. */
+static void LoadMessageConfig(void)
+{
+    char *config = ReadMessageConfig("/sd/PETBOX/MESSAGES/PAIR.JSON", 2048);
+    if (!config)
+        return;
+    char *ca = ReadMessageConfig("/sd/PETBOX/MESSAGES/PAIR.CRT", 8192);
+    MessageService_Configure(config, ca);
+    heap_caps_free(ca);
+    heap_caps_free(config);
+}
+
 static void AudioTask(void *context)
 {
     state.card = Board_MountCard();
     if (state.card) {
+        LoadMessageConfig();
         LoadPersonalMedia();
         tracks = heap_caps_calloc(MAX_TRACKS, PATH_BYTES, MALLOC_CAP_SPIRAM);
         recordings = heap_caps_calloc(1, sizeof(*recordings), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1624,6 +1840,10 @@ static void AudioTask(void *context)
             CancelSpeech();
         ReturnSpeech();
         PlayGatewayReply();
+        if (AudioIdle() && !cue_left && !alarm_left) {
+            PollMessageArchive();
+            PollMessageOutbox();
+        }
         if (BackupIo_Poll(state.card, AudioIdle() && !cue_left && !alarm_left))
             quiet_until = Now() + 350000;
         ApplyPetState();
@@ -1729,8 +1949,22 @@ bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity)
     requests = xQueueCreate(16, sizeof(Request_t));
     snapshots = xQueueCreate(1, sizeof(state));
     track_pages = xQueueCreate(1, sizeof(AudioTrackPage_t));
+    message_store_jobs = xQueueCreate(1, sizeof(AudioMessageStore_t));
+    message_store_results = xQueueCreate(1, sizeof(bool));
+    message_unheard = xQueueCreate(1, sizeof(AudioMessageIncoming_t));
+    message_outgoing = xQueueCreate(1, sizeof(AudioMessageOutgoing_t));
+    message_sent = xQueueCreate(1, MESSAGE_ID_BYTES);
+    message_receipt = xQueueCreate(1, MESSAGE_ID_BYTES);
+    message_delivered = xQueueCreate(1, MESSAGE_ID_BYTES);
+    message_history_jobs = xQueueCreate(1, sizeof(MessageHistoryRequest_t));
+    message_history_results = xQueueCreate(1, sizeof(AudioMessageHistory_t));
+    message_delete_jobs = xQueueCreate(1, MESSAGE_ID_BYTES);
+    message_delete_results = xQueueCreate(1, sizeof(AudioMessageDeletion_t));
     BackupIo_Init();
-    return requests && snapshots && track_pages &&
+    return requests && snapshots && track_pages && message_store_jobs && message_store_results && message_unheard &&
+        message_outgoing && message_sent && message_receipt && message_delivered &&
+        message_history_jobs && message_history_results &&
+        message_delete_jobs && message_delete_results &&
         xTaskCreatePinnedToCore(AudioTask, "audio", 8192, NULL, 5, NULL, 0) == pdPASS;
 }
 
@@ -1755,16 +1989,13 @@ bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind)
     return requests && xQueueSend(requests, &job, 0) == pdTRUE;
 }
 
-bool Audio_PlayMessage(uint32_t attempt, const char *audio_id)
+bool Audio_PlayMessage(uint32_t attempt, const Message_t *entry)
 {
-    if (!requests || !attempt || !audio_id)
-        return false;
-    size_t size = strnlen(audio_id, MESSAGE_ID_BYTES);
-    if (!size || size >= MESSAGE_ID_BYTES ||
-        strspn(audio_id, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != size)
+    if (!requests || !attempt || !entry || !Messages_Validate(entry))
         return false;
     Request_t job = { .command = AUDIO_MESSAGE_PLAY, .message_attempt = attempt };
-    memcpy(job.message_audio, audio_id, size + 1);
+    memcpy(job.message_audio, entry->audio_id, sizeof(job.message_audio));
+    memcpy(job.message_id, entry->id, sizeof(job.message_id));
     return xQueueSend(requests, &job, 0) == pdTRUE;
 }
 
@@ -1772,6 +2003,97 @@ bool Audio_StopMessage(uint32_t attempt)
 {
     Request_t job = { .command = AUDIO_MESSAGE_STOP, .message_attempt = attempt };
     return requests && attempt && xQueueSend(requests, &job, 0) == pdTRUE;
+}
+
+bool Audio_DraftMessage(SpeechMessageKind_t kind, const char *reply_to)
+{
+    if (!requests || !reply_to || !Messages_ValidId(reply_to, true))
+        return false;
+    Request_t job = { .command = AUDIO_MESSAGE_DRAFT, .speech_kind = kind };
+    strlcpy(job.message_id, reply_to, sizeof(job.message_id));
+    return xQueueSend(requests, &job, 0) == pdTRUE;
+}
+
+bool Audio_StoreMessage(const AudioMessageStore_t *request)
+{
+    return request && message_store_jobs && xQueueSend(message_store_jobs, request, 0) == pdTRUE;
+}
+
+bool Audio_StoreMessageResult(bool *stored)
+{
+    return stored && message_store_results && xQueueReceive(message_store_results, stored, 0) == pdTRUE;
+}
+
+bool Audio_NextMessage(AudioMessageIncoming_t *incoming)
+{
+    return incoming && message_unheard && xQueueReceive(message_unheard, incoming, 0) == pdTRUE;
+}
+
+void Audio_RequestOutgoing(void)
+{
+    atomic_store(&message_outgoing_requested, true);
+}
+
+bool Audio_TakeOutgoing(AudioMessageOutgoing_t *outgoing)
+{
+    return outgoing && message_outgoing && xQueueReceive(message_outgoing, outgoing, 0) == pdTRUE;
+}
+
+static bool QueueMessageStatus(QueueHandle_t queue, const char *id)
+{
+    if (!queue || !id || !Messages_ValidId(id, false))
+        return false;
+    char copy[MESSAGE_ID_BYTES] = {0};
+    strlcpy(copy, id, sizeof(copy));
+    return xQueueSend(queue, copy, 0) == pdTRUE;
+}
+
+bool Audio_MarkOutgoingSaved(const char *id)
+{
+    return QueueMessageStatus(message_sent, id);
+}
+
+void Audio_RequestMessageReceipt(void)
+{
+    atomic_store(&message_receipt_requested, true);
+}
+
+bool Audio_TakeMessageReceipt(char id[MESSAGE_ID_BYTES])
+{
+    return id && message_receipt && xQueueReceive(message_receipt, id, 0) == pdTRUE;
+}
+
+bool Audio_MarkMessageDelivered(const char *id)
+{
+    return QueueMessageStatus(message_delivered, id);
+}
+
+bool Audio_RequestMessageHistory(uint64_t before)
+{
+    if (!message_history_jobs)
+        return false;
+    MessageHistoryRequest_t request = { .before = before, .serial = atomic_fetch_add(&message_history_serial, 1) + 1 };
+    return xQueueOverwrite(message_history_jobs, &request) == pdTRUE;
+}
+
+bool Audio_TakeMessageHistory(AudioMessageHistory_t *history)
+{
+    return history && message_history_results && xQueueReceive(message_history_results, history, 0) == pdTRUE &&
+        history->serial == atomic_load(&message_history_serial);
+}
+
+bool Audio_DeleteMessage(const char *id)
+{
+    if (!message_delete_jobs || !id || !Messages_ValidId(id, false))
+        return false;
+    char copy[MESSAGE_ID_BYTES] = {0};
+    strlcpy(copy, id, sizeof(copy));
+    return xQueueSend(message_delete_jobs, copy, 0) == pdTRUE;
+}
+
+bool Audio_TakeMessageDeletion(AudioMessageDeletion_t *deletion)
+{
+    return deletion && message_delete_results && xQueueReceive(message_delete_results, deletion, 0) == pdTRUE;
 }
 
 void Audio_Alarm(unsigned level)

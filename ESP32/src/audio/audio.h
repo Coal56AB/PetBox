@@ -1,9 +1,13 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include <time.h>
 #include "board/board.h"
 #include "acoustics.h"
+#include "app/messages.h"
+#include "app/message_archive.h"
+#include "network/message_wire.h"
 #include "speech_message.h"
 #include "speech_status.h"
 #include "track_page.h"
@@ -17,11 +21,42 @@ typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUD
     AUDIO_ARCHIVE_PREVIOUS, AUDIO_ARCHIVE_NEXT, AUDIO_ARCHIVE_PLAY, AUDIO_ARCHIVE_DELETE,
     AUDIO_TRACK_PAGE, AUDIO_TRACK_SELECT, AUDIO_MUSIC_ORDER_NEXT, AUDIO_MUSIC_SEEK,
     AUDIO_SPEECH_START, AUDIO_SPEECH_CANCEL, AUDIO_SPEECH_REPLAY, AUDIO_SPEECH_SEND, AUDIO_SPEECH_REPLY,
-    AUDIO_PERSONAL_TOGGLE, AUDIO_PERSONAL_STOP, AUDIO_MESSAGE_PLAY, AUDIO_MESSAGE_STOP } AudioCommand_t;
+    AUDIO_PERSONAL_TOGGLE, AUDIO_PERSONAL_STOP, AUDIO_MESSAGE_PLAY, AUDIO_MESSAGE_STOP, AUDIO_MESSAGE_DRAFT } AudioCommand_t;
 
 typedef enum {
     AUDIO_MESSAGE_IDLE, AUDIO_MESSAGE_PLAYING, AUDIO_MESSAGE_FINISHED, AUDIO_MESSAGE_INTERRUPTED, AUDIO_MESSAGE_ERROR
 } AudioMessageStatus_t;
+
+typedef struct {
+    Message_t entry; // Метаданные принятого сообщения
+    void *wav;       // Буфер WAV, владельцем после приема становится аудиозадача
+    size_t wav_size; // Размер вложения, байты
+} AudioMessageStore_t;
+
+typedef struct {
+    Message_t entry; // Метаданные из локального архива
+    bool notify;    // Сообщение сохранено в текущем сеансе
+} AudioMessageIncoming_t;
+
+typedef struct {
+    MessageWireEnvelope_t envelope; // Метаданные сохраненного исходящего
+    void *wav; // WAV из PSRAM, освобождает сетевой владелец
+    size_t wav_size; // Размер вложения, байты
+} AudioMessageOutgoing_t;
+
+enum { AUDIO_MESSAGE_HISTORY_PAGE = 4 };
+typedef struct {
+    uint64_t before; // Курсор запрошенной страницы
+    uint32_t serial; // Номер запроса страницы
+    size_t count; // Число записей
+    bool has_older; // Архив содержит еще более старые записи
+    bool ready; // Страница считана без ошибки
+    MessageArchiveEntry_t entries[AUDIO_MESSAGE_HISTORY_PAGE]; // Страница от новых к старым
+} AudioMessageHistory_t;
+typedef struct {
+    char id[MESSAGE_ID_BYTES]; // ID после явного подтверждения
+    bool removed; // Отметка удаления записана
+} AudioMessageDeletion_t;
 
 typedef struct {
     AudioMode_t mode;         // Текущая операция тракта
@@ -76,8 +111,25 @@ bool Audio_Command(AudioCommand_t command, int value);
 /* Передает номер фразы и выбор типа одним сообщением очереди. */
 bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind);
 /* Запускает сохраненное вложение или останавливает указанную попытку. */
-bool Audio_PlayMessage(uint32_t attempt, const char *audio_id);
+bool Audio_PlayMessage(uint32_t attempt, const Message_t *entry);
 bool Audio_StopMessage(uint32_t attempt);
+/* Записывает явно подтвержденную фразу в исходящие для настроенной пары. */
+bool Audio_DraftMessage(SpeechMessageKind_t kind, const char *reply_to);
+/* Передает сохранение владельцу microSD и читает результат или очередное непрослушанное. */
+bool Audio_StoreMessage(const AudioMessageStore_t *request);
+bool Audio_StoreMessageResult(bool *stored);
+bool Audio_NextMessage(AudioMessageIncoming_t *incoming);
+/* Сетевой владелец запрашивает одно вложение или подтверждает сохранение сервером. */
+void Audio_RequestOutgoing(void);
+bool Audio_TakeOutgoing(AudioMessageOutgoing_t *outgoing);
+bool Audio_MarkOutgoingSaved(const char *id);
+void Audio_RequestMessageReceipt(void);
+bool Audio_TakeMessageReceipt(char id[MESSAGE_ID_BYTES]);
+bool Audio_MarkMessageDelivered(const char *id);
+bool Audio_RequestMessageHistory(uint64_t before);
+bool Audio_TakeMessageHistory(AudioMessageHistory_t *history);
+bool Audio_DeleteMessage(const char *id);
+bool Audio_TakeMessageDeletion(AudioMessageDeletion_t *deletion);
 /* Передает актуальное состояние долгой реакции и разрешение звуков питомца */
 void Audio_PetState(Sound_t held, bool enabled, bool sleeping);
 /* Разрешает фоновые вокализации на обычном лице. */

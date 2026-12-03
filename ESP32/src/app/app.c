@@ -5,6 +5,7 @@
 #include <string.h>
 #include "input/gesture.h"
 #include "network/network_clock.h"
+#include "network/message_service.h"
 #include "network/speech_gateway.h"
 #include "network/weather_service.h"
 #include "voice_command.h"
@@ -419,6 +420,8 @@ void App_SeekMusic(const App_t *app, int seconds)
 
 SpeechStatus_t App_SpeechStatus(const App_t *app)
 {
+    if (app->message_composing && app->audio.speech_status == SPEECH_STATUS_READY && app->audio.error)
+        return SPEECH_STATUS_ERROR;
     return app->speech_report == SPEECH_STATUS_IDLE ? app->audio.speech_status : app->speech_report;
 }
 
@@ -432,6 +435,13 @@ void App_CancelSpeech(App_t *app)
     app->speech_answer[0] = 0;
     app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
     App_Audio(app, AUDIO_SPEECH_CANCEL);
+}
+
+void App_LeaveSpeech(App_t *app)
+{
+    App_CancelSpeech(app);
+    app->message_composing = false;
+    app->message_reply_to[0] = 0;
 }
 
 void App_ToggleSpeech(App_t *app)
@@ -451,6 +461,8 @@ void App_ToggleSpeech(App_t *app)
 bool App_CanSendSpeech(const App_t *app)
 {
     SpeechStatus_t status = App_SpeechStatus(app);
+    if (app->message_composing)
+        return app->audio.card && app->audio.speech_status == SPEECH_STATUS_READY && !app->audio.speech_playing;
     return app->audio.speech_gateway && app->audio.speech_status == SPEECH_STATUS_READY && !app->audio.speech_playing &&
         (status == SPEECH_STATUS_READY || status == SPEECH_STATUS_GATEWAY_ERROR || status == SPEECH_STATUS_OFFLINE ||
             status == SPEECH_STATUS_SYNC_TIME || status == SPEECH_STATUS_TIMEOUT);
@@ -460,6 +472,10 @@ void App_SendSpeech(App_t *app)
 {
     if (!App_CanSendSpeech(app))
         return;
+    if (app->message_composing) {
+        Audio_DraftMessage(app->speech_kind, app->message_reply_to);
+        return;
+    }
     app->speech_serial = app->speech_serial == INT32_MAX ? 1 : app->speech_serial + 1;
     app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
     app->speech_pending = Audio_SendSpeech(app->speech_serial, app->speech_kind);
@@ -474,20 +490,41 @@ MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry)
     return result;
 }
 
-bool App_MessagePlay(App_t *app, bool repeat)
+static bool PlayMessageEntry(App_t *app, const Message_t *entry)
 {
-    const Message_t *entry = repeat ? Messages_Last(&app->messages) : Messages_Next(&app->messages);
-    if (!entry || Messages_Current(&app->messages) || !entry->audio_id[0])
+    if (!entry || Messages_Current(&app->messages))
         return false;
     uint32_t attempt = Messages_Start(&app->messages, entry->id);
     if (!attempt)
         return false;
-    if (!Audio_PlayMessage(attempt, entry->audio_id)) {
+    if (!Audio_PlayMessage(attempt, entry)) {
         Messages_Stop(&app->messages, attempt);
         return false;
     }
     app->message_error = false;
+    if (!entry->audio_id[0]) {
+        strlcpy(app->speech_answer, entry->text, sizeof(app->speech_answer));
+        app->speech_reply_kind = entry->type;
+        app->speech_report = SPEECH_STATUS_ANSWER;
+    }
     return true;
+}
+
+bool App_MessagePlay(App_t *app, bool repeat)
+{
+    return PlayMessageEntry(app, repeat ? Messages_Last(&app->messages) : Messages_Next(&app->messages));
+}
+
+bool App_MessagePlayArchive(App_t *app, const MessageArchiveEntry_t *entry)
+{
+    if (!entry || Messages_Current(&app->messages))
+        return false;
+    MessageReceive_t result = Messages_Receive(&app->messages, &entry->message);
+    if (result != MESSAGE_ACCEPTED && result != MESSAGE_DUPLICATE)
+        return false;
+    if (result == MESSAGE_ACCEPTED)
+        app->messages.entries[app->messages.count - 1].heard = entry->message.heard;
+    return PlayMessageEntry(app, &entry->message);
 }
 
 bool App_MessageStop(App_t *app)
@@ -495,9 +532,38 @@ bool App_MessageStop(App_t *app)
     return Messages_Current(&app->messages) && Audio_StopMessage(app->messages.attempt);
 }
 
+bool App_MessageCanCompose(const App_t *app, bool reply)
+{
+    char peer[MESSAGE_ID_BYTES];
+    if (!app->audio.card || !app->audio.ready || !MessageService_CopyPair(NULL, peer))
+        return false;
+    const Message_t *entry = reply ? Messages_Last(&app->messages) : NULL;
+    return !reply || (entry && !strcmp(entry->sender_id, peer));
+}
+
+bool App_MessageCompose(App_t *app, bool reply)
+{
+    if (!App_MessageCanCompose(app, reply) || app->speech_pending || Messages_Current(&app->messages) ||
+        app->audio.mode != AUDIO_QUIET)
+        return false;
+    app->message_composing = true;
+    app->message_reply_to[0] = 0;
+    if (reply)
+        strlcpy(app->message_reply_to, Messages_Last(&app->messages)->id, sizeof(app->message_reply_to));
+    App_ToggleSpeech(app);
+    return true;
+}
+
 /* Результат аудиозадачи принадлежит только тому запуску, который еще открыт. */
 static void UpdateMessages(App_t *app)
 {
+    AudioMessageIncoming_t incoming;
+    if (Messages_CanReceive(&app->messages) && Audio_NextMessage(&incoming)) {
+        if (incoming.notify)
+            App_MessageReceive(app, &incoming.entry);
+        else
+            Messages_Receive(&app->messages, &incoming.entry);
+    }
     if (Messages_Current(&app->messages) && app->audio.message_attempt == app->messages.attempt) {
         if (app->audio.message_status == AUDIO_MESSAGE_FINISHED)
             app->message_actions = Messages_Finish(&app->messages, app->audio.message_attempt);

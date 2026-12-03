@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "audio/speech_message.h"
 
@@ -35,10 +36,14 @@ typedef struct {
 
 /* Проверяет границы и алфавит идентификатора. */
 bool Messages_ValidId(const char id[MESSAGE_ID_BYTES], bool empty_allowed);
+/* Имя вложения сохраняет различие регистра ID на FAT. */
+bool Messages_AudioPath(char *path, size_t capacity, const char *directory, const char *id);
 /* Проверяет метаданные независимо от наличия сообщения в очереди. */
 bool Messages_Validate(const Message_t *entry);
 /* Добавляет новое сообщение. Нулевое состояние готово к приему. */
 MessageReceive_t Messages_Receive(Messages_t *messages, const Message_t *entry);
+/* Окно допускает вытеснение прослушанной записи, кроме цели повтора. */
+bool Messages_CanReceive(const Messages_t *messages);
 /* Возвращает первое непрослушанное сообщение вне текущего воспроизведения. */
 const Message_t *Messages_Next(const Messages_t *messages);
 /* Возвращает сообщение текущего воспроизведения либо NULL. */
@@ -53,3 +58,5 @@ uint32_t Messages_Start(Messages_t *messages, const char *id);
 bool Messages_Stop(Messages_t *messages, uint32_t attempt);
 /* Отмечает прослушивание после подтверждения конца той же попытки. */
 bool Messages_Finish(Messages_t *messages, uint32_t attempt);
+/* Убирает из окна запись, уже удаленную с карты. */
+void Messages_Forget(Messages_t *messages, const char *id);

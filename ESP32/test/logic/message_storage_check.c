@@ -1,0 +1,112 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "audio/message_storage.h"
+#include "audio/wav.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void Path(char result[256], const char *directory, const char *name)
+{
+    int bytes = snprintf(result, 256, "%s/%s", directory, name);
+    assert(bytes > 0 && bytes < 256);
+}
+
+static void Write(const char *directory, const char *name, const void *bytes, size_t size)
+{
+    char path[256]; // Путь тестового файла по позиции символа
+    Path(path, directory, name);
+    FILE *file = fopen(path, "wb");
+    assert(file && fwrite(bytes, 1, size, file) == size && !fclose(file));
+}
+
+static void AssertFile(const char *directory, const char *name, const void *bytes, size_t size)
+{
+    char path[256]; // Путь тестового файла по позиции символа
+    Path(path, directory, name);
+    uint8_t actual[512]; // Содержимое тестового файла по позиции байта
+    assert(size <= sizeof(actual));
+    FILE *file = fopen(path, "rb");
+    assert(file && fread(actual, 1, sizeof(actual), file) == size && !ferror(file) && !fclose(file));
+    assert(!memcmp(actual, bytes, size));
+}
+
+static void Remove(const char *directory, const char *name)
+{
+    char path[256]; // Путь удаляемого тестового файла по позиции символа
+    Path(path, directory, name);
+    assert(!unlink(path));
+}
+
+int main(void)
+{
+    char scratch[] = "/tmp/petbox-message-storage-XXXXXX";
+    assert(mkdtemp(scratch));
+    char directory[256], blocked[256]; // Пути тестовых объектов по позиции символа
+    Path(directory, scratch, "MESSAGES");
+    Path(blocked, directory, ".message.tmp");
+    assert(!mkdir(directory, 0777));
+    uint8_t wav[WAV_HEADER_BYTES + 160 * 2] = {0}; // Заголовок и 10 мс PCM по позиции байта
+    assert(Wav_MakeHeader(wav, 160));
+    wav[WAV_HEADER_BYTES] = 3;
+    Message_t entry = {.id = "A", .sender_id = "sender", .audio_id = "clip", .type = SPEECH_MESSAGE_WISH};
+    MessageArchiveEntry_t actual;
+    assert(MessageStorage_Save(directory, &entry, NULL, 0) == MESSAGE_ARCHIVE_INVALID);
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav) - 1) == MESSAGE_ARCHIVE_INVALID);
+    entry.duration_ms = 9;
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav)) == MESSAGE_ARCHIVE_INVALID);
+    entry.duration_ms = 0;
+    wav[22] = 2;
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav)) == MESSAGE_ARCHIVE_INVALID);
+    wav[22] = 1;
+    assert(MessageArchive_Get(directory, entry.id, &actual) == MESSAGE_ARCHIVE_NOT_FOUND);
+
+    /* Старый временный файл сохраняется, а исправное вложение остается после сбоя метаданных. */
+    const char stale[] = "stale";
+    Write(directory, "a-636c6970.WAV.part00", stale, sizeof(stale));
+    assert(!mkdir(blocked, 0777));
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav)) == MESSAGE_ARCHIVE_IO);
+    AssertFile(directory, "a-636c6970.WAV", wav, sizeof(wav));
+    AssertFile(directory, "a-636c6970.WAV.part00", stale, sizeof(stale));
+    assert(MessageArchive_Get(directory, entry.id, &actual) == MESSAGE_ARCHIVE_NOT_FOUND);
+    assert(!rmdir(blocked));
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav)) == MESSAGE_ARCHIVE_OK);
+    assert(MessageArchive_Get(directory, entry.id, &actual) == MESSAGE_ARCHIVE_OK);
+    assert(actual.message.duration_ms == 10 && !strcmp(actual.message.audio_id, "clip"));
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav)) == MESSAGE_ARCHIVE_DUPLICATE);
+
+    /* Дубликат с измененным звуком не трогает файл, а отсутствующий звук восстанавливается. */
+    wav[WAV_HEADER_BYTES] = 4;
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav)) == MESSAGE_ARCHIVE_INVALID);
+    wav[WAV_HEADER_BYTES] = 3;
+    AssertFile(directory, "a-636c6970.WAV", wav, sizeof(wav));
+    Remove(directory, "a-636c6970.WAV");
+    assert(MessageStorage_Save(directory, &entry, wav, sizeof(wav)) == MESSAGE_ARCHIVE_DUPLICATE);
+    AssertFile(directory, "a-636c6970.WAV", wav, sizeof(wav));
+
+    Message_t text = {.id = "B", .sender_id = "sender", .text = "Текст", .type = SPEECH_MESSAGE_MESSAGE};
+    assert(MessageStorage_Save(directory, &text, wav, sizeof(wav)) == MESSAGE_ARCHIVE_INVALID);
+    assert(MessageStorage_Save(directory, &text, NULL, 0) == MESSAGE_ARCHIVE_OK);
+    assert(MessageStorage_Save(directory, &text, NULL, 0) == MESSAGE_ARCHIVE_DUPLICATE);
+    strcpy(text.text, "Другой текст");
+    assert(MessageStorage_Save(directory, &text, NULL, 0) == MESSAGE_ARCHIVE_INVALID);
+    Remove(directory, "0000000000000002-42.msg");
+    Remove(directory, "0000000000000001-41.msg");
+    Message_t upper = {.id = "C", .sender_id = "sender", .audio_id = "Clip", .type = SPEECH_MESSAGE_MESSAGE};
+    wav[WAV_HEADER_BYTES] = 4;
+    assert(MessageStorage_Save(directory, &upper, wav, sizeof(wav)) == MESSAGE_ARCHIVE_OK);
+    AssertFile(directory, "a-436c6970.WAV", wav, sizeof(wav));
+    wav[WAV_HEADER_BYTES] = 3;
+    AssertFile(directory, "a-636c6970.WAV", wav, sizeof(wav));
+    Remove(directory, "0000000000000001-43.msg");
+    Remove(directory, "a-436c6970.WAV");
+    Remove(directory, "a-636c6970.WAV.part00");
+    Remove(directory, "a-636c6970.WAV");
+    assert(!rmdir(directory) && !rmdir(scratch));
+    puts("Message storage OK");
+    return 0;
+}

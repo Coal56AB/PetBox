@@ -1,0 +1,604 @@
+"""Локальный сервер PetBox. Файл конфигурации передается первым аргументом.
+
+listen задает host, port, cert и key; data_dir задает каталог данных.
+devices сопоставляет ID устройств с полями token, peer и inbox.
+mqtt задает library, host, port, ca, username и password службы доставки.
+Необязательный tts_command задает массив аргументов программы синтеза.
+Она принимает текст UTF-8 на stdin и выводит моно PCM16 16 кГц WAV на stdout.
+Относительные пути отсчитываются от файла конфигурации.
+"""
+
+import base64
+import binascii
+import contextlib
+import ctypes
+import ctypes.util
+import hashlib
+import hmac
+import io
+import json
+import logging
+import os
+import queue
+import re
+import shutil
+import sqlite3
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+
+IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,36}")
+MESSAGE_PATH = re.compile(r"/messages/([A-Za-z0-9_-]{1,36})(?:/(audio|received))?")
+MESSAGE_BYTES = 512
+TEXT_BYTES = 96
+WAV_RATE = 16000
+WAV_FRAMES = WAV_RATE * 60
+WAV_BYTES = WAV_FRAMES * 2 + 1024
+TTS_TIMEOUT = 3
+JSON_SAFE_INTEGER = (1 << 53) - 1
+
+
+class RequestError(Exception):
+    def __init__(self, status, code):
+        super().__init__(code)
+        self.status = status
+
+
+def fail(status, code):
+    raise RequestError(status, code)
+
+
+def valid_id(value):
+    return isinstance(value, str) and IDENTIFIER.fullmatch(value) is not None
+
+
+def unique_object(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+def encode(body):
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def validate_metadata(data, sender, peer):
+    try:
+        body = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object)
+    except (UnicodeError, ValueError, RecursionError):
+        fail(400, "invalid_json")
+    if not isinstance(body, dict) or type(body.get("version")) is not int or body["version"] != 1:
+        fail(400, "invalid_version")
+    if body.get("sender_id") != sender or body.get("recipient_id") != peer:
+        fail(403, "invalid_pair")
+
+    message_id, kind = body.get("id"), body.get("type")
+    text, audio_id, reply_to = body.get("text"), body.get("audio_id"), body.get("reply_to")
+    created, duration = body.get("created_at"), body.get("duration_ms", 0)
+    if not valid_id(message_id) or kind not in ("auto", "message", "wish"):
+        fail(400, "invalid_message")
+    if reply_to is not None and not valid_id(reply_to):
+        fail(400, "invalid_reply")
+    if audio_id is not None and (not valid_id(audio_id) or audio_id != message_id):
+        fail(400, "invalid_audio_id")
+    if type(created) is not int or not 0 <= created <= JSON_SAFE_INTEGER:
+        fail(400, "invalid_time")
+    if type(duration) is not int or not 0 <= duration <= 60000:
+        fail(400, "invalid_duration")
+    if text is not None:
+        try:
+            valid_text = isinstance(text, str) and "\0" not in text and len(text.encode("utf-8")) <= TEXT_BYTES
+        except UnicodeError:
+            valid_text = False
+        if not valid_text:
+            fail(400, "invalid_text")
+    if not text and not audio_id:
+        fail(400, "empty_message")
+    return {
+        "version": 1, "id": message_id, "type": "message" if kind == "auto" else kind,
+        "sender_id": sender, "recipient_id": peer, "reply_to": reply_to,
+        "created_at": created, "text": text or None, "audio_id": audio_id, "duration_ms": duration,
+    }
+
+
+def wav_duration(data):
+    try:
+        with wave.open(io.BytesIO(data), "rb") as sound:
+            frames = sound.getnframes()
+            if (sound.getnchannels(), sound.getsampwidth(), sound.getframerate()) != (1, 2, WAV_RATE):
+                raise ValueError("pcm format")
+            if not 0 < frames <= WAV_FRAMES or len(sound.readframes(frames)) != frames * 2:
+                raise ValueError("pcm length")
+    except (ValueError, wave.Error, EOFError):
+        fail(400, "invalid_wav")
+    return (frames * 1000 + WAV_RATE // 2) // WAV_RATE
+
+
+def read_synthesized(stream, result):
+    with stream:
+        try:
+            result.put(stream.read(WAV_BYTES + 1))
+        except OSError:
+            result.put(None)
+
+
+def synthesize(command, text):
+    result = queue.Queue(maxsize=1)
+    deadline = time.monotonic() + TTS_TIMEOUT
+    try:
+        with tempfile.TemporaryFile() as source:
+            source.write(text.encode("utf-8"))
+            source.seek(0)
+            process = subprocess.Popen(command, stdin=source, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, shell=False)
+            try:
+                threading.Thread(target=read_synthesized, args=(process.stdout, result), daemon=True).start()
+                data = result.get(timeout=TTS_TIMEOUT)
+                if data is None or len(data) > WAV_BYTES:
+                    fail(503, "tts_failed")
+                if process.wait(timeout=max(0, deadline - time.monotonic())):
+                    fail(503, "tts_failed")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+        duration = wav_duration(data)
+    except (OSError, queue.Empty, subprocess.TimeoutExpired, RequestError):
+        fail(503, "tts_failed")
+
+    # Канонический заголовок совместим с проигрывателем PetBox.
+    output = io.BytesIO()
+    with wave.open(io.BytesIO(data), "rb") as sound, wave.open(output, "wb") as target:
+        target.setparams(sound.getparams())
+        target.writeframes(sound.readframes(sound.getnframes()))
+    return output.getvalue(), duration
+
+
+class Archive:
+    def __init__(self, path, tts_command=None):
+        self.tts_command = tts_command
+        self.audio = path / "audio"
+        self.audio.mkdir(parents=True, exist_ok=True)
+        self.path = path / "history.sqlite3"
+        with self.database() as db:
+            db.execute("PRAGMA journal_mode = WAL")
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS uploads (
+                    id TEXT PRIMARY KEY, sender TEXT NOT NULL, digest BLOB NOT NULL, duration_ms INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS messages (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                    sender TEXT NOT NULL, recipient TEXT NOT NULL, body BLOB NOT NULL,
+                    audio INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS incoming ON messages(recipient, seq);
+                CREATE TABLE IF NOT EXISTS outbox (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, body BLOB NOT NULL
+                );
+            """)
+        with self.database(write=True) as db:
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(messages)")}
+            if "tts_source" not in columns:
+                db.execute("ALTER TABLE messages ADD COLUMN tts_source BLOB")
+
+    @contextlib.contextmanager
+    def database(self, write=False):
+        with contextlib.closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+            db.row_factory = sqlite3.Row
+            with db:
+                if write:
+                    db.execute("BEGIN IMMEDIATE")
+                yield db
+
+    def audio_path(self, message_id):
+        return self.audio / (message_id + ".wav")
+
+    def stage_audio(self, message_id, sender, data):
+        duration = wav_duration(data)
+        digest = hashlib.sha256(data).digest()
+        destination = self.audio_path(message_id)
+        with self.database(write=True) as db:
+            row = db.execute("SELECT sender,digest FROM uploads WHERE id = ?", (message_id,)).fetchone()
+            if row and (row["sender"] != sender or row["digest"] != digest):
+                fail(409, "id_conflict")
+            if row and destination.is_file():
+                return False
+
+            existing = db.execute("SELECT sender,audio FROM messages WHERE id = ?", (message_id,)).fetchone()
+            if existing and (existing["sender"] != sender or not existing["audio"] or not row):
+                fail(409, "id_conflict")
+            self.write_audio(destination, data)
+            if not row:
+                db.execute("INSERT INTO uploads VALUES(?,?,?,?)", (message_id, sender, digest, duration))
+        return True
+
+    def write_audio(self, destination, data):
+        pending = tempfile.NamedTemporaryFile(dir=self.audio, delete=False)
+        path = Path(pending.name)
+        try:
+            with pending:
+                pending.write(data)
+                pending.flush()
+                os.fsync(pending.fileno())
+            os.replace(path, destination)
+            if hasattr(os, "O_DIRECTORY"):
+                directory = os.open(self.audio, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+        finally:
+            path.unlink(missing_ok=True)
+
+    def store(self, message, topic):
+        message_id, sender, peer = (message[key] for key in ("id", "sender_id", "recipient_id"))
+        with self.database(write=True) as db:
+            existing = db.execute("SELECT body,received,tts_source FROM messages WHERE id = ?",
+                                  (message_id,)).fetchone()
+            if existing and existing["tts_source"] is not None:
+                if existing["tts_source"] != encode(message):
+                    fail(409, "id_conflict")
+                return False, "device_saved" if existing["received"] else "server_saved"
+            if message["reply_to"]:
+                original = self.participant(db, message["reply_to"], sender)
+                if original["sender"] != peer or original["recipient"] != sender:
+                    fail(403, "invalid_reply")
+            if message["audio_id"]:
+                audio = db.execute("SELECT sender,duration_ms FROM uploads WHERE id = ?", (message_id,)).fetchone()
+                if not audio or audio["sender"] != sender or not self.audio_path(message_id).is_file():
+                    fail(409, "audio_missing")
+                if message["duration_ms"] and abs(message["duration_ms"] - audio["duration_ms"]) > 1:
+                    fail(400, "duration_mismatch")
+                message["duration_ms"] = audio["duration_ms"]
+            tts_source, generated = None, None
+            if not existing and not message["audio_id"] and message["text"] and self.tts_command:
+                if db.execute("SELECT 1 FROM uploads WHERE id = ?", (message_id,)).fetchone():
+                    fail(409, "id_conflict")
+                tts_source = encode(message)
+                generated, duration = synthesize(self.tts_command, message["text"])
+                message = dict(message, audio_id=message_id, duration_ms=duration)
+            payload = encode(message)
+            if len(payload) > MESSAGE_BYTES:
+                fail(413, "metadata_too_large")
+
+            if existing:
+                if existing["body"] != payload:
+                    fail(409, "id_conflict")
+                return False, "device_saved" if existing["received"] else "server_saved"
+            if generated is not None:
+                self.write_audio(self.audio_path(message_id), generated)
+            db.execute("INSERT INTO messages(id,sender,recipient,body,audio,tts_source) VALUES(?,?,?,?,?,?)",
+                       (message_id, sender, peer, payload, bool(message["audio_id"]), tts_source))
+            db.execute("INSERT INTO outbox(topic,body) VALUES(?,?)", (topic, payload))
+        return True, "server_saved"
+
+    @staticmethod
+    def participant(db, message_id, device):
+        row = db.execute("SELECT * FROM messages WHERE id = ? AND (sender = ? OR recipient = ?)",
+                         (message_id, device, device)).fetchone()
+        if not row:
+            fail(404, "not_found")
+        return row
+
+    def state(self, message_id, device):
+        with self.database() as db:
+            row = self.participant(db, message_id, device)
+        return {"message": json.loads(row["body"]), "state": "device_saved" if row["received"] else "server_saved"}
+
+    def received(self, message_id, device):
+        with self.database(write=True) as db:
+            row = self.participant(db, message_id, device)
+            if row["recipient"] != device:
+                fail(403, "not_recipient")
+            db.execute("UPDATE messages SET received = 1 WHERE id = ?", (message_id,))
+
+    def download(self, message_id, device):
+        with self.database() as db:
+            row = self.participant(db, message_id, device)
+        if not row["audio"]:
+            fail(404, "not_found")
+        return self.audio_path(message_id)
+
+    def page(self, device, after, limit):
+        with self.database() as db:
+            rows = db.execute("SELECT seq,body FROM messages WHERE recipient = ? AND seq > ? ORDER BY seq LIMIT ?",
+                              (device, after, limit)).fetchall()
+        return {"messages": [json.loads(row["body"]) for row in rows],
+                "next_cursor": rows[-1]["seq"] if rows else after}
+
+    def publish_pending(self, publish, stopped):
+        while not stopped.is_set():
+            try:
+                with self.database() as db:
+                    row = db.execute("SELECT seq,topic,body FROM outbox ORDER BY seq LIMIT 1").fetchone()
+                if not row:
+                    stopped.wait(0.25)
+                    continue
+                if not publish(row["topic"], row["body"]):
+                    stopped.wait(2)
+                    continue
+                with self.database(write=True) as db:
+                    db.execute("DELETE FROM outbox WHERE seq = ?", (row["seq"],))
+            except (OSError, sqlite3.Error):
+                logging.warning("Не удалось обработать очередь доставки")
+                stopped.wait(2)
+
+
+class Mosquitto:
+    # Константы MOSQ_OPT_PROTOCOL_VERSION и MQTT_PROTOCOL_V5 из mosquitto.h.
+    PROTOCOL_OPTION = 1
+    PROTOCOL_VERSION = 5
+    ACK = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+                           ctypes.c_int, ctypes.c_void_p)
+
+    def __init__(self, options, cafile):
+        library = options.get("library") or ctypes.util.find_library("mosquitto")
+        if not library:
+            raise ValueError("Не найдена libmosquitto")
+        self.lib = ctypes.CDLL(library)
+        self.host = options["host"].encode("ascii")
+        self.port = int(options.get("port", 8883))
+        self.ca = os.fsencode(cafile)
+        self.user = options["username"].encode("utf-8")
+        self.password = options["password"].encode("utf-8")
+        if not 0 < self.port <= 65535 or not self.host or not self.user or not self.password:
+            raise ValueError("Неверные параметры службы MQTT")
+        char, ptr, integer, boolean = ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_bool
+        self.bind("lib_init", integer)
+        self.bind("lib_cleanup", integer)
+        self.bind("new", ptr, char, boolean, ptr)
+        self.bind("destroy", None, ptr)
+        self.bind("int_option", integer, ptr, integer, integer)
+        self.bind("tls_set", integer, ptr, char, char, char, char, ptr)
+        self.bind("username_pw_set", integer, ptr, char, char)
+        self.bind("connect", integer, ptr, char, integer, integer)
+        self.bind("loop", integer, ptr, integer, integer)
+        self.bind("publish", integer, ptr, ctypes.POINTER(integer), char, integer, ptr, integer, boolean)
+        self.bind("publish_v5_callback_set", None, ptr, self.ACK)
+        if self.lib.mosquitto_lib_init():
+            raise RuntimeError("Инициализация libmosquitto завершилась ошибкой")
+
+    def bind(self, name, result, *arguments):
+        function = getattr(self.lib, "mosquitto_" + name)
+        function.restype, function.argtypes = result, arguments
+
+    def publish(self, topic, body):
+        client = self.lib.mosquitto_new(None, True, None)
+        if not client:
+            return False
+        ack = {}
+
+        @self.ACK
+        def published(_client, _userdata, packet_id, reason, _properties):
+            ack[packet_id] = reason
+
+        try:
+            self.lib.mosquitto_publish_v5_callback_set(client, published)
+            if (self.lib.mosquitto_int_option(client, self.PROTOCOL_OPTION, self.PROTOCOL_VERSION)
+                    or self.lib.mosquitto_tls_set(client, self.ca, None, None, None, None)
+                    or self.lib.mosquitto_username_pw_set(client, self.user, self.password)
+                    or self.lib.mosquitto_connect(client, self.host, self.port, 10)):
+                return False
+            packet_id = ctypes.c_int()
+            payload = ctypes.create_string_buffer(body)
+            if self.lib.mosquitto_publish(client, ctypes.byref(packet_id), topic.encode("utf-8"),
+                                          len(body), payload, 1, False):
+                return False
+            deadline = time.monotonic() + 5
+            while packet_id.value not in ack and time.monotonic() < deadline:
+                if self.lib.mosquitto_loop(client, 100, 1):
+                    return False
+            return ack.get(packet_id.value, 128) < 128
+        finally:
+            self.lib.mosquitto_destroy(client)
+
+    def close(self):
+        self.lib.mosquitto_lib_cleanup()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(10)
+        super().setup()
+
+    def log_message(self, _format, *_args):
+        pass
+
+    def device(self):
+        try:
+            scheme, value = self.headers.get("Authorization", "").split(" ", 1)
+            device, token = base64.b64decode(value, validate=True).decode("utf-8").split(":", 1)
+        except (ValueError, UnicodeError, binascii.Error):
+            fail(401, "credentials_required")
+        settings = self.server.devices.get(device)
+        if scheme.lower() != "basic" or not settings or not hmac.compare_digest(
+                token.encode("utf-8"), settings["token"].encode("utf-8")):
+            fail(401, "credentials_required")
+        return device, settings
+
+    def body(self, maximum, media):
+        lengths = self.headers.get_all("Content-Length", [])
+        if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,8}", lengths[0]):
+            fail(400, "invalid_length")
+        size = int(lengths[0])
+        if size > maximum:
+            fail(413, "body_too_large")
+        if not size:
+            fail(400, "empty_body")
+        if self.headers.get_content_type() != media:
+            fail(415, "invalid_content_type")
+        data = self.rfile.read(size)
+        if len(data) != size:
+            fail(400, "incomplete_body")
+        return data
+
+    def json(self, status, body):
+        payload = encode(body)
+        self.send_response(status)
+        if status == 401:
+            self.send_header("WWW-Authenticate", 'Basic realm="PetBox"')
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def page(self, query, device):
+        try:
+            values = parse_qs(query, strict_parsing=True, max_num_fields=2) if query else {}
+            after = values.get("after", ["0"])
+            limit = values.get("limit", ["8"])
+            if any(key not in ("after", "limit") for key in values) or len(after) != 1 or len(limit) != 1:
+                raise ValueError
+            after, limit = int(after[0]), int(limit[0])
+            if not 0 <= after <= (1 << 63) - 1 or not 1 <= limit <= 32:
+                raise ValueError
+        except ValueError:
+            fail(400, "invalid_page")
+        self.json(200, self.server.archive.page(device, after, limit))
+
+    def audio(self, path):
+        try:
+            source = path.open("rb")
+        except FileNotFoundError:
+            fail(404, "audio_missing")
+        with source:
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(os.fstat(source.fileno()).st_size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            shutil.copyfileobj(source, self.wfile)
+
+    def dispatch(self, method):
+        try:
+            device, settings = self.device()
+            target = urlsplit(self.path)
+            archive = self.server.archive
+            if target.path == "/messages":
+                if method == "GET":
+                    self.page(target.query, device)
+                    return
+                if method == "POST" and not target.query:
+                    message = validate_metadata(self.body(MESSAGE_BYTES, "application/json"), device, settings["peer"])
+                    topic = self.server.devices[settings["peer"]]["inbox"]
+                    created, state = archive.store(message, topic)
+                    self.json(201 if created else 200, {"id": message["id"], "state": state})
+                    return
+
+            match = MESSAGE_PATH.fullmatch(target.path)
+            if not match or target.query:
+                fail(404, "not_found")
+            message_id, action = match.groups()
+            if method == "PUT" and action == "audio":
+                created = archive.stage_audio(message_id, device, self.body(WAV_BYTES, "audio/wav"))
+                self.json(201 if created else 200, {"id": message_id, "state": "audio_saved"})
+            elif method == "GET" and action == "audio":
+                self.audio(archive.download(message_id, device))
+            elif method == "POST" and action == "received":
+                if self.headers.get("Transfer-Encoding") or self.headers.get_all("Content-Length", ["0"]) != ["0"]:
+                    fail(400, "unexpected_body")
+                archive.received(message_id, device)
+                self.json(200, {"id": message_id, "state": "device_saved"})
+            elif method == "GET" and not action:
+                self.json(200, archive.state(message_id, device))
+            else:
+                fail(404, "not_found")
+        except RequestError as error:
+            self.json(error.status, {"error": str(error)})
+        except (TimeoutError, BrokenPipeError, ConnectionResetError):
+            return
+        except (OSError, sqlite3.Error):
+            logging.warning("Операция с архивом завершилась ошибкой")
+            self.json(503, {"error": "archive_unavailable"})
+
+    def do_GET(self):
+        self.dispatch("GET")
+
+    def do_PUT(self):
+        self.dispatch("PUT")
+
+    def do_POST(self):
+        self.dispatch("POST")
+
+
+class TlsServer(ThreadingHTTPServer):
+    def get_request(self):
+        source, address = super().get_request()
+        try:
+            source.settimeout(10)
+            return self.tls.wrap_socket(source, server_side=True), address
+        except OSError:
+            source.close()
+            raise
+
+
+def validate_devices(devices):
+    topics = set()
+    for device, settings in devices.items():
+        token, peer, topic = (settings[field] for field in ("token", "peer", "inbox"))
+        if (not valid_id(device) or not valid_id(peer) or peer == device or peer not in devices
+                or devices[peer]["peer"] != device or not isinstance(token, str) or not token
+                or not isinstance(topic, str) or not 0 < len(topic.encode("utf-8")) < 96
+                or re.search(r"[\x00-\x20\x7f#+]", topic) or topic in topics):
+            raise ValueError("Неверная регистрация пары")
+        topics.add(topic)
+    if not topics:
+        raise ValueError("Нет зарегистрированных пар")
+
+
+def main(path):
+    path = Path(path).resolve()
+    config = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    validate_devices(config["devices"])
+    listen = config["listen"]
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(path.parent / listen["cert"], path.parent / listen["key"])
+    tts_command = config.get("tts_command")
+    if tts_command is not None:
+        if (not isinstance(tts_command, list) or not tts_command or not tts_command[0] or
+                any(not isinstance(argument, str) or "\0" in argument for argument in tts_command)):
+            raise ValueError("Неверная команда синтеза")
+        binary = Path(tts_command[0])
+        if binary.parent != Path(".") or tts_command[0].startswith("./"):
+            tts_command[0] = str(path.parent / binary)
+    archive = Archive(path.parent / config["data_dir"], tts_command)
+    mqtt = config["mqtt"]
+    if mqtt.get("library") and Path(mqtt["library"]).parent != Path("."):
+        mqtt["library"] = str(path.parent / mqtt["library"])
+    publisher = Mosquitto(mqtt, path.parent / mqtt["ca"])
+    stopped = threading.Event()
+    delivery = threading.Thread(target=archive.publish_pending, args=(publisher.publish, stopped), daemon=True)
+    try:
+        with TlsServer((listen.get("host", "127.0.0.1"), int(listen.get("port", 9443))), Handler) as server:
+            server.tls = context
+            server.devices = config["devices"]
+            server.archive = archive
+            delivery.start()
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+    finally:
+        stopped.set()
+        if delivery.is_alive():
+            delivery.join()
+        publisher.close()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("Использование: python message_server.py <конфигурация.json>")
+    main(sys.argv[1])

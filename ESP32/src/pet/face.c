@@ -23,7 +23,7 @@ static unsigned wink_side;
 static PetMood_t drawn_mood; // Выражение в текущем кадре лица
 static bool speech_active, speech_wish; // Временная поза речи
 static unsigned speech_output; // Уровень отданного в I2S PCM, 0..100
-typedef enum { MESSAGE_OPEN, MESSAGE_REPEAT, MESSAGE_STOP, MESSAGE_CONTROL_COUNT } MessageControl_t;
+typedef enum { MESSAGE_OPEN, MESSAGE_REPEAT, MESSAGE_STOP, MESSAGE_REPLY, MESSAGE_CONTROL_COUNT } MessageControl_t;
 static lv_obj_t *message_controls[MESSAGE_CONTROL_COUNT]; // Кнопки по назначению действия
 static void (*message_actions[MESSAGE_CONTROL_COUNT])(void); // Обработчики по назначению действия
 static Label_t message_count; // Счетчик непрослушанных сообщений
@@ -437,21 +437,23 @@ static void MessageAction(lv_event_t *event)
         message_actions[action]();
 }
 
-void Face_MessageControls(void (*open)(void), void (*repeat)(void), void (*stop)(void))
+void Face_MessageControls(void (*open)(void), void (*repeat)(void), void (*stop)(void), void (*reply)(void))
 {
     message_actions[MESSAGE_OPEN] = open;
     message_actions[MESSAGE_REPEAT] = repeat;
     message_actions[MESSAGE_STOP] = stop;
+    message_actions[MESSAGE_REPLY] = reply;
     message_count.object = Ui_Button(face_root, 227, 54, 60, "");
     lv_obj_set_x(message_count.object, 16);
     message_controls[MESSAGE_OPEN] = lv_obj_get_parent(message_count.object);
     lv_obj_add_event_cb(message_controls[MESSAGE_OPEN], DrawMessageIcon, LV_EVENT_DRAW_MAIN_END, NULL);
     message_controls[MESSAGE_REPEAT] = lv_obj_get_parent(Ui_Button(face_root, 180, 315, 132, "Повторить"));
     message_controls[MESSAGE_STOP] = lv_obj_get_parent(Ui_Button(face_root, 180, 315, 112, "Стоп"));
+    message_controls[MESSAGE_REPLY] = lv_obj_get_parent(Ui_Button(face_root, 238, 309, 106, "Ответить"));
     message_error.object = Ui_Label(face_root, 279, 196, "Звук недоступен");
     for (unsigned index = 0; index < MESSAGE_CONTROL_COUNT; ++index)
         lv_obj_add_event_cb(message_controls[index], MessageAction, LV_EVENT_CLICKED, (void *)(uintptr_t)index);
-    Face_Messages(false, 0, false, false, false, false);
+    Face_Messages(false, 0, false, false, false, false, false);
 }
 
 static void SetVisible(lv_obj_t *object, bool visible)
@@ -462,13 +464,19 @@ static void SetVisible(lv_obj_t *object, bool visible)
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
 
-void Face_Messages(bool visible, unsigned unread, bool wish, bool playing, bool repeat, bool error)
+void Face_Messages(bool visible, unsigned unread, bool wish, bool playing, bool repeat, bool reply, bool error)
 {
     if (!message_controls[MESSAGE_OPEN])
         return;
     SetVisible(message_controls[MESSAGE_OPEN], visible && unread);
     SetVisible(message_controls[MESSAGE_REPEAT], visible && repeat && !playing);
     SetVisible(message_controls[MESSAGE_STOP], visible && playing);
+    SetVisible(message_controls[MESSAGE_REPLY], visible && repeat && reply && !playing);
+    if (visible && repeat && !playing) {
+        lv_obj_set_x(message_controls[MESSAGE_REPEAT], reply ? 65 : 114);
+        lv_obj_set_y(message_controls[MESSAGE_REPEAT], reply ? 288 : 294);
+        lv_obj_set_width(message_controls[MESSAGE_REPEAT], reply ? 116 : 132);
+    }
     SetVisible(message_error.object, visible && error && !playing);
     if (visible && unread) {
         Ui_Text(&message_count, "%u", unread);

@@ -128,7 +128,10 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned milliseconds, bool playin
         [SPEECH_STATUS_OFFLINE] = "Нет Wi-Fi",
         [SPEECH_STATUS_SYNC_TIME] = "Сверка времени",
         [SPEECH_STATUS_TIMEOUT] = "Нет ответа",
-        [SPEECH_STATUS_ANSWER] = "Голосовой ответ"
+        [SPEECH_STATUS_ANSWER] = "Голосовой ответ",
+        [SPEECH_STATUS_DRAFT_SAVED] = "В очереди",
+        [SPEECH_STATUS_DRAFT_SENT] = "Отправлено",
+        [SPEECH_STATUS_DRAFT_DELIVERED] = "Доставлено"
     };
     bool listening = status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE;
     bool ready = status == SPEECH_STATUS_READY;

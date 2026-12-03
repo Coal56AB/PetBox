@@ -13,6 +13,8 @@
 #include "app/settings_backup_screen.h"
 #include "audio/recordings_screen.h"
 #include "audio/speech_screen.h"
+#include "message_history.h"
+#include "network/message_service.h"
 #include "audio/tracks_screen.h"
 #include "network/network_screen.h"
 #include "network/weather_screen.h"
@@ -31,9 +33,9 @@ LV_FONT_DECLARE(lv_font_montserrat_48);
 /* Основные утилиты идут подряд в порядке вертикального листания */
 typedef enum { FACE, WEATHER_PAGE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, CONNECTIONS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, NETWORK_SETUP_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
-    SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, UTILITY_PREFS, PERSONAL_PAGE, PAGE_COUNT } Page_t;
+    SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, UTILITY_PREFS, PERSONAL_PAGE, MESSAGE_HISTORY, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
-    GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, GO_PERSONAL, GO_SPEECH, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
+    GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, GO_PERSONAL, GO_SPEECH, GO_HISTORY, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
     DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PICK_BACKGROUND, PICK_BROWS,
     PALETTE_RESET, TIMER_MODE, CLOCK_AUTO, CLOCK_ZONE_CITY, CLOCK_ZONE_MANUAL, SEEK_BACK, SEEK_FORWARD } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
@@ -78,6 +80,7 @@ static Label_t clock_period_value;
 static const unsigned clock_period_seconds[] = {5, 10, 15, 20, 30, 45, 60, 120}; // Период по индексу поля, с
 static int64_t clock_slide_started_ms; // Вход на экран часов, мс
 static bool clock_weather_focus; // Действующий вид прогноза
+static Page_t speech_return = RECORDER; // Экран, с которого открыли запись
 
 bool Ui_FaceVisible(void)
 {
@@ -260,8 +263,14 @@ static void Click(lv_event_t *event)
         ARCHIVE_PAGE, TRACKS_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, DIAGNOSTICS, NETWORK_SETUP_PAGE, PERSONAL_PAGE,
         SPEECH_PAGE };
     if (action <= GO_SPEECH) {
+        if (action == GO_SPEECH)
+            speech_return = RECORDER;
         if ((action != GO_PERSONAL || PersonalAvailable()) && (action != GO_SPEECH || app->audio.speech_gateway))
             target = destination[action];
+        return;
+    }
+    if (action == GO_HISTORY) {
+        target = MESSAGE_HISTORY;
         return;
     }
     int step = action == LESS ? -1 : 1;
@@ -517,20 +526,63 @@ static bool MessageControlsActive(void)
 
 static void OpenFaceMessage(void)
 {
-    if (MessageControlsActive())
-        App_MessagePlay(app, false);
+    if (!MessageControlsActive())
+        return;
+    const Message_t *entry = Messages_Next(&app->messages);
+    if (entry && App_MessagePlay(app, false) && !entry->audio_id[0]) {
+        speech_return = FACE;
+        target = SPEECH_PAGE;
+    }
 }
 
 static void RepeatFaceMessage(void)
 {
-    if (MessageControlsActive())
-        App_MessagePlay(app, true);
+    if (!MessageControlsActive())
+        return;
+    const Message_t *entry = Messages_Last(&app->messages);
+    if (entry && App_MessagePlay(app, true) && !entry->audio_id[0]) {
+        speech_return = FACE;
+        target = SPEECH_PAGE;
+    }
 }
 
 static void StopFaceMessage(void)
 {
     if (MessageControlsActive())
         App_MessageStop(app);
+}
+
+static void ReplyFaceMessage(void)
+{
+    if (MessageControlsActive() && App_MessageCompose(app, true)) {
+        speech_return = FACE;
+        target = SPEECH_PAGE;
+    }
+}
+
+static void NewHistoryMessage(void)
+{
+    if (target == MESSAGE_HISTORY && !screen_loading && App_MessageCompose(app, false)) {
+        speech_return = MESSAGE_HISTORY;
+        target = SPEECH_PAGE;
+    }
+}
+
+static void OpenHistoryEntry(const MessageArchiveEntry_t *entry)
+{
+    if (target != MESSAGE_HISTORY || screen_loading || !App_MessagePlayArchive(app, entry))
+        return;
+    if (entry->message.audio_id[0]) {
+        target = FACE;
+    } else {
+        speech_return = MESSAGE_HISTORY;
+        target = SPEECH_PAGE;
+    }
+}
+
+static bool DeleteHistoryEntry(const char *id)
+{
+    return target == MESSAGE_HISTORY && !screen_loading && !Messages_Current(&app->messages) && Audio_DeleteMessage(id);
 }
 
 static bool NameInputAllowed(void)
@@ -707,6 +759,10 @@ static void Build(Page_t id)
     if (id == SPEECH_PAGE) {
         view->root = pages[FACE].root;
         SpeechScreen_Build(view->root, ToggleSpeechCapture, ToggleSpeechReplay, SendSpeechClip, ChangeSpeechKind);
+        return;
+    }
+    if (id == MESSAGE_HISTORY) {
+        MessageHistory_Build(view->root, NewHistoryMessage, Audio_RequestMessageHistory, OpenHistoryEntry, DeleteHistoryEntry);
         return;
     }
     view->root = lv_obj_create(NULL);
@@ -905,8 +961,9 @@ static void Build(Page_t id)
         lv_obj_set_height(lv_obj_get_parent(device), 30);
     }
     else if (id == CONNECTIONS) {
-        NetworkScreen_StyleLink(Button(view, 180, 135, 244, "Подключение", GO_NETWORK_SETUP), CONNECTION_SETUP);
-        NetworkScreen_StyleLink(Button(view, 180, 221, 244, "Wi-Fi", GO_NETWORK), CONNECTION_WIFI);
+        NetworkScreen_StyleLink(Button(view, 180, 113, 244, "Подключение", GO_NETWORK_SETUP), CONNECTION_SETUP);
+        NetworkScreen_StyleLink(Button(view, 180, 189, 244, "Wi-Fi", GO_NETWORK), CONNECTION_WIFI);
+        Button(view, 180, 265, 206, "Сообщения", GO_HISTORY);
     }
     else if (id == DIAGNOSTICS) {
         UtilityArt_Attach(view->root, ART_DEVICE);
@@ -1176,7 +1233,7 @@ void Ui_Init(App_t *device)
     NetworkScreen_AnimationEnabled((app->settings.utility_flags & UTILITY_CONNECTION_STATIC) == 0);
     Build(FACE);
     Face_Build(pages[FACE].root, device);
-    Face_MessageControls(OpenFaceMessage, RepeatFaceMessage, StopFaceMessage);
+    Face_MessageControls(OpenFaceMessage, RepeatFaceMessage, StopFaceMessage, ReplyFaceMessage);
     AlarmScreen_BuildNotice(pages[FACE].root, device);
     AlarmScreen_BuildReminder(lv_layer_top());
 #ifdef PETBOX_FACE_GIFT
@@ -1298,7 +1355,7 @@ void Ui_Touch(bool down, int x, int y)
             target = SETTINGS;
         return;
     }
-    if (action == TOUCH_SWIPE_RIGHT && (page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE)) {
+    if (action == TOUCH_SWIPE_RIGHT && (page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE || page == MESSAGE_HISTORY)) {
         target = CONNECTIONS;
         return;
     }
@@ -1308,7 +1365,7 @@ void Ui_Touch(bool down, int x, int y)
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == ARCHIVE_PAGE || page == SPEECH_PAGE)) {
-        target = RECORDER;
+        target = page == SPEECH_PAGE ? speech_return : RECORDER;
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && page == TRACKS_PAGE) {
@@ -1660,6 +1717,12 @@ static void Refresh(View_t *view, int64_t now)
 /* Лицо, приборы и диагностика получают снимки с разными периодами */
 void Ui_Update(void)
 {
+    AudioMessageDeletion_t deletion;
+    if (Audio_TakeMessageDeletion(&deletion) && deletion.removed) {
+        Messages_Forget(&app->messages, deletion.id);
+        if (page == MESSAGE_HISTORY)
+            MessageHistory_Refresh();
+    }
     int64_t now = App_Now();
     AlarmScreen_Reminder(now < app->reminder_until_ms ? app->reminder_notice : 0);
     NetworkSetupScreen_Update();
@@ -1702,10 +1765,12 @@ void Ui_Update(void)
             WeatherScreen_Leave();
         if (page == ARCHIVE_PAGE)
             RecordingsScreen_Leave();
+        if (page == MESSAGE_HISTORY)
+            MessageHistory_Leave();
         if (page == SPEECH_PAGE) {
             SpeechScreen_Visible(false);
             Face_Speech(false, false, false, 0);
-            App_CancelSpeech(app);
+            App_LeaveSpeech(app);
         }
         if (page == PERSONAL_PAGE)
             App_Audio(app, AUDIO_PERSONAL_STOP);
@@ -1731,8 +1796,10 @@ void Ui_Update(void)
         }
         if (page == SPEECH_PAGE)
             SpeechScreen_Visible(true);
+        if (page == MESSAGE_HISTORY)
+            MessageHistory_Enter();
         if (page != FACE) {
-            Face_Messages(false, 0, false, false, false, false);
+            Face_Messages(false, 0, false, false, false, false, false);
             if (previous_root == pages[FACE].root && page != SPEECH_PAGE)
                 Face_Speech(false, false, false, 0);
         }
@@ -1800,7 +1867,7 @@ void Ui_Update(void)
             app->audio.speech_output_level);
         Face_Messages(!ringing, next ? Messages_Unheard(&app->messages) : 0,
             next && next->type == SPEECH_MESSAGE_WISH, current != NULL,
-            app->message_actions && Messages_Last(&app->messages), app->message_error);
+            app->message_actions && Messages_Last(&app->messages), App_MessageCanCompose(app, true), app->message_error);
         Face_Draw();
         drawn_mood = app->pet.mood;
     }
@@ -1812,6 +1879,17 @@ void Ui_Update(void)
         WeatherScreen_Refresh();
     else if (page == ARCHIVE_PAGE)
         RecordingsScreen_Refresh();
+    else if (page == MESSAGE_HISTORY) {
+        static AudioMessageHistory_t history; // Последняя полученная страница
+        if (Audio_TakeMessageHistory(&history)) {
+            MessageHistoryPair_t pair = MessageService_Connected() ? MESSAGE_HISTORY_PAIR_ONLINE :
+                MessageService_CopyPair(NULL, NULL) ? MESSAGE_HISTORY_PAIR_CONFIGURED : MESSAGE_HISTORY_PAIR_NONE;
+            if (history.ready)
+                MessageHistory_Show(history.before, history.entries, history.count, history.has_older, pair);
+            else
+                MessageHistory_Error(history.before);
+        }
+    }
     else if (page == TRACKS_PAGE)
         RefreshTracks();
     else if (page == BACKUP_PAGE)
