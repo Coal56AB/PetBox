@@ -59,6 +59,24 @@ class MessageTypeCheck(unittest.TestCase):
     def stored(self, archive, id):
         return archive.state(id, "two", "one")["message"]
 
+    def test_attachment_names_preserve_case_and_old_files(self):
+        archive = self.archive()
+        self.active(archive)
+        self.save_audio(archive, self.message("Clip", "message"))
+        old_path = archive.audio / "Clip.wav"
+        archive.audio_path("Clip").rename(old_path)
+        self.assertEqual(archive.download("Clip", "two", "one"), old_path)
+        self.assertFalse(archive.stored_audio_path("clip").is_file())
+        self.assertFalse(archive.stage_audio("Clip", "one", "two", self.wav, 2))
+
+        second_wav = self.wav[:-2] + b"\x19\x00"
+        for id in ("clip", "CLIP", "CON"):
+            self.assertTrue(archive.stage_audio(id, "one", "two", second_wav, 2))
+            archive.store(self.message(id, "message"), "test/two", 2)
+            self.assertEqual(archive.download(id, "two", "one").read_bytes(), second_wav)
+        self.assertEqual(archive.download("Clip", "two", "one").read_bytes(), self.wav)
+        self.assertEqual(len({archive.audio_path(id).name.lower() for id in ("Clip", "clip", "CLIP", "CON")}), 4)
+
     def test_explicit_text_and_manual_type(self):
         archive = self.archive(self.command())
         self.active(archive)

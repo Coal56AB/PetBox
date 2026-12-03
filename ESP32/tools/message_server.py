@@ -316,7 +316,15 @@ class Archive:
         return state["revision"]
 
     def audio_path(self, message_id):
-        return self.audio / (message_id + ".wav")
+        return self.audio / ("audio." + message_id.encode("ascii").hex() + ".wav")
+
+    def stored_audio_path(self, message_id):
+        current = self.audio_path(message_id)
+        if current.is_file():
+            return current
+        # Старые имена сверяются посимвольно даже на регистронезависимом томе.
+        legacy = message_id + ".wav"
+        return next((path for path in self.audio.iterdir() if path.name == legacy and path.is_file()), current)
 
     def stage_audio(self, message_id, sender, peer, data, revision=None):
         duration = wav_duration(data)
@@ -330,7 +338,7 @@ class Archive:
             existing = db.execute("SELECT sender,recipient,audio FROM messages WHERE id = ?", (message_id,)).fetchone()
             if existing and (existing["sender"] != sender or existing["recipient"] != peer or not existing["audio"] or not row):
                 fail(409, "id_conflict")
-            already_staged = bool(row and destination.is_file())
+            already_staged = bool(row and self.stored_audio_path(message_id).is_file())
             if not already_staged:
                 self.write_audio(destination, data)
             if not row:
@@ -384,7 +392,7 @@ class Archive:
             upload = db.execute("SELECT * FROM uploads WHERE id = ?", (message_id,)).fetchone()
         if message["audio_id"]:
             if (not upload or upload["sender"] != sender or upload["recipient"] not in (None, peer)
-                    or not self.audio_path(message_id).is_file()):
+                    or not self.stored_audio_path(message_id).is_file()):
                 fail(409, "audio_missing")
             if upload["revision"] != current and (current != 0 or self.consent_required):
                 fail(409, "audio_revision")
@@ -418,7 +426,7 @@ class Archive:
                 text = message["text"]
                 from_audio = bool(not text and upload and self.stt_command)
                 if from_audio:
-                    text = recognize(self.stt_command, self.audio_path(message_id))
+                    text = recognize(self.stt_command, self.stored_audio_path(message_id))
                 prepared["type"] = automatic_type(text or "", from_audio)
 
             tts_source, generated, preparation_error = None, None, None
@@ -481,7 +489,7 @@ class Archive:
             self.require_participants(row, device, peer)
         if not row["audio"]:
             fail(404, "not_found")
-        return self.audio_path(message_id)
+        return self.stored_audio_path(message_id)
 
     @staticmethod
     def require_participants(row, device, peer):
