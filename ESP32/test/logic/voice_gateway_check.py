@@ -1,7 +1,9 @@
 import io
 from email.message import Message
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import sys
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -58,6 +60,30 @@ class VoiceGatewayTest(unittest.TestCase):
         with self.assertRaisesRegex(gateway.RequestError, "invalid_voice_type"):
             gateway.SpeechHandler.speech(self.handler)
         self.handler.body.assert_not_called()
+
+    def test_model_reply_with_connection_close(self):
+        class ModelHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                body = '{"choices":[{"message":{"content":"Меркурий"}}]}'.encode()
+                self.send_response(200)
+                self.send_header("Connection", "close")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), ModelHandler) as model:
+            model.timeout = 5
+            worker = threading.Thread(target=model.handle_request)
+            worker.start()
+            try:
+                endpoint = (model.server_port, "/v1/chat/completions")
+                self.assertEqual(gateway.generate_answer(endpoint, "petbox", "ближайшая планета"), "Меркурий")
+            finally:
+                worker.join(timeout=6)
 
 
 if __name__ == "__main__":

@@ -64,6 +64,23 @@ def model_endpoint(url):
     return address.port or 80, address.path
 
 
+class ModelConnection(http.client.HTTPConnection):
+    reading_headers = False
+
+    def getresponse(self):
+        self.reading_headers = True
+        try:
+            return super().getresponse()
+        finally:
+            self.reading_headers = False
+
+    def close(self):
+        # getresponse закрывает соединение с Connection: close до чтения тела.
+        # У одиночного запроса сокет нужен для установки оставшегося тайм-аута.
+        if not self.reading_headers:
+            super().close()
+
+
 def generate_answer(endpoint, model, text):
     port, path = endpoint
     prompt = {
@@ -77,7 +94,7 @@ def generate_answer(endpoint, model, text):
         "chat_template_kwargs": {"enable_thinking": False},
     }
     deadline = time.monotonic() + 5
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    connection = ModelConnection("127.0.0.1", port, timeout=5)
     try:
         connection.request("POST", path, json.dumps(prompt).encode("utf-8"),
                            {"Content-Type": "application/json"})
