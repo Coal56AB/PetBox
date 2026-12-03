@@ -5,6 +5,7 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 import wave
 from pathlib import Path
@@ -28,7 +29,7 @@ class MessageTypeCheck(unittest.TestCase):
         self.calls = self.directory / "recognizer.calls"
         self.wav = original_wav()
 
-    def command(self, output="Луна, с днём рождения!"):
+    def command(self, output="луна с днём рождения"):
         code = ("import sys,pathlib;"
                 f"assert sys.stdin.buffer.read() == {self.wav!r};"
                 "with_open=pathlib.Path(sys.argv[1]).open('ab');"
@@ -127,6 +128,103 @@ class MessageTypeCheck(unittest.TestCase):
                 self.assertEqual(archive.download(id, "two", "one").read_bytes(), self.wav)
         finally:
             server_module.STT_TIMEOUT = original_timeout
+
+    def test_unpunctuated_recognition(self):
+        self.active(self.archive())
+        for id, text, kind in (
+            ("address", "луна с днём рождения", "wish"),
+            ("dear", "дорогая луна поздравляю", "wish"),
+            ("negative", "луна не хочу поздравить", "message"),
+            ("quoted", "сказала с днем рождения", "message"),
+            ("quoted_name", "я услышал луна с днем рождения", "message"),
+            ("denied", "с днем рождения не поздравляю", "message"),
+        ):
+            archive = self.archive(self.command(text))
+            self.save_audio(archive, self.message(id))
+            self.assertEqual(self.stored(archive, id)["type"], kind)
+            self.assertIsNone(self.stored(archive, id)["text"])
+
+    def blocked_command(self, output):
+        started = self.directory / "command.started"
+        release = self.directory / "command.release"
+        code = ("import pathlib,sys,time; sys.stdin.buffer.read();"
+                "pathlib.Path(sys.argv[1]).touch();"
+                "\nwhile not pathlib.Path(sys.argv[2]).exists(): time.sleep(0.01)\n"
+                f"sys.stdout.buffer.write({output!r})")
+        return [sys.executable, "-c", code, str(started), str(release)], started, release
+
+    def wait_command(self, started):
+        end = time.monotonic() + 2
+        while not started.exists() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(started.exists())
+
+    def test_revoke_during_recognition(self):
+        command, started, release = self.blocked_command("луна с днём рождения".encode())
+        archive = self.archive(command)
+        self.active(archive)
+        archive.stage_audio("voice", "one", "two", self.wav, 2)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            store = pool.submit(archive.store, self.message("voice"), "test/two", 2)
+            try:
+                self.wait_command(started)
+                revoke = pool.submit(archive.update_pair, "two", "one", 2, False)
+                self.assertEqual(revoke.result(timeout=2)["revision"], 3)
+                self.assertFalse(store.done())
+            finally:
+                release.touch()
+            with self.assertRaises(server_module.RequestError) as revoked:
+                store.result(timeout=2)
+            self.assertEqual(revoked.exception.status, 403)
+        self.assertEqual(archive.audio_path("voice").read_bytes(), self.wav)
+        with archive.database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM outbox").fetchone()[0], 0)
+
+    def test_new_pair_during_synthesis(self):
+        command, started, release = self.blocked_command(self.wav)
+        archive = self.archive(tts=command)
+        self.active(archive)
+
+        def re_pair():
+            archive.update_pair("two", "one", 2, False)
+            archive.update_pair("one", "two", 3, True)
+            archive.update_pair("two", "one", 4, True)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            message = self.message("tts", text="Хорошего дня!", audio=False)
+            store = pool.submit(archive.store, message, "test/two", 2)
+            try:
+                self.wait_command(started)
+                pool.submit(re_pair).result(timeout=2)
+                self.assertFalse(store.done())
+            finally:
+                release.touch()
+            with self.assertRaises(server_module.RequestError) as stale:
+                store.result(timeout=2)
+            self.assertEqual((stale.exception.status, str(stale.exception)), (409, "pair_revision"))
+        self.assertFalse(archive.audio_path("tts").exists())
+
+    def test_attachment_appearing_during_synthesis(self):
+        command, started, release = self.blocked_command(self.wav)
+        archive = self.archive(tts=command)
+        self.active(archive)
+        competing_wav = self.wav[:-2] + b"\x1c\x00"
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            message = self.message("tts", text="Хорошего дня!", audio=False)
+            store = pool.submit(archive.store, message, "test/two", 2)
+            try:
+                self.wait_command(started)
+                staged = pool.submit(archive.stage_audio, "tts", "one", "two", competing_wav, 2)
+                self.assertTrue(staged.result(timeout=2))
+                self.assertFalse(store.done())
+            finally:
+                release.touch()
+            with self.assertRaises(server_module.RequestError) as conflict:
+                store.result(timeout=2)
+            self.assertEqual((conflict.exception.status, str(conflict.exception)), (409, "id_conflict"))
+        self.assertEqual(archive.audio_path("tts").read_bytes(), competing_wav)
+        self.assertEqual(archive.page("two", "one", 0, 10)["messages"], [])
 
     def test_synthesis_and_old_ordinary_retry(self):
         code = f"import sys; assert sys.stdin.buffer.read(); sys.stdout.buffer.write({self.wav!r})"

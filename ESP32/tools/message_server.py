@@ -45,8 +45,9 @@ WAV_RATE = 16000
 WAV_FRAMES = WAV_RATE * 60
 WAV_BYTES = WAV_FRAMES * 2 + 1024
 TTS_TIMEOUT = 3
-STT_TIMEOUT = 3
+STT_TIMEOUT = 8
 STT_TEXT_BYTES = 1024
+MESSAGE_LOCK_COUNT = 32
 JSON_SAFE_INTEGER = (1 << 53) - 1
 MAX_PAIR_REVISION = (1 << 32) - 1
 CHANGE_SIGNAL = b'{"event":"messages_changed"}'
@@ -54,9 +55,18 @@ WISH_GREETING = re.compile(
     r"^(?:с днем рождения|с новым годом|с праздником|спокойной ночи|доброе утро|"
     r"с добрым утром|доброй ночи|сладких снов|хорошего дня|хорошего вечера|"
     r"приятного аппетита|удачи)(?:\b|$)")
-WISH_VERB = re.compile(r"(?:^|[.!?]\s+)(?:дорогая\s+\w+[,!]?\s+|от души\s+)?"
+WISH_VERB = re.compile(r"^(?:дорогая\s+\w+[,!]?\s+|от души\s+)?"
                        r"(?:желаю|поздравляю|хочу пожелать|хочу поздравить)\b")
 VOCATIVE = re.compile(r"^(?:(?:дорогая|дорогой)\s+)?[а-я-]+,\s+")
+STT_VOCATIVE = re.compile(r"^(?:(?:дорогая|дорогой)\s+)?([а-я-]{2,24})\s+")
+WISH_NEGATION = re.compile(r"\bне\s+(?:хочу\s+)?(?:желаю|пожелать|поздравляю|поздравить|поздравлять)\b")
+STT_NON_NAMES = {
+    "без", "вот", "выражение", "говорил", "говорила", "говорит", "ей", "ему", "или", "как", "мне",
+    "мы", "на", "написал", "написала", "напиши", "не", "но", "он", "она", "они", "оно", "передай",
+    "передал", "передала", "передать", "про", "сказал", "сказала", "сказали", "сказать", "скажи",
+    "скажите", "слова", "слышал", "слышала", "сообщение", "тебе", "ты", "фраза", "цитата", "цитирую",
+    "что", "это",
+}
 
 
 class RequestError(Exception):
@@ -191,10 +201,20 @@ def recognize(command, wav):
         return ""
 
 
-def automatic_type(text):
-    normalized = " ".join(text.lower().replace("ё", "е").split()).lstrip("«\"")
+def automatic_type(text, recognized=False):
+    normalized = " ".join(text.lower().replace("ё", "е").split())
+    if WISH_NEGATION.search(normalized):
+        return "message"
     normalized = VOCATIVE.sub("", normalized, count=1)
-    return "wish" if WISH_GREETING.search(normalized) or WISH_VERB.search(normalized) else "message"
+    if WISH_GREETING.match(normalized) or WISH_VERB.match(normalized):
+        return "wish"
+    if recognized:
+        address = STT_VOCATIVE.match(normalized)
+        if address and address[1] not in STT_NON_NAMES:
+            remainder = normalized[address.end():]
+            if WISH_GREETING.match(remainder) or WISH_VERB.match(remainder):
+                return "wish"
+    return "message"
 
 
 class Archive:
@@ -202,6 +222,8 @@ class Archive:
         self.tts_command = tts_command
         self.stt_command = stt_command
         self.consent_required = consent_required
+        # Повторы одного ID выполняются по очереди без списка блокировок на все сообщения.
+        self.message_locks = [threading.Lock() for _ in range(MESSAGE_LOCK_COUNT)]
         self.audio = path / "audio"
         self.audio.mkdir(parents=True, exist_ok=True)
         self.path = path / "history.sqlite3"
@@ -335,66 +357,97 @@ class Archive:
         finally:
             path.unlink(missing_ok=True)
 
-    def store(self, message, topic, revision=None):
+    def inspect_store(self, db, message, revision, auto_source, synthesize_text):
         message_id, sender, peer = (message[key] for key in ("id", "sender_id", "recipient_id"))
-        with self.database(write=True) as db:
-            current = self.require_pair(db, sender, peer, revision, writing=True)
-            existing = db.execute("SELECT body,received,tts_source,auto_source FROM messages WHERE id = ?",
-                                  (message_id,)).fetchone()
-            auto_source = encode(message) if message["type"] == "auto" else None
-            if existing and existing["auto_source"] is not None:
+        current = self.require_pair(db, sender, peer, revision, writing=True)
+        existing = db.execute("SELECT body,received,tts_source,auto_source FROM messages WHERE id = ?",
+                              (message_id,)).fetchone()
+        if existing:
+            state = "device_saved" if existing["received"] else "server_saved"
+            if existing["auto_source"] is not None:
                 if existing["auto_source"] != auto_source:
                     fail(409, "id_conflict")
-                return False, "device_saved" if existing["received"] else "server_saved"
-            if existing and auto_source is not None:
+                return current, None, state
+            if auto_source is not None:
                 # Прежний сервер разбирал auto как обычное сообщение.
                 message = dict(message, type="message")
-            if existing and existing["tts_source"] is not None:
+            if existing["tts_source"] is not None:
                 if existing["tts_source"] != encode(message):
                     fail(409, "id_conflict")
-                return False, "device_saved" if existing["received"] else "server_saved"
-            if message["reply_to"]:
-                original = self.participant(db, message["reply_to"], sender)
-                if original["sender"] != peer or original["recipient"] != sender:
-                    fail(403, "invalid_reply")
-            if message["audio_id"]:
-                audio = db.execute("SELECT * FROM uploads WHERE id = ?", (message_id,)).fetchone()
-                if (not audio or audio["sender"] != sender or audio["recipient"] not in (None, peer)
-                        or not self.audio_path(message_id).is_file()):
-                    fail(409, "audio_missing")
-                if audio["revision"] != current and (current != 0 or self.consent_required):
-                    fail(409, "audio_revision")
-                if message["duration_ms"] and abs(message["duration_ms"] - audio["duration_ms"]) > 1:
-                    fail(400, "duration_mismatch")
-                message["duration_ms"] = audio["duration_ms"]
-            if not existing and auto_source is not None:
-                text = message["text"]
-                if not text and message["audio_id"] and self.stt_command:
-                    text = recognize(self.stt_command, self.audio_path(message_id))
-                message = dict(message, type=automatic_type(text or ""))
+                return current, None, state
+        if message["reply_to"]:
+            original = self.participant(db, message["reply_to"], sender)
+            if original["sender"] != peer or original["recipient"] != sender:
+                fail(403, "invalid_reply")
+        upload = None
+        if message["audio_id"] or (synthesize_text and not existing):
+            upload = db.execute("SELECT * FROM uploads WHERE id = ?", (message_id,)).fetchone()
+        if message["audio_id"]:
+            if (not upload or upload["sender"] != sender or upload["recipient"] not in (None, peer)
+                    or not self.audio_path(message_id).is_file()):
+                fail(409, "audio_missing")
+            if upload["revision"] != current and (current != 0 or self.consent_required):
+                fail(409, "audio_revision")
+            if message["duration_ms"] and abs(message["duration_ms"] - upload["duration_ms"]) > 1:
+                fail(400, "duration_mismatch")
+        elif upload:
+            fail(409, "id_conflict")
+        if existing:
+            if upload:
+                message = dict(message, duration_ms=upload["duration_ms"])
+            if existing["body"] != encode(message):
+                fail(409, "id_conflict")
+            return current, None, state
+        return current, upload, None
 
-            tts_source, generated = None, None
-            if not existing and not message["audio_id"] and message["text"] and self.tts_command:
-                if db.execute("SELECT 1 FROM uploads WHERE id = ?", (message_id,)).fetchone():
-                    fail(409, "id_conflict")
+    def store(self, message, topic, revision=None):
+        message_id, sender, peer = (message[key] for key in ("id", "sender_id", "recipient_id"))
+        with self.message_locks[hash(message_id) % MESSAGE_LOCK_COUNT]:
+            auto_source = encode(message) if message["type"] == "auto" else None
+            synthesize_text = bool(not message["audio_id"] and message["text"] and self.tts_command)
+            with self.database(snapshot=True) as db:
+                current, upload, existing = self.inspect_store(db, message, revision, auto_source, synthesize_text)
+            if existing:
+                return False, existing
+
+            # Внешние команды не держат транзакцию и не задерживают отзыв согласия.
+            prepared = dict(message)
+            if upload:
+                prepared["duration_ms"] = upload["duration_ms"]
+            if auto_source is not None:
+                text = message["text"]
+                from_audio = bool(not text and upload and self.stt_command)
+                if from_audio:
+                    text = recognize(self.stt_command, self.audio_path(message_id))
+                prepared["type"] = automatic_type(text or "", from_audio)
+
+            tts_source, generated, preparation_error = None, None, None
+            if synthesize_text:
                 if auto_source is None:
                     tts_source = encode(message)
-                generated, duration = synthesize(self.tts_command, message["text"])
-                message = dict(message, audio_id=message_id, duration_ms=duration)
-            payload = encode(message)
-            if len(payload) > MESSAGE_BYTES:
-                fail(413, "metadata_too_large")
+                try:
+                    generated, duration = synthesize(self.tts_command, message["text"])
+                    prepared.update(audio_id=message_id, duration_ms=duration)
+                except RequestError as error:
+                    preparation_error = error
+            payload = encode(prepared)
 
-            if existing:
-                if existing["body"] != payload:
-                    fail(409, "id_conflict")
-                return False, "device_saved" if existing["received"] else "server_saved"
-            if generated is not None:
-                self.write_audio(self.audio_path(message_id), generated)
-            db.execute("""INSERT INTO messages(id,sender,recipient,body,audio,tts_source,auto_source)
-                         VALUES(?,?,?,?,?,?,?)""",
-                       (message_id, sender, peer, payload, bool(message["audio_id"]), tts_source, auto_source))
-            db.execute("INSERT INTO outbox(topic,body) VALUES(?,?)", (topic, CHANGE_SIGNAL))
+            with self.database(write=True) as db:
+                _, current_upload, existing = self.inspect_store(db, message, current, auto_source, synthesize_text)
+                if existing:
+                    return False, existing
+                if current_upload != upload:
+                    fail(409, "audio_changed")
+                if preparation_error:
+                    raise preparation_error
+                if len(payload) > MESSAGE_BYTES:
+                    fail(413, "metadata_too_large")
+                if generated is not None:
+                    self.write_audio(self.audio_path(message_id), generated)
+                db.execute("""INSERT INTO messages(id,sender,recipient,body,audio,tts_source,auto_source)
+                             VALUES(?,?,?,?,?,?,?)""",
+                           (message_id, sender, peer, payload, bool(prepared["audio_id"]), tts_source, auto_source))
+                db.execute("INSERT INTO outbox(topic,body) VALUES(?,?)", (topic, CHANGE_SIGNAL))
         return True, "server_saved"
 
     @staticmethod
