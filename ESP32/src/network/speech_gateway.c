@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "mbedtls/base64.h"
 #include "network_https.h"
 
 typedef struct {
@@ -36,6 +37,19 @@ static bool Canceled(void *context)
 {
     const SpeechJob_t *job = context;
     return atomic_load_explicit(&active, memory_order_acquire) != job->request;
+}
+
+/* Подпись использует тот же текстовый формат, что отдельный ответ шлюза. */
+static void DecodeAnswer(char text[SPEECH_GATEWAY_TEXT_BYTES], const char *encoded)
+{
+    size_t bytes = 0;
+    size_t length = strlen(encoded);
+    if (!length || mbedtls_base64_decode((unsigned char *)text, SPEECH_GATEWAY_TEXT_BYTES - 1, &bytes,
+            (const unsigned char *)encoded, length) || memchr(text, '\0', bytes)) {
+        text[0] = 0;
+        return;
+    }
+    text[bytes] = 0;
 }
 
 /* Аудиозадача получает готовый поток вместе с буфером WAV. */
@@ -70,7 +84,7 @@ static void SpeechTask(void *context)
         if (xQueueReceive(inbox, &job, portMAX_DELAY) != pdTRUE)
             continue;
         uint8_t header[WAV_HEADER_BYTES];
-        NetworkHttpsVoiceType_t voice_type = { .request = voice_types[job.kind] };
+        NetworkHttpsVoiceHeaders_t voice = { .request = voice_types[job.kind] };
         NetworkHttpsPayload_t payload = {
             .content_type = "audio/wav",
             .prefix = header,
@@ -79,7 +93,7 @@ static void SpeechTask(void *context)
             .data_size = job.samples * sizeof(*job.allocation),
             .canceled = Canceled,
             .context = &job,
-            .voice_type = &voice_type,
+            .voice = &voice,
             .response_wait_ms = SPEECH_GATEWAY_RESPONSE_WAIT_MS,
         };
         SpeechGatewayResponse_t result = {
@@ -101,8 +115,10 @@ static void SpeechTask(void *context)
             else if (received >= 4 && !memcmp(body, "RIFF", 4)) {
                 result.result = QueueReply(&job, body, received);
                 result.audio = result.result == NETWORK_HTTPS_OK;
-                if (result.audio)
+                if (result.audio) {
+                    DecodeAnswer(result.text, voice.response_answer);
                     body = NULL;
+                }
             }
             else if (received >= sizeof(result.text))
                 result.result = NETWORK_HTTPS_BODY_TOO_LARGE;
@@ -114,7 +130,7 @@ static void SpeechTask(void *context)
         heap_caps_free(body);
 
         if (result.result == NETWORK_HTTPS_OK) {
-            if (job.kind == SPEECH_MESSAGE_AUTO && !strcmp(voice_type.response, voice_types[SPEECH_MESSAGE_WISH]))
+            if (job.kind == SPEECH_MESSAGE_AUTO && !strcmp(voice.response_type, voice_types[SPEECH_MESSAGE_WISH]))
                 result.kind = SPEECH_MESSAGE_WISH;
         }
         else {

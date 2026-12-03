@@ -652,7 +652,8 @@ static void UpdateSpeech(App_t *app)
             }
         }
         else if (response.audio) {
-            app->speech_answer[0] = 0;
+            const char *answer = VoiceCommand_Answer(response.text);
+            strlcpy(app->speech_answer, answer ? answer : "", sizeof(app->speech_answer));
             app->speech_report = SPEECH_STATUS_ANSWER;
         }
         else {

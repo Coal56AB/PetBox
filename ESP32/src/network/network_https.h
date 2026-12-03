@@ -9,12 +9,13 @@ typedef enum {
     NETWORK_HTTPS_HTTP_ERROR, NETWORK_HTTPS_TRANSPORT_ERROR, NETWORK_HTTPS_CANCELED
 } NetworkHttpsResult_t;
 
-enum { NETWORK_HTTPS_VOICE_TYPE_BYTES = 8 };
+enum { NETWORK_HTTPS_VOICE_TYPE_BYTES = 8, NETWORK_HTTPS_VOICE_ANSWER_BYTES = 129 };
 
 typedef struct {
     const char *request; // Значение X-PetBox-Voice-Type в POST, строчные латинские буквы
-    char response[NETWORK_HTTPS_VOICE_TYPE_BYTES]; // Значение заголовка ответа в байтах ASCII либо пустая строка
-} NetworkHttpsVoiceType_t;
+    char response_type[NETWORK_HTTPS_VOICE_TYPE_BYTES]; // Тип ответа в байтах ASCII либо пустая строка
+    char response_answer[NETWORK_HTTPS_VOICE_ANSWER_BYTES]; // Подпись ответа в байтах Base64 либо пустая строка
+} NetworkHttpsVoiceHeaders_t;
 
 typedef struct {
     const char *content_type; // Content-Type запроса, строка ASCII
@@ -24,7 +25,7 @@ typedef struct {
     size_t data_size;         // Размер второго участка, байты
     bool (*canceled)(void *context); // Неблокирующая проверка отмены либо NULL
     void *context;                   // Аргумент проверки отмены до возврата функции
-    NetworkHttpsVoiceType_t *voice_type; // Необязательный обмен заголовком голосового шлюза
+    NetworkHttpsVoiceHeaders_t *voice; // Необязательные заголовки голосового шлюза
     const char *pair_revision; // Значение ревизии пары в десятичной записи либо NULL
     unsigned response_wait_ms; // Предельное ожидание заголовков, мс, или один вызов SDK при нуле
 } NetworkHttpsPayload_t;

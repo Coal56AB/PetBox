@@ -3,7 +3,8 @@
 #include <string.h>
 #include "ui/widgets.h"
 
-enum { PRIMARY_WIDTH = 116, PRIMARY_Y = 315, READY_Y = 307 };
+enum { PRIMARY_WIDTH = 116, PRIMARY_Y = 315, READY_Y = 307,
+    ANSWER_Y = 259, ANSWER_HEIGHT = 77, ANSWER_ACTION_Y = 54 };
 static Label_t caption, capture_label, send_label, answer_label, kind_label;
 static lv_obj_t *overlay, *send_button, *answer_panel;
 static TransportButton_t replay;
@@ -57,8 +58,8 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
 
     answer_panel = lv_obj_create(overlay);
     lv_obj_remove_style_all(answer_panel);
-    lv_obj_set_size(answer_panel, 206, 31);
-    lv_obj_align(answer_panel, LV_ALIGN_TOP_MID, 0, 264);
+    lv_obj_set_size(answer_panel, 206, ANSWER_HEIGHT);
+    lv_obj_align(answer_panel, LV_ALIGN_TOP_MID, 0, ANSWER_Y);
     lv_obj_set_style_radius(answer_panel, 15, 0);
     Ui_ThemeStyle(answer_panel, UI_TONE_CARD, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(answer_panel, LV_OPA_COVER, 0);
@@ -139,6 +140,8 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned milliseconds, bool playin
     Visible(answer_panel, answering);
     if (answering && strcmp(answer_label.text, answer)) {
         Ui_Text(&answer_label, "%s", answer);
+        lv_obj_update_layout(answer_label.object);
+        lv_obj_set_height(answer_panel, LV_MIN(lv_obj_get_height(answer_label.object) + 8, ANSWER_HEIGHT));
         lv_obj_scroll_to_y(answer_panel, 0, LV_ANIM_OFF);
     } else if (!answering)
         Ui_Text(&answer_label, "");
@@ -153,7 +156,8 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned milliseconds, bool playin
 
     lv_obj_t *capture = lv_obj_get_parent(capture_label.object);
     lv_obj_set_x(capture, can_send ? 72 : ready ? 157 : 180 - PRIMARY_WIDTH / 2);
-    lv_obj_set_y(capture, (can_send ? 55 : ready ? READY_Y : PRIMARY_Y) - 21);
+    int action_y = answering ? ANSWER_ACTION_Y : can_send ? 55 : ready ? READY_Y : PRIMARY_Y;
+    lv_obj_set_y(capture, action_y - 21);
     lv_obj_set_width(capture, can_send ? 78 : ready ? 116 : PRIMARY_WIDTH);
     lv_obj_set_height(capture, can_send ? 33 : 43);
     Ui_Text(&capture_label, "%s", replying ? "Стоп" : listening || status == SPEECH_STATUS_SENDING ?
