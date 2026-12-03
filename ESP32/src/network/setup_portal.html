@@ -388,6 +388,7 @@
     let latest = {};
     let selected;
     let placeDrafted = false;
+    let lookupPlace;
 
     const codes = ('AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW').split(' ');
     const names = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['ru'], {type: 'region'}) : null;
@@ -396,16 +397,48 @@
     for (const [code, name] of countries) country.add(new Option(name, code));
 
     function showSavedPlace(state) {
-        const code = state.weatherCountry || '';
-        const coordinates = Number.isFinite(state.latitude) && Number.isFinite(state.longitude)
-            ? [state.latitude, state.longitude].map(value => (value / 100).toFixed(2) + '°').join(', ') : '';
-        note('saved-place', [state.place || coordinates, code && (names?.of(code) || code)].filter(Boolean).join(', '), 'success');
+        const values = [state.latitude, state.longitude];
+        const located = values.every(Number.isFinite);
+        const key = located ? values.join(',') : '';
+        const coordinates = located ? values.map(value => (value / 100).toFixed(2) + '°').join(', ') : '';
+        const savedCountry = codes.includes(state.weatherCountry) ? state.weatherCountry : '';
+        const inferred = lookupPlace?.key === key ? lookupPlace : undefined;
+        const caption = state.place || inferred?.name || '';
+        const code = savedCountry || inferred?.country || '';
+        note('saved-place', [caption || coordinates, code && (names?.of(code) || code)].filter(Boolean).join(', '), 'success');
         if (!placeDrafted) {
-            const savedCity = state.place || '';
-            const savedCountry = codes.includes(code) ? code : '';
-            if (city.value !== savedCity) city.value = savedCity;
-            if (country.value !== savedCountry) country.value = savedCountry;
+            if (city.value !== caption) city.value = caption;
+            if (country.value !== code) country.value = code;
         }
+        if (located && !placeDrafted && (!state.place || !savedCountry) && !inferred) {
+            lookupPlace = {key};
+            void lookupSavedCoordinates(lookupPlace, values);
+        }
+    }
+
+    async function lookupSavedCoordinates(lookup, [latitude, longitude]) {
+        const url = new URL('https://photon.komoot.io/reverse');
+        url.searchParams.set('lat', (latitude / 100).toFixed(2));
+        url.searchParams.set('lon', (longitude / 100).toFixed(2));
+        url.searchParams.set('limit', '1');
+        url.searchParams.set('radius', '20');
+        for (const layer of ['locality', 'district', 'city', 'county', 'state'])
+            url.searchParams.append('layer', layer);
+        const timeout = new AbortController();
+        const timer = setTimeout(() => timeout.abort(), 4500);
+        try {
+            const response = await fetch(url, {signal: timeout.signal, referrerPolicy: 'no-referrer'});
+            if (!response.ok) return;
+            const {features} = await response.json();
+            if (lookupPlace !== lookup) return;
+            const details = features?.[0]?.properties;
+            const label = details?.city || details?.name;
+            const code = typeof details?.countrycode === 'string' ? details.countrycode.toUpperCase() : '';
+            if (typeof label === 'string') lookup.name = label.trim();
+            if (codes.includes(code)) lookup.country = code;
+            showSavedPlace(latest);
+        } catch { /* Координаты остаются видны при недоступном геокодировании. */ }
+        finally { clearTimeout(timer); }
     }
 
     function note(id, text, tone = '') {
