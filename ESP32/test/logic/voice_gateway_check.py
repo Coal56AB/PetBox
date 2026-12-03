@@ -1,6 +1,7 @@
 import io
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
 from pathlib import Path
 import sys
 import threading
@@ -28,8 +29,23 @@ class VoiceGatewayTest(unittest.TestCase):
             reply=Mock(),
             server=SimpleNamespace(vosk_model=object(), recognizer_factory=object(),
                                    llama_endpoint=(1234, "/v1/chat/completions"), llama_model="petbox",
-                                   tts_command=["synthesizer"]),
+                                   tts_command=["synthesizer"], conversations=gateway.Conversations()),
         )
+
+    def request(self, text, conversation=None, audio=True, answer="Ответ"):
+        if gateway.CONVERSATION_HEADER in self.handler.headers:
+            del self.handler.headers[gateway.CONVERSATION_HEADER]
+        if conversation is not None:
+            self.handler.headers[gateway.CONVERSATION_HEADER] = conversation
+        self.handler.reply.reset_mock()
+        with patch.object(gateway, "recognize", return_value=text), \
+                patch.object(gateway, "generate_answer", return_value=answer) as model, \
+                patch.object(gateway, "synthesize", return_value=(self.wav, 10),
+                             side_effect=None if audio else gateway.RequestError(503, "tts_failed")):
+            gateway.SpeechHandler.speech(self.handler)
+        history = model.call_args[0][3] if model.called else None
+        args, kwargs = self.handler.reply.call_args
+        return kwargs.get("conversation"), history, args
 
     def test_exact_recognized_command_skips_model(self):
         with patch.object(gateway, "recognize", return_value="запусти таймер"), \
@@ -61,10 +77,115 @@ class VoiceGatewayTest(unittest.TestCase):
             gateway.SpeechHandler.speech(self.handler)
         self.handler.body.assert_not_called()
 
+    def test_conversations_are_isolated_and_opt_in(self):
+        long_text = "я" * 550
+        first, history, _ = self.request(long_text, "new", answer="Первый")
+        self.assertRegex(first, r"^[0-9a-f]{32}$")
+        self.assertEqual(history, ())
+        second, history, _ = self.request("другой разговор", "new", answer="Другой")
+        self.assertNotEqual(first, second)
+        self.assertEqual(history, ())
+        updated, history, response = self.request("продолжение", first, audio=False)
+        self.assertEqual(updated, first)
+        self.assertEqual(history, ((long_text[:512], "Первый"),))
+        self.assertEqual(response, ("ANSWER Ответ".encode(), "text/plain; charset=utf-8", "message"))
+        same, history, _ = self.request("ещё вопрос", first)
+        self.assertEqual(same, first)
+        self.assertEqual(history, ((long_text[:512], "Первый"), ("продолжение", "Ответ")))
+        _, history, _ = self.request("четвёртый вопрос", first)
+        self.assertEqual(history, (("продолжение", "Ответ"), ("ещё вопрос", "Ответ")))
+        _, history, _ = self.request("продолжить второй", second)
+        self.assertEqual(history, (("другой разговор", "Другой"),))
+        token, history, _ = self.request("старый клиент")
+        self.assertIsNone(token)
+        self.assertEqual(history, ())
+        self.assertEqual(len(self.handler.server.conversations.active), 2)
+
+    def test_unknown_expired_and_least_recent_tokens_start_fresh(self):
+        unknown = "a" * 32
+        with patch.object(gateway.time, "monotonic", return_value=50) as clock:
+            oldest, history, _ = self.request("неизвестный", unknown)
+            self.assertNotEqual(oldest, unknown)
+            self.assertEqual(history, ())
+            retained = [self.request(str(n), "new")[0] for n in range(7)]
+            self.request("обновить", oldest)
+            self.request("девятый", "new")
+            newest, history, _ = self.request("вытеснен", retained[0])
+            self.assertNotEqual(newest, retained[0])
+            self.assertEqual(history, ())
+            self.assertEqual(len(self.handler.server.conversations.active), 8)
+            clock.return_value = 169
+            same, history, _ = self.request("ещё помним", oldest)
+            self.assertEqual(same, oldest)
+            self.assertTrue(history)
+            clock.return_value = 170
+            fresh, history, _ = self.request("срок истёк", newest)
+            self.assertNotEqual(fresh, newest)
+            self.assertEqual(history, ())
+
+    def test_commands_and_model_failures_leave_history_untouched(self):
+        with patch.object(gateway.time, "monotonic", return_value=100) as clock:
+            token, _, _ = self.request("начало", "new", answer="Исходный")
+            before = list(self.handler.server.conversations.active.items())
+            clock.return_value = 219
+            result, history, _ = self.request("запусти таймер", token)
+            self.assertIsNone(result)
+            self.assertIsNone(history)
+            self.assertEqual(list(self.handler.server.conversations.active.items()), before)
+            self.handler.reply.reset_mock()
+            with patch.object(gateway, "recognize", return_value="повтори вопрос"), \
+                    patch.object(gateway, "generate_answer", side_effect=gateway.RequestError(502, "model_unavailable")):
+                with self.assertRaises(gateway.RequestError):
+                    gateway.SpeechHandler.speech(self.handler)
+            self.handler.reply.assert_not_called()
+            self.assertEqual(list(self.handler.server.conversations.active.items()), before)
+            clock.return_value = 220
+            fresh, history, _ = self.request("истёк", token)
+            self.assertNotEqual(fresh, token)
+            self.assertEqual(history, ())
+
+    def test_invalid_or_duplicate_conversation_rejected_before_body(self):
+        header = gateway.CONVERSATION_HEADER
+        for values in ([""], ["NEW"], ["new", "new"], ["a" * 31], ["A" * 32], ["a" * 32 + " "],
+                       ["new,new"], ["g" * 32]):
+            with self.subTest(values=values):
+                if header in self.handler.headers:
+                    del self.handler.headers[header]
+                for value in values:
+                    self.handler.headers[header] = value
+                with self.assertRaisesRegex(gateway.RequestError, "invalid_conversation") as raised:
+                    gateway.SpeechHandler.speech(self.handler)
+                self.assertEqual(raised.exception.status, 400)
+                self.handler.body.assert_not_called()
+
+    def test_reply_encodes_conversation_header_only_when_present(self):
+        wire = SimpleNamespace(send_response=Mock(), send_header=Mock(), end_headers=Mock(),
+                               wfile=SimpleNamespace(write=Mock()))
+        gateway.SpeechHandler.reply(wire, b"ANSWER test", "text/plain", "message")
+        self.assertNotIn(gateway.CONVERSATION_HEADER,
+                         [entry[0][0] for entry in wire.send_header.call_args_list])
+        token = "b" * 32
+        gateway.SpeechHandler.reply(wire, self.wav, "audio/wav", "wish", b"ANSWER test", token)
+        wire.send_header.assert_any_call(gateway.CONVERSATION_HEADER, token)
+
+    def test_idle_service_discards_expired_context(self):
+        clock = Mock()
+        with patch.object(gateway.time, "monotonic", clock):
+            clock.return_value = 10
+            token, _, _ = self.request("старый вопрос", "new")
+            clock.return_value = 11
+            recent, _, _ = self.request("другой вопрос", "new")
+            clock.return_value = 130
+            gateway.VoiceServer.service_actions(self.handler.server)
+        self.assertNotIn(token, self.handler.server.conversations.active)
+        self.assertIn(recent, self.handler.server.conversations.active)
+
     def test_model_reply_with_connection_close(self):
+        requests = []
+
         class ModelHandler(BaseHTTPRequestHandler):
             def do_POST(self):
-                self.rfile.read(int(self.headers["Content-Length"]))
+                requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
                 body = '{"choices":[{"message":{"content":"Меркурий"}}]}'.encode()
                 self.send_response(200)
                 self.send_header("Connection", "close")
@@ -81,7 +202,14 @@ class VoiceGatewayTest(unittest.TestCase):
             worker.start()
             try:
                 endpoint = (model.server_port, "/v1/chat/completions")
-                self.assertEqual(gateway.generate_answer(endpoint, "petbox", "ближайшая планета"), "Меркурий")
+                text = "п" * 550
+                history = (("предыдущий вопрос", "предыдущий ответ"),)
+                self.assertEqual(gateway.generate_answer(endpoint, "petbox", text, history), "Меркурий")
+                self.assertEqual(requests[0]["messages"][1:], [
+                    {"role": "user", "content": "предыдущий вопрос"},
+                    {"role": "assistant", "content": "предыдущий ответ"},
+                    {"role": "user", "content": text},
+                ])
             finally:
                 worker.join(timeout=6)
 

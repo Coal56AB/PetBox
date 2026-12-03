@@ -40,6 +40,8 @@ bool SpeechGateway_Start(const char *url, const char *ca_pem, uint32_t request, 
     unsigned offset, unsigned samples, SpeechMessageKind_t kind);
 /* Отмечает отмену текущей отправки, сохраняя занятый слот до закрытия клиента. */
 void SpeechGateway_Cancel(uint32_t request);
+/* Следующая отправка начинает диалог без контекста прежнего экрана. */
+void SpeechGateway_EndConversation(void);
 /* Читает завершенный ответ без ожидания. */
 bool SpeechGateway_Response(SpeechGatewayResponse_t *response);
 /* Передает аудиозадаче буфер после неуспешной отправки. */

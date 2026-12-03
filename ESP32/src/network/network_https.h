@@ -9,13 +9,22 @@ typedef enum {
     NETWORK_HTTPS_HTTP_ERROR, NETWORK_HTTPS_TRANSPORT_ERROR, NETWORK_HTTPS_CANCELED
 } NetworkHttpsResult_t;
 
-enum { NETWORK_HTTPS_VOICE_TYPE_BYTES = 8, NETWORK_HTTPS_VOICE_ANSWER_BYTES = 129 };
+enum {
+    NETWORK_HTTPS_VOICE_TYPE_BYTES = 8,
+    NETWORK_HTTPS_VOICE_ANSWER_BYTES = 129,
+    NETWORK_HTTPS_VOICE_CONVERSATION_BYTES = 33
+};
 
 typedef struct {
     const char *request; // Значение X-PetBox-Voice-Type в POST, строчные латинские буквы
     char response_type[NETWORK_HTTPS_VOICE_TYPE_BYTES]; // Тип ответа в байтах ASCII либо пустая строка
     char response_answer[NETWORK_HTTPS_VOICE_ANSWER_BYTES]; // Подпись ответа в байтах Base64 либо пустая строка
+    const char *conversation; // Токен голосового диалога, new или NULL
+    char response_conversation[NETWORK_HTTPS_VOICE_CONVERSATION_BYTES]; // Токен ответа ASCII либо пустая строка
 } NetworkHttpsVoiceHeaders_t;
+
+/* Токен диалога состоит из 32 строчных шестнадцатеричных цифр. */
+bool NetworkHttps_VoiceToken(const char *token);
 
 typedef struct {
     const char *content_type; // Content-Type запроса, строка ASCII

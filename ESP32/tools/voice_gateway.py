@@ -1,6 +1,7 @@
 """Локальный HTTPS-шлюз распознавания, ответа и озвучки PetBox."""
 
 import base64
+from collections import OrderedDict
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
@@ -8,6 +9,7 @@ import ipaddress
 import json
 from pathlib import Path
 import re
+import secrets
 import ssl
 import sys
 import time
@@ -25,6 +27,12 @@ CAPTURE_MAX_FRAMES = WAV_RATE * 9
 REPLY_MAX_FRAMES = WAV_RATE * 10
 ANSWER_MAX_BYTES = 96
 MODEL_RESPONSE_MAX_BYTES = 8192
+CONVERSATION_HEADER = "X-PetBox-Conversation"
+CONVERSATION_TTL_SECONDS = 120
+CONVERSATION_LIMIT = 8
+CONVERSATION_TURNS = 2
+CONVERSATION_INPUT_CHARS = 512
+CONVERSATION_TOKEN = re.compile(r"[0-9a-f]{32}")
 LAN_NETWORKS = tuple(ipaddress.ip_network(block) for block in (
     "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
 ))
@@ -81,14 +89,55 @@ class ModelConnection(http.client.HTTPConnection):
             super().close()
 
 
-def generate_answer(endpoint, model, text):
+class Conversations:
+    """История живёт в памяти однопоточного шлюза до истечения срока."""
+
+    def __init__(self):
+        self.active = OrderedDict()
+
+    def resume(self, requested):
+        if requested is None:
+            return None, ()
+        entry = self.active.get(requested)
+        if entry is not None and time.monotonic() < entry[0]:
+            return requested, entry[1]
+        token = secrets.token_hex(16)
+        while token == requested or token in self.active:
+            token = secrets.token_hex(16)
+        return token, ()
+
+    def expire(self, now):
+        while self.active:
+            oldest = next(iter(self.active))
+            if self.active[oldest][0] > now:
+                break
+            self.active.popitem(last=False)
+
+    def remember(self, token, history, text, answer):
+        now = time.monotonic()
+        self.expire(now)
+        # Успешный ответ продлевает срок и переносит диалог в конец очереди.
+        self.active.pop(token, None)
+        turn = (text[:CONVERSATION_INPUT_CHARS], answer)
+        self.active[token] = (now + CONVERSATION_TTL_SECONDS, (*history, turn)[-CONVERSATION_TURNS:])
+        if len(self.active) > CONVERSATION_LIMIT:
+            self.active.popitem(last=False)
+
+
+def generate_answer(endpoint, model, text, history=()):
     port, path = endpoint
+    messages = [
+        {"role": "system", "content": "Ты голосовой питомец. Ответь по-русски одной короткой фразой до 40 символов. Без разметки."},
+    ]
+    for previous_text, previous_answer in history:
+        messages.extend((
+            {"role": "user", "content": previous_text},
+            {"role": "assistant", "content": previous_answer},
+        ))
+    messages.append({"role": "user", "content": text})
     prompt = {
         "model": model,
-        "messages": [
-            {"role": "system", "content": "Ты голосовой питомец. Ответь по-русски одной короткой фразой до 40 символов. Без разметки."},
-            {"role": "user", "content": text},
-        ],
+        "messages": messages,
         "max_tokens": 48,
         "stream": False,
         "chat_template_kwargs": {"enable_thinking": False},
@@ -148,7 +197,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
         super().setup()
         self.request.settimeout(3)
 
-    def reply(self, payload, media, kind, caption=None):
+    def reply(self, payload, media, kind, caption=None, conversation=None):
         self.send_response(200)
         self.send_header("Content-Type", media)
         self.send_header("Content-Length", str(len(payload)))
@@ -156,6 +205,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
         self.send_header("X-PetBox-Voice-Type", kind)
         if caption:
             self.send_header("X-PetBox-Answer", base64.b64encode(caption).decode("ascii"))
+        if conversation is not None:
+            self.send_header(CONVERSATION_HEADER, conversation)
         self.end_headers()
         self.wfile.write(payload)
 
@@ -166,6 +217,10 @@ class SpeechHandler(BaseHTTPRequestHandler):
         if len(voice_types) != 1 or voice_types[0] not in ("auto", "message", "wish"):
             fail(400, "invalid_voice_type")
         kind = voice_types[0]
+        requested = self.headers.get_all(CONVERSATION_HEADER, [None])
+        if len(requested) != 1 or (requested[0] not in (None, "new") and
+                                  not CONVERSATION_TOKEN.fullmatch(requested[0])):
+            fail(400, "invalid_conversation")
         wav = self.body(CAPTURE_MAX_BYTES, "audio/wav")
         wav_duration(wav)
         try:
@@ -181,17 +236,21 @@ class SpeechHandler(BaseHTTPRequestHandler):
         if transcript in COMMANDS:
             self.reply(transcript.encode("utf-8"), "text/plain; charset=utf-8", kind)
             return
-        answer = generate_answer(self.server.llama_endpoint, self.server.llama_model, transcript)
+        token, history = self.server.conversations.resume(requested[0])
+        answer = generate_answer(self.server.llama_endpoint, self.server.llama_model, transcript, history)
         caption = ("ANSWER " + answer).encode("utf-8")
+        response_headers = {"conversation": token} if token is not None else {}
         try:
             audio, _ = synthesize(self.server.tts_command, answer)
             with wave.open(io.BytesIO(audio), "rb") as sound:
                 if sound.getnframes() > REPLY_MAX_FRAMES:
                     fail(503, "answer_audio_too_long")
         except RequestError:
-            self.reply(caption, "text/plain; charset=utf-8", kind)
+            self.reply(caption, "text/plain; charset=utf-8", kind, **response_headers)
         else:
-            self.reply(audio, "audio/wav", kind, caption)
+            self.reply(audio, "audio/wav", kind, caption, **response_headers)
+        if token is not None:
+            self.server.conversations.remember(token, history, transcript, answer)
 
     def do_POST(self):
         try:
@@ -208,6 +267,13 @@ class VoiceServer(TlsServer):
     request_queue_size = 1
     # TLS и HTTP обслуживаются последовательно, без параллельных заданий распознавания.
     process_request = HTTPServer.process_request
+
+    def __init__(self, address, handler):
+        self.conversations = Conversations()
+        super().__init__(address, handler)
+
+    def service_actions(self):
+        self.conversations.expire(time.monotonic())
 
 
 def main(path):

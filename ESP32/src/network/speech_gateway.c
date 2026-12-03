@@ -17,6 +17,7 @@ typedef struct {
     unsigned offset;    // Первый отсчет фразы от начала буфера
     unsigned samples;   // Число отсчетов фразы на 16 кГц
     SpeechMessageKind_t kind; // Выбранный перед отправкой тип
+    unsigned conversation_epoch; // Номер открытого диалога при передаче
     char url[SPEECH_GATEWAY_URL_BYTES]; // UTF-8 адрес до 255 байт
     const char *ca_pem; // Постоянный PEM с карты или NULL для встроенных корней
 } SpeechJob_t;
@@ -26,6 +27,7 @@ static QueueHandle_t returned;                // Буфер неудавшейс
 static QueueHandle_t replies;                 // Проверенный WAV для аудиозадачи
 static _Atomic(QueueHandle_t) responses;      // Снимок ответа для прикладной задачи
 static _Atomic uint32_t active;               // Номер запроса, старший бит отмечает отмену
+static atomic_uint conversation_epoch;       // Смена диалога после выхода или отмены
 
 static const char *const voice_types[] = { // Значения заголовка по типу отправки
     [SPEECH_MESSAGE_AUTO] = "auto",
@@ -80,12 +82,24 @@ static NetworkHttpsResult_t QueueReply(SpeechJob_t *job, char *body, size_t rece
 static void SpeechTask(void *context)
 {
     QueueHandle_t inbox = context;
+    char conversation[NETWORK_HTTPS_VOICE_CONVERSATION_BYTES] = {0}; // Токен текущего диалога в RAM
+    char conversation_url[SPEECH_GATEWAY_URL_BYTES] = {0}; // Адрес выдавшего токен шлюза
+    unsigned epoch = 0; // Диалог, которому принадлежит токен
     for (;;) {
         SpeechJob_t job;
         if (xQueueReceive(inbox, &job, portMAX_DELAY) != pdTRUE)
             continue;
         uint8_t header[WAV_HEADER_BYTES];
-        NetworkHttpsVoiceHeaders_t voice = { .request = voice_types[job.kind] };
+        // Токен действителен только в том же сеансе и на том же шлюзе.
+        if (epoch != job.conversation_epoch || strcmp(conversation_url, job.url)) {
+            conversation[0] = 0;
+            epoch = job.conversation_epoch;
+            strlcpy(conversation_url, job.url, sizeof(conversation_url));
+        }
+        NetworkHttpsVoiceHeaders_t voice = {
+            .request = voice_types[job.kind],
+            .conversation = conversation[0] ? conversation : "new",
+        };
         NetworkHttpsPayload_t payload = {
             .content_type = "audio/wav",
             .prefix = header,
@@ -134,6 +148,9 @@ static void SpeechTask(void *context)
         if (result.result == NETWORK_HTTPS_OK) {
             if (job.kind == SPEECH_MESSAGE_AUTO && !strcmp(voice.response_type, voice_types[SPEECH_MESSAGE_WISH]))
                 result.kind = SPEECH_MESSAGE_WISH;
+            if (epoch == atomic_load_explicit(&conversation_epoch, memory_order_acquire) &&
+                !Canceled(&job) && NetworkHttps_VoiceToken(voice.response_conversation))
+                memcpy(conversation, voice.response_conversation, sizeof(conversation));
         }
         else {
             result.text[0] = 0;
@@ -188,7 +205,9 @@ bool SpeechGateway_Start(const char *url, const char *ca_pem, uint32_t request, 
     if (jobs || InitGateway()) {
         SpeechJob_t job = {
             .request = request, .allocation = allocation, .offset = offset, .samples = samples,
-            .kind = kind, .ca_pem = ca_pem
+            .kind = kind,
+            .conversation_epoch = atomic_load_explicit(&conversation_epoch, memory_order_acquire),
+            .ca_pem = ca_pem
         };
         memcpy(job.url, url, length + 1);
         if (xQueueSend(jobs, &job, 0) == pdTRUE)
@@ -205,6 +224,11 @@ void SpeechGateway_Cancel(uint32_t request)
         atomic_compare_exchange_strong_explicit(&active, &request, canceled,
             memory_order_acq_rel, memory_order_acquire);
     }
+}
+
+void SpeechGateway_EndConversation(void)
+{
+    atomic_fetch_add_explicit(&conversation_epoch, 1, memory_order_release);
 }
 
 bool SpeechGateway_Response(SpeechGatewayResponse_t *response)

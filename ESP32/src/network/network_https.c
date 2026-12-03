@@ -15,11 +15,13 @@ enum { IO_TIMEOUT_MS = 2000, GET_TIMEOUT_MS = 10000, POST_TIMEOUT_MS = 20000,
 
 static const char voice_type_header[] = "X-PetBox-Voice-Type"; // Имя заголовка HTTP в ASCII
 static const char voice_answer_header[] = "X-PetBox-Answer"; // Имя заголовка с подписью WAV
+static const char voice_conversation_header[] = "X-PetBox-Conversation"; // Имя заголовка диалога
 
 typedef struct {
     NetworkHttpsVoiceHeaders_t *voice; // Владелец буфера ответа остается в стеке запроса
     bool type_seen;   // Заголовок типа уже встретился до тела
     bool answer_seen; // Заголовок подписи уже встретился до тела
+    bool conversation_seen; // Заголовок диалога уже встретился до тела
     bool closed;      // Началось чтение тела, хвостовые поля не учитываются
 } VoiceHeaderReader_t;
 
@@ -56,6 +58,9 @@ static esp_err_t ReadVoiceHeader(esp_http_client_event_t *event)
     if (!strcasecmp(event->header_key, voice_answer_header))
         StoreVoiceHeader(reader->voice->response_answer, sizeof(reader->voice->response_answer),
             &reader->answer_seen, event->header_value);
+    if (!strcasecmp(event->header_key, voice_conversation_header))
+        StoreVoiceHeader(reader->voice->response_conversation, sizeof(reader->voice->response_conversation),
+            &reader->conversation_seen, event->header_value);
     return ESP_OK;
 }
 
@@ -68,6 +73,12 @@ static bool ValidUrl(const char *url)
     const char *authority = url + sizeof(scheme) - 1;
     size_t length = strcspn(authority, "/?#");
     return length && !memchr(authority, '@', length);
+}
+
+bool NetworkHttps_VoiceToken(const char *token)
+{
+    return token && strnlen(token, NETWORK_HTTPS_VOICE_CONVERSATION_BYTES) == NETWORK_HTTPS_VOICE_CONVERSATION_BYTES - 1 &&
+        strspn(token, "0123456789abcdef") == NETWORK_HTTPS_VOICE_CONVERSATION_BYTES - 1;
 }
 
 /* SDK принимает суммарную длину как int, а тип тела попадает в один заголовок. */
@@ -91,6 +102,9 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
             return false;
         size_t voice_length = strnlen(request, NETWORK_HTTPS_VOICE_TYPE_BYTES);
         if (voice_length == NETWORK_HTTPS_VOICE_TYPE_BYTES || strspn(request, "abcdefghijklmnopqrstuvwxyz") != voice_length)
+            return false;
+        const char *conversation = payload->voice->conversation;
+        if (conversation && strcmp(conversation, "new") && !NetworkHttps_VoiceToken(conversation))
             return false;
     }
     return true;
@@ -203,6 +217,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         esp_err_t header = esp_http_client_set_header(client, "Content-Type", payload->content_type);
         if (header == ESP_OK && payload->voice)
             header = esp_http_client_set_header(client, voice_type_header, payload->voice->request);
+        if (header == ESP_OK && payload->voice && payload->voice->conversation)
+            header = esp_http_client_set_header(client, voice_conversation_header, payload->voice->conversation);
         if (header == ESP_OK && payload->pair_revision)
             header = esp_http_client_set_header(client, "X-PetBox-Pair-Revision", payload->pair_revision);
         result = PrepareIo(client, deadline, payload);
@@ -268,6 +284,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     if (reader.voice) {
         reader.voice->response_type[0] = 0;
         reader.voice->response_answer[0] = 0;
+        reader.voice->response_conversation[0] = 0;
     }
     if (received)
         *received = 0;
@@ -327,6 +344,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         if (reader.voice) {
             reader.voice->response_type[0] = 0;
             reader.voice->response_answer[0] = 0;
+            reader.voice->response_conversation[0] = 0;
         }
     }
     body[*received] = '\0';

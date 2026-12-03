@@ -428,6 +428,7 @@ SpeechStatus_t App_SpeechStatus(const App_t *app)
 /* Выход отменяет обмен и лишает запоздалый ответ права исполнить команду. */
 void App_CancelSpeech(App_t *app)
 {
+    SpeechGateway_EndConversation();
     if (app->speech_pending)
         SpeechGateway_Cancel(app->speech_serial);
     app->speech_pending = false;
