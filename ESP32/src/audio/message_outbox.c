@@ -266,11 +266,10 @@ MessageArchiveResult_t MessageOutbox_Get(const char *directory, const char *id, 
 }
 
 /* Отбор обеих очередей идет по одному индексу с ограниченной памятью. */
-static MessageArchiveResult_t Peek(const char *directory, bool awaiting_receipt, MessageOutboxEntry_t *entry)
+static MessageArchiveResult_t Peek(const char *directory, bool awaiting_receipt, uint64_t sequence, MessageOutboxEntry_t *entry)
 {
     if (!directory || !*directory || !entry)
         return MESSAGE_ARCHIVE_INVALID;
-    uint64_t sequence = 0;
     for (;;) {
         MessageArchiveEntry_t page[PAGE_COUNT]; // Записи по порядку постановки
         size_t count = 0;
@@ -294,12 +293,12 @@ static MessageArchiveResult_t Peek(const char *directory, bool awaiting_receipt,
 
 MessageArchiveResult_t MessageOutbox_Peek(const char *directory, MessageOutboxEntry_t *entry)
 {
-    return Peek(directory, false, entry);
+    return Peek(directory, false, 0, entry);
 }
 
-MessageArchiveResult_t MessageOutbox_PeekAwaitingReceipt(const char *directory, MessageOutboxEntry_t *entry)
+MessageArchiveResult_t MessageOutbox_PeekAwaitingReceipt(const char *directory, uint64_t after, MessageOutboxEntry_t *entry)
 {
-    return Peek(directory, true, entry);
+    return Peek(directory, true, after, entry);
 }
 
 MessageArchiveResult_t MessageOutbox_ReadWav(const char *directory, const char *id,

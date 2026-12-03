@@ -17,8 +17,8 @@ MessageArchiveResult_t MessageOutbox_Save(const char *directory, const MessageWi
 MessageArchiveResult_t MessageOutbox_SaveText(const char *directory, const MessageWireEnvelope_t *entry);
 /* Читает старейшее сообщение, для которого сервер еще не дал подтверждение. */
 MessageArchiveResult_t MessageOutbox_Peek(const char *directory, MessageOutboxEntry_t *entry);
-/* Читает старейшее сохраненное сервером сообщение без подтверждения получателя. */
-MessageArchiveResult_t MessageOutbox_PeekAwaitingReceipt(const char *directory, MessageOutboxEntry_t *entry);
+/* Читает следующую запись без подтверждения после указанного порядкового номера. */
+MessageArchiveResult_t MessageOutbox_PeekAwaitingReceipt(const char *directory, uint64_t after, MessageOutboxEntry_t *entry);
 /* Читает сохраненную запись и ее состояние по ID. */
 MessageArchiveResult_t MessageOutbox_Get(const char *directory, const char *id, MessageOutboxEntry_t *entry);
 /* Читает проверенный WAV в буфер, которым владеет вызывающая сторона. */

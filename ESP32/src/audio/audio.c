@@ -1752,6 +1752,7 @@ static void PollMessageArchive(void)
 
 static void PollMessageOutbox(void)
 {
+    static uint64_t receipt_after; // Последняя проверенная позиция исходящих
     char id[MESSAGE_ID_BYTES];
     if (xQueueReceive(message_sent, id, 0) == pdTRUE && state.card) {
         MessageArchiveResult_t result = MessageOutbox_MarkServerSaved(message_outbox_directory, id);
@@ -1767,8 +1768,13 @@ static void PollMessageOutbox(void)
     }
     if (state.card && atomic_exchange(&message_receipt_requested, false) && uxQueueSpacesAvailable(message_receipt)) {
         MessageOutboxEntry_t pending;
-        if (MessageOutbox_PeekAwaitingReceipt(message_outbox_directory, &pending) == MESSAGE_ARCHIVE_OK)
-            xQueueSend(message_receipt, pending.envelope.message.id, 0);
+        MessageArchiveResult_t result = MessageOutbox_PeekAwaitingReceipt(message_outbox_directory, receipt_after, &pending);
+        if (result == MESSAGE_ARCHIVE_NOT_FOUND && receipt_after) {
+            receipt_after = 0;
+            result = MessageOutbox_PeekAwaitingReceipt(message_outbox_directory, receipt_after, &pending);
+        }
+        if (result == MESSAGE_ARCHIVE_OK && xQueueSend(message_receipt, pending.envelope.message.id, 0) == pdTRUE)
+            receipt_after = pending.sequence;
     }
     if (!state.card || !atomic_exchange(&message_outgoing_requested, false) ||
         !uxQueueSpacesAvailable(message_outgoing))
