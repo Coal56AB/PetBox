@@ -6,6 +6,7 @@ import contextlib
 import http.client
 import json
 import runpy
+import socket
 import tempfile
 import threading
 import unittest
@@ -43,8 +44,9 @@ class RemoteSettingsCheck(unittest.TestCase):
         self.directory = Path(directory.name)
 
     @contextlib.contextmanager
-    def server(self, accounts=None):
-        with SERVICE["Server"](("127.0.0.1", 0), SERVICE["Handler"]) as server:
+    def server(self, accounts=None, server_type=None):
+        server_type = server_type or SERVICE["Server"]
+        with server_type(("127.0.0.1", 0), SERVICE["Handler"]) as server:
             server.accounts = accounts if accounts is not None else self.accounts
             server.origin = ORIGIN
             server.store = SERVICE["SettingsStore"](self.directory)
@@ -99,6 +101,28 @@ class RemoteSettingsCheck(unittest.TestCase):
             self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
             self.assertIn(b'src="/theme.js"', self.request(None, "GET", "/settings")[1])
             self.assertEqual(self.request(None, "POST", "/theme.js")[0], 405)
+
+    def test_incomplete_client_does_not_create_unbounded_workers(self):
+        entered = threading.Event()
+        released = threading.Event()
+
+        class SingleClientServer(SERVICE["Server"]):
+            max_clients = 1
+
+            def process_request_thread(self, request, address):
+                entered.set()
+                try:
+                    super().process_request_thread(request, address)
+                finally:
+                    released.set()
+
+        with self.server(server_type=SingleClientServer):
+            with socket.create_connection(("127.0.0.1", self.port), timeout=3):
+                self.assertTrue(entered.wait(3))
+                with socket.create_connection(("127.0.0.1", self.port), timeout=3) as extra:
+                    self.assertEqual(extra.recv(1), b"")
+            self.assertTrue(released.wait(3))
+            self.assertEqual(self.request(None, "GET", "/settings")[0], 200)
 
     def queue(self, owner, name, value):
         return self.request(owner, "POST", "/api/settings", {"setting": name, "value": value}, ORIGIN)
