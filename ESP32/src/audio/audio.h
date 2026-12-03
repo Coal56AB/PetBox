@@ -21,7 +21,8 @@ typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUD
     AUDIO_ARCHIVE_PREVIOUS, AUDIO_ARCHIVE_NEXT, AUDIO_ARCHIVE_PLAY, AUDIO_ARCHIVE_DELETE,
     AUDIO_TRACK_PAGE, AUDIO_TRACK_SELECT, AUDIO_MUSIC_ORDER_NEXT, AUDIO_MUSIC_SEEK,
     AUDIO_SPEECH_START, AUDIO_SPEECH_CANCEL, AUDIO_SPEECH_REPLAY, AUDIO_SPEECH_SEND, AUDIO_SPEECH_REPLY,
-    AUDIO_PERSONAL_TOGGLE, AUDIO_PERSONAL_STOP, AUDIO_MESSAGE_PLAY, AUDIO_MESSAGE_STOP, AUDIO_MESSAGE_DRAFT } AudioCommand_t;
+    AUDIO_PERSONAL_TOGGLE, AUDIO_PERSONAL_STOP, AUDIO_MESSAGE_PLAY, AUDIO_MESSAGE_STOP, AUDIO_MESSAGE_DRAFT,
+    AUDIO_MESSAGE_EVENT } AudioCommand_t;
 
 typedef enum {
     AUDIO_MESSAGE_IDLE, AUDIO_MESSAGE_PLAYING, AUDIO_MESSAGE_FINISHED, AUDIO_MESSAGE_INTERRUPTED, AUDIO_MESSAGE_ERROR
@@ -90,6 +91,8 @@ typedef struct {
     bool personal_playing;    // Звучит голосовой фрагмент
     uint32_t message_attempt; // Номер последней попытки проигрывания сообщения
     AudioMessageStatus_t message_status; // Результат попытки или текущий вывод
+    uint32_t message_event_serial; // Номер обработанного запроса на отправку события
+    bool message_event_saved; // Событие записано в исходящие
     bool ready;               // Кодеки открыты
     bool card;                // Файловая система SD доступна
     bool saved;               // Последняя запись доступна
@@ -115,6 +118,8 @@ bool Audio_PlayMessage(uint32_t attempt, const Message_t *entry);
 bool Audio_StopMessage(uint32_t attempt);
 /* Записывает явно подтвержденную фразу в исходящие для настроенной пары. */
 bool Audio_DraftMessage(SpeechMessageKind_t kind, const char *reply_to);
+/* Передает подтвержденное текстовое пожелание владельцу карты. */
+bool Audio_SendMessageEvent(uint32_t serial, MessageEvent_t event);
 /* Передает сохранение владельцу microSD и читает результат или очередное непрослушанное. */
 bool Audio_StoreMessage(const AudioMessageStore_t *request);
 bool Audio_StoreMessageResult(bool *stored);

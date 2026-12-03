@@ -568,6 +568,21 @@ static void NewHistoryMessage(void)
     }
 }
 
+static uint32_t message_event_serial; // Последний запрос истории на отправку события
+static bool message_event_pending; // Ожидается результат записи на карте
+
+static bool SendHistoryEvent(MessageEvent_t event)
+{
+    if (target != MESSAGE_HISTORY || screen_loading || message_event_pending)
+        return false;
+    uint32_t serial = message_event_serial == UINT32_MAX ? 1 : message_event_serial + 1;
+    if (!App_MessageSendEvent(app, serial, event))
+        return false;
+    message_event_serial = serial;
+    message_event_pending = true;
+    return true;
+}
+
 static void OpenHistoryEntry(const MessageArchiveEntry_t *entry)
 {
     if (target != MESSAGE_HISTORY || screen_loading || !App_MessagePlayArchive(app, entry))
@@ -763,7 +778,7 @@ static void Build(Page_t id)
     }
     if (id == MESSAGE_HISTORY) {
         MessageHistory_Build(view->root, NewHistoryMessage, Audio_RequestMessageHistory, OpenHistoryEntry,
-            DeleteHistoryEntry, MessageService_SetConsent);
+            DeleteHistoryEntry, MessageService_SetConsent, SendHistoryEvent);
         return;
     }
     view->root = lv_obj_create(NULL);
@@ -1883,6 +1898,10 @@ void Ui_Update(void)
     else if (page == MESSAGE_HISTORY) {
         static AudioMessageHistory_t history; // Последняя полученная страница
         MessageHistory_Pair(MessageService_PairState());
+        if (message_event_pending && app->audio.message_event_serial == message_event_serial) {
+            message_event_pending = false;
+            MessageHistory_EventResult(app->audio.message_event_saved);
+        }
         if (Audio_TakeMessageHistory(&history)) {
             if (history.ready)
                 MessageHistory_Show(history.before, history.entries, history.count, history.has_older);

@@ -9,7 +9,7 @@ enum { MESSAGE_HISTORY_PAGE_COUNT = 4 }; // Число видимых запис
 /* Вызывает только графический владелец. Действия передают команды приложению. */
 void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     bool (*request_page)(uint64_t before), void (*open)(const MessageArchiveEntry_t *),
-    bool (*remove)(const char *id), bool (*consent)(bool));
+    bool (*remove)(const char *id), bool (*consent)(bool), bool (*send_event)(MessageEvent_t));
 /* Каждый вход открывает первую страницу. */
 void MessageHistory_Enter(void);
 /* Закрывает подтверждение и игнорирует запоздалые снимки. */
@@ -21,5 +21,7 @@ void MessageHistory_Show(uint64_t before, const MessageArchiveEntry_t *entries, 
     bool has_older);
 /* Состояние пары обновляется независимо от чтения карты. */
 void MessageHistory_Pair(MessagePairState_t pair);
+/* Отмечает результат записи события в исходящие. */
+void MessageHistory_EventResult(bool saved);
 /* Сохраняет текущую страницу, если запрос чтения не завершился. */
 void MessageHistory_Error(uint64_t before);

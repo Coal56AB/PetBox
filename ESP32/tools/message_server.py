@@ -5,6 +5,7 @@ devices сопоставляет ID устройств с полями token, pe
 mqtt задает library, host, port, ca, username и password службы доставки.
 Необязательный tts_command задает массив аргументов программы синтеза.
 Она принимает текст UTF-8 на stdin и выводит моно PCM16 16 кГц WAV на stdout.
+Необязательный stt_command принимает WAV на stdin и выводит текст UTF-8 на stdout.
 consent_required=false оставляет прежнее поведение изолированного стенда.
 Относительные пути отсчитываются от файла конфигурации.
 """
@@ -44,9 +45,18 @@ WAV_RATE = 16000
 WAV_FRAMES = WAV_RATE * 60
 WAV_BYTES = WAV_FRAMES * 2 + 1024
 TTS_TIMEOUT = 3
+STT_TIMEOUT = 3
+STT_TEXT_BYTES = 1024
 JSON_SAFE_INTEGER = (1 << 53) - 1
 MAX_PAIR_REVISION = (1 << 32) - 1
 CHANGE_SIGNAL = b'{"event":"messages_changed"}'
+WISH_GREETING = re.compile(
+    r"^(?:с днем рождения|с новым годом|с праздником|спокойной ночи|доброе утро|"
+    r"с добрым утром|доброй ночи|сладких снов|хорошего дня|хорошего вечера|"
+    r"приятного аппетита|удачи)(?:\b|$)")
+WISH_VERB = re.compile(r"(?:^|[.!?]\s+)(?:дорогая\s+\w+[,!]?\s+|от души\s+)?"
+                       r"(?:желаю|поздравляю|хочу пожелать|хочу поздравить)\b")
+VOCATIVE = re.compile(r"^(?:(?:дорогая|дорогой)\s+)?[а-я-]+,\s+")
 
 
 class RequestError(Exception):
@@ -110,7 +120,7 @@ def validate_metadata(data, sender, peer):
     if not text and not audio_id:
         fail(400, "empty_message")
     return {
-        "version": 1, "id": message_id, "type": "message" if kind == "auto" else kind,
+        "version": 1, "id": message_id, "type": kind,
         "sender_id": sender, "recipient_id": peer, "reply_to": reply_to,
         "created_at": created, "text": text or None, "audio_id": audio_id, "duration_ms": duration,
     }
@@ -129,36 +139,39 @@ def wav_duration(data):
     return (frames * 1000 + WAV_RATE // 2) // WAV_RATE
 
 
-def read_synthesized(stream, result):
+def read_process_output(stream, limit, result):
     with stream:
         try:
-            result.put(stream.read(WAV_BYTES + 1))
+            result.put(stream.read(limit + 1))
         except OSError:
             result.put(None)
 
 
-def synthesize(command, text):
+def run_audio_command(command, source, limit, timeout):
     result = queue.Queue(maxsize=1)
-    deadline = time.monotonic() + TTS_TIMEOUT
+    deadline = time.monotonic() + timeout
+    process = subprocess.Popen(command, stdin=source, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, shell=False)
+    try:
+        threading.Thread(target=read_process_output, args=(process.stdout, limit, result), daemon=True).start()
+        data = result.get(timeout=max(0, deadline - time.monotonic()))
+        if data is None or len(data) > limit or process.wait(timeout=max(0, deadline - time.monotonic())):
+            raise ValueError("invalid command output")
+        return data
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
+def synthesize(command, text):
     try:
         with tempfile.TemporaryFile() as source:
             source.write(text.encode("utf-8"))
             source.seek(0)
-            process = subprocess.Popen(command, stdin=source, stdout=subprocess.PIPE,
-                                       stderr=subprocess.DEVNULL, shell=False)
-            try:
-                threading.Thread(target=read_synthesized, args=(process.stdout, result), daemon=True).start()
-                data = result.get(timeout=TTS_TIMEOUT)
-                if data is None or len(data) > WAV_BYTES:
-                    fail(503, "tts_failed")
-                if process.wait(timeout=max(0, deadline - time.monotonic())):
-                    fail(503, "tts_failed")
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait()
+            data = run_audio_command(command, source, WAV_BYTES, TTS_TIMEOUT)
         duration = wav_duration(data)
-    except (OSError, queue.Empty, subprocess.TimeoutExpired, RequestError):
+    except (OSError, ValueError, queue.Empty, subprocess.TimeoutExpired, RequestError):
         fail(503, "tts_failed")
 
     # Канонический заголовок совместим с проигрывателем PetBox.
@@ -169,9 +182,25 @@ def synthesize(command, text):
     return output.getvalue(), duration
 
 
+def recognize(command, wav):
+    try:
+        with wav.open("rb") as source:
+            text = run_audio_command(command, source, STT_TEXT_BYTES, STT_TIMEOUT).decode("utf-8")
+        return "" if "\0" in text else text
+    except (OSError, ValueError, queue.Empty, subprocess.TimeoutExpired):
+        return ""
+
+
+def automatic_type(text):
+    normalized = " ".join(text.lower().replace("ё", "е").split()).lstrip("«\"")
+    normalized = VOCATIVE.sub("", normalized, count=1)
+    return "wish" if WISH_GREETING.search(normalized) or WISH_VERB.search(normalized) else "message"
+
+
 class Archive:
-    def __init__(self, path, tts_command=None, consent_required=True):
+    def __init__(self, path, tts_command=None, consent_required=True, stt_command=None):
         self.tts_command = tts_command
+        self.stt_command = stt_command
         self.consent_required = consent_required
         self.audio = path / "audio"
         self.audio.mkdir(parents=True, exist_ok=True)
@@ -201,6 +230,8 @@ class Archive:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(messages)")}
             if "tts_source" not in columns:
                 db.execute("ALTER TABLE messages ADD COLUMN tts_source BLOB")
+            if "auto_source" not in columns:
+                db.execute("ALTER TABLE messages ADD COLUMN auto_source BLOB")
             uploads = {row["name"] for row in db.execute("PRAGMA table_info(uploads)")}
             if "revision" not in uploads:
                 db.execute("ALTER TABLE uploads ADD COLUMN revision INTEGER")
@@ -308,8 +339,16 @@ class Archive:
         message_id, sender, peer = (message[key] for key in ("id", "sender_id", "recipient_id"))
         with self.database(write=True) as db:
             current = self.require_pair(db, sender, peer, revision, writing=True)
-            existing = db.execute("SELECT body,received,tts_source FROM messages WHERE id = ?",
+            existing = db.execute("SELECT body,received,tts_source,auto_source FROM messages WHERE id = ?",
                                   (message_id,)).fetchone()
+            auto_source = encode(message) if message["type"] == "auto" else None
+            if existing and existing["auto_source"] is not None:
+                if existing["auto_source"] != auto_source:
+                    fail(409, "id_conflict")
+                return False, "device_saved" if existing["received"] else "server_saved"
+            if existing and auto_source is not None:
+                # Прежний сервер разбирал auto как обычное сообщение.
+                message = dict(message, type="message")
             if existing and existing["tts_source"] is not None:
                 if existing["tts_source"] != encode(message):
                     fail(409, "id_conflict")
@@ -328,11 +367,18 @@ class Archive:
                 if message["duration_ms"] and abs(message["duration_ms"] - audio["duration_ms"]) > 1:
                     fail(400, "duration_mismatch")
                 message["duration_ms"] = audio["duration_ms"]
+            if not existing and auto_source is not None:
+                text = message["text"]
+                if not text and message["audio_id"] and self.stt_command:
+                    text = recognize(self.stt_command, self.audio_path(message_id))
+                message = dict(message, type=automatic_type(text or ""))
+
             tts_source, generated = None, None
             if not existing and not message["audio_id"] and message["text"] and self.tts_command:
                 if db.execute("SELECT 1 FROM uploads WHERE id = ?", (message_id,)).fetchone():
                     fail(409, "id_conflict")
-                tts_source = encode(message)
+                if auto_source is None:
+                    tts_source = encode(message)
                 generated, duration = synthesize(self.tts_command, message["text"])
                 message = dict(message, audio_id=message_id, duration_ms=duration)
             payload = encode(message)
@@ -345,8 +391,9 @@ class Archive:
                 return False, "device_saved" if existing["received"] else "server_saved"
             if generated is not None:
                 self.write_audio(self.audio_path(message_id), generated)
-            db.execute("INSERT INTO messages(id,sender,recipient,body,audio,tts_source) VALUES(?,?,?,?,?,?)",
-                       (message_id, sender, peer, payload, bool(message["audio_id"]), tts_source))
+            db.execute("""INSERT INTO messages(id,sender,recipient,body,audio,tts_source,auto_source)
+                         VALUES(?,?,?,?,?,?,?)""",
+                       (message_id, sender, peer, payload, bool(message["audio_id"]), tts_source, auto_source))
             db.execute("INSERT INTO outbox(topic,body) VALUES(?,?)", (topic, CHANGE_SIGNAL))
         return True, "server_saved"
 
@@ -669,6 +716,19 @@ def validate_devices(devices):
         raise ValueError("Нет зарегистрированных пар")
 
 
+def audio_command(config, name, directory):
+    command = config.get(name)
+    if command is None:
+        return None
+    if (not isinstance(command, list) or not command or not command[0] or
+            any(not isinstance(argument, str) or "\0" in argument for argument in command)):
+        raise ValueError(f"Неверная команда {name}")
+    binary = Path(command[0])
+    if binary.parent != Path(".") or command[0].startswith(("./", ".\\")):
+        command = [str(directory / binary), *command[1:]]
+    return command
+
+
 def main(path):
     path = Path(path).resolve()
     config = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
@@ -677,18 +737,12 @@ def main(path):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(path.parent / listen["cert"], path.parent / listen["key"])
-    tts_command = config.get("tts_command")
-    if tts_command is not None:
-        if (not isinstance(tts_command, list) or not tts_command or not tts_command[0] or
-                any(not isinstance(argument, str) or "\0" in argument for argument in tts_command)):
-            raise ValueError("Неверная команда синтеза")
-        binary = Path(tts_command[0])
-        if binary.parent != Path(".") or tts_command[0].startswith("./"):
-            tts_command[0] = str(path.parent / binary)
+    tts_command = audio_command(config, "tts_command", path.parent)
+    stt_command = audio_command(config, "stt_command", path.parent)
     consent_required = config.get("consent_required", True)
     if type(consent_required) is not bool:
         raise ValueError("Неверный режим согласия пары")
-    archive = Archive(path.parent / config["data_dir"], tts_command, consent_required)
+    archive = Archive(path.parent / config["data_dir"], tts_command, consent_required, stt_command)
     mqtt = config["mqtt"]
     if mqtt.get("library") and Path(mqtt["library"]).parent != Path("."):
         mqtt["library"] = str(path.parent / mqtt["library"])

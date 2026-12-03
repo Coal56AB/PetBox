@@ -557,6 +557,11 @@ bool App_MessageCompose(App_t *app, bool reply)
     return true;
 }
 
+bool App_MessageSendEvent(const App_t *app, uint32_t serial, MessageEvent_t event)
+{
+    return App_MessageCanCompose(app, false) && Audio_SendMessageEvent(serial, event);
+}
+
 /* Результат аудиозадачи принадлежит только тому запуску, который еще открыт. */
 static void UpdateMessages(App_t *app)
 {

@@ -34,6 +34,7 @@
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
 
@@ -838,26 +839,44 @@ static void SendSpeech(uint32_t request, SpeechMessageKind_t kind)
     }
 }
 
-/* Идентификатор создается только при явном сохранении записи в исходящие. */
-static void SaveMessageDraft(const Request_t *request)
+/* Идентификатор создается при явной постановке сообщения в исходящие. */
+static bool PrepareMessage(MessageWireEnvelope_t *draft)
 {
-    if (!speech_pcm || state.speech_status != SPEECH_STATUS_READY || !state.card || !AudioIdle())
-        return;
-    MessageWireEnvelope_t draft = { .message.type = request->speech_kind };
-    if (!MessageService_CopyPair(draft.message.sender_id, draft.recipient_id))
-        return;
+    if (!state.card || !MessageService_CopyPair(draft->message.sender_id, draft->recipient_id))
+        return false;
     uint8_t random[16]; // Случайные байты идентификатора по позиции
     static const char hex[] = "0123456789abcdef";
     esp_fill_random(random, sizeof(random));
     for (unsigned index = 0; index < sizeof(random); ++index) {
-        draft.message.id[index * 2] = hex[random[index] >> 4];
-        draft.message.id[index * 2 + 1] = hex[random[index] & 15];
+        draft->message.id[index * 2] = hex[random[index] >> 4];
+        draft->message.id[index * 2 + 1] = hex[random[index] & 15];
     }
-    memcpy(draft.reply_to, request->message_id, sizeof(draft.reply_to));
     time_t utc;
     uint32_t serial;
     if (NetworkClock_Now(&utc, &serial))
-        draft.message.created_at = utc;
+        draft->message.created_at = utc;
+    return true;
+}
+
+static void SaveMessageEvent(const Request_t *request)
+{
+    MessageWireEnvelope_t entry = { .message.type = SPEECH_MESSAGE_WISH };
+    const char *text = Messages_EventText(request->value);
+    state.message_event_serial = request->message_attempt;
+    state.message_event_saved = false;
+    if (!text || !PrepareMessage(&entry))
+        return;
+    strlcpy(entry.message.text, text, sizeof(entry.message.text));
+    MessageArchiveResult_t result = MessageOutbox_SaveText(message_outbox_directory, &entry);
+    state.message_event_saved = result == MESSAGE_ARCHIVE_OK || result == MESSAGE_ARCHIVE_DUPLICATE;
+}
+
+static void SaveMessageDraft(const Request_t *request)
+{
+    MessageWireEnvelope_t draft = { .message.type = request->speech_kind };
+    if (!speech_pcm || state.speech_status != SPEECH_STATUS_READY || !AudioIdle() || !PrepareMessage(&draft))
+        return;
+    memcpy(draft.reply_to, request->message_id, sizeof(draft.reply_to));
     unsigned samples = (speech.end - speech.begin) * BLOCK;
     size_t bytes = WAV_HEADER_BYTES + (size_t)samples * sizeof(*speech_pcm);
     uint8_t *wav = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1211,6 +1230,9 @@ static void Command(Request_t request)
         return;
     case AUDIO_MESSAGE_DRAFT:
         SaveMessageDraft(&request);
+        return;
+    case AUDIO_MESSAGE_EVENT:
+        SaveMessageEvent(&request);
         return;
     case AUDIO_PERSONAL_TOGGLE:
         TogglePersonalAudio();
@@ -1755,6 +1777,10 @@ static void PollMessageOutbox(void)
     if (MessageOutbox_Peek(message_outbox_directory, &entry) != MESSAGE_ARCHIVE_OK)
         return;
     AudioMessageOutgoing_t next = { .envelope = entry.envelope };
+    if (!entry.envelope.message.audio_id[0]) {
+        xQueueSend(message_outgoing, &next, 0);
+        return;
+    }
     next.wav = heap_caps_malloc(MESSAGE_STORAGE_MAX_WAV_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!next.wav)
         return;
@@ -1957,7 +1983,7 @@ bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity)
     message_receipt = xQueueCreate(1, MESSAGE_ID_BYTES);
     message_delivered = xQueueCreate(1, MESSAGE_ID_BYTES);
     message_history_jobs = xQueueCreate(1, sizeof(MessageHistoryRequest_t));
-    message_history_results = xQueueCreate(1, sizeof(AudioMessageHistory_t));
+    message_history_results = xQueueCreateWithCaps(1, sizeof(AudioMessageHistory_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     message_delete_jobs = xQueueCreate(1, MESSAGE_ID_BYTES);
     message_delete_results = xQueueCreate(1, sizeof(AudioMessageDeletion_t));
     BackupIo_Init();
@@ -2012,6 +2038,12 @@ bool Audio_DraftMessage(SpeechMessageKind_t kind, const char *reply_to)
     Request_t job = { .command = AUDIO_MESSAGE_DRAFT, .speech_kind = kind };
     strlcpy(job.message_id, reply_to, sizeof(job.message_id));
     return xQueueSend(requests, &job, 0) == pdTRUE;
+}
+
+bool Audio_SendMessageEvent(uint32_t serial, MessageEvent_t event)
+{
+    Request_t job = { .command = AUDIO_MESSAGE_EVENT, .value = event, .message_attempt = serial };
+    return requests && serial && Messages_EventText(event) && xQueueSend(requests, &job, 0) == pdTRUE;
 }
 
 bool Audio_StoreMessage(const AudioMessageStore_t *request)

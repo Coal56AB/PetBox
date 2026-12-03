@@ -15,6 +15,11 @@ typedef enum {
     MESSAGE_ACCEPTED, MESSAGE_DUPLICATE, MESSAGE_FULL, MESSAGE_INVALID
 } MessageReceive_t;
 
+typedef enum { MESSAGE_EVENT_HEART, MESSAGE_EVENT_HUG, MESSAGE_EVENT_FLOWER } MessageEvent_t;
+
+/* Короткое событие передается как текстовое пожелание. */
+const char *Messages_EventText(MessageEvent_t event);
+
 typedef struct {
     char id[MESSAGE_ID_BYTES];        // Байты ID сообщения
     char sender_id[MESSAGE_ID_BYTES]; // Байты ID отправителя для ответа

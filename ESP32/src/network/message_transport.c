@@ -3,7 +3,9 @@
 #include <stdatomic.h>
 #include <string.h>
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/queue.h"
 #include "mqtt_client.h"
 
@@ -157,7 +159,7 @@ bool MessageTransport_Start(const MessageTransportConfig_t *config)
 
     strcpy(inbox_topic, config->inbox_topic);
     strcpy(outbox_topic, config->outbox_topic);
-    inbox = xQueueCreate(INBOX_COUNT, sizeof(MessageTransportEvent_t));
+    inbox = xQueueCreateWithCaps(INBOX_COUNT, sizeof(MessageTransportEvent_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!inbox)
         return false;
 
@@ -209,7 +211,7 @@ bool MessageTransport_Stop(void)
         client = NULL;
     }
     if (inbox) {
-        vQueueDelete(inbox);
+        vQueueDeleteWithCaps(inbox);
         inbox = NULL;
     }
     Offline();

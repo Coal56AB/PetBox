@@ -3,6 +3,16 @@
 #include <stdio.h>
 #include <string.h>
 
+const char *Messages_EventText(MessageEvent_t event)
+{
+    switch (event) {
+    case MESSAGE_EVENT_HEART: return "Сердечко";
+    case MESSAGE_EVENT_HUG: return "Обнимаю";
+    case MESSAGE_EVENT_FLOWER: return "Цветок для тебя";
+    }
+    return NULL;
+}
+
 /* Ограниченный алфавит не допускает разделителей пути в идентификаторах. */
 bool Messages_ValidId(const char id[MESSAGE_ID_BYTES], bool empty_allowed)
 {

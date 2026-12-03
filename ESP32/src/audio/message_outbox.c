@@ -148,34 +148,59 @@ static bool ValidKey(const char *directory, const char *id)
     return directory && *directory && Messages_ValidId(id, false);
 }
 
+static bool ValidDraft(const char *directory, const MessageWireEnvelope_t *entry)
+{
+    return entry && ValidKey(directory, entry->message.id) && ValidType(entry->message.type) &&
+        Messages_ValidId(entry->recipient_id, false) && Messages_ValidId(entry->reply_to, true);
+}
+
+/* Архив хранит конкретный тип, маршрут сохраняет исходный выбор. */
+static SpeechMessageKind_t ArchiveType(SpeechMessageKind_t type)
+{
+    return type == SPEECH_MESSAGE_AUTO ? SPEECH_MESSAGE_MESSAGE : type;
+}
+
+static MessageArchiveResult_t PrepareDraft(const char *directory, const MessageWireEnvelope_t *entry,
+    const Message_t *accepted)
+{
+    if (!Messages_Validate(accepted) || !strcmp(accepted->sender_id, entry->recipient_id))
+        return MESSAGE_ARCHIVE_INVALID;
+    if (mkdir(directory, 0777) && errno != EEXIST)
+        return MESSAGE_ARCHIVE_IO;
+    return SaveRoute(directory, entry);
+}
+
 MessageArchiveResult_t MessageOutbox_Save(const char *directory, const MessageWireEnvelope_t *entry,
     const int16_t *pcm, uint32_t samples, uint8_t *wav, size_t capacity)
 {
-    if (!entry || !ValidKey(directory, entry->message.id) || !pcm || !wav || !samples ||
-            samples > MESSAGE_STORAGE_MAX_SAMPLES || !ValidType(entry->message.type) ||
-            !Messages_ValidId(entry->recipient_id, false) || !Messages_ValidId(entry->reply_to, true))
+    if (!ValidDraft(directory, entry) || !pcm || !wav || !samples || samples > MESSAGE_STORAGE_MAX_SAMPLES)
         return MESSAGE_ARCHIVE_INVALID;
     size_t pcm_bytes = (size_t)samples * sizeof(*pcm);
     if (capacity < WAV_HEADER_BYTES + pcm_bytes)
         return MESSAGE_ARCHIVE_INVALID;
 
     Message_t accepted = entry->message;
-    if (accepted.type == SPEECH_MESSAGE_AUTO)
-        accepted.type = SPEECH_MESSAGE_MESSAGE;
+    accepted.type = ArchiveType(accepted.type);
     strcpy(accepted.audio_id, accepted.id);
     accepted.duration_ms = samples / 16;
-    if (!Messages_Validate(&accepted) || !strcmp(accepted.sender_id, entry->recipient_id))
-        return MESSAGE_ARCHIVE_INVALID;
 
-    if (mkdir(directory, 0777) && errno != EEXIST)
-        return MESSAGE_ARCHIVE_IO;
-    MessageArchiveResult_t result = SaveRoute(directory, entry);
+    MessageArchiveResult_t result = PrepareDraft(directory, entry, &accepted);
     if (result != MESSAGE_ARCHIVE_OK)
         return result;
     memmove(wav + WAV_HEADER_BYTES, pcm, pcm_bytes);
     if (!Wav_MakeHeader(wav, samples))
         return MESSAGE_ARCHIVE_INVALID;
     return MessageStorage_Save(directory, &accepted, wav, WAV_HEADER_BYTES + pcm_bytes);
+}
+
+MessageArchiveResult_t MessageOutbox_SaveText(const char *directory, const MessageWireEnvelope_t *entry)
+{
+    if (!ValidDraft(directory, entry) || entry->message.audio_id[0] || entry->message.duration_ms)
+        return MESSAGE_ARCHIVE_INVALID;
+    Message_t accepted = entry->message;
+    accepted.type = ArchiveType(accepted.type);
+    MessageArchiveResult_t result = PrepareDraft(directory, entry, &accepted);
+    return result == MESSAGE_ARCHIVE_OK ? MessageStorage_Save(directory, &accepted, NULL, 0) : result;
 }
 
 static MessageArchiveResult_t ReadMark(const char *directory, const char *id, const char *suffix,
@@ -213,11 +238,11 @@ static MessageArchiveResult_t Describe(const char *directory, const MessageArchi
     MessageArchiveResult_t result = ReadRoute(directory, archive->message.id, &route);
     if (result != MESSAGE_ARCHIVE_OK)
         return result == MESSAGE_ARCHIVE_NOT_FOUND ? MESSAGE_ARCHIVE_INVALID : result;
-    SpeechMessageKind_t archived_type = route.type == SPEECH_MESSAGE_AUTO ? SPEECH_MESSAGE_MESSAGE :
-        (SpeechMessageKind_t)route.type;
-    if (archive->message.type != archived_type ||
-            strcmp(archive->message.audio_id, archive->message.id) ||
-            !strcmp(archive->message.sender_id, route.recipient_id))
+    const Message_t *message = &archive->message;
+    bool valid_content = message->audio_id[0] ? !strcmp(message->audio_id, message->id) :
+        message->text[0] && !message->duration_ms;
+    if (message->type != ArchiveType((SpeechMessageKind_t)route.type) || !valid_content ||
+            !strcmp(message->sender_id, route.recipient_id))
         return MESSAGE_ARCHIVE_INVALID;
     *entry = (MessageOutboxEntry_t){ .envelope.message = archive->message,
         .sequence = archive->sequence, .server_saved = server_saved, .device_saved = device_saved };

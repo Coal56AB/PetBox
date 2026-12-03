@@ -13,6 +13,8 @@ typedef struct {
 /* Вызывает владелец microSD. WAV готовится в переданном рабочем буфере. */
 MessageArchiveResult_t MessageOutbox_Save(const char *directory, const MessageWireEnvelope_t *entry,
     const int16_t *pcm, uint32_t samples, uint8_t *wav, size_t capacity);
+/* Сохраняет текст и маршрут без аудиовложения. Вызывает владелец microSD. */
+MessageArchiveResult_t MessageOutbox_SaveText(const char *directory, const MessageWireEnvelope_t *entry);
 /* Читает старейшее сообщение, для которого сервер еще не дал подтверждение. */
 MessageArchiveResult_t MessageOutbox_Peek(const char *directory, MessageOutboxEntry_t *entry);
 /* Читает старейшее сохраненное сервером сообщение без подтверждения получателя. */

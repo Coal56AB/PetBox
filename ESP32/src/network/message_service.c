@@ -257,11 +257,13 @@ static bool SendOutgoing(const MessageConfig_t *config, const NetworkHttpsAuth_t
     size_t size;
     char revision_header[11]; // Ревизия по позиции десятичной цифры
     snprintf(revision_header, sizeof(revision_header), "%lu", (unsigned long)revision);
-    NetworkHttpsPayload_t wav = { .content_type = "audio/wav", .data = outgoing->wav,
-        .data_size = outgoing->wav_size, .canceled = PairChangePending, .pair_revision = revision_header };
-    snprintf(url, sizeof(url), "%s/messages/%s/audio", config->https_base, entry->message.id);
-    if (NetworkHttps_SendAuth(url, true, auth, &wav, body, sizeof(body), &size, &status) != NETWORK_HTTPS_OK)
-        return false;
+    if (entry->message.audio_id[0]) {
+        NetworkHttpsPayload_t wav = { .content_type = "audio/wav", .data = outgoing->wav,
+            .data_size = outgoing->wav_size, .canceled = PairChangePending, .pair_revision = revision_header };
+        snprintf(url, sizeof(url), "%s/messages/%s/audio", config->https_base, entry->message.id);
+        if (NetworkHttps_SendAuth(url, true, auth, &wav, body, sizeof(body), &size, &status) != NETWORK_HTTPS_OK)
+            return false;
+    }
     NetworkHttpsPayload_t metadata = { .content_type = "application/json", .data = json,
         .data_size = json_size, .canceled = PairChangePending, .pair_revision = revision_header };
     snprintf(url, sizeof(url), "%s/messages", config->https_base);
@@ -430,11 +432,15 @@ bool MessageService_Configure(const char *json, const char *ca_pem)
 {
     if (!json || atomic_load_explicit(&configured, memory_order_acquire))
         return false;
-    MessageConfig_t *config = calloc(1, sizeof(*config));
+    MessageConfig_t *config = heap_caps_calloc(1, sizeof(*config), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!config)
         return false;
-    if (ca_pem)
-        config->ca = strdup(ca_pem);
+    if (ca_pem) {
+        size_t length = strlen(ca_pem) + 1;
+        config->ca = heap_caps_malloc(length, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (config->ca)
+            memcpy(config->ca, ca_pem, length);
+    }
     if ((!ca_pem || config->ca) && ParseConfig(json, config) &&
         xTaskCreate(MessageTask, "message_net", 6144, config, 3, NULL) == pdPASS) {
         atomic_store_explicit(&configured, config, memory_order_release);

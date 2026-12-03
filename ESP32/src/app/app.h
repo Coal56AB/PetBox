@@ -112,6 +112,7 @@ bool App_MessagePlay(App_t *app, bool repeat);
 bool App_MessagePlayArchive(App_t *app, const MessageArchiveEntry_t *entry);
 bool App_MessageStop(App_t *app);
 bool App_MessageCanCompose(const App_t *app, bool reply);
+bool App_MessageSendEvent(const App_t *app, uint32_t serial, MessageEvent_t event);
 bool App_MessageCompose(App_t *app, bool reply);
 void App_CancelSpeech(App_t *app);
 void App_LeaveSpeech(App_t *app);
