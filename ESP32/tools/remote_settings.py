@@ -31,6 +31,7 @@ WEATHER_SETTING = "weather_place"
 WEATHER_KEYS = {"lat", "lon", "name", "country"}
 WEATHER_NAME_INVALID = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 COUNTRY_CODE = re.compile(r"[A-Z]{2}")
+FACE_BACKGROUND = "face_background"
 OPTIONAL_SETTINGS = ALARM_SETTINGS | {PET_NAME_SETTING, WEATHER_SETTING}
 DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,36}")
 OWNER_NAME = re.compile(r"[A-Za-z0-9._-]{1,48}")
@@ -98,6 +99,8 @@ def valid_setting(setting, value, snapshot=False):
         return isinstance(value, str) and len(value) <= 12 and PET_NAME.fullmatch(value) is not None
     if setting == WEATHER_SETTING:
         return valid_weather(value, snapshot)
+    if setting == FACE_BACKGROUND:
+        return snapshot and valid_integer(value, (0, 0xFFFFFF))
     if setting in ALARM_SETTINGS:
         return (isinstance(value, dict) and value.keys() == ALARM_RANGES.keys() and
                 all(valid_integer(value[key], bounds) for key, bounds in ALARM_RANGES.items()))
@@ -268,7 +271,8 @@ class SettingsStore:
     def next(self, device):
         with self.database() as db:
             return {"pending": self.pending(db, device), "supports_pet_name": True,
-                    "supports_alarms": True, "supports_weather_place": True}
+                    "supports_alarms": True, "supports_weather_place": True,
+                    "supports_face_background": True}
 
     def queue(self, device, setting, value):
         with self.database(write=True) as db:

@@ -60,6 +60,8 @@ typedef struct {
     bool supports_pet_name; // Сервер принимает имя в снимке
     bool supports_alarms; // Сервер принимает расписания в снимке
     bool supports_weather; // Сервер принимает место прогноза в снимке
+    bool supports_background; // Сервер принимает цвет фона из палитры
+    uint32_t reported_background; // Последний отправленный фон RGB888
     bool complete, saved; // Состояние локального изменения и записи NVS
     int64_t report_at; // Срок следующего снимка, мс с запуска
 } RemoteSettings_t;
@@ -240,11 +242,14 @@ static bool DecodeJob(RemoteSettings_t *remote, size_t size)
         bool supports_name = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "supports_pet_name"));
         bool supports_alarms = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "supports_alarms"));
         bool supports_weather = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "supports_weather_place"));
+        bool supports_background = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "supports_face_background"));
         if (remote->report_at == INT64_MAX || supports_name != remote->supports_pet_name ||
-                supports_alarms != remote->supports_alarms || supports_weather != remote->supports_weather) {
+                supports_alarms != remote->supports_alarms || supports_weather != remote->supports_weather ||
+                supports_background != remote->supports_background) {
             remote->supports_pet_name = supports_name;
             remote->supports_alarms = supports_alarms;
             remote->supports_weather = supports_weather;
+            remote->supports_background = supports_background;
             remote->report_at = 0;
         }
     }
@@ -357,6 +362,9 @@ static bool Report(RemoteSettings_t *remote, const NetworkHttpsAuth_t *auth, con
         return false;
     if (remote->supports_weather && !WeatherJson(remote, &bytes, weather))
         return false;
+    if (remote->supports_background &&
+            !AppendJson(remote, &bytes, ",\"face_background\":%" PRIu32, Settings_Color(settings, COLOR_BACKGROUND)))
+        return false;
     if (!AppendJson(remote, &bytes, "},\"applied\":%s,\"saved\":%s}", id, remote->saved ? "true" : "false"))
         return false;
     int status;
@@ -434,11 +442,14 @@ static void RemoteTask(void *context)
                 Weather_Status(&weather);
             if (remote->job && !remote->complete)
                 Apply(remote, &settings, &weather);
-            if (remote->complete || (!remote->job && now >= remote->report_at)) {
+            uint32_t background = Settings_Color(&settings, COLOR_BACKGROUND);
+            bool theme_changed = remote->supports_background && background != remote->reported_background;
+            if (remote->complete || (!remote->job && (now >= remote->report_at || theme_changed))) {
                 if (remote->saved)
                     remote->saved = Matches(remote, &settings, &weather);
                 bool sent = Report(remote, &auth, &settings, &weather);
                 if (sent) {
+                    remote->reported_background = background;
                     remote->job = 0;
                     remote->complete = false;
                     remote->saved = false;

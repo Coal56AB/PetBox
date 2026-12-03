@@ -5,30 +5,47 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Настройки PetBox</title>
 <style>
-    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #141322; color: #f3eef7; }
+    :root {
+        color-scheme: dark;
+        font-family: system-ui, sans-serif;
+        background: var(--page, #141322);
+        color: var(--ink, #f3eef7);
+    }
+    :root[data-device-theme=light] { color-scheme: light; }
     main { max-width: 36rem; margin: 3rem auto; padding: 0 1.25rem 3rem; }
     h1 { font-size: 1.8rem; margin-bottom: .35rem; }
-    #device { color: #cbc4d7; margin-top: 0; overflow-wrap: anywhere; }
-    dl { display: grid; grid-template-columns: 1fr auto; gap: .55rem 1rem; padding: 1.15rem; background: #232031; border-radius: .75rem; }
+    #device { color: var(--page-muted, #cbc4d7); margin-top: 0; overflow-wrap: anywhere; }
+    dl { display: grid; grid-template-columns: 1fr auto; gap: .55rem 1rem; padding: 1.15rem; background: var(--card, #232031); color: var(--card-ink, inherit); border-radius: .75rem; }
     dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
     form { display: grid; gap: .75rem; margin-top: 1.2rem; }
     label { display: grid; gap: .3rem; }
-    button, select, input { font: inherit; padding: .6rem .8rem; color: inherit; background: #2b263c; border: 1px solid #6b617c; border-radius: .4rem; }
-    button { background: #4a356a; }
+    button, select, input { font: inherit; padding: .6rem .8rem; color: var(--field-ink, inherit); background: var(--field, #2b263c); border: 1px solid var(--line, #6b617c); border-radius: .4rem; }
+    button { background: var(--action, #4a356a); color: var(--action-ink, inherit); }
     button:disabled { opacity: .65; }
+    [data-device-theme] button:not(:disabled):hover { background: var(--hover); color: var(--hover-ink); }
+    [data-device-theme] button:disabled { opacity: 1; background: var(--inactive); color: var(--inactive-ink); }
+    [data-device-theme] input::placeholder { opacity: 1; color: var(--field-muted); }
+    [data-device-theme] :is(button, select, input):focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: 1px;
+        box-shadow: 0 0 0 4px var(--focus-edge);
+    }
     #alarm-editor, #weather-editor { display: grid; min-width: 0; gap: .75rem; margin: 0; padding: 0; border: 0; }
     .alarm-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .65rem; }
     .alarm-fields input { min-width: 0; }
     .alarm-enabled { display: flex; align-items: center; gap: .55rem; }
-    .alarm-enabled input, #alarm-days input { accent-color: #b69ed5; width: 1.15rem; height: 1.15rem; margin: 0; }
+    .alarm-enabled input, #alarm-days input { accent-color: var(--accent, #b69ed5); width: 1.15rem; height: 1.15rem; margin: 0; }
     #alarm-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .3rem; }
-    #alarm-days label { justify-items: center; padding: .5rem 0; background: #232031; border-radius: .4rem; }
-    #alarm-once { color: #cbc4d7; margin: 0; }
+    #alarm-days label { justify-items: center; padding: .5rem 0; background: var(--card, #232031); color: var(--card-ink, inherit); border-radius: .4rem; }
+    #alarm-once { color: var(--page-muted, #cbc4d7); margin: 0; }
     #weather-results { display: grid; gap: .4rem; margin: 0; padding: 0; list-style: none; }
-    #weather-results button { width: 100%; text-align: left; background: #2b263c; }
-    #weather-results button[aria-pressed=true] { border-color: #b69ed5; background: #4a356a; }
-    #weather-results small { display: block; color: #cbc4d7; }
-    #weather-status { color: #cbc4d7; margin: 0; min-height: 1.5em; }
+    #weather-results button { width: 100%; text-align: left; background: var(--field, #2b263c); color: var(--field-ink, inherit); }
+    #weather-results small { display: block; color: var(--field-muted, #cbc4d7); }
+    #weather-results button[aria-pressed=true] { border-color: var(--accent, #b69ed5); background: var(--action, #4a356a); color: var(--action-ink, inherit); }
+    #weather-results button[aria-pressed=true] small { color: var(--action-muted, #cbc4d7); }
+    [data-device-theme] #weather-results button:not(:disabled):hover { background: var(--hover); color: var(--hover-ink); }
+    [data-device-theme] #weather-results button:not(:disabled):hover small { color: var(--hover-ink); }
+    #weather-status { color: var(--page-muted, #cbc4d7); margin: 0; min-height: 1.5em; }
     #notice { min-height: 1.5em; overflow-wrap: anywhere; }
     [hidden], #alarm-editor[hidden], #weather-editor[hidden], #weather-results[hidden] { display: none; }
 </style>
@@ -127,9 +144,70 @@
     });
     let value = document.getElementById('value');
     let state, dirty = false, sending = false, reading = false, queued, submission = 0;
+    let activeBackground;
     for (const [key, name] of Object.entries(labels))
         setting.add(new Option(name, key));
     const optionalKeys = ['pet_name', ...alarmKeys, weatherKey];
+
+    function luminance(rgb) {
+        const [r, g, b] = rgb.map(byte => {
+            const channel = byte / 255;
+            return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
+        });
+        return .2126 * r + .7152 * g + .0722 * b;
+    }
+
+    function contrast(first, second) {
+        const [a, b] = [luminance(first), luminance(second)];
+        return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+    }
+
+    function mixColor(from, toward, weight) {
+        return from.map((channel, index) => Math.round(channel + (toward[index] - channel) * weight));
+    }
+
+    function readableInk(surface, tint, weight) {
+        const white = [255, 255, 255];
+        const black = [0, 0, 0];
+        const neutral = contrast(surface, black) >= contrast(surface, white) ? black : white;
+        const tinted = mixColor(neutral, tint, weight);
+        return contrast(surface, tinted) >= 4.5 ? tinted : neutral;
+    }
+
+    function applyTheme(background) {
+        if (!Number.isInteger(background) || background < 0 || background > 0xffffff)
+            background = undefined;
+        if (background === activeBackground) return;
+        activeBackground = background;
+        const root = document.documentElement;
+        if (background === undefined) {
+            root.removeAttribute('style');
+            delete root.dataset.deviceTheme;
+            return;
+        }
+
+        const page = [background >> 16, (background >> 8) & 255, background & 255];
+        const neutral = readableInk(page, page, 0);
+        const light = neutral[0] === 0;
+        const shade = weight => mixColor(page, neutral, weight);
+        const ink = (surface, weight = .08) => readableInk(surface, page, weight);
+        const card = shade(.08);
+        const field = shade(.12);
+        const action = shade(.31);
+        const hover = shade(.39);
+        const inactive = shade(.17);
+        const focus = ink(page, .16);
+        const colors = {
+            page, ink: ink(page), 'page-muted': ink(page, .24),
+            card, 'card-ink': ink(card), field, 'field-ink': ink(field), 'field-muted': ink(field, .24),
+            action, 'action-ink': ink(action), 'action-muted': ink(action, .24), hover, 'hover-ink': ink(hover),
+            inactive, 'inactive-ink': ink(inactive, .24), line: shade(.58),
+            accent: ink(field, .23), focus, 'focus-edge': ink(focus, 0)
+        };
+        for (const [name, rgb] of Object.entries(colors))
+            root.style.setProperty('--' + name, 'rgb(' + rgb.join(', ') + ')');
+        root.dataset.deviceTheme = light ? 'light' : 'dark';
+    }
 
     function countryName(code) {
         return code && (regionNames?.of(code) || code);
@@ -410,6 +488,7 @@
     }
 
     function show() {
+        applyTheme(state.values?.face_background);
         settings.hidden = false;
         document.getElementById('device').textContent = state.device_id;
         reverseWeather(state.values?.[weatherKey]);
@@ -454,6 +533,7 @@
             if (version !== submission)
                 return;
             if (reply.status === 401) {
+                applyTheme();
                 state = undefined;
                 dirty = false;
                 queued = undefined;

@@ -16,7 +16,8 @@ SOURCE = Path(__file__).resolve().parents[2] / "tools" / "remote_settings.py"
 SERVICE = runpy.run_path(str(SOURCE))
 ORIGIN = "https://settings.example.net:9444"
 VALUES = dict(brightness=65, volume=45, sensitivity=50, sleep=5, sounds=1, dnd=0, temperament=1)
-CAPABILITIES = dict(supports_pet_name=True, supports_alarms=True, supports_weather_place=True)
+CAPABILITIES = dict(supports_pet_name=True, supports_alarms=True, supports_weather_place=True,
+                    supports_face_background=True)
 SECRETS = {
     "owner-one": "local-test-owner-secret-one", "owner-two": "local-test-owner-secret-two",
     "device-one": "local-test-device-token-one", "device-two": "local-test-device-token-two",
@@ -291,6 +292,19 @@ class RemoteSettingsCheck(unittest.TestCase):
             self.assertEqual(self.publish("device-one", dict(VALUES, weather_place=place), job)[0], 200)
             self.assertEqual(self.settings("owner-one")["values"]["weather_place"], place)
             self.assertEqual(self.settings("owner-one")["last_result"], {"id": job, "saved": True})
+
+    def test_face_background_is_optional_read_only_rgb(self):
+        with self.server():
+            self.assertEqual(self.publish("device-one")[0], 200)
+            self.assertNotIn("face_background", self.settings("owner-one")["values"])
+            for value in (0, 0x32154A, 0xFF77C8, 0xFFFFFF):
+                self.assertEqual(self.publish("device-one", dict(VALUES, face_background=value))[0], 200)
+                self.assertEqual(self.settings("owner-one")["values"]["face_background"], value)
+                self.assertEqual(self.queue("owner-one", "face_background", value)[0], 400)
+            for value in (-1, 0x1000000, True, 0.5, "16777215", None):
+                self.assertEqual(self.publish("device-one", dict(VALUES, face_background=value))[0], 400)
+            self.assertEqual(self.settings("owner-one")["values"]["face_background"], 0xFFFFFF)
+            self.assertIsNone(self.settings("owner-one")["pending"])
 
     def register_pair(self, device, code, origin=None):
         return self.request(device, "POST", "/api/device/pair", {"code": code}, origin)
