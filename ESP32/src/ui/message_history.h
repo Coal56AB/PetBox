@@ -11,7 +11,9 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     bool (*request_page)(uint64_t before), void (*open)(const MessageArchiveEntry_t *),
     bool (*remove)(const char *id), bool (*consent)(bool), bool (*send_event)(MessageEvent_t));
 /* Каждый вход открывает первую страницу доступного тома. */
-void MessageHistory_Enter(bool card_available);
+void MessageHistory_Enter(void);
+/* Снимок карты меняет экран после завершения проверки microSD. */
+void MessageHistory_Storage(bool checked, bool available);
 /* Закрывает подтверждение и игнорирует запоздалые снимки. */
 void MessageHistory_Leave(void);
 /* Повторно читает показанную страницу после изменения архива. */

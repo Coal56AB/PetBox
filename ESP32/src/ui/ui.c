@@ -1813,7 +1813,7 @@ void Ui_Update(void)
         if (page == SPEECH_PAGE)
             SpeechScreen_Visible(true);
         if (page == MESSAGE_HISTORY)
-            MessageHistory_Enter(app->audio.card);
+            MessageHistory_Enter();
         if (page != FACE) {
             Face_Messages(false, 0, false, false, false, false, false);
             if (previous_root == pages[FACE].root && page != SPEECH_PAGE)
@@ -1897,6 +1897,7 @@ void Ui_Update(void)
         RecordingsScreen_Refresh();
     else if (page == MESSAGE_HISTORY) {
         static AudioMessageHistory_t history; // Последняя полученная страница
+        MessageHistory_Storage(app->audio.card_checked, app->audio.card);
         MessageHistory_Pair(MessageService_PairState());
         if (message_event_pending && app->audio.message_event_serial == message_event_serial) {
             message_event_pending = false;

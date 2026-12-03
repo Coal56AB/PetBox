@@ -1876,6 +1876,7 @@ static void AudioTask(void *context)
     else
         memory = heap_caps_malloc(RAM_SECONDS * RATE * sizeof(*memory), MALLOC_CAP_SPIRAM);
     CopyTrackTitle(0, state.title);
+    state.card_checked = true;
     PublishAudio();
     if (!state.ready) {
         /* Доступная карта обслуживает копии и при отказе кодека. */

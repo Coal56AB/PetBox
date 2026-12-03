@@ -43,7 +43,7 @@ static size_t row_count;              // Число заполненных ст�
 static uint64_t shown_before, requested_before; // Границы показанной и ожидаемой страниц
 static PageMove_t pending_move;       // Направление еще не завершенного перехода
 static bool older_available, active, pending, reading_error, confirming, refresh_deferred;
-static bool card_available = true; // Снимок смонтированной карты при входе на экран
+static bool card_checked, card_available; // Снимок проверки и доступности microSD
 static char delete_id[MESSAGE_ID_BYTES]; // ID выбранного удаления по индексу байта
 static void (*new_action)(void);
 static bool (*page_action)(uint64_t before);
@@ -92,7 +92,8 @@ static void Controls(void)
     Visible(pair_cancel, !modal && CanRevoke());
     Enable(back_button, !pending);
     Enable(next_button, !pending);
-    Ui_Text(&empty_label, "%s", !card_available ? "Вставьте microSD\nи перезапустите" :
+    Ui_Text(&empty_label, "%s", !card_checked ? "Проверка microSD" :
+        !card_available ? "Вставьте microSD\nи перезапустите" :
         pending ? "Чтение архива" : reading_error ?
         "Архив недоступен" : "Нет сообщений");
     Visible(empty_label.object, row_count == 0 && !modal);
@@ -330,9 +331,9 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     }
 }
 
-void MessageHistory_Enter(bool card)
+void MessageHistory_Enter(void)
 {
-    card_available = card;
+    card_checked = card_available = false;
     active = true;
     cursor_count = row_count = 0;
     shown_before = 0;
@@ -342,6 +343,15 @@ void MessageHistory_Enter(bool card)
         Visible(rows[index].item, false);
         Visible(rows[index].remove, false);
     }
+    Controls();
+}
+
+void MessageHistory_Storage(bool checked, bool available)
+{
+    if (!active || (card_checked == checked && card_available == available))
+        return;
+    card_checked = checked;
+    card_available = available;
     if (card_available)
         Request(0, PAGE_SAME);
     else

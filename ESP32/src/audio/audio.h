@@ -95,6 +95,7 @@ typedef struct {
     bool message_event_saved; // Событие записано в исходящие
     bool ready;               // Кодеки открыты
     bool card;                // Файловая система SD доступна
+    bool card_checked;        // Проверка microSD завершена
     bool saved;               // Последняя запись доступна
     bool music_paused;        // Позиция выбранной композиции сохранена
     bool music_buffering;     // Сетевой поток временно без звуковых данных
