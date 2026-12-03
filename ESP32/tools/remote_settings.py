@@ -1,0 +1,348 @@
+"""HTTPS-сервис удалённых настроек PetBox."""
+
+import base64
+import contextlib
+import getpass
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import sqlite3
+import ssl
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+SETTING_RANGES = {
+    "brightness": (5, 100), "volume": (0, 100), "sensitivity": (0, 100),
+    "sleep": (1, 30), "sounds": (0, 1), "dnd": (0, 1), "temperament": (0, 2),
+}
+DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,36}")
+OWNER_NAME = re.compile(r"[A-Za-z0-9._-]{1,48}")
+PASSWORD_HASH = re.compile(r"pbkdf2_sha256\$600000\$([a-f0-9]{32})\$([a-f0-9]{64})")
+HASH_ROUNDS = 600_000
+SAFE_ID = (1 << 53) - 1
+MAX_JSON = 1024
+
+
+class RequestError(Exception):
+    def __init__(self, status, code):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
+def fail(status, code):
+    raise RequestError(status, code)
+
+
+def json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Повтор поля JSON")
+        result[key] = value
+    return result
+
+
+def make_hash(password):
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, HASH_ROUNDS)
+    return f"pbkdf2_sha256${HASH_ROUNDS}${salt.hex()}${digest.hex()}"
+
+
+def owner_hash(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password, salt, HASH_ROUNDS)
+
+
+def valid_setting(setting, value):
+    bounds = SETTING_RANGES.get(setting) if isinstance(setting, str) else None
+    return bounds is not None and type(value) is int and bounds[0] <= value <= bounds[1]
+
+
+def validate_origin(origin):
+    parsed = urlsplit(origin)
+    host = parsed.hostname
+    if parsed.scheme != "https" or not host or parsed.username is not None:
+        raise ValueError("Ожидается HTTPS origin")
+    port = parsed.port
+    name = f"[{host}]" if ":" in host else host
+    canonical = f"https://{name}" + (f":{port}" if port not in (None, 443) else "")
+    if not host.isascii() or origin != canonical:
+        raise ValueError("Ожидается точный HTTPS origin без пути")
+    return canonical
+
+
+class Accounts:
+    def __init__(self, owners, devices):
+        self.tokens = {}
+        self.owners = {}
+        for device, device_config in devices.items():
+            token = device_config["token"]
+            if not DEVICE_ID.fullmatch(device) or not isinstance(token, str) or not 1 <= len(token.encode()) <= 96:
+                raise ValueError("Неверная учетная запись устройства")
+            self.tokens[device] = token.encode("utf-8")
+        if len(set(self.tokens.values())) != len(self.tokens):
+            raise ValueError("Токены устройств должны различаться")
+        devices_owned = set()
+        for name, owner_config in owners.items():
+            device = owner_config["device_id"]
+            matched = PASSWORD_HASH.fullmatch(owner_config["password_hash"])
+            if (not OWNER_NAME.fullmatch(name) or name in self.tokens or not matched or
+                    device not in self.tokens or device in devices_owned):
+                raise ValueError("Неверная учетная запись владельца")
+            salt, digest = map(bytes.fromhex, matched.groups())
+            if hmac.compare_digest(owner_hash(self.tokens[device], salt), digest):
+                raise ValueError("Пароль владельца и токен устройства должны различаться")
+            self.owners[name] = (device, salt, digest)
+            devices_owned.add(device)
+        if not devices_owned or devices_owned != set(self.tokens):
+            raise ValueError("Каждому устройству нужен один владелец")
+
+    def authenticate(self, authorization, role):
+        scheme, _, encoded = authorization.partition(" ")
+        if scheme.lower() != "basic" or not encoded or len(encoded) > 1024:
+            return None
+        try:
+            name, marker, password = base64.b64decode(encoded, validate=True).partition(b":")
+            name = name.decode("ascii")
+        except ValueError:
+            return None
+        if not marker or not password:
+            return None
+        if role == "device":
+            token = self.tokens.get(name)
+            valid = hmac.compare_digest(token if token is not None else bytes(32), password)
+            return name if token is not None and valid else None
+        device, salt, digest = self.owners.get(name, (None, bytes(16), bytes(32)))
+        return device if hmac.compare_digest(owner_hash(password, salt), digest) else None
+
+
+class SettingsStore:
+    def __init__(self, directory):
+        directory.mkdir(parents=True, exist_ok=True)
+        self.path = directory / "remote_settings.sqlite3"
+        with contextlib.closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE IF NOT EXISTS snapshots (
+                    device TEXT PRIMARY KEY, values_json TEXT NOT NULL, updated_at INTEGER NOT NULL,
+                    ack_id INTEGER, saved INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS pending (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL UNIQUE,
+                    setting TEXT NOT NULL, value INTEGER NOT NULL
+                );
+                COMMIT;
+            """)
+
+    @contextlib.contextmanager
+    def database(self, write=False):
+        with contextlib.closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+            db.row_factory = sqlite3.Row
+            with db:
+                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                yield db
+
+    @staticmethod
+    def pending(db, device):
+        row = db.execute("SELECT id,setting,value FROM pending WHERE device=?", (device,)).fetchone()
+        return dict(row) if row else None
+
+    def status(self, device):
+        with self.database() as db:
+            row = db.execute("SELECT * FROM snapshots WHERE device=?", (device,)).fetchone()
+            return {
+                "device_id": device, "values": json.loads(row["values_json"]) if row else None,
+                "updated_at": row["updated_at"] if row else None, "pending": self.pending(db, device),
+                "last_result": {"id": row["ack_id"], "saved": bool(row["saved"])} if row and row["ack_id"] else None,
+                "limits": SETTING_RANGES,
+            }
+
+    def next(self, device):
+        with self.database() as db:
+            return {"pending": self.pending(db, device)}
+
+    def queue(self, device, setting, value):
+        with self.database(write=True) as db:
+            current = self.pending(db, device)
+            if current is not None:
+                if current["setting"] == setting and current["value"] == value:
+                    return current
+                fail(409, "pending")
+            cursor = db.execute("INSERT INTO pending(device,setting,value) VALUES(?,?,?)",
+                                (device, setting, value))
+            if cursor.lastrowid > SAFE_ID:
+                fail(503, "id_exhausted")
+            return {"id": cursor.lastrowid, "setting": setting, "value": value}
+
+    def publish(self, device, values, applied, saved):
+        with self.database(write=True) as db:
+            previous = db.execute("SELECT ack_id,saved FROM snapshots WHERE device=?", (device,)).fetchone()
+            if applied is None:
+                ack = previous["ack_id"] if previous else None
+                outcome = previous["saved"] if previous else None
+            else:
+                current = self.pending(db, device)
+                if current is None or current["id"] != applied:
+                    if previous and previous["ack_id"] == applied:
+                        return
+                    fail(409, "unknown_request")
+                if saved and values[current["setting"]] != current["value"]:
+                    fail(409, "value_mismatch")
+                db.execute("DELETE FROM pending WHERE device=? AND id=?", (device, applied))
+                ack, outcome = applied, saved
+            db.execute("""
+                INSERT INTO snapshots(device,values_json,updated_at,ack_id,saved) VALUES(?,?,?,?,?)
+                ON CONFLICT(device) DO UPDATE SET values_json=excluded.values_json, updated_at=excluded.updated_at,
+                    ack_id=excluded.ack_id, saved=excluded.saved
+            """, (device, json.dumps(values), int(time.time()), ack, outcome))
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, _format, *_args):
+        pass
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                         "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+        super().end_headers()
+
+    def respond(self, status, data, kind="application/json; charset=utf-8", role=None):
+        if not isinstance(data, bytes):
+            data = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        if status == 401:
+            self.send_header("WWW-Authenticate", f'Basic realm="PetBox {role}", charset="UTF-8"')
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def body(self, fields):
+        lengths = self.headers.get_all("Content-Length", [])
+        if self.headers.get_all("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,4}", lengths[0]):
+            fail(400, "bad_length")
+        length = int(lengths[0])
+        if length == 0 or length > MAX_JSON:
+            fail(413, "body_size")
+        if (len(self.headers.get_all("Content-Type", [])) != 1 or
+                self.headers.get_content_type() != "application/json" or
+                self.headers.get_content_charset() not in (None, "utf-8")):
+            fail(415, "json_required")
+        try:
+            data = self.rfile.read(length)
+            if len(data) != length:
+                fail(400, "short_body")
+            value = json.loads(data.decode("utf-8"), object_pairs_hook=json_object)
+        except (ValueError, RecursionError):
+            fail(400, "bad_json")
+        if not isinstance(value, dict) or set(value) != fields:
+            fail(400, "bad_fields")
+        return value
+
+    def execute(self, method, device):
+        store = self.server.store
+        if self.path == "/settings" and method == "GET":
+            return self.respond(200, self.server.page, "text/html; charset=utf-8")
+        if self.path == "/api/settings":
+            if method == "GET":
+                return self.respond(200, store.status(device))
+            if method == "POST":
+                if self.headers.get_all("Origin", []) != [self.server.origin]:
+                    fail(403, "bad_origin")
+                body = self.body({"setting", "value"})
+                setting, value = body["setting"], body["value"]
+                if not valid_setting(setting, value):
+                    fail(400, "bad_setting")
+                return self.respond(202, {"pending": store.queue(device, setting, value)})
+        if self.path == "/api/device/settings":
+            if method == "GET":
+                return self.respond(200, store.next(device))
+            if method == "PUT":
+                if self.headers.get_all("Origin"):
+                    fail(403, "device_origin")
+                body = self.body({"values", "applied", "saved"})
+                values, applied, saved = body["values"], body["applied"], body["saved"]
+                if (not isinstance(values, dict) or set(values) != set(SETTING_RANGES) or
+                        not all(valid_setting(key, value) for key, value in values.items()) or
+                        type(saved) is not bool or
+                        (applied is not None and (type(applied) is not int or not 1 <= applied <= SAFE_ID))):
+                    fail(400, "bad_snapshot")
+                store.publish(device, values, applied, saved)
+                return self.respond(200, {})
+        fail(405, "method")
+
+    def dispatch(self, method):
+        role = {"/settings": "owner", "/api/settings": "owner", "/api/device/settings": "device"}.get(self.path)
+        if role is None:
+            return self.respond(404, {"error": "not_found"})
+        authorization = self.headers.get_all("Authorization", [])
+        device = self.server.accounts.authenticate(authorization[0], role) if len(authorization) == 1 else None
+        if device is None:
+            return self.respond(401, {"error": "authorization"}, role=role)
+        try:
+            self.execute(method, device)
+        except RequestError as error:
+            self.respond(error.status, {"error": error.code})
+        except sqlite3.Error:
+            self.respond(503, {"error": "storage"})
+
+    def do_GET(self):
+        self.dispatch("GET")
+
+    def do_POST(self):
+        self.dispatch("POST")
+
+    def do_PUT(self):
+        self.dispatch("PUT")
+
+
+class Server(ThreadingHTTPServer):
+    def get_request(self):
+        client, address = super().get_request()
+        client.settimeout(8)
+        return client, address
+
+
+def main(path):
+    path = Path(path).resolve()
+    config = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=json_object)
+    listen = config["listen"]
+    origin = validate_origin(config["origin"])
+    accounts = Accounts(config["owners"], config["devices"])
+    store = SettingsStore(path.parent / config["data_dir"])
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.load_cert_chain(path.parent / listen["cert"], path.parent / listen["key"])
+    with Server((listen.get("host", "127.0.0.1"), int(listen.get("port", 9444))), Handler) as server:
+        server.accounts = accounts
+        server.store = store
+        server.origin = origin
+        server.page = Path(__file__).with_suffix(".html").read_bytes()
+        server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("Использование: remote_settings.py <конфигурация.json> | --hash-password")
+    if sys.argv[1] == "--hash-password":
+        password = getpass.getpass("Пароль владельца: ")
+        if not password or password != getpass.getpass("Повтор пароля: "):
+            raise SystemExit("Пароли должны совпадать")
+        print(make_hash(password))
+    else:
+        main(sys.argv[1])

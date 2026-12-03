@@ -19,6 +19,7 @@ idf_component_register(
          "network/weather_data.c" "network/weather_service.c" "network/weather_screen.c" "network/weather_places.c"
          "network/radio_stream.c" "network/speech_gateway.c"
          "network/message_transport.c" "network/message_wire.c" "network/message_service.c"
+         "network/remote_settings.c"
          "network/ota_https.c" "network/ota_image.c" "network/ota_update.c"
          "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c"
          "diagnostics/audio_probe.c" "diagnostics/ota_boot.c"

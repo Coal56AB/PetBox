@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Настройки PetBox</title>
+<style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #141322; color: #f3eef7; }
+    main { max-width: 36rem; margin: 3rem auto; padding: 0 1.25rem 3rem; }
+    h1 { font-size: 1.8rem; margin-bottom: .35rem; }
+    #device { color: #cbc4d7; margin-top: 0; overflow-wrap: anywhere; }
+    dl { display: grid; grid-template-columns: 1fr auto; gap: .55rem 1rem; padding: 1.15rem; background: #232031; border-radius: .75rem; }
+    dd { margin: 0; text-align: right; }
+    form { display: grid; gap: .75rem; margin-top: 1.2rem; }
+    label { display: grid; gap: .3rem; }
+    button, select, input { font: inherit; padding: .6rem .8rem; color: inherit; background: #2b263c; border: 1px solid #6b617c; border-radius: .4rem; }
+    button { background: #4a356a; }
+    button:disabled { opacity: .65; }
+    #notice { min-height: 1.5em; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+    <h1>Настройки PetBox</h1>
+    <p id="device"></p>
+    <dl id="values"></dl>
+    <form id="form">
+        <label>Параметр <select id="setting"></select></label>
+        <label id="value-label">Значение <input id="value" type="number" step="1" required></label>
+        <button id="submit" disabled>Сохранить</button>
+    </form>
+    <p id="notice" role="status">Загрузка настроек…</p>
+</main>
+<script>
+    const labels = {
+        brightness: 'Яркость', volume: 'Громкость', sensitivity: 'Чувствительность',
+        sleep: 'Засыпание через', sounds: 'Звуки', dnd: 'Не беспокоить', temperament: 'Характер'
+    };
+    const choices = {
+        sounds: ['Выключены', 'Включены'],
+        dnd: ['Выключен', 'Включён'],
+        temperament: ['Спокойный', 'Обычный', 'Подвижный']
+    };
+    const setting = document.getElementById('setting');
+    const form = document.getElementById('form');
+    const rows = document.getElementById('values');
+    const valueLabel = document.getElementById('value-label');
+    const submit = document.getElementById('submit');
+    const notice = document.getElementById('notice');
+    let value = document.getElementById('value');
+    let state, dirty = false, sending = false, reading = false, queued, submission = 0;
+    for (const [key, name] of Object.entries(labels))
+        setting.add(new Option(name, key));
+
+    function format(key, number) {
+        if (number === undefined)
+            return '—';
+        if (choices[key])
+            return choices[key][number];
+        return number + (key === 'sleep' ? ' мин' : '%');
+    }
+
+    function showEditor() {
+        const key = setting.value;
+        const options = choices[key];
+        const next = document.createElement(options ? 'select' : 'input');
+        next.id = 'value';
+        next.required = true;
+        if (options) {
+            for (const [index, title] of options.entries())
+                next.add(new Option(title, index));
+        } else {
+            next.type = 'number';
+            next.step = 1;
+            if (state?.limits)
+                [next.min, next.max] = state.limits[key];
+        }
+        next.value = state?.values?.[key] ?? '';
+        next.addEventListener('input', () => { dirty = true; });
+        valueLabel.replaceChild(next, value);
+        value = next;
+    }
+
+    function show() {
+        document.getElementById('device').textContent = state.device_id;
+        rows.replaceChildren();
+        for (const [key, name] of Object.entries(labels)) {
+            const title = document.createElement('dt');
+            const current = document.createElement('dd');
+            title.textContent = name;
+            current.textContent = format(key, state.values?.[key]);
+            rows.append(title, current);
+        }
+        if (!dirty && document.activeElement !== value)
+            showEditor();
+        submit.disabled = sending || !!state.pending || !state.values;
+        if (state.pending)
+            notice.textContent = 'Ожидает подтверждения устройства';
+        else if (queued && state.last_result?.id === queued)
+            notice.textContent = state.last_result.saved ? 'Настройка сохранена' : 'Устройство не сохранило настройку';
+        else
+            notice.textContent = state.values ? '' : 'Ожидает первый снимок устройства';
+    }
+
+    async function read() {
+        if (reading || sending)
+            return;
+        reading = true;
+        const version = submission;
+        try {
+            const reply = await fetch('/api/settings', {cache: 'no-store'});
+            if (!reply.ok) throw Error();
+            const snapshot = await reply.json();
+            if (version !== submission)
+                return;
+            state = snapshot;
+            show();
+        } catch {
+            if (version === submission) {
+                notice.textContent = 'Связь с сервером недоступна';
+                submit.disabled = true;
+            }
+        } finally {
+            reading = false;
+        }
+    }
+
+    setting.addEventListener('change', () => {
+        dirty = false;
+        showEditor();
+    });
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!state?.values || state.pending || sending || !form.reportValidity())
+            return;
+        ++submission;
+        sending = true;
+        submit.disabled = true;
+        try {
+            const reply = await fetch('/api/settings', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({setting: setting.value, value: Number(value.value)})
+            });
+            if (!reply.ok) throw Error();
+            const result = await reply.json();
+            queued = result.pending.id;
+            state.pending = result.pending;
+            dirty = false;
+            notice.textContent = 'Ожидает подтверждения устройства';
+        } catch {
+            notice.textContent = 'Запрос не принят';
+        } finally {
+            sending = false;
+            submit.disabled = !!state.pending;
+        }
+    });
+
+    showEditor();
+    void read();
+    setInterval(read, 2000);
+</script>
+</body>
+</html>

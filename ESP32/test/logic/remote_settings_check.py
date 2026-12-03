@@ -1,0 +1,176 @@
+"""Локальная проверка границ удалённых настроек PetBox."""
+
+import base64
+import concurrent.futures
+import contextlib
+import http.client
+import json
+import runpy
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+
+SOURCE = Path(__file__).resolve().parents[2] / "tools" / "remote_settings.py"
+SERVICE = runpy.run_path(str(SOURCE))
+ORIGIN = "https://settings.example.net:9444"
+VALUES = dict(brightness=65, volume=45, sensitivity=50, sleep=5, sounds=1, dnd=0, temperament=1)
+SECRETS = {
+    "owner-one": "local-test-owner-secret-one", "owner-two": "local-test-owner-secret-two",
+    "device-one": "local-test-device-token-one", "device-two": "local-test-device-token-two",
+}
+
+
+class RemoteSettingsCheck(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.owners = {
+            "owner-" + name: {
+                "device_id": "device-" + name,
+                "password_hash": SERVICE["make_hash"](SECRETS["owner-" + name]),
+            }
+            for name in ("one", "two")
+        }
+        cls.devices = {"device-" + name: {"token": SECRETS["device-" + name]} for name in ("one", "two")}
+        cls.accounts = SERVICE["Accounts"](cls.owners, cls.devices)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    @contextlib.contextmanager
+    def server(self):
+        with SERVICE["Server"](("127.0.0.1", 0), SERVICE["Handler"]) as server:
+            server.accounts = self.accounts
+            server.origin = ORIGIN
+            server.store = SERVICE["SettingsStore"](self.directory)
+            server.page = SOURCE.with_suffix(".html").read_bytes()
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            self.port = server.server_port
+            try:
+                yield server
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def request(self, role, method, path, data=None, origin=None, content="application/json", secret=None,
+                headers=None):
+        authors = {"Content-Type": content}
+        if role:
+            password = SECRETS[role] if secret is None else secret
+            token = base64.b64encode(f"{role}:{password}".encode()).decode()
+            authors["Authorization"] = "Basic " + token
+        if origin is not None:
+            authors["Origin"] = origin
+        if headers:
+            authors.update(headers)
+        if isinstance(data, dict):
+            data = json.dumps(data).encode()
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)) as connection:
+            connection.request(method, path, body=data, headers=authors)
+            with connection.getresponse() as response:
+                raw = response.read()
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                if response.getheader("Content-Type").startswith("application/json"):
+                    raw = json.loads(raw)
+                return response.status, raw
+
+    def settings(self, owner):
+        status, data = self.request(owner, "GET", "/api/settings")
+        self.assertEqual(status, 200)
+        return data
+
+    def queue(self, owner, name, value):
+        return self.request(owner, "POST", "/api/settings", {"setting": name, "value": value}, ORIGIN)
+
+    def publish(self, device, values=VALUES, applied=None, saved=True):
+        return self.request(device, "PUT", "/api/device/settings",
+                            {"values": values, "applied": applied, "saved": saved})
+
+    def test_role_separation_and_cross_device_ack(self):
+        with self.server():
+            self.assertEqual(self.request(None, "GET", "/settings")[0], 401)
+            self.assertEqual(self.request("device-one", "GET", "/settings")[0], 401)
+            self.assertEqual(self.request("owner-one", "GET", "/api/device/settings")[0], 401)
+            self.assertEqual(self.request("owner-one", "GET", "/settings", secret=SECRETS["device-one"])[0], 401)
+            code, page = self.request("owner-one", "GET", "/settings")
+            self.assertEqual(code, 200)
+            self.assertIn(b'id="values"', page)
+            self.assertNotIn(SECRETS["owner-one"].encode(), page)
+            one = dict(VALUES, volume=14)
+            two = dict(VALUES, volume=91)
+            self.assertEqual(self.publish("device-one", one)[0], 200)
+            self.assertEqual(self.publish("device-two", two)[0], 200)
+            self.assertEqual(self.settings("owner-one")["values"], one)
+            self.assertEqual(self.settings("owner-two")["values"], two)
+            _, queued = self.queue("owner-one", "volume", 35)
+            job = queued["pending"]
+            self.assertEqual(self.request("device-one", "GET", "/api/device/settings"), (200, queued))
+            self.assertEqual(self.request("device-two", "GET", "/api/device/settings"), (200, {"pending": None}))
+            self.assertEqual(self.publish("device-two", dict(two, volume=35), job["id"])[0], 409)
+            self.assertEqual(self.settings("owner-two")["values"], two)
+            self.assertEqual(self.settings("owner-one")["pending"], job)
+            self.assertEqual(self.publish("device-one", one, job["id"])[0], 409)
+            self.assertEqual(self.publish("device-one", dict(one, volume=35), job["id"])[0], 200)
+            self.assertEqual(self.settings("owner-one")["last_result"], {"id": job["id"], "saved": True})
+
+    def test_origin_json_and_target_boundaries(self):
+        path = "/api/settings"
+        data = {"setting": "brightness", "value": 55}
+        with self.server():
+            for origin in (None, "null", "http://settings.example.net:9444", ORIGIN + ".evil.example"):
+                self.assertEqual(self.request("owner-one", "POST", path, data, origin)[0], 403)
+            self.assertEqual(self.request("owner-one", "POST", path, data, ORIGIN,
+                                          content="application/x-www-form-urlencoded")[0], 415)
+            for bad_data in (dict(data, device_id="device-two"), dict(data, value=True), dict(data, value=101),
+                             b'{"setting":"brightness","setting":"volume","value":70}'):
+                self.assertEqual(self.request("owner-one", "POST", path, bad_data, ORIGIN)[0], 400)
+            for bad_path in (path + "?device=device-two", path + "?user=owner-two&password=example",
+                             ORIGIN + path, "/settings#user=owner-two"):
+                self.assertEqual(self.request("owner-one", "GET", bad_path)[0], 404)
+            self.assertEqual(self.request("device-one", "PUT", "/api/device/settings",
+                                          {"values": VALUES, "applied": None, "saved": True}, ORIGIN)[0], 403)
+            self.assertIsNone(self.settings("owner-one")["pending"])
+            self.assertIsNone(self.settings("owner-two")["pending"])
+
+    def test_snapshot_and_pending_survive_restart(self):
+        with self.server():
+            self.assertEqual(self.publish("device-one")[0], 200)
+            code, first = self.queue("owner-one", "brightness", 55)
+            self.assertEqual(code, 202)
+            self.assertEqual(self.queue("owner-one", "brightness", 55), (202, first))
+            self.assertEqual(self.queue("owner-one", "volume", 40)[0], 409)
+        with self.server():
+            self.assertEqual(self.settings("owner-one")["values"], VALUES)
+            self.assertEqual(self.request("device-one", "GET", "/api/device/settings"), (200, first))
+            old_id = first["pending"]["id"]
+            actual = dict(VALUES, brightness=55)
+            self.assertEqual(self.publish("device-one", actual, old_id)[0], 200)
+            _, second = self.queue("owner-one", "volume", 40)
+            new_id = second["pending"]["id"]
+            self.assertGreater(new_id, old_id)
+            self.assertEqual(self.publish("device-one", VALUES, old_id, False)[0], 200)
+            self.assertEqual(self.settings("owner-one")["last_result"], {"id": old_id, "saved": True})
+            self.assertEqual(self.settings("owner-one")["values"], actual)
+            self.assertEqual(self.settings("owner-one")["pending"], second["pending"])
+            self.assertEqual(self.publish("device-one", actual, new_id, False)[0], 200)
+        with self.server():
+            result = self.settings("owner-one")
+            self.assertIsNone(result["pending"])
+            self.assertEqual(result["last_result"], {"id": new_id, "saved": False})
+            self.assertEqual(self.publish("device-one", actual)[0], 200)
+            self.assertEqual(self.settings("owner-one")["last_result"], result["last_result"])
+
+    def test_parallel_owner_posts_keep_one_pending(self):
+        with self.server(), concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            replies = list(pool.map(lambda number: self.queue("owner-one", "volume", number), (10, 20)))
+            self.assertEqual(sorted(status for status, _ in replies), [202, 409])
+            self.assertIn(self.settings("owner-one")["pending"]["value"], (10, 20))
+            self.assertIsNone(self.settings("owner-two")["pending"])
+
+
+if __name__ == "__main__":
+    unittest.main()

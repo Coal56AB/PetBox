@@ -14,6 +14,7 @@
 #include "message_outbox.h"
 #include "network/message_service.h"
 #include "network/network_clock.h"
+#include "network/remote_settings.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -1793,7 +1794,7 @@ static void PollMessageOutbox(void)
         heap_caps_free(next.wav);
 }
 
-static char *ReadMessageConfig(const char *path, size_t limit)
+static char *ReadServiceConfig(const char *path, size_t limit)
 {
     FILE *file = fopen(path, "rb");
     if (!file)
@@ -1815,11 +1816,23 @@ static char *ReadMessageConfig(const char *path, size_t limit)
 /* Пара и ее CA остаются на карте и не попадают в общий образ. */
 static void LoadMessageConfig(void)
 {
-    char *config = ReadMessageConfig("/sd/PETBOX/MESSAGES/PAIR.JSON", 2048);
+    char *config = ReadServiceConfig("/sd/PETBOX/MESSAGES/PAIR.JSON", 2048);
     if (!config)
         return;
-    char *ca = ReadMessageConfig("/sd/PETBOX/MESSAGES/PAIR.CRT", 8192);
+    char *ca = ReadServiceConfig("/sd/PETBOX/MESSAGES/PAIR.CRT", 8192);
     MessageService_Configure(config, ca);
+    heap_caps_free(ca);
+    heap_caps_free(config);
+}
+
+/* Параметры удаленной настройки принадлежат владельцу устройства. */
+static void LoadRemoteSettingsConfig(void)
+{
+    char *config = ReadServiceConfig("/sd/PETBOX/CONTROL.JSON", 2048);
+    if (!config)
+        return;
+    char *ca = ReadServiceConfig("/sd/PETBOX/CONTROL.CRT", 8192);
+    RemoteSettings_Configure(config, ca);
     heap_caps_free(ca);
     heap_caps_free(config);
 }
@@ -1829,6 +1842,7 @@ static void AudioTask(void *context)
     state.card = Board_MountCard();
     if (state.card) {
         LoadMessageConfig();
+        LoadRemoteSettingsConfig();
         LoadPersonalMedia();
         tracks = heap_caps_calloc(MAX_TRACKS, PATH_BYTES, MALLOC_CAP_SPIRAM);
         recordings = heap_caps_calloc(1, sizeof(*recordings), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
