@@ -1751,6 +1751,7 @@ static void PollMessageArchive(void)
 static void PollMessageOutbox(void)
 {
     static uint64_t receipt_after; // Последняя проверенная позиция исходящих
+    static uint64_t outgoing_after; // Последнее негодное вложение в текущем проходе
     char id[MESSAGE_ID_BYTES];
     if (xQueueReceive(message_sent, id, 0) == pdTRUE && state.card) {
         MessageArchiveResult_t result = MessageOutbox_MarkServerSaved(message_outbox_directory, id);
@@ -1778,7 +1779,10 @@ static void PollMessageOutbox(void)
         !uxQueueSpacesAvailable(message_outgoing))
         return;
     MessageOutboxEntry_t entry;
-    if (MessageOutbox_Peek(message_outbox_directory, &entry) != MESSAGE_ARCHIVE_OK)
+    MessageArchiveResult_t found = MessageOutbox_Peek(message_outbox_directory, outgoing_after, &entry);
+    if (found == MESSAGE_ARCHIVE_NOT_FOUND)
+        outgoing_after = 0;
+    if (found != MESSAGE_ARCHIVE_OK)
         return;
     AudioMessageOutgoing_t next = { .envelope = entry.envelope };
     if (!entry.envelope.message.audio_id[0]) {
@@ -1788,9 +1792,12 @@ static void PollMessageOutbox(void)
     next.wav = heap_caps_malloc(MESSAGE_STORAGE_MAX_WAV_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!next.wav)
         return;
-    if (MessageOutbox_ReadWav(message_outbox_directory, entry.envelope.message.id, next.wav,
-            MESSAGE_STORAGE_MAX_WAV_BYTES, &next.wav_size) != MESSAGE_ARCHIVE_OK ||
-        xQueueSend(message_outgoing, &next, 0) != pdTRUE)
+    MessageArchiveResult_t read = MessageOutbox_ReadWav(message_outbox_directory, entry.envelope.message.id,
+        next.wav, MESSAGE_STORAGE_MAX_WAV_BYTES, &next.wav_size);
+    /* Следующий запрос обходит негодный WAV, новый проход повторяет попытку. */
+    if (read != MESSAGE_ARCHIVE_OK)
+        outgoing_after = entry.sequence;
+    if (read != MESSAGE_ARCHIVE_OK || xQueueSend(message_outgoing, &next, 0) != pdTRUE)
         heap_caps_free(next.wav);
 }
 

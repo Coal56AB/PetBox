@@ -282,18 +282,23 @@ static MessageArchiveResult_t Peek(const char *directory, bool awaiting_receipt,
         for (size_t index = 0; index < count; ++index) {
             bool server_saved, device_saved;
             result = ReadDelivery(directory, page[index].message.id, &server_saved, &device_saved);
+            if (result == MESSAGE_ARCHIVE_INVALID)
+                continue;
             if (result != MESSAGE_ARCHIVE_OK)
                 return result;
-            if (server_saved == awaiting_receipt && !device_saved)
-                return Describe(directory, &page[index], server_saved, device_saved, entry);
+            if (server_saved != awaiting_receipt || device_saved)
+                continue;
+            result = Describe(directory, &page[index], server_saved, device_saved, entry);
+            if (result != MESSAGE_ARCHIVE_INVALID)
+                return result;
         }
         sequence = page[count - 1].sequence;
     }
 }
 
-MessageArchiveResult_t MessageOutbox_Peek(const char *directory, MessageOutboxEntry_t *entry)
+MessageArchiveResult_t MessageOutbox_Peek(const char *directory, uint64_t after, MessageOutboxEntry_t *entry)
 {
-    return Peek(directory, false, 0, entry);
+    return Peek(directory, false, after, entry);
 }
 
 MessageArchiveResult_t MessageOutbox_PeekAwaitingReceipt(const char *directory, uint64_t after, MessageOutboxEntry_t *entry)

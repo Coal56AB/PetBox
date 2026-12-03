@@ -15,8 +15,8 @@ MessageArchiveResult_t MessageOutbox_Save(const char *directory, const MessageWi
     const int16_t *pcm, uint32_t samples, uint8_t *wav, size_t capacity);
 /* Сохраняет текст и маршрут без аудиовложения. Вызывает владелец microSD. */
 MessageArchiveResult_t MessageOutbox_SaveText(const char *directory, const MessageWireEnvelope_t *entry);
-/* Читает старейшее сообщение, для которого сервер еще не дал подтверждение. */
-MessageArchiveResult_t MessageOutbox_Peek(const char *directory, MessageOutboxEntry_t *entry);
+/* Читает следующее сообщение без подтверждения сервера после указанного номера. */
+MessageArchiveResult_t MessageOutbox_Peek(const char *directory, uint64_t after, MessageOutboxEntry_t *entry);
 /* Читает следующую запись без подтверждения после указанного порядкового номера. */
 MessageArchiveResult_t MessageOutbox_PeekAwaitingReceipt(const char *directory, uint64_t after, MessageOutboxEntry_t *entry);
 /* Читает сохраненную запись и ее состояние по ID. */
