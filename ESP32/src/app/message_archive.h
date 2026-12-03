@@ -17,6 +17,8 @@ typedef struct {
 MessageArchiveResult_t MessageArchive_Save(const char *directory, const Message_t *entry);
 /* Читает одну опубликованную запись вместе с отметкой прослушивания. */
 MessageArchiveResult_t MessageArchive_Get(const char *directory, const char *id, MessageArchiveEntry_t *entry);
+/* Ищет прежнее имя вложения с посимвольной сверкой регистра на FAT. */
+bool MessageArchive_LegacyAudioPath(char *path, size_t capacity, const char *directory, const char *id);
 /* Публикует отметку после полного проигрывания. Повтор сохраняет прежнюю отметку. */
 MessageArchiveResult_t MessageArchive_MarkHeard(const char *directory, const char *id);
 /* Удаляет видимое содержимое, сохраняя краткую отметку от повторной доставки. */

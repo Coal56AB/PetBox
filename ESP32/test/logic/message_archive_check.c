@@ -39,7 +39,8 @@ int main(void)
     Path(temporary, directory, ".message.tmp");
     Message_t first = {.id = "Ab", .sender_id = "one", .audio_id = "audio-one", .text = "Привет",
         .type = SPEECH_MESSAGE_MESSAGE, .created_at = 1796280000, .duration_ms = 80};
-    Message_t second = {.id = "ab", .sender_id = "two", .text = "Пожелание", .type = SPEECH_MESSAGE_WISH};
+    Message_t second = {.id = "ab", .sender_id = "two", .audio_id = "ab", .text = "Пожелание",
+        .type = SPEECH_MESSAGE_WISH, .duration_ms = 10};
     Message_t third = {.id = "3", .sender_id = "one", .text = "Третье", .type = SPEECH_MESSAGE_MESSAGE};
     MessageArchiveEntry_t page[2]; // Записи выбранной страницы от новых к старым
     size_t count = 1;
@@ -89,8 +90,21 @@ int main(void)
     assert(MessageArchive_ReadUnheardAfter(directory, 0, page, 2, &count) == MESSAGE_ARCHIVE_OK && count == 1);
     assert(page[0].sequence == 2);
 
+    WriteBroken(directory, "Ab.WAV");
+    char legacy[256]; // Путь найденной записи по позиции символа
+    assert(MessageArchive_LegacyAudioPath(legacy, sizeof(legacy), directory, "Ab"));
+    assert(!MessageArchive_LegacyAudioPath(legacy, sizeof(legacy), directory, "ab"));
+
+    /* После незавершенного удаления чтение и повторное удаление доступны. */
+    WriteBroken(directory, "0000000000000002-6162.del");
+    assert(MessageArchive_Get(directory, second.id, &page[0]) == MESSAGE_ARCHIVE_OK && page[0].sequence == 2);
+    assert(MessageArchive_ReadUnheardAfter(directory, 0, page, 2, &count) == MESSAGE_ARCHIVE_OK && count == 1);
+    assert(page[0].sequence == 2);
+
     /* Удаление сохраняет номер и подавляет повторную доставку записи. */
     assert(MessageArchive_Delete(directory, second.id) == MESSAGE_ARCHIVE_OK);
+    assert(MessageArchive_LegacyAudioPath(legacy, sizeof(legacy), directory, "Ab"));
+    Remove(directory, "Ab.WAV");
     assert(MessageArchive_Get(directory, second.id, &page[0]) == MESSAGE_ARCHIVE_DELETED);
     assert(MessageArchive_Save(directory, &second) == MESSAGE_ARCHIVE_DUPLICATE);
     assert(MessageArchive_ReadPage(directory, 0, page, 2, &count) == MESSAGE_ARCHIVE_OK && count == 1);

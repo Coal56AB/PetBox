@@ -434,11 +434,8 @@ static void StartMessage(const Request_t *request)
     char path[sizeof("/sd/PETBOX/MESSAGES/a-.WAV") + 2 * (MESSAGE_ID_BYTES - 1)];
     bool opened = Messages_AudioPath(path, sizeof(path), message_directory, request->message_audio) &&
         StartWavReplay(path, PERSONAL_AUDIO_FRAMES);
-    if (!opened) {
-        /* Ранние образы еще использовали исходное имя WAV. */
-        snprintf(path, sizeof(path), "%s/%s.WAV", message_directory, request->message_audio);
+    if (!opened && MessageArchive_LegacyAudioPath(path, sizeof(path), message_directory, request->message_audio))
         opened = StartWavReplay(path, PERSONAL_AUDIO_FRAMES);
-    }
     if (opened) {
         memcpy(playing_message_id, request->message_id, sizeof(playing_message_id));
         state.message_status = AUDIO_MESSAGE_PLAYING;

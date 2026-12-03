@@ -86,6 +86,30 @@ static bool BuildPath(char path[ARCHIVE_PATH_BYTES], const char *directory, cons
     return bytes > 0 && bytes < ARCHIVE_PATH_BYTES;
 }
 
+bool MessageArchive_LegacyAudioPath(char *path, size_t capacity, const char *directory, const char *id)
+{
+    if (!path || !capacity || !directory || !*directory || !Messages_ValidId(id, false))
+        return false;
+    DIR *listing = opendir(directory);
+    if (!listing)
+        return false;
+    char name[MESSAGE_ID_BYTES + sizeof(".WAV")]; // Прежнее имя файла по позиции символа
+    snprintf(name, sizeof(name), "%s.WAV", id);
+    bool found = false;
+    struct dirent *item;
+    while ((item = readdir(listing))) {
+        if (!strcmp(item->d_name, name)) {
+            found = true;
+            break;
+        }
+    }
+    if (closedir(listing) || !found)
+        return false;
+    const char *separator = directory[strlen(directory) - 1] == '/' ? "" : "/";
+    int bytes = snprintf(path, capacity, "%s%s%s", directory, separator, name);
+    return bytes > 0 && (size_t)bytes < capacity;
+}
+
 /* Имя опубликованного файла служит записью индекса. Временный файл сюда не попадает. */
 static uint64_t RecordSequence(const char *name)
 {
@@ -110,6 +134,15 @@ static uint64_t RecordSequence(const char *name)
 }
 
 static MessageArchiveResult_t ReadExact(const char *path, void *data, size_t size);
+
+static MessageArchiveResult_t ReadDeleted(const char *path)
+{
+    uint8_t marker[sizeof(deleted_format)]; // Сигнатура удаления по позиции байта
+    MessageArchiveResult_t result = ReadExact(path, marker, sizeof(marker));
+    if (result == MESSAGE_ARCHIVE_OK && memcmp(marker, deleted_format, sizeof(marker)))
+        return MESSAGE_ARCHIVE_INVALID;
+    return result;
+}
 
 /* Позиция файла восстанавливается из каталога, отдельный указатель на карте не нужен. */
 static MessageArchiveResult_t Locate(const char *directory, const char *id,
@@ -139,19 +172,20 @@ static MessageArchiveResult_t Locate(const char *directory, const char *id,
             *sequence = candidate;
         const char *item_key = item->d_name + SEQUENCE_DIGITS + 1;
         if (strlen(item_key) == key_length + 4 && !memcmp(key, item_key, key_length)) {
-            strcpy(name, item->d_name);
-            found = candidate;
             if (!strcmp(item_key + key_length, ".del")) {
                 char path[ARCHIVE_PATH_BYTES]; // Путь к отметке по позиции символа
-                uint8_t marker[sizeof(deleted_format)]; // Сигнатура по позиции байта
-                if (BuildPath(path, directory, name) && ReadExact(path, marker, sizeof(marker)) == MESSAGE_ARCHIVE_OK &&
-                    !memcmp(marker, deleted_format, sizeof(marker))) {
-                    result = MESSAGE_ARCHIVE_DELETED;
+                MessageArchiveResult_t read = BuildPath(path, directory, item->d_name) ?
+                    ReadDeleted(path) : MESSAGE_ARCHIVE_INVALID;
+                if (read == MESSAGE_ARCHIVE_OK || read == MESSAGE_ARCHIVE_IO) {
+                    result = read == MESSAGE_ARCHIVE_OK ? MESSAGE_ARCHIVE_DELETED : read;
                     break;
                 }
-                result = MESSAGE_ARCHIVE_INVALID;
+                if (result == MESSAGE_ARCHIVE_NOT_FOUND)
+                    result = MESSAGE_ARCHIVE_INVALID;
                 continue;
             }
+            strcpy(name, item->d_name);
+            found = candidate;
             result = MESSAGE_ARCHIVE_OK;
         }
     }
@@ -209,15 +243,17 @@ static MessageArchiveResult_t ReadRecord(const char *directory, const char *name
     MessageArchiveEntry_t *entry)
 {
     char path[ARCHIVE_PATH_BYTES]; // Путь к записи по позиции символа
-    uint8_t marker[sizeof(deleted_format)]; // Сигнатура удаления по байтам
     if (!DeletedPath(path, directory, name))
         return MESSAGE_ARCHIVE_INVALID;
-    if (ReadExact(path, marker, sizeof(marker)) == MESSAGE_ARCHIVE_OK && !memcmp(marker, deleted_format, sizeof(marker)))
+    MessageArchiveResult_t result = ReadDeleted(path);
+    if (result == MESSAGE_ARCHIVE_OK)
         return MESSAGE_ARCHIVE_DELETED;
+    if (result == MESSAGE_ARCHIVE_IO)
+        return result;
     if (!BuildPath(path, directory, name))
         return MESSAGE_ARCHIVE_INVALID;
     ArchiveRecord_t record;
-    MessageArchiveResult_t result = ReadExact(path, &record, sizeof(record));
+    result = ReadExact(path, &record, sizeof(record));
     if (result != MESSAGE_ARCHIVE_OK)
         return result;
     if (memcmp(record.format, record_format, sizeof(record_format)) ||
@@ -360,7 +396,15 @@ MessageArchiveResult_t MessageArchive_Delete(const char *directory, const char *
     char path[ARCHIVE_PATH_BYTES], temporary[ARCHIVE_PATH_BYTES]; // Пути по позиции символа
     if (!DeletedPath(path, directory, name) || !BuildPath(temporary, directory, ".delete.tmp"))
         return MESSAGE_ARCHIVE_INVALID;
-    if (!Publish(path, temporary, deleted_format, sizeof(deleted_format)))
+    result = ReadDeleted(path);
+    if (result == MESSAGE_ARCHIVE_IO)
+        return result;
+    if (result == MESSAGE_ARCHIVE_INVALID) {
+        struct stat status;
+        if (stat(path, &status) || !S_ISREG(status.st_mode) || unlink(path))
+            return MESSAGE_ARCHIVE_IO;
+    }
+    if (result != MESSAGE_ARCHIVE_OK && !Publish(path, temporary, deleted_format, sizeof(deleted_format)))
         return MESSAGE_ARCHIVE_IO;
     if (!BuildPath(path, directory, name) || unlink(path))
         return MESSAGE_ARCHIVE_IO;
@@ -370,9 +414,7 @@ MessageArchiveResult_t MessageArchive_Delete(const char *directory, const char *
     if (!strcmp(entry.message.audio_id, id)) {
         if (Messages_AudioPath(path, sizeof(path), directory, id))
             unlink(path);
-        char audio[MESSAGE_ID_BYTES + sizeof(".WAV")];
-        snprintf(audio, sizeof(audio), "%s.WAV", id);
-        if (BuildPath(path, directory, audio))
+        if (MessageArchive_LegacyAudioPath(path, sizeof(path), directory, id))
             unlink(path);
     }
     return MESSAGE_ARCHIVE_OK;
