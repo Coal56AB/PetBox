@@ -20,6 +20,30 @@ static Shape_t glints[2], tongue, mouth_cover;
 #endif
 static Face_t pose;
 static unsigned wink_side;
+static PetMood_t drawn_mood; // Выражение в текущем кадре лица
+static bool speech_active, speech_wish; // Временная поза речи
+static unsigned speech_output; // Уровень отданного в I2S PCM, 0..100
+typedef enum { MESSAGE_OPEN, MESSAGE_REPEAT, MESSAGE_STOP, MESSAGE_CONTROL_COUNT } MessageControl_t;
+static lv_obj_t *message_controls[MESSAGE_CONTROL_COUNT]; // Кнопки по назначению действия
+static void (*message_actions[MESSAGE_CONTROL_COUNT])(void); // Обработчики по назначению действия
+static Label_t message_count; // Счетчик непрослушанных сообщений
+static Label_t message_error; // Сообщение об ошибке локального воспроизведения
+static bool message_wish; // Значок следующего сообщения показывает сердце
+
+void Face_Speech(bool active, bool talking, bool wish, unsigned level)
+{
+    speech_active = active;
+    bool next_wish = active && wish;
+    if (speech_wish != next_wish && eyes[0].object) {
+        lv_obj_invalidate(eyes[0].object);
+        lv_obj_invalidate(eyes[1].object);
+    }
+    speech_wish = next_wish;
+    unsigned next_output = active && talking ? LV_MIN(level, 100) : 0;
+    if ((speech_output != 0) != (next_output != 0) && mouth.object)
+        lv_obj_invalidate(mouth.object);
+    speech_output = next_output;
+}
 static Label_t face_charge;
 static lv_obj_t *menu_hints[2]; // Левая подсказка утилит и правая подсказка игр
 static lv_opa_t hint_opacity;
@@ -190,7 +214,7 @@ static void Gift_Eye(lv_event_t *event, EyeKind_t kind, unsigned side)
     lv_color_t pink = face_colors[COLOR_EYES];
     if (kind == OPEN_EYE)
         Gift_Oval(event, pink, side ? 2 : -2, true);
-    else if (app->pet.mood == PET_WINK || app->pet.mood == PET_SLEEP)
+    else if (drawn_mood == PET_WINK || drawn_mood == PET_SLEEP)
         Gift_Path(event, wink, sizeof(wink) / sizeof(*wink), side, pink, 8, false);
     else
         Gift_Path(event, laugh, sizeof(laugh) / sizeof(*laugh), side, pink, 9, false);
@@ -224,9 +248,9 @@ static void Gift_Mouth(lv_event_t *event)
     static const lv_point_t calm[] = {{10,25},{17,42},{26,53},{35,58},{43,56},{50,46},
         {57,56},{65,58},{74,53},{83,42},{90,25}};
     lv_color_t pink = face_colors[COLOR_EXPRESSION];
-    if (app->pet.mood == PET_GIGGLE)
+    if (drawn_mood == PET_GIGGLE)
         Gift_Path(event, smile, sizeof(smile) / sizeof(*smile), false, pink, 3, true);
-    else if (Gift_OpenMouth(app->pet.mood))
+    else if (speech_output || Gift_OpenMouth(drawn_mood))
         Gift_Oval(event, pink, 0, false);
     else
         Gift_Path(event, calm, sizeof(calm) / sizeof(*calm), false, pink, 7, false);
@@ -241,7 +265,7 @@ static void Gift_PlaceEye(unsigned side, int head_x, int head_y, PetMood_t mood)
     bool laughing = mood == PET_GIGGLE;
     bool startled = mood == PET_SURPRISED || mood == PET_LOUD;
     int height = 46, width = 54;
-    if (kind == OPEN_EYE) {
+    if (kind == OPEN_EYE || speech_wish) {
         height = fmaxf(mood == PET_LOUD ? 47 : 6, fminf(startled ? 81 : 76, pose.eye * 2.60f));
         width = 53 + (int)(pose.width - 24) + (startled ? 4 : 0);
     }
@@ -287,9 +311,9 @@ static void DrawEye(lv_event_t *event)
         [SQUEEZE_EYE] = {squeeze, sizeof(squeeze) / sizeof(*squeeze)}, [STAR_EYE] = {star, sizeof(star) / sizeof(*star)}
     };
     unsigned side = (unsigned)(uintptr_t)lv_event_get_user_data(event);
-    EyeKind_t kind = EyeKind(app->pet.mood, side);
+    EyeKind_t kind = EyeKind(drawn_mood, side);
 #ifdef PETBOX_FACE_GIFT
-    if (kind == OPEN_EYE || kind == ARC_EYE || app->pet.mood == PET_GIGGLE) {
+    if (kind == OPEN_EYE || kind == ARC_EYE || drawn_mood == PET_GIGGLE) {
         Gift_Eye(event, kind, side);
         return;
     }
@@ -301,6 +325,11 @@ static void DrawEye(lv_event_t *event)
     lv_area_t box;
     lv_obj_get_coords(lv_event_get_target(event), &box);
     if (kind == HEART_EYE || kind == SPIRAL_EYE) {
+        if (kind == HEART_EYE && speech_wish) {
+            int height = LV_MIN(lv_area_get_height(&box), lv_area_get_width(&box) * 9 / 10);
+            box.y1 += (lv_area_get_height(&box) - height) / 2;
+            box.y2 = box.y1 + height - 1;
+        }
         FaceCurve_Draw(lv_event_get_draw_ctx(event), &box, outlines[kind].points, outlines[kind].count,
             face_colors[COLOR_EYES], kind == SPIRAL_EYE ? 5 : 7, false, side != 0);
         return;
@@ -317,7 +346,7 @@ static void DrawEye(lv_event_t *event)
     for (unsigned vertex = 0; vertex < outlines[kind].count; ++vertex) {
         lv_point_t point = outlines[kind].points[vertex];
         int x = side ? 100 - point.x : point.x;
-        int y = app->pet.mood == PET_SLEEP ? 100 - point.y : point.y;
+        int y = drawn_mood == PET_SLEEP ? 100 - point.y : point.y;
         lv_point_t next = {box.x1 + pen.width / 2 + x * width / 100,
             box.y1 + pen.width / 2 + y * height / 100};
         if (vertex)
@@ -370,36 +399,98 @@ static void HintShape(lv_draw_ctx_t *context, lv_area_t box, int radius, lv_colo
     lv_draw_rect(context, &fill, &box);
 }
 
-void Face_DrawSpeech(lv_draw_ctx_t *context, const lv_area_t *box,
-    const lv_color_t colors[PET_COLOR_COUNT], bool hearts, unsigned mouth)
+/* Сердце использует тот же контур, что и глаза пожелания. */
+static void DrawMessageIcon(lv_event_t *event)
 {
-    static const lv_point_t brow[] = {{0,66},{25,35},{55,25},{81,36},{100,58}};
-    static const lv_point_t smile[] = {{0,30},{18,65},{35,72},{50,45},{65,72},{82,65},{100,30}};
-    int x = (box->x1 + box->x2 + 1) / 2;
-    int y = box->y1;
-    for (int side = -1; side <= 1; side += 2) {
-        int eye = x + side * 48;
-        lv_area_t arch = {eye - 17, y + 6, eye + 17, y + 18};
-        FaceCurve_Draw(context, &arch, brow, sizeof(brow) / sizeof(*brow), colors[COLOR_BROWS], 3, false, side > 0);
-        if (hearts) {
-            lv_area_t love = {eye - 22, y + 26, eye + 22, y + 65};
-            FaceCurve_Draw(context, &love, heart, sizeof(heart) / sizeof(*heart), colors[COLOR_EYES], 3, true, side > 0);
-        } else {
-            HintShape(context, (lv_area_t){eye - 18, y + 22, eye + 18, y + 74}, LV_RADIUS_CIRCLE, colors[COLOR_EYES]);
-            HintShape(context, (lv_area_t){eye - 7, y + 38, eye + 7, y + 58}, LV_RADIUS_CIRCLE,
-                Face_PupilColor(colors[COLOR_EYES]));
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
+    lv_color_t color = Ui_ThemeTone(UI_TONE_TEXT);
+    int x = box.x1 + 8, y = box.y1 + 12;
+    lv_area_t icon = {x, y, x + 17, y + 15};
+    if (message_wish) {
+        FaceCurve_Draw(context, &icon, heart, sizeof(heart) / sizeof(*heart), color, 1, true, false);
+        return;
+    }
+
+    lv_draw_rect_dsc_t frame;
+    lv_draw_rect_dsc_init(&frame);
+    frame.bg_opa = LV_OPA_TRANSP;
+    frame.border_color = color;
+    frame.border_width = 1;
+    frame.border_opa = LV_OPA_COVER;
+    frame.radius = 3;
+    lv_draw_rect(context, &frame, &icon);
+    lv_draw_line_dsc_t seam;
+    lv_draw_line_dsc_init(&seam);
+    seam.color = color;
+    seam.width = 1;
+    lv_point_t points[] = {{x + 2, y + 3}, {x + 8, y + 8}, {x + 15, y + 3}}; // Левый угол, центр, правый угол
+    lv_draw_line(context, &seam, &points[0], &points[1]);
+    lv_draw_line(context, &seam, &points[1], &points[2]);
+}
+
+static void MessageAction(lv_event_t *event)
+{
+    MessageControl_t action = (MessageControl_t)(uintptr_t)lv_event_get_user_data(event);
+    if (message_actions[action])
+        message_actions[action]();
+}
+
+void Face_MessageControls(void (*open)(void), void (*repeat)(void), void (*stop)(void))
+{
+    message_actions[MESSAGE_OPEN] = open;
+    message_actions[MESSAGE_REPEAT] = repeat;
+    message_actions[MESSAGE_STOP] = stop;
+    message_count.object = Ui_Button(face_root, 227, 54, 60, "");
+    lv_obj_set_x(message_count.object, 16);
+    message_controls[MESSAGE_OPEN] = lv_obj_get_parent(message_count.object);
+    lv_obj_add_event_cb(message_controls[MESSAGE_OPEN], DrawMessageIcon, LV_EVENT_DRAW_MAIN_END, NULL);
+    message_controls[MESSAGE_REPEAT] = lv_obj_get_parent(Ui_Button(face_root, 180, 315, 132, "Повторить"));
+    message_controls[MESSAGE_STOP] = lv_obj_get_parent(Ui_Button(face_root, 180, 315, 112, "Стоп"));
+    message_error.object = Ui_Label(face_root, 279, 196, "Звук недоступен");
+    for (unsigned index = 0; index < MESSAGE_CONTROL_COUNT; ++index)
+        lv_obj_add_event_cb(message_controls[index], MessageAction, LV_EVENT_CLICKED, (void *)(uintptr_t)index);
+    Face_Messages(false, 0, false, false, false, false);
+}
+
+static void SetVisible(lv_obj_t *object, bool visible)
+{
+    if (visible)
+        lv_obj_clear_flag(object, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
+}
+
+void Face_Messages(bool visible, unsigned unread, bool wish, bool playing, bool repeat, bool error)
+{
+    if (!message_controls[MESSAGE_OPEN])
+        return;
+    SetVisible(message_controls[MESSAGE_OPEN], visible && unread);
+    SetVisible(message_controls[MESSAGE_REPEAT], visible && repeat && !playing);
+    SetVisible(message_controls[MESSAGE_STOP], visible && playing);
+    SetVisible(message_error.object, visible && error && !playing);
+    if (visible && unread) {
+        Ui_Text(&message_count, "%u", unread);
+        if (wish != message_wish) {
+            message_wish = wish;
+            lv_obj_invalidate(message_controls[MESSAGE_OPEN]);
         }
-        int cheek = x + side * 65;
-        HintShape(context, (lv_area_t){cheek - 16, y + 81, cheek + 16, y + 93}, LV_RADIUS_CIRCLE, colors[COLOR_CHEEKS]);
     }
-    if (mouth) {
-        int half = (int)LV_MIN(mouth, 12);
-        HintShape(context, (lv_area_t){x - 18, y + 100 - half, x + 18, y + 100 + half}, LV_RADIUS_CIRCLE,
-            colors[COLOR_EXPRESSION]);
-    } else {
-        lv_area_t lip = {x - 20, y + 94, x + 20, y + 108};
-        FaceCurve_Draw(context, &lip, smile, sizeof(smile) / sizeof(*smile), colors[COLOR_EXPRESSION], 4, false, false);
+}
+
+bool Face_MessageControlAt(int x, int y)
+{
+    for (unsigned index = 0; index < MESSAGE_CONTROL_COUNT; ++index) {
+        lv_obj_t *button = message_controls[index];
+        if (button && !lv_obj_has_flag(button, LV_OBJ_FLAG_HIDDEN)) {
+            lv_area_t box;
+            lv_obj_get_coords(button, &box);
+            if (x >= box.x1 && x <= box.x2 && y >= box.y1 && y <= box.y2)
+                return true;
+        }
     }
+    return false;
 }
 
 static void HintGear(lv_draw_ctx_t *context, lv_point_t center, lv_color_t color)
@@ -502,8 +593,15 @@ void Face_Draw(void)
     int64_t now_ms = App_Now();
     ChargeIndicator();
     FadeMenuHints(now_ms);
-    Pet_Animate(&app->pet, &pose, now_ms, app->audio.level);
-    PetMood_t mood = app->pet.mood;
+    if (hint_until_ms)
+        for (unsigned side = 0; side < 2; ++side)
+            SetVisible(menu_hints[side], !speech_active);
+    Pet_t face_pet = app->pet;
+    if (speech_active)
+        face_pet.mood = PET_IDLE;
+    Pet_Animate(&face_pet, &pose, now_ms, app->audio.level);
+    PetMood_t mood = speech_wish ? PET_LOVE : face_pet.mood;
+    drawn_mood = mood;
     StyleFace(mood);
     int head_x = (int)(pose.x * 0.6f);
     int head_y = (int)(pose.y * 0.6f + pose.lift);
@@ -513,7 +611,9 @@ void Face_Draw(void)
 
     int mouth_w = mood == PET_GIGGLE ? 51 : 38;
     int mouth_h = mood == PET_GIGGLE ? 31 : 21;
-    if (Gift_OpenMouth(mood)) {
+    if (speech_output) {
+        mouth_h = 6 + (int)LV_MIN(speech_output, 48) / 2;
+    } else if (Gift_OpenMouth(mood)) {
         mouth_w = mood == PET_TALK ? 30 : mood == PET_SURPRISED ? 25 : 23;
         mouth_h = (mood == PET_SURPRISED ? 15 : 6) + (int)pose.mouth;
     }
@@ -542,10 +642,11 @@ void Face_Draw(void)
     }
     bool round_mouth = mood == PET_SURPRISED || mood == PET_DIZZY || mood == PET_LOUD;
     int mouth_w = round_mouth ? 22 : 26 + pose.smile;
-    Place(&mouth, 180 + head_x, 213 + head_y, mouth_w, 2 * pose.mouth + pose.smile);
+    int mouth_h = speech_output ? 6 + (int)LV_MIN(speech_output, 48) / 2 : 2 * pose.mouth + pose.smile;
+    Place(&mouth, 180 + head_x, 213 + head_y, mouth_w, mouth_h);
     if (mood == PET_GIGGLE || mood == PET_TALK)
         Place(&tongue, 180 + head_x, 217 + head_y + pose.mouth / 2, mouth_w / 2, fmaxf(4, pose.mouth * 0.6f));
-    Place(&mouth_cover, 180 + head_x, 202 + head_y, 35 + pose.smile, round_mouth ? 0 : 2 * pose.smile);
+    Place(&mouth_cover, 180 + head_x, 202 + head_y, 35 + pose.smile, round_mouth || speech_output ? 0 : 2 * pose.smile);
 #endif
 }
 
@@ -622,7 +723,7 @@ EyeHit_t Face_EyeAt(int x, int y)
         if (shape->w < 1 || shape->h < 1 || x < shape->x || x >= shape->x + shape->w ||
             y < shape->y || y >= shape->y + shape->h)
             continue;
-        if (EyeKind(app->pet.mood, side) == OPEN_EYE) {
+        if (EyeKind(drawn_mood, side) == OPEN_EYE) {
             lv_area_t box = {shape->x, shape->y, shape->x + shape->w - 1, shape->y + shape->h - 1};
             float left, right;
             if (!Gift_OvalSpan(&box, y, side ? 2 : -2, true, &left, &right) ||

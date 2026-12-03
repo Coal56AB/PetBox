@@ -1,0 +1,55 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "audio/speech_message.h"
+
+enum {
+    MESSAGE_ID_BYTES = 37, // Емкость идентификатора с завершающим нулем, байты
+    MESSAGE_TEXT_BYTES = 97, // Емкость короткого текста с завершающим нулем, байты
+    MESSAGES_CAPACITY = 8 // Емкость временного списка, сообщения
+};
+
+typedef enum {
+    MESSAGE_ACCEPTED, MESSAGE_DUPLICATE, MESSAGE_FULL, MESSAGE_INVALID
+} MessageReceive_t;
+
+typedef struct {
+    char id[MESSAGE_ID_BYTES];        // Байты ID сообщения
+    char sender_id[MESSAGE_ID_BYTES]; // Байты ID отправителя для ответа
+    char audio_id[MESSAGE_ID_BYTES];  // Байты ID аудио либо пустая строка
+    char text[MESSAGE_TEXT_BYTES];    // Байты короткого текста UTF-8 либо пустая строка
+    SpeechMessageKind_t type;        // Обычное сообщение или пожелание
+    int64_t created_at;               // Объявленное время UTC, секунды, либо 0
+    uint32_t duration_ms;             // Длительность аудио, мс, либо 0
+    bool heard;                       // Подтверждено полное прослушивание
+} Message_t;
+
+typedef struct {
+    Message_t entries[MESSAGES_CAPACITY]; // Метаданные по порядку приема
+    unsigned count;                      // Число принятых сообщений
+    unsigned current;                    // Позиция воспроизводимого сообщения плюс 1, либо 0
+    unsigned last;                       // Позиция последнего полностью прослушанного плюс 1, либо 0
+    uint32_t attempt;                    // Номер последнего запуска проигрывателя, 0 до первого запуска
+} Messages_t;
+
+/* Проверяет границы и алфавит идентификатора. */
+bool Messages_ValidId(const char id[MESSAGE_ID_BYTES], bool empty_allowed);
+/* Проверяет метаданные независимо от наличия сообщения в очереди. */
+bool Messages_Validate(const Message_t *entry);
+/* Добавляет новое сообщение. Нулевое состояние готово к приему. */
+MessageReceive_t Messages_Receive(Messages_t *messages, const Message_t *entry);
+/* Возвращает первое непрослушанное сообщение вне текущего воспроизведения. */
+const Message_t *Messages_Next(const Messages_t *messages);
+/* Возвращает сообщение текущего воспроизведения либо NULL. */
+const Message_t *Messages_Current(const Messages_t *messages);
+/* Возвращает цель повтора и ответа либо NULL. */
+const Message_t *Messages_Last(const Messages_t *messages);
+/* Возвращает счетчик непрослушанных, включая текущее до завершения. */
+unsigned Messages_Unheard(const Messages_t *messages);
+/* Открывает указанное сообщение и возвращает номер попытки либо 0. */
+uint32_t Messages_Start(Messages_t *messages, const char *id);
+/* Останавливает подтвержденную попытку с сохранением прежнего статуса. */
+bool Messages_Stop(Messages_t *messages, uint32_t attempt);
+/* Отмечает прослушивание после подтверждения конца той же попытки. */
+bool Messages_Finish(Messages_t *messages, uint32_t attempt);

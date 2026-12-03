@@ -46,6 +46,7 @@ static View_t pages[PAGE_COUNT];
 static App_t *app;
 static TouchGesture_t touch;
 static bool screen_loading;
+static bool face_control_touch; // Начавшееся на кнопке касание остается у LVGL
 static PetColor_t color_role;
 static uint32_t draft_colors[PET_COLOR_COUNT];   // RGB888 по детали лица
 static lv_color_t preview_colors[PET_COLOR_COUNT]; // Видимые цвета миниатюры по детали лица
@@ -509,6 +510,29 @@ static void ChangeSpeechKind(void)
         app->speech_kind = app->speech_kind == SPEECH_MESSAGE_WISH ? SPEECH_MESSAGE_AUTO : app->speech_kind + 1;
 }
 
+static bool MessageControlsActive(void)
+{
+    return page == FACE && target == FACE && !screen_loading && !app->alarms.ringing;
+}
+
+static void OpenFaceMessage(void)
+{
+    if (MessageControlsActive())
+        App_MessagePlay(app, false);
+}
+
+static void RepeatFaceMessage(void)
+{
+    if (MessageControlsActive())
+        App_MessagePlay(app, true);
+}
+
+static void StopFaceMessage(void)
+{
+    if (MessageControlsActive())
+        App_MessageStop(app);
+}
+
 static bool NameInputAllowed(void)
 {
     return !screen_loading && !touch.skip_click && target == PET_NAME_PAGE;
@@ -680,6 +704,11 @@ static void DrawPreference(lv_event_t *event)
 static void Build(Page_t id)
 {
     View_t *view = &pages[id];
+    if (id == SPEECH_PAGE) {
+        view->root = pages[FACE].root;
+        SpeechScreen_Build(view->root, ToggleSpeechCapture, ToggleSpeechReplay, SendSpeechClip, ChangeSpeechKind);
+        return;
+    }
     view->root = lv_obj_create(NULL);
     lv_obj_add_event_cb(view->root, ScreenLoaded, LV_EVENT_SCREEN_LOADED, NULL);
     lv_obj_remove_style_all(view->root);
@@ -754,10 +783,6 @@ static void Build(Page_t id)
     }
     if (id == TRACKS_PAGE) {
         TracksScreen_Build(view->root, TurnTrackPage, ChooseTrack, CycleTrackOrder);
-        return;
-    }
-    if (id == SPEECH_PAGE) {
-        SpeechScreen_Build(view->root, ToggleSpeechCapture, ToggleSpeechReplay, SendSpeechClip, ChangeSpeechKind);
         return;
     }
     if (id == PET_NAME_PAGE) {
@@ -1151,6 +1176,7 @@ void Ui_Init(App_t *device)
     NetworkScreen_AnimationEnabled((app->settings.utility_flags & UTILITY_CONNECTION_STATIC) == 0);
     Build(FACE);
     Face_Build(pages[FACE].root, device);
+    Face_MessageControls(OpenFaceMessage, RepeatFaceMessage, StopFaceMessage);
     AlarmScreen_BuildNotice(pages[FACE].root, device);
     AlarmScreen_BuildReminder(lv_layer_top());
 #ifdef PETBOX_FACE_GIFT
@@ -1178,6 +1204,10 @@ static void TouchExpression(PetMood_t mood, Sound_t sound, bool down)
 /* Владельцем всего контакта остается экран первого касания */
 void Ui_Touch(bool down, int x, int y)
 {
+    if (face_control_touch) {
+        face_control_touch = down;
+        return;
+    }
     if (screen_loading || target != page || app->alarms.ringing)
         return;
 #ifdef PETBOX_FACE_GIFT
@@ -1191,6 +1221,10 @@ void Ui_Touch(bool down, int x, int y)
     int64_t now = App_Now();
     bool started = !touch.down && !touch.blocked && down;
     bool released = touch.down && !down;
+    if (face && started && Face_MessageControlAt(x, y)) {
+        face_control_touch = true;
+        return;
+    }
     EyeHit_t eye = face && down && !touch.down ? Face_EyeAt(x, y) : EYE_OUTSIDE;
     TouchAction_t action = Gesture_Sample(&touch, face, down, x, y, eye, now);
 
@@ -1198,7 +1232,9 @@ void Ui_Touch(bool down, int x, int y)
         return;
 
     /* Движение отменяет контакт LVGL до событий кнопки. */
-    bool note_scroll = page == PERSONAL_PAGE && abs(y - touch.origin_y) > abs(x - touch.origin_x);
+    bool note_scroll = (page == PERSONAL_PAGE ||
+        (page == SPEECH_PAGE && SpeechScreen_AnswerAt(touch.origin_x, touch.origin_y))) &&
+        abs(y - touch.origin_y) > abs(x - touch.origin_x);
     if (touch.skip_click && (down || released) && !note_scroll)
         lv_indev_wait_release(lv_indev_get_act());
 
@@ -1657,6 +1693,7 @@ void Ui_Update(void)
         target = DIAGNOSTICS;
     }
     if (target != page) {
+        lv_obj_t *previous_root = pages[page].root;
         if (page == NETWORK_PAGE)
             NetworkScreen_Leave();
         if (page == NETWORK_SETUP_PAGE)
@@ -1665,8 +1702,11 @@ void Ui_Update(void)
             WeatherScreen_Leave();
         if (page == ARCHIVE_PAGE)
             RecordingsScreen_Leave();
-        if (page == SPEECH_PAGE)
+        if (page == SPEECH_PAGE) {
+            SpeechScreen_Visible(false);
+            Face_Speech(false, false, false, 0);
             App_CancelSpeech(app);
+        }
         if (page == PERSONAL_PAGE)
             App_Audio(app, AUDIO_PERSONAL_STOP);
         screen_loading = true;
@@ -1688,6 +1728,13 @@ void Ui_Update(void)
         if (!pages[page].root) {
             pages[page] = (View_t){0};
             Build(page);
+        }
+        if (page == SPEECH_PAGE)
+            SpeechScreen_Visible(true);
+        if (page != FACE) {
+            Face_Messages(false, 0, false, false, false, false);
+            if (previous_root == pages[FACE].root && page != SPEECH_PAGE)
+                Face_Speech(false, false, false, 0);
         }
         if (IsUtility(page) || page == DIAGNOSTICS)
             ApplyUtilityStyle(page);
@@ -1734,7 +1781,10 @@ void Ui_Update(void)
             editor_time_changed = false;
             date_field = DATE_YEAR;
         }
-        lv_scr_load_anim(pages[page].root, transition, 170, 0, discard);
+        if (pages[page].root != previous_root)
+            lv_scr_load_anim(pages[page].root, transition, 170, 0, discard);
+        else
+            screen_loading = false;
         next_frame = 0;
     }
     if (page == GAME_PLAY && !screen_loading)
@@ -1742,6 +1792,15 @@ void Ui_Update(void)
     if (now < next_frame && (page != FACE || drawn_mood == app->pet.mood))
         return;
     if (page == FACE) {
+        const Message_t *next = Messages_Next(&app->messages);
+        const Message_t *current = Messages_Current(&app->messages);
+        bool talking = current && app->audio.message_status == AUDIO_MESSAGE_PLAYING &&
+            app->audio.message_attempt == app->messages.attempt;
+        Face_Speech(current != NULL, talking, current && current->type == SPEECH_MESSAGE_WISH,
+            app->audio.speech_output_level);
+        Face_Messages(!ringing, next ? Messages_Unheard(&app->messages) : 0,
+            next && next->type == SPEECH_MESSAGE_WISH, current != NULL,
+            app->message_actions && Messages_Last(&app->messages), app->message_error);
         Face_Draw();
         drawn_mood = app->pet.mood;
     }
@@ -1764,13 +1823,13 @@ void Ui_Update(void)
         PersonalScreen_Update(&snapshot);
     }
     else if (page == SPEECH_PAGE) {
-        uint32_t palette[PET_COLOR_COUNT]; // Текущие цвета по деталям лица
-        Settings_GetPalette(&app->settings, palette);
         SpeechMessageKind_t kind = app->speech_reply_kind == SPEECH_MESSAGE_AUTO ?
             app->speech_kind : app->speech_reply_kind;
-        SpeechScreen_Show(App_SpeechStatus(app), app->audio.level, app->audio.speech_ms,
-            app->audio.speech_playing, App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer,
-            app->speech_kind, kind == SPEECH_MESSAGE_WISH, palette);
+        Face_Speech(true, app->audio.speech_reply || app->audio.speech_playing,
+            kind == SPEECH_MESSAGE_WISH, app->audio.speech_output_level);
+        Face_Draw();
+        SpeechScreen_Show(App_SpeechStatus(app), app->audio.speech_ms, app->audio.speech_playing,
+            App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer, app->speech_kind);
     }
     else
         Refresh(&pages[page], now);

@@ -7,6 +7,7 @@
 #include "stopwatch.h"
 #include "pomodoro.h"
 #include "settings_backup_io.h"
+#include "messages.h"
 
 typedef struct {
     Settings_t settings;       // Текущие параметры
@@ -19,6 +20,10 @@ typedef struct {
     SpeechMessageKind_t speech_kind; // Выбор перед отправкой
     SpeechMessageKind_t speech_reply_kind; // Тип принятого ответа
     bool speech_pending;       // Ответ еще может исполнить команду
+    Messages_t messages;       // Текущие метаданные личных сообщений
+    SpeechMessageKind_t message_notice; // Самая свежая ожидающая реакция
+    bool message_actions;      // Доступны команды только что прослушанного сообщения
+    bool message_error;        // Вложение не удалось воспроизвести
     SettingsBackupStatus_t backup_status; // Состояние работы с копией
     Settings_t backup_settings; // Проверенный снимок до подтверждения
     uint32_t backup_request;   // Номер последнего запроса записи копии в NVS
@@ -99,6 +104,9 @@ void App_SeekMusic(const App_t *app, int seconds);
 /* Явные действия на экране ручного голосового ввода. */
 void App_ToggleSpeech(App_t *app);
 void App_SendSpeech(App_t *app);
+MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry);
+bool App_MessagePlay(App_t *app, bool repeat);
+bool App_MessageStop(App_t *app);
 void App_CancelSpeech(App_t *app);
 SpeechStatus_t App_SpeechStatus(const App_t *app);
 /* Готовая локальная фраза доступна для отправки или повтора. */

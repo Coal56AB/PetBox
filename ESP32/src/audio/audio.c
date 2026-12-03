@@ -8,6 +8,7 @@
 #include "wav_source.h"
 #include "network/radio_stream.h"
 #include "network/speech_gateway.h"
+#include "app/messages.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -43,6 +44,8 @@ typedef struct {
     int value;              // Параметр операции, для перемотки в секундах
     int64_t queued_us;      // Монотонное время команды, мкс
     SpeechMessageKind_t speech_kind; // Тип голосового сообщения для отправки
+    uint32_t message_attempt; // Номер попытки проигрывания вложения
+    char message_audio[MESSAGE_ID_BYTES]; // ID вложения по позиции байта
 } Request_t;
 
 typedef struct {
@@ -248,6 +251,8 @@ static void ReleaseMusicSource(MusicSource_t *source)
 /* Закрывает поток и публикует только целый файл с верным заголовком */
 static void Stop(void)
 {
+    if (state.message_status == AUDIO_MESSAGE_PLAYING)
+        state.message_status = AUDIO_MESSAGE_INTERRUPTED;
     ReleaseMusicSource(&music);
     if (state.mode == AUDIO_SPEECH && state.speech_status != SPEECH_STATUS_READY) {
         heap_caps_free(speech_pcm);
@@ -381,6 +386,26 @@ static bool StartWavReplay(const char *path, uint32_t limit)
         return false;
     state.mode = AUDIO_REPLAY;
     return true;
+}
+
+/* Вложение открывает только владелец microSD, после команды интерфейса. */
+static void StartMessage(const Request_t *request)
+{
+    if (state.message_status == AUDIO_MESSAGE_PLAYING)
+        return;
+    if (voice.pcm)
+        Stop();
+    state.message_attempt = request->message_attempt;
+    state.message_status = AUDIO_MESSAGE_ERROR;
+    if (!state.card || !volume || !AudioIdle() || alarm_left)
+        return;
+    char path[sizeof("/sd/PETBOX/MESSAGES/.WAV") + MESSAGE_ID_BYTES - 1];
+    snprintf(path, sizeof(path), "/sd/PETBOX/MESSAGES/%s.WAV", request->message_audio);
+    if (StartWavReplay(path, PERSONAL_AUDIO_FRAMES)) {
+        state.message_status = AUDIO_MESSAGE_PLAYING;
+        state.error = false;
+        cue_left = 0;
+    }
 }
 
 /* Проверяет границы кодовых точек и управляющие символы записки. */
@@ -998,6 +1023,8 @@ static unsigned ShuffleMusic(void)
 /* Только штатный конец локальной композиции запускает следующий источник. */
 static void FinishPlayback(bool error)
 {
+    if (state.message_status == AUDIO_MESSAGE_PLAYING)
+        state.message_status = error ? AUDIO_MESSAGE_ERROR : AUDIO_MESSAGE_FINISHED;
     bool advance = !error && state.mode == AUDIO_MUSIC && !music.radio && state.play_order != PLAY_ORDER_SINGLE;
     bool wink = pending_wink && !error && !PlaybackBlocked() &&
         atomic_load_explicit(&pet_on_face, memory_order_relaxed) &&
@@ -1093,6 +1120,13 @@ static void ArchiveDelete(unsigned number)
 static void Command(Request_t request)
 {
     switch (request.command) {
+    case AUDIO_MESSAGE_PLAY:
+        StartMessage(&request);
+        return;
+    case AUDIO_MESSAGE_STOP:
+        if (state.message_status == AUDIO_MESSAGE_PLAYING && state.message_attempt == request.message_attempt)
+            Stop();
+        return;
     case AUDIO_PERSONAL_TOGGLE:
         TogglePersonalAudio();
         return;
@@ -1451,14 +1485,14 @@ static void PlayBlock(void)
         return;
     }
     state.music_buffering = music.radio && !count;
-    if (state.mode == AUDIO_REPLAY)
+    if (state.mode == AUDIO_REPLAY && state.message_status != AUDIO_MESSAGE_PLAYING)
         LevelReplay(count);
     /* Неполный хвост дополняется тишиной перед анализом уровня */
     memset(mono + count, 0, (BLOCK - count) * sizeof(*mono));
     AcousticBlock_t measured = Acoustics_Measure(mono, BLOCK);
     Analyze(measured, false);
     state.error = !WritePlayback(mono, track_fade) || failed;
-    if (state.speech_reply || state.speech_playing)
+    if (state.speech_reply || state.speech_playing || state.message_status == AUDIO_MESSAGE_PLAYING)
         state.speech_output_level = state.error ? 0 : measured.peak * volume / 32768;
     if (ended || state.error)
         FinishPlayback(state.error);
@@ -1600,6 +1634,8 @@ static void AudioTask(void *context)
             pending_wink = false;
         if ((state.mode == AUDIO_SPEECH || state.speech_reply || state.personal_playing) && (ringing || timer_signal))
             Stop();
+        if (state.message_status == AUDIO_MESSAGE_PLAYING && (ringing || timer_signal || !volume))
+            Stop();
         if (state.speech_reply && (!volume || atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED))
             Stop();
         if (ringing || timer_signal || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH)
@@ -1717,6 +1753,25 @@ bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind)
 {
     Request_t job = { .command = AUDIO_SPEECH_SEND, .value = (int)request, .speech_kind = kind };
     return requests && xQueueSend(requests, &job, 0) == pdTRUE;
+}
+
+bool Audio_PlayMessage(uint32_t attempt, const char *audio_id)
+{
+    if (!requests || !attempt || !audio_id)
+        return false;
+    size_t size = strnlen(audio_id, MESSAGE_ID_BYTES);
+    if (!size || size >= MESSAGE_ID_BYTES ||
+        strspn(audio_id, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != size)
+        return false;
+    Request_t job = { .command = AUDIO_MESSAGE_PLAY, .message_attempt = attempt };
+    memcpy(job.message_audio, audio_id, size + 1);
+    return xQueueSend(requests, &job, 0) == pdTRUE;
+}
+
+bool Audio_StopMessage(uint32_t attempt)
+{
+    Request_t job = { .command = AUDIO_MESSAGE_STOP, .message_attempt = attempt };
+    return requests && attempt && xQueueSend(requests, &job, 0) == pdTRUE;
 }
 
 void Audio_Alarm(unsigned level)

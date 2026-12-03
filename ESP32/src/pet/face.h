@@ -10,9 +10,12 @@ void Face_Draw(void);
 void Face_Palette(void);
 void Face_VisibleColors(const uint32_t palette[PET_COLOR_COUNT], lv_color_t colors[PET_COLOR_COUNT]);
 lv_color_t Face_PupilColor(lv_color_t eye);
-/* Рисует уменьшенное лицо для речевой сессии с раскрытием рта от уровня звука. */
-void Face_DrawSpeech(lv_draw_ctx_t *context, const lv_area_t *box,
-    const lv_color_t colors[PET_COLOR_COUNT], bool hearts, unsigned mouth);
+/* Речевая поза действует на штатные детали, уровень выхода задан от 0 до 100. */
+void Face_Speech(bool active, bool talking, bool wish, unsigned level);
+/* Действия над сообщениями доступны поверх штатного лица. */
+void Face_MessageControls(void (*open)(void), void (*repeat)(void), void (*stop)(void));
+void Face_Messages(bool visible, unsigned unread, bool wish, bool playing, bool repeat, bool error);
+bool Face_MessageControlAt(int x, int y);
 void Face_Wink(bool right);
 EyeHit_t Face_EyeAt(int x, int y);
 #ifdef PETBOX_FACE_GIFT

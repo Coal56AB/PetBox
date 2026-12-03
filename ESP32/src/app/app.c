@@ -466,6 +466,55 @@ void App_SendSpeech(App_t *app)
     app->speech_report = app->speech_pending ? SPEECH_STATUS_SENDING : SPEECH_STATUS_GATEWAY_ERROR;
 }
 
+MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry)
+{
+    MessageReceive_t result = Messages_Receive(&app->messages, entry);
+    if (result == MESSAGE_ACCEPTED)
+        app->message_notice = entry->type;
+    return result;
+}
+
+bool App_MessagePlay(App_t *app, bool repeat)
+{
+    const Message_t *entry = repeat ? Messages_Last(&app->messages) : Messages_Next(&app->messages);
+    if (!entry || Messages_Current(&app->messages) || !entry->audio_id[0])
+        return false;
+    uint32_t attempt = Messages_Start(&app->messages, entry->id);
+    if (!attempt)
+        return false;
+    if (!Audio_PlayMessage(attempt, entry->audio_id)) {
+        Messages_Stop(&app->messages, attempt);
+        return false;
+    }
+    app->message_error = false;
+    return true;
+}
+
+bool App_MessageStop(App_t *app)
+{
+    return Messages_Current(&app->messages) && Audio_StopMessage(app->messages.attempt);
+}
+
+/* Результат аудиозадачи принадлежит только тому запуску, который еще открыт. */
+static void UpdateMessages(App_t *app)
+{
+    if (Messages_Current(&app->messages) && app->audio.message_attempt == app->messages.attempt) {
+        if (app->audio.message_status == AUDIO_MESSAGE_FINISHED)
+            app->message_actions = Messages_Finish(&app->messages, app->audio.message_attempt);
+        else if (app->audio.message_status == AUDIO_MESSAGE_INTERRUPTED || app->audio.message_status == AUDIO_MESSAGE_ERROR) {
+            Messages_Stop(&app->messages, app->audio.message_attempt);
+            app->message_error = app->audio.message_status == AUDIO_MESSAGE_ERROR;
+        }
+    }
+    if (!app->pet_face_visible || app->message_notice == SPEECH_MESSAGE_AUTO ||
+        Messages_Current(&app->messages) || app->alarms.ringing || app->audio.mode != AUDIO_QUIET)
+        return;
+    SpeechMessageKind_t kind = app->message_notice;
+    app->message_notice = SPEECH_MESSAGE_AUTO;
+    if (!Night(app) && !app->settings.dnd)
+        Contact(app, kind == SPEECH_MESSAGE_WISH ? PET_LOVE : PET_HAPPY, SOUND_JOY, false);
+}
+
 /* Подтвержденный текст выбирает действие через обычные прикладные команды. */
 static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command)
 {
@@ -736,5 +785,6 @@ void App_Update(App_t *app, bool face_visible)
     UpdateAlarms(app, now);
     if (Pomodoro_Update(&app->pomodoro, now))
         PomodoroNotice(app, now);
+    UpdateMessages(app);
     Audio_PetState(HeldVoice(app, now), PetSounds(app), face_visible && app->pet.mood == PET_SLEEP);
 }
