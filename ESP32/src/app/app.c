@@ -31,7 +31,7 @@ static bool PetSounds(const App_t *app)
 /* Уведомление таймера управляется общей громкостью */
 static void Effect(App_t *app, Sound_t sound)
 {
-    if (sound == SOUND_TIMER || (sound != SOUND_NONE && PetSounds(app)))
+    if (sound == SOUND_TIMER || (sound != SOUND_NONE && app->pet_face_visible && PetSounds(app)))
         Audio_Command(AUDIO_CHIME, sound);
 }
 
@@ -314,7 +314,10 @@ static void PomodoroNotice(App_t *app, int64_t now)
         return;
     if (app->pet.mood == PET_IDLE && !app->pet.tracking)
         Pet_React(&app->pet, PET_WINK, now, false);
-    Effect(app, app->pomodoro.phase == POMODORO_WORK ? SOUND_WAKE : SOUND_DROWSY);
+    if (app->pet_face_visible)
+        Effect(app, app->pomodoro.phase == POMODORO_WORK ? SOUND_WAKE : SOUND_DROWSY);
+    else if (PetSounds(app))
+        Audio_Command(AUDIO_NOTICE, app->settings.values[SET_VOLUME]);
 }
 
 void App_PomodoroToggle(App_t *app)
@@ -644,6 +647,8 @@ static void LookAtSound(App_t *app, SoundBearing_t bearing, int64_t now, bool st
 /* Обслуживает все события без ожидания периферии */
 void App_Update(App_t *app, bool face_visible)
 {
+    app->pet_face_visible = face_visible;
+    Audio_PetFace(face_visible);
     int64_t now = App_Now();
     bool ready = app->audio.ready;
     uint32_t previous_look = app->audio.look_serial;

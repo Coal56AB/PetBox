@@ -115,6 +115,7 @@ enum { PROBE_IDLE, PROBE_PENDING, PROBE_DONE };
 static Sound_t sound;
 static PetVoice_t voice;
 static atomic_int pet_state;
+static atomic_bool pet_on_face; // Фоновые реакции звучат только на обычном лице
 static atomic_bool pet_sleeping;
 static int observed_pet_state;
 static Sound_t pending_held;
@@ -311,6 +312,7 @@ static void Stop(void)
     state.personal_playing = false;
     state.speech_playing = false;
     state.speech_reply = false;
+    state.speech_output_level = 0;
     replay_samples = NULL;
     position = 0;
 }
@@ -655,7 +657,9 @@ static void StartPet(Sound_t effect, bool held)
 /* Между блоками действует только последнее состояние жеста */
 static void ApplyPetState(void)
 {
-    int desired = atomic_load_explicit(&pet_state, memory_order_relaxed);
+    bool on_face = atomic_load_explicit(&pet_on_face, memory_order_relaxed);
+    int desired = on_face ?
+        atomic_load_explicit(&pet_state, memory_order_relaxed) : PET_MUTED;
     if (desired != observed_pet_state) {
         observed_pet_state = desired;
         pending_held = SOUND_NONE;
@@ -664,7 +668,7 @@ static void ApplyPetState(void)
             bool laugh_priority = desired == SOUND_GIGGLE &&
                 (sound == SOUND_CURIOSITY || sound == SOUND_SURPRISE || sound == SOUND_WINK || sound == SOUND_PURR);
             if (voice.loop || desired == PET_MUTED || laugh_priority)
-                PetVoice_End(&voice, laugh_priority || (sound == SOUND_GIGGLE && desired != SOUND_NONE));
+                PetVoice_End(&voice, !on_face || laugh_priority || (sound == SOUND_GIGGLE && desired != SOUND_NONE));
         }
         if (desired > SOUND_NONE && (state.mode == AUDIO_QUIET || voice.pcm))
             pending_held = desired;
@@ -688,7 +692,8 @@ static bool PlaybackBlocked(void)
 static void RequestPet(Sound_t effect, int64_t queued_us)
 {
     int64_t now = Now();
-    if (atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED ||
+    if (!atomic_load_explicit(&pet_on_face, memory_order_relaxed) ||
+        atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED ||
         now - queued_us > PET_EVENT_MAX_US)
         return;
 
@@ -995,6 +1000,7 @@ static void FinishPlayback(bool error)
 {
     bool advance = !error && state.mode == AUDIO_MUSIC && !music.radio && state.play_order != PLAY_ORDER_SINGLE;
     bool wink = pending_wink && !error && !PlaybackBlocked() &&
+        atomic_load_explicit(&pet_on_face, memory_order_relaxed) &&
         atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
     state.error = error;
     Stop();
@@ -1149,7 +1155,8 @@ static void Command(Request_t request)
         if (request.command == AUDIO_VOLUME)
             volume = request.value;
         cue_volume = request.value;
-        cue_left = cue_volume && state.mode != AUDIO_RECORD && state.mode != AUDIO_SPEECH ? CUE_FRAMES : 0;
+        bool audible = request.command == AUDIO_NOTICE || atomic_load_explicit(&pet_on_face, memory_order_relaxed);
+        cue_left = audible && cue_volume && state.mode != AUDIO_RECORD && state.mode != AUDIO_SPEECH ? CUE_FRAMES : 0;
         return;
     }
     if (request.command == AUDIO_SENSITIVITY) {
@@ -1448,8 +1455,11 @@ static void PlayBlock(void)
         LevelReplay(count);
     /* Неполный хвост дополняется тишиной перед анализом уровня */
     memset(mono + count, 0, (BLOCK - count) * sizeof(*mono));
-    Analyze(Acoustics_Measure(mono, BLOCK), false);
+    AcousticBlock_t measured = Acoustics_Measure(mono, BLOCK);
+    Analyze(measured, false);
     state.error = !WritePlayback(mono, track_fade) || failed;
+    if (state.speech_reply || state.speech_playing)
+        state.speech_output_level = state.error ? 0 : measured.peak * volume / 32768;
     if (ended || state.error)
         FinishPlayback(state.error);
 }
@@ -1590,7 +1600,7 @@ static void AudioTask(void *context)
             pending_wink = false;
         if ((state.mode == AUDIO_SPEECH || state.speech_reply || state.personal_playing) && (ringing || timer_signal))
             Stop();
-        if (state.speech_reply && (!volume || observed_pet_state == PET_MUTED))
+        if (state.speech_reply && (!volume || atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED))
             Stop();
         if (ringing || timer_signal || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH)
             cue_left = 0;
@@ -1721,6 +1731,11 @@ void Audio_PetState(Sound_t held, bool enabled, bool sleeping)
         atomic_store_explicit(&pet_state, desired, memory_order_relaxed);
     if (atomic_load_explicit(&pet_sleeping, memory_order_relaxed) != sleeping)
         atomic_store_explicit(&pet_sleeping, sleeping, memory_order_relaxed);
+}
+
+void Audio_PetFace(bool visible)
+{
+    atomic_store_explicit(&pet_on_face, visible, memory_order_relaxed);
 }
 
 /* Только рабочая задача меняет исходный снимок */

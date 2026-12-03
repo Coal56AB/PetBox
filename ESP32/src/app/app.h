@@ -12,6 +12,7 @@ typedef struct {
     Settings_t settings;       // Текущие параметры
     Sensors_t sensors;         // Снимок RTC и измерений
     AudioStatus_t audio;       // Снимок звукового тракта
+    bool pet_face_visible;     // Экран разрешает фоновые реакции питомца
     SpeechStatus_t speech_report; // Состояние отправки и разбора фразы
     char speech_answer[SPEECH_GATEWAY_TEXT_BYTES]; // Короткий ответ шлюза, UTF-8 по позиции байта
     uint32_t speech_serial;    // Номер последнего запроса голосового шлюза

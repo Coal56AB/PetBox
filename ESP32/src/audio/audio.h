@@ -40,6 +40,7 @@ typedef struct {
     unsigned speech_ms;       // Длительность выделенной фразы, мс
     bool speech_playing;       // Идет прослушивание фразы
     bool speech_reply;         // Звучит готовый ответ питомца
+    unsigned speech_output_level; // Пик отправленного речевого PCM с громкостью, 0-100
     bool speech_gateway;       // На карте задан адрес голосового шлюза
     uint32_t speech_request;    // Последняя обработанная команда отправки
     bool speech_sent;          // Буфер последней отправки принят работником
@@ -71,6 +72,8 @@ bool Audio_Command(AudioCommand_t command, int value);
 bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind);
 /* Передает актуальное состояние долгой реакции и разрешение звуков питомца */
 void Audio_PetState(Sound_t held, bool enabled, bool sleeping);
+/* Разрешает фоновые вокализации на обычном лице. */
+void Audio_PetFace(bool visible);
 /* Передает уровень непрерывного уведомления будильника, 0-100 процентов */
 void Audio_Alarm(unsigned volume);
 /* Копирует согласованный снимок состояния */
