@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -52,6 +53,8 @@ CONVERSATION_LIMIT = 8
 CONVERSATION_TURNS = 2
 CONVERSATION_INPUT_CHARS = 512
 CONVERSATION_TOKEN = re.compile(r"[0-9a-f]{32}")
+DEVICE_KEY = re.compile(r"[A-Za-z0-9._~-]{32,128}")
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 LOCAL_INFO_HEADER = "X-PetBox-Local-Info"
 LOCAL_PLACE_HEADER = "X-PetBox-Place"
 LOCAL_DATE_HEADER = "X-PetBox-Date"
@@ -853,6 +856,17 @@ class SpeechHandler(BaseHTTPRequestHandler):
             self.server.conversations.remember(token, history, transcript, answer)
 
     def do_POST(self):
+        expected = getattr(self.server, "device_auth", None)
+        values = self.headers.get_all("Authorization", [])
+        if expected is not None and (len(values) != 1 or
+                not secrets.compare_digest(values[0].encode("latin1"), expected)):
+            self.close_connection = True
+            try:
+                self.send_payload(401, b'{"error":"device_auth_required"}', "application/json",
+                                  (("WWW-Authenticate", 'Basic realm="PetBox Voice"'),))
+            except OSError:
+                pass
+            return
         monitor = getattr(self.server, "monitor", None)
         if monitor is not None:
             started = time.monotonic()
@@ -898,6 +912,15 @@ def main(path):
     host = ipaddress.IPv4Address(listen.get("host", "127.0.0.1"))
     if not any(host in network for network in LAN_NETWORKS):
         raise ValueError("listen.host должен быть явным частным адресом или loopback")
+    device_auth = None
+    if "device_key_env" in config:
+        key_env = config["device_key_env"]
+        if not isinstance(key_env, str) or not ENV_NAME.fullmatch(key_env):
+            raise ValueError("device_key_env должен содержать имя переменной окружения")
+        key = os.getenv(key_env, "")
+        if not DEVICE_KEY.fullmatch(key):
+            raise ValueError(f"В окружении отсутствует допустимый ключ устройства {key_env}")
+        device_auth = b"Basic " + base64.b64encode(("petbox:" + key).encode("ascii"))
     cloud_config = config.get("cloud")
     if cloud_config is not None and not isinstance(cloud_config, dict):
         raise ValueError("cloud должен содержать объект настроек")
@@ -931,6 +954,7 @@ def main(path):
         endpoint, model, tts_command = None, cloud.chat_model, None
     with VoiceServer((str(host), int(listen.get("port", 9443))), SpeechHandler) as server:
         server.tls = context
+        server.device_auth = device_auth
         server.cloud = cloud
         server.vosk_model = vosk_model
         server.recognizer_factory = KaldiRecognizer

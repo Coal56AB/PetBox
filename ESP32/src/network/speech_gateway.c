@@ -30,6 +30,7 @@ typedef struct {
     unsigned conversation_epoch; // Номер открытого диалога при передаче
     char url[SPEECH_GATEWAY_URL_BYTES]; // UTF-8 адрес до 255 байт
     const char *ca_pem; // Постоянный PEM с карты или NULL для встроенных корней
+    const char *key; // Постоянный пароль с карты или NULL для локального шлюза
 } SpeechJob_t;
 
 static QueueHandle_t jobs;                    // Вход одного сетевого владельца
@@ -210,6 +211,16 @@ static size_t PackCatalog(AudioMusicCatalog_t *catalog, char *wire, size_t capac
     return used;
 }
 
+/* Все голосовые запросы используют один ключ устройства при его наличии. */
+static NetworkHttpsResult_t PostSpeech(const SpeechJob_t *job, const NetworkHttpsPayload_t *payload,
+    char *body, size_t capacity, size_t *received, int *status)
+{
+    if (!job->key)
+        return NetworkHttps_Post(job->url, payload, body, capacity, received, status);
+    const NetworkHttpsAuth_t auth = { .username = "petbox", .password = job->key };
+    return NetworkHttps_SendAuth(job->url, false, &auth, payload, body, capacity, received, status);
+}
+
 /* Сетевой поток собирает WAV и необязательный снимок плеера. */
 static void SpeechTask(void *context)
 {
@@ -289,14 +300,14 @@ static void SpeechTask(void *context)
             result.result = NETWORK_HTTPS_TRANSPORT_ERROR;
         else if (job.streaming || Wav_MakeHeader(header, job.samples)) {
             Network_SpeechActive(true);
-            result.result = NetworkHttps_Post(job.url, &payload, body, body_capacity, &received, &status);
+            result.result = PostSpeech(&job, &payload, body, body_capacity, &received, &status);
             // После перезапуска шлюз просит снимок заново для этой же записи.
             if (!job.streaming && unchanged && result.result == NETWORK_HTTPS_HTTP_ERROR && status == 409 && !Canceled(&job)) {
                 unchanged = false;
                 voice = full;
                 voice.conversation = "new";
                 payload.suffix_size = catalog_size;
-                result.result = NetworkHttps_Post(job.url, &payload, body, body_capacity, &received, &status);
+                result.result = PostSpeech(&job, &payload, body, body_capacity, &received, &status);
             }
             Network_SpeechActive(false);
         }
@@ -391,7 +402,7 @@ static bool InitGateway(void)
     return false;
 }
 
-static bool Submit(const char *url, const char *ca_pem, uint32_t request, int16_t *allocation,
+static bool Submit(const char *url, const char *ca_pem, const char *key, uint32_t request, int16_t *allocation,
     unsigned offset, unsigned samples, SpeechMessageKind_t kind, bool music_only, bool streaming)
 {
     if (!url || !request || request > INT32_MAX || (!streaming && (!allocation || !samples || samples > (UINT32_MAX - 36) / 2)) ||
@@ -420,7 +431,7 @@ static bool Submit(const char *url, const char *ca_pem, uint32_t request, int16_
             .request = request, .allocation = allocation, .offset = offset, .samples = samples,
             .kind = kind, .music_only = music_only, .streaming = streaming,
             .conversation_epoch = atomic_load_explicit(&conversation_epoch, memory_order_acquire),
-            .ca_pem = ca_pem
+            .ca_pem = ca_pem, .key = key
         };
         memcpy(job.url, url, length + 1);
         if (xQueueSend(jobs, &job, 0) == pdTRUE)
@@ -430,16 +441,16 @@ static bool Submit(const char *url, const char *ca_pem, uint32_t request, int16_
     return false;
 }
 
-bool SpeechGateway_Start(const char *url, const char *ca_pem, uint32_t request, int16_t *allocation,
+bool SpeechGateway_Start(const char *url, const char *ca_pem, const char *key, uint32_t request, int16_t *allocation,
     unsigned offset, unsigned samples, SpeechMessageKind_t kind)
 {
-    return Submit(url, ca_pem, request, allocation, offset, samples, kind, false, false);
+    return Submit(url, ca_pem, key, request, allocation, offset, samples, kind, false, false);
 }
 
-bool SpeechGateway_BeginStream(const char *url, const char *ca_pem, uint32_t request)
+bool SpeechGateway_BeginStream(const char *url, const char *ca_pem, const char *key, uint32_t request)
 {
     return atomic_load_explicit(&stream_supported, memory_order_acquire) &&
-        Submit(url, ca_pem, request, NULL, 0, 0, SPEECH_MESSAGE_AUTO, false, true);
+        Submit(url, ca_pem, key, request, NULL, 0, 0, SPEECH_MESSAGE_AUTO, false, true);
 }
 
 bool SpeechGateway_FeedStream(uint32_t request, const int16_t *pcm, unsigned samples)
@@ -457,10 +468,10 @@ void SpeechGateway_EndStream(uint32_t request)
         atomic_store_explicit(&stream_finished, true, memory_order_release);
 }
 
-bool SpeechGateway_Music(const char *url, const char *ca_pem, uint32_t request,
+bool SpeechGateway_Music(const char *url, const char *ca_pem, const char *key, uint32_t request,
     int16_t *allocation, unsigned samples)
 {
-    return Submit(url, ca_pem, request, allocation, 0, samples, SPEECH_MESSAGE_MESSAGE, true, false);
+    return Submit(url, ca_pem, key, request, allocation, 0, samples, SPEECH_MESSAGE_MESSAGE, true, false);
 }
 
 void SpeechGateway_Cancel(uint32_t request)

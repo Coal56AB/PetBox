@@ -116,6 +116,23 @@ class SpeechStreamTest(unittest.TestCase):
         self.assertEqual(payload, b"MUSIC SELECT 23 1")
         self.assertEqual(self.chunks, [b"\x01\x00\x02\x00"] * 2)
 
+    def test_protected_gateway_rejects_before_reading_and_accepts_board(self):
+        headers = b"Authorization: Basic cGV0Ym94OmZpeHR1cmU=\r\n"
+        self.server.device_auth = b"Basic cGV0Ym94OmZpeHR1cmU="
+        for bad in (b"", b"Authorization: Bearer wrong\r\n", headers + headers):
+            with self.subTest(headers=bad):
+                link = self.request(bad)
+                response, payload = self.response(link)
+                self.assertEqual(response.status, 401)
+                self.assertEqual(json.loads(payload)["error"], "device_auth_required")
+        self.assertFalse(self.started_recognition.is_set())
+        self.assertEqual(self.server.monitor.snapshot()["events"], [])
+        link = self.request(headers)
+        link.sendall(b"4\r\n\x01\x00\x02\x00\r\n0\r\n\r\n")
+        response, payload = self.response(link)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(payload.decode(), "запусти таймер")
+
     def test_stream_keeps_only_prefix_for_monitor(self):
         link = self.request()
         with patch.object(gateway, "STREAM_RECORD_BYTES", 4):

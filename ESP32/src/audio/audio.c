@@ -131,6 +131,7 @@ static char personal_note[PERSONAL_NOTE_BYTES + 1]; // Байты UTF-8 по п�
 static const char personal_audio_path[] = "/sd/PETBOX/NOTE.WAV";
 static char speech_url[SPEECH_GATEWAY_URL_BYTES]; // Адрес из VOICE.URL, байты UTF-8
 static const char *speech_ca; // Доверенный PEM из VOICE.CRT живет до выключения
+static const char *speech_key; // Необязательный пароль VOICE.KEY живет до выключения
 static bool last_in_ram;
 static unsigned last_recorded_ms;
 static unsigned alarm_left;
@@ -885,7 +886,7 @@ static void SendSpeech(uint32_t request, SpeechMessageKind_t kind)
     if (!state.speech_gateway || state.speech_status != SPEECH_STATUS_READY ||
         state.speech_playing || !speech_pcm)
         return;
-    state.speech_sent = SpeechGateway_Start(speech_url, speech_ca, request, speech_pcm,
+    state.speech_sent = SpeechGateway_Start(speech_url, speech_ca, speech_key, request, speech_pcm,
         speech.begin * BLOCK, (speech.end - speech.begin) * BLOCK, kind);
     if (state.speech_sent) {
         speech_pcm = NULL;
@@ -1729,7 +1730,7 @@ static void CaptureSpeech(AcousticBlock_t block)
         if (wake_stream_candidate) {
             uint32_t request = wake_stream_candidate;
             wake_stream_candidate = 0;
-            if (SpeechGateway_BeginStream(speech_url, speech_ca, request)) {
+            if (SpeechGateway_BeginStream(speech_url, speech_ca, speech_key, request)) {
                 streaming_speech = request;
                 state.speech_request = state.speech_stream_request = request;
                 state.speech_sent = true;
@@ -1814,7 +1815,7 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled)
             if (++music_voice_serial > INT32_MAX)
                 music_voice_serial = UINT32_C(0x40000000);
             unsigned frames = (music_phrase_blocks - music_phrase_tail / 2) * BLOCK;
-            if (SpeechGateway_Music(speech_url, speech_ca, music_voice_serial, music_phrase, frames))
+            if (SpeechGateway_Music(speech_url, speech_ca, speech_key, music_voice_serial, music_phrase, frames))
                 state.music_command_request = music_voice_serial;
             else
                 heap_caps_free(music_phrase);
@@ -2126,6 +2127,22 @@ static char *ReadServiceConfig(const char *path, size_t limit)
     return text;
 }
 
+/* Ключ устройства содержит ASCII и допускает завершающий перевод строки. */
+static char *ReadServiceKey(const char *path)
+{
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+    char *key = ReadServiceConfig(path, 130);
+    if (!key)
+        return NULL;
+    size_t length = strlen(key);
+    while (length && (key[length - 1] == '\r' || key[length - 1] == '\n'))
+        key[--length] = 0;
+    if (length >= 32 && length <= 128 && strspn(key, alphabet) == length)
+        return key;
+    heap_caps_free(key);
+    return NULL;
+}
+
 /* Пара и ее CA остаются на карте и не попадают в общий образ. */
 static void LoadMessageConfig(void)
 {
@@ -2150,7 +2167,7 @@ static void LoadRemoteSettingsConfig(void)
     heap_caps_free(config);
 }
 
-/* Адрес и доверие голосового шлюза читаются один раз с карты владельца. */
+/* Адрес, сертификат и ключ голосового шлюза читаются один раз с карты владельца. */
 static void LoadSpeechConfig(void)
 {
     FILE *config = fopen("/sd/VOICE.URL", "rb");
@@ -2160,10 +2177,18 @@ static void LoadSpeechConfig(void)
     fclose(config);
     if (!valid)
         return;
+    static const char key_path[] = "/sd/VOICE.KEY"; // Необязательный пароль устройства
+    char *key = ReadServiceKey(key_path);
+    struct stat status;
+    if (!key && (stat(key_path, &status) == 0 || errno != ENOENT))
+        return;
     static const char ca_path[] = "/sd/VOICE.CRT"; // Необязательный PEM с корнем локального сервера
     speech_ca = ReadServiceConfig(ca_path, SPEECH_GATEWAY_CA_BYTES);
-    struct stat status;
     state.speech_gateway = speech_ca || (stat(ca_path, &status) != 0 && errno == ENOENT);
+    if (state.speech_gateway)
+        speech_key = key;
+    else
+        heap_caps_free(key);
 }
 
 /* Одноразово читает адрес и отдельный секрет устройства с карты. */
@@ -2177,12 +2202,9 @@ static void LoadHostedMusicConfig(void)
     fclose(file);
     if (!valid)
         return;
-    char *key = ReadServiceConfig("/sd/MUSIC.KEY", 130);
+    char *key = ReadServiceKey("/sd/MUSIC.KEY");
     if (!key)
         return;
-    size_t length = strlen(key);
-    while (length && (key[length - 1] == '\r' || key[length - 1] == '\n'))
-        key[--length] = 0;
     char *ca = ReadServiceConfig("/sd/MUSIC.CRT", SPEECH_GATEWAY_CA_BYTES);
     if (!HostedMusic_Start(url, key, ca))
         heap_caps_free(ca);

@@ -424,7 +424,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     body[0] = '\0';
     if (!received || !http_status || !ValidUrl(url) ||
         (method != HTTP_METHOD_GET && !ValidPayload(payload)) ||
-        (payload && payload->stream && (method != HTTP_METHOD_POST || auth)) ||
+        (payload && payload->stream && method != HTTP_METHOD_POST) ||
         (auth && (!auth->username || !auth->username[0] || strchr(auth->username, ':') ||
             !auth->password || !auth->password[0])))
         return NETWORK_HTTPS_INVALID_ARGUMENT;

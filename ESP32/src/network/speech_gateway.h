@@ -36,15 +36,15 @@ typedef struct {
     uint32_t samples; // Число отсчетов PCM16 на 16 кГц
 } SpeechGatewayReply_t;
 
-/* Работник принимает буфер PCM16. Необязательный PEM доступен до конца работы прошивки. */
-bool SpeechGateway_Start(const char *url, const char *ca_pem, uint32_t request, int16_t *allocation,
+/* Работник принимает буфер PCM16. Необязательные PEM и ключ доступны до выключения. */
+bool SpeechGateway_Start(const char *url, const char *ca_pem, const char *key, uint32_t request, int16_t *allocation,
     unsigned offset, unsigned samples, SpeechMessageKind_t kind);
 /* Поток доступен после подтверждения шлюзом в предыдущем ответе. */
-bool SpeechGateway_BeginStream(const char *url, const char *ca_pem, uint32_t request);
+bool SpeechGateway_BeginStream(const char *url, const char *ca_pem, const char *key, uint32_t request);
 bool SpeechGateway_FeedStream(uint32_t request, const int16_t *pcm, unsigned samples);
 void SpeechGateway_EndStream(uint32_t request);
 /* Общая очередь принимает PCM16 от первого отсчёта и всегда освобождает его после успешной передачи владения. */
-bool SpeechGateway_Music(const char *url, const char *ca_pem, uint32_t request,
+bool SpeechGateway_Music(const char *url, const char *ca_pem, const char *key, uint32_t request,
     int16_t *allocation, unsigned samples);
 /* Отмечает отмену текущей отправки, сохраняя занятый слот до закрытия клиента. */
 void SpeechGateway_Cancel(uint32_t request);
