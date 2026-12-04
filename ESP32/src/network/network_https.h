@@ -33,6 +33,7 @@ typedef struct {
     const char *weather_at; // Метка свежих условий в секундах UTC либо NULL
     const char *name; // Имя колонки в процентном кодировании либо NULL
     const char *state; // Режим передачи снимка full, same либо NULL
+    const char *recovery; // Готовность восстановить снимок, токен отложенной реплики либо NULL
     char response_state[3]; // Подтверждение снимка ok либо пустая строка
     char response_stream[6]; // Поддержка pcm16 либо пустая строка
     char response_reply[6]; // Подтверждение потока ответа pcm16 либо пустая строка

@@ -9,6 +9,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -58,6 +59,19 @@ class SpeechStreamTest(unittest.TestCase):
         self.addCleanup(response.close)
         response.begin()
         return response, response.read()
+
+    def recovery_request(self, token, body=b"", extra=b""):
+        link = socket.create_connection(self.server.server_address, timeout=4)
+        self.addCleanup(link.close)
+        headers = (b"X-PetBox-Voice-Recover: " + token.encode("ascii") + b"\r\n" +
+                   b"X-PetBox-Voice-State: full\r\nX-PetBox-Conversation: new\r\n" +
+                   b"X-PetBox-Reply: pcm16\r\nX-PetBox-Reply-Limit: 60\r\n" +
+                   b"X-PetBox-Voice-Type: wish\r\nContent-Length: " + str(len(body)).encode("ascii") +
+                   b"\r\n" + extra)
+        link.sendall(b"POST /speech HTTP/1.1\r\nHost: localhost\r\n" +
+                     b"Content-Type: " + gateway.STREAM_RECOVER_MEDIA.encode("ascii") + b"\r\n" +
+                     headers + b"\r\n" + body)
+        return link
 
     def test_recognition_starts_before_end_and_reply_keeps_command(self):
         link = self.request(b"X-PetBox-Reply: pcm16\r\n")
@@ -216,6 +230,106 @@ class SpeechStreamTest(unittest.TestCase):
             followup = self.request(headers)
             followup.sendall(b"4\r\n\x01\x00\x02\x00\r\n0\r\n\r\n")
             self.assertEqual(self.response(followup)[1], b"MUSIC SELECT 23 1")
+
+    def test_stream_state_recovery_reuses_transcript_and_catalog_after_gateway_restart(self):
+        conversation = "2" * 32
+        catalog_wire = b"23;0;0;0\nFirst\x00Second\x00"
+        self.server.conversations.snapshots[conversation] = (
+            120, Message(), gateway.parse_context(catalog_wire))
+        self.server.conversations.snapshots.clear()  # Имитирует потерю RAM при рестарте шлюза.
+        self.server.recognizer_factory.return_value.FinalResult.return_value = (
+            '{"text":"расскажи короткую сказку"}'
+        )
+        self.server.llama_endpoint = None
+        self.server.llama_model = "test"
+        self.server.tts_command = ["test"]
+        answer_pcm = b"\x00\x80\xff\x7f" * 800
+        stream_headers = (b"X-PetBox-Reply: pcm16\r\nX-PetBox-Reply-Limit: 60\r\n" +
+                          b"X-PetBox-Voice-Type: wish\r\nX-PetBox-Voice-State: same\r\n" +
+                          b"X-PetBox-Voice-Recover: 1\r\n" +
+                          f"X-PetBox-Conversation: {conversation}\r\n".encode())
+        with patch.object(gateway, "generate_answer", return_value="Жил кот.") as model, \
+                patch.object(gateway, "synthesize", return_value=(gateway.pcm_wav(answer_pcm), 1)) as synth:
+            link = self.request(stream_headers)
+            link.sendall(b"4\r\n\x01\x00\x02\x00\r\n0\r\n\r\n")
+            response, payload = self.response(link)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Content-Type"), "text/plain")
+            self.assertRegex(payload.decode("ascii"), r"^VOICE STATE REQUIRED [0-9a-f]{32}$")
+            recovery_token = payload.decode("ascii").rsplit(" ", 1)[1]
+            self.assertEqual(self.chunks, [b"\x01\x00\x02\x00"])
+            self.assertFalse(model.called)
+            self.assertFalse(synth.called)
+            resume_headers = (f"X-PetBox-Music-Context: {len(catalog_wire)}\r\n" +
+                              "X-PetBox-Name: %D0%A0%D1%8B%D0%B6%D0%B8%D0%BA\r\n").encode("ascii")
+            resumed, result = self.response(self.recovery_request(recovery_token, catalog_wire, resume_headers))
+            self.assertEqual(resumed.status, 200)
+            self.assertEqual(resumed.getheader("Content-Type"), gateway.REPLY_PCM_MEDIA)
+            self.assertEqual(resumed.getheader(gateway.VOICE_TYPE_HEADER), "wish")
+            self.assertEqual(resumed.getheader(gateway.VOICE_STATE_HEADER), "ok")
+            self.assertRegex(resumed.getheader(gateway.CONVERSATION_HEADER), r"^[0-9a-f]{32}$")
+            self.assertEqual(result, answer_pcm)
+            self.assertEqual(self.chunks, [b"\x01\x00\x02\x00"])
+            model.assert_called_once()
+            synth.assert_called_once_with(["test"], "Жил кот.")
+            self.assertEqual(self.server.conversations.snapshots[
+                resumed.getheader(gateway.CONVERSATION_HEADER)][2], gateway.parse_context(catalog_wire))
+            deadline = time.monotonic() + 2
+            while len(self.server.monitor.snapshot()["events"]) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            original_event, resumed_event = self.server.monitor.snapshot()["events"]
+            self.assertEqual(original_event["transcript"], "расскажи короткую сказку")
+            self.assertEqual(original_event["route"], "state_recovery")
+            self.assertTrue(resumed_event["pcm_recovery"])
+            self.assertEqual(resumed_event["transcript"], "расскажи короткую сказку")
+
+    def test_stream_without_recovery_opt_in_keeps_missing_state_409(self):
+        token = "5" * 32
+        headers = (b"X-PetBox-Voice-State: same\r\n" +
+                   f"X-PetBox-Conversation: {token}\r\n".encode())
+        link = self.request(headers)
+        link.sendall(b"4\r\n\x01\x00\x02\x00\r\n0\r\n\r\n")
+        response, payload = self.response(link)
+        self.assertEqual(response.status, 409)
+        self.assertEqual(json.loads(payload), {"error": "voice_state_missing"})
+        self.assertFalse(self.server.conversations.recoveries)
+
+    def test_recovery_requires_auth_expires_and_is_single_use(self):
+        auth = "Basic cGV0Ym94OmZpeHR1cmU="
+        self.server.device_auth = auth.encode("ascii")
+        token = self.server.conversations.retain_recovery("расскажи короткую сказку", "wish")
+
+        unauthorized = self.recovery_request(token)
+        response, _ = self.response(unauthorized)
+        self.assertEqual(response.status, 401)
+        self.assertIn(token, self.server.conversations.recoveries)
+
+        expired = "3" * 32
+        self.server.conversations.recoveries[expired] = (0, "старый текст", "message")
+        headers = b"Authorization: " + auth.encode("ascii") + b"\r\n"
+        response, _ = self.response(self.recovery_request(expired, extra=headers))
+        self.assertEqual(response.status, 409)
+        self.assertNotIn(expired, self.server.conversations.recoveries)
+
+        malformed = "6" * 32
+        self.server.conversations.recoveries[malformed] = (time.monotonic() + 30, "текст", "message")
+        context_header = b"X-PetBox-Music-Context: 3\r\n"
+        response, _ = self.response(self.recovery_request(malformed, b"bad", headers + context_header))
+        self.assertEqual(response.status, 400)
+        self.assertIn(malformed, self.server.conversations.recoveries)
+
+        valid = "4" * 32
+        self.server.conversations.recoveries[valid] = (time.monotonic() + 30, "расскажи сказку", "wish")
+        self.server.llama_endpoint = None
+        self.server.llama_model = "test"
+        self.server.tts_command = ["test"]
+        with patch.object(gateway, "generate_answer", return_value="Жил кот."), \
+                patch.object(gateway, "synthesize", return_value=(gateway.pcm_wav(b"\x01\x00" * 160), 1)):
+            response, _ = self.response(self.recovery_request(valid, extra=headers))
+            self.assertEqual(response.status, 200)
+            self.assertNotIn(valid, self.server.conversations.recoveries)
+            replay, _ = self.response(self.recovery_request(valid, extra=headers))
+            self.assertEqual(replay.status, 409)
 
     def test_capability_probe_is_authenticated_and_keeps_journal_empty(self):
         auth = "Basic cGV0Ym94OmZpeHR1cmU="

@@ -160,9 +160,12 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
         const char *conversation = payload->voice->conversation;
         if (payload->voice->music_only && (conversation || payload->voice->local_info ||
             payload->voice->place || payload->voice->date || payload->voice->weather_at || payload->voice->name ||
-            payload->voice->state))
+            payload->voice->state || payload->voice->recovery))
             return false;
         if (payload->voice->state && strcmp(payload->voice->state, "full") && strcmp(payload->voice->state, "same"))
+            return false;
+        if (payload->voice->recovery && (payload->stream ?
+                strcmp(payload->voice->recovery, "1") : !NetworkHttps_VoiceToken(payload->voice->recovery)))
             return false;
         if (conversation && strcmp(conversation, "new") && !NetworkHttps_VoiceToken(conversation))
             return false;
@@ -374,6 +377,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             header = esp_http_client_set_header(client, "X-PetBox-Name", payload->voice->name);
         if (header == ESP_OK && payload->voice && payload->voice->state)
             header = esp_http_client_set_header(client, voice_state_header, payload->voice->state);
+        if (header == ESP_OK && payload->voice && payload->voice->recovery)
+            header = esp_http_client_set_header(client, "X-PetBox-Voice-Recover", payload->voice->recovery);
         if (header == ESP_OK && payload->pair_revision)
             header = esp_http_client_set_header(client, "X-PetBox-Pair-Revision", payload->pair_revision);
         if (header == ESP_OK && payload->suffix_size) {

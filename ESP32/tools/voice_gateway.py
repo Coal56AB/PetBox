@@ -37,6 +37,7 @@ CAPTURE_MAX_FRAMES = WAV_RATE * 21  # 20 с речи, предыстория и 
 CAPTURE_MAX_BYTES = CAPTURE_MAX_FRAMES * 2 + 1024
 STREAM_MEDIA = "application/vnd.petbox.pcm"
 STREAM_PROBE_MEDIA = "application/vnd.petbox.voice-probe"
+STREAM_RECOVER_MEDIA = "application/vnd.petbox.voice-recover"
 STREAM_CAPABILITY_HEADER = "X-PetBox-Voice-Stream"
 STREAM_READ_BYTES = 8192
 STREAM_MAX_SECONDS = 180
@@ -53,9 +54,13 @@ ANSWER_MAX_BYTES = 96
 MODEL_RESPONSE_MAX_BYTES = 8192
 CONVERSATION_HEADER = "X-PetBox-Conversation"
 VOICE_MODE_HEADER = "X-PetBox-Voice-Mode"
+VOICE_TYPE_HEADER = "X-PetBox-Voice-Type"
 VOICE_STATE_HEADER = "X-PetBox-Voice-State"
+VOICE_RECOVER_HEADER = "X-PetBox-Voice-Recover"
 CONVERSATION_TTL_SECONDS = 120
 CONVERSATION_LIMIT = 8
+VOICE_RECOVERY_TTL_SECONDS = 30
+VOICE_RECOVERY_LIMIT = 8
 CONVERSATION_TURNS = 2
 CONVERSATION_INPUT_CHARS = 1536
 CONVERSATION_TOKEN = re.compile(r"[0-9a-f]{32}")
@@ -366,6 +371,24 @@ class Conversations:
     def __init__(self):
         self.active = OrderedDict()
         self.snapshots = OrderedDict()
+        self.recoveries = OrderedDict()
+
+    def retain_recovery(self, transcript, kind, now=None):
+        now = time.monotonic() if now is None else now
+        self.expire(now)
+        token = secrets.token_hex(16)
+        while token in self.recoveries:
+            token = secrets.token_hex(16)
+        self.recoveries[token] = (now + VOICE_RECOVERY_TTL_SECONDS, transcript, kind)
+        self.recoveries.move_to_end(token)
+        while len(self.recoveries) > VOICE_RECOVERY_LIMIT:
+            self.recoveries.popitem(last=False)
+        return token
+
+    def consume_recovery(self, token, now=None):
+        now = time.monotonic() if now is None else now
+        self.expire(now)
+        return self.recoveries.pop(token, None)
 
     def resume(self, requested, started=None):
         if requested is None:
@@ -387,6 +410,9 @@ class Conversations:
             self.active.popitem(last=False)
         while self.snapshots and next(iter(self.snapshots.values()))[0] <= now:
             self.snapshots.popitem(last=False)
+        for token, recovery in tuple(self.recoveries.items()):
+            if recovery[0] <= now:
+                del self.recoveries[token]
 
     def synchronize(self, requested, mode, headers, catalog, started=None):
         now = time.monotonic()
@@ -751,13 +777,18 @@ class SpeechHandler(BaseHTTPRequestHandler):
         self.state_conversation = None
         if self.path != "/speech":
             fail(404, "not_found")
+        recover_values = self.headers.get_all(VOICE_RECOVER_HEADER, [None])
+        if len(recover_values) != 1:
+            fail(400, "invalid_voice_recovery")
+        recovering = self.headers.get_content_type() == STREAM_RECOVER_MEDIA
+        resumed = False
         pcm_reply = self.headers.get_all(REPLY_HEADER) == ["pcm16"]
         modes = self.headers.get_all(VOICE_MODE_HEADER, [None])
         if len(modes) != 1 or modes[0] not in (None, "music"):
             fail(400, "invalid_voice_mode")
         music = modes[0] == "music"
         self.trace_update(voice_mode="music" if music else "dialogue")
-        voice_types = self.headers.get_all("X-PetBox-Voice-Type", ["auto"])
+        voice_types = self.headers.get_all(VOICE_TYPE_HEADER, ["auto"])
         if len(voice_types) != 1 or voice_types[0] not in ("auto", "message", "wish"):
             fail(400, "invalid_voice_type")
         kind = voice_types[0]
@@ -774,15 +805,56 @@ class SpeechHandler(BaseHTTPRequestHandler):
                          int(contexts[0]) > CONTEXT_BYTES):
             fail(400, "invalid_music_context")
         context_size = int(contexts[0]) if contexts else 0
-        if state_modes[0] == "same" and (contexts or any(name in self.headers for name in SNAPSHOT_HEADERS)):
-            fail(400, "invalid_voice_state")
-        stream = self.headers.get_content_type() == STREAM_MEDIA
-        capture_started = time.monotonic() if stream else None
+        catalog = None
+        if recovering:
+            if (not CONVERSATION_TOKEN.fullmatch(recover_values[0] or "") or music or
+                    requested[0] != "new" or state_modes[0] != "full" or not pcm_reply or
+                    self.headers.get_all("Content-Type", [None]) != [STREAM_RECOVER_MEDIA]):
+                fail(400, "invalid_voice_recovery")
+            lengths = self.headers.get_all("Content-Length", [])
+            if (self.headers.get_all("Transfer-Encoding", []) or len(lengths) != 1 or
+                    not re.fullmatch(r"[0-9]{1,8}", lengths[0])):
+                fail(400, "invalid_voice_recovery_body")
+            body_size = int(lengths[0])
+            if body_size != context_size or body_size > CONTEXT_BYTES:
+                fail(400, "invalid_voice_recovery_body")
+            body = self.rfile.read(body_size)
+            if len(body) != body_size:
+                fail(400, "incomplete_body")
+            if context_size:
+                try:
+                    catalog = parse_context(body)
+                except ValueError:
+                    fail(400, "invalid_music_context")
+            else:
+                catalog = None
+            recovery = self.server.conversations.consume_recovery(recover_values[0])
+            if recovery is None:
+                fail(409, "voice_recovery_missing")
+            _, transcript, kind = recovery
+            self.state_conversation, fact_headers, catalog = self.server.conversations.synchronize(
+                "new", "full", self.headers, catalog)
+            capture_started = time.monotonic()
+            self.recording_finished_at = capture_started
+            self.trace_update(pcm_recovery=True, transcript=transcript, request_bytes=body_size)
+            resumed = True
+            stream = False
+        else:
+            if recover_values[0] not in (None, "1"):
+                fail(400, "invalid_voice_recovery")
+            if recover_values[0] == "1" and self.headers.get_content_type() != STREAM_MEDIA:
+                fail(400, "invalid_voice_recovery")
+            if state_modes[0] == "same" and (contexts or any(name in self.headers for name in SNAPSHOT_HEADERS)):
+                fail(400, "invalid_voice_state")
+            stream = self.headers.get_content_type() == STREAM_MEDIA
+            capture_started = time.monotonic() if stream else None
         cloud = getattr(self.server, "cloud", None)
         gigaam = getattr(self.server, "gigaam", None)
         monitor = getattr(self.server, "monitor", None)
-        catalog = None
-        if stream:
+        fact_headers = self.headers
+        if resumed:
+            pass
+        elif stream:
             if not self.supports_pcm():
                 fail(415, "speech_stream_unsupported")
             transfer = self.headers.get_all("Transfer-Encoding", [])
@@ -808,12 +880,23 @@ class SpeechHandler(BaseHTTPRequestHandler):
                     fail(400, "invalid_music_context")
             if wav_duration(wav) > CAPTURE_MAX_FRAMES * 1000 // WAV_RATE:
                 fail(413, "phrase_too_long")
-        fact_headers = self.headers
-        if state_modes[0] is not None:
-            self.state_conversation, fact_headers, catalog = self.server.conversations.synchronize(
-                requested[0], state_modes[0], self.headers, catalog, capture_started)
+        if stream or resumed:
+            self.trace_update(transcript=transcript)
+        if not resumed and state_modes[0] is not None:
+            try:
+                self.state_conversation, fact_headers, catalog = self.server.conversations.synchronize(
+                    requested[0], state_modes[0], self.headers, catalog, capture_started)
+            except RequestError as error:
+                if (error.status == 409 and str(error) == "voice_state_missing" and stream and
+                        recover_values[0] == "1"):
+                    token = self.server.conversations.retain_recovery(transcript, kind)
+                    payload = ("VOICE STATE REQUIRED " + token).encode("ascii")
+                    self.trace_update(route="state_recovery", output="text")
+                    self.send_payload(200, payload, "text/plain")
+                    return
+                raise
         model_options = {"name": device_name(fact_headers), "cloud": cloud}
-        if not stream:
+        if not stream and not resumed:
             if monitor is not None:
                 monitor.capture(self.trace, wav)
             try:
@@ -828,7 +911,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
                     transcript = self.timed("recognition", cloud.recognize, wav)
             except (OSError, RuntimeError, TypeError, ValueError, KeyError):
                 fail(503, "stt_failed")
-        self.trace_update(transcript=transcript)
+            self.trace_update(transcript=transcript)
         command = direct_command(transcript, catalog) if catalog is not None else None
         if command:
             self.trace_update(route="command", answer=command, output="command")

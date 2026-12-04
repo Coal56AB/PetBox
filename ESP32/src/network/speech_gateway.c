@@ -69,6 +69,7 @@ static const char *const voice_types[] = { // Значения заголовк�
     [SPEECH_MESSAGE_MESSAGE] = "message",
     [SPEECH_MESSAGE_WISH] = "wish"
 };
+static const char recovery_prompt[] = "VOICE STATE REQUIRED "; // Префикс токена отложенной реплики
 
 typedef struct {
     char info[NETWORK_HTTPS_VOICE_LOCAL_BYTES]; // Время, температура и код условий
@@ -431,8 +432,12 @@ static void SpeechTask(void *context)
             .music_only = job.music_only,
         };
         NetworkHttpsVoiceHeaders_t voice = full;
-        if (unchanged)
-            voice = (NetworkHttpsVoiceHeaders_t){ .request = full.request, .conversation = conversation, .state = "same" };
+        if (unchanged) {
+            voice = (NetworkHttpsVoiceHeaders_t){
+                .request = full.request, .conversation = conversation, .state = "same",
+                .recovery = job.streaming ? "1" : NULL,
+            };
+        }
         NetworkHttpsPayload_t payload = {
             .content_type = job.streaming ? "application/vnd.petbox.pcm" : "audio/wav",
             .prefix = header,
@@ -467,11 +472,23 @@ static void SpeechTask(void *context)
             Network_SpeechActive(true);
             result.result = PostSpeech(&job, &payload, body, body_capacity, &received, &status);
             // После перезапуска шлюз просит снимок заново для этой же записи.
-            if (!job.streaming && unchanged && result.result == NETWORK_HTTPS_HTTP_ERROR && status == 409 && !Canceled(&job)) {
+            size_t prefix_size = sizeof(recovery_prompt) - 1; // Длина ASCII-префикса ответа, байты
+            bool retained = job.streaming && unchanged && result.result == NETWORK_HTTPS_OK && status == 200 &&
+                received == prefix_size + NETWORK_HTTPS_VOICE_CONVERSATION_BYTES - 1 &&
+                !memcmp(body, recovery_prompt, prefix_size) && NetworkHttps_VoiceToken(body + prefix_size);
+            bool retry_wav = !job.streaming && unchanged && result.result == NETWORK_HTTPS_HTTP_ERROR && status == 409;
+            if ((retained || retry_wav) && !Canceled(&job)) {
+                char recovery[NETWORK_HTTPS_VOICE_CONVERSATION_BYTES]; // Токен сохраняется отдельно от буфера ответа
                 unchanged = false;
                 voice = full;
                 voice.conversation = "new";
                 payload.suffix_size = catalog_size;
+                if (retained) {
+                    memcpy(recovery, body + prefix_size, sizeof(recovery));
+                    voice.recovery = recovery;
+                    payload.content_type = "application/vnd.petbox.voice-recover";
+                    payload.stream = NULL;
+                }
                 result.result = PostSpeech(&job, &payload, body, body_capacity, &received, &status);
             }
             Network_SpeechActive(false);
@@ -483,7 +500,7 @@ static void SpeechTask(void *context)
             if (result.result == NETWORK_HTTPS_OK) {
                 stream_from_reply = true;
                 atomic_store_explicit(&stream_supported, !strcmp(voice.response_stream, "pcm16"), memory_order_release);
-            } else if (job.streaming && status >= 400 && status < 500) {
+            } else if (job.streaming && (status == 400 || status == 415)) {
                 stream_from_reply = true;
                 atomic_store_explicit(&stream_supported, false, memory_order_release);
             }
