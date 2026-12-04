@@ -16,10 +16,11 @@ enum {
 };
 
 typedef struct {
-    uint32_t request; // Номер ручной отправки фразы
+    uint32_t request; // Номер отправки фразы
     NetworkHttpsResult_t result; // Итог запроса или проверки ответа
     SpeechMessageKind_t kind; // Ручной выбор либо тип, определенный шлюзом
     bool audio; // Очередь приняла проверенный WAV для этой отправки
+    bool music_only; // Результат фоновой команды плеера или NO_COMMAND
     char text[SPEECH_GATEWAY_TEXT_BYTES]; // UTF-8 по позиции байта с завершающим нулем
 } SpeechGatewayResponse_t;
 
@@ -38,6 +39,9 @@ typedef struct {
 /* Работник принимает буфер PCM16. Необязательный PEM доступен до конца работы прошивки. */
 bool SpeechGateway_Start(const char *url, const char *ca_pem, uint32_t request, int16_t *allocation,
     unsigned offset, unsigned samples, SpeechMessageKind_t kind);
+/* Общая очередь принимает PCM16 от первого отсчёта и всегда освобождает его после успешной передачи владения. */
+bool SpeechGateway_Music(const char *url, const char *ca_pem, uint32_t request,
+    int16_t *allocation, unsigned samples);
 /* Отмечает отмену текущей отправки, сохраняя занятый слот до закрытия клиента. */
 void SpeechGateway_Cancel(uint32_t request);
 /* Следующая отправка начинает диалог без контекста прежнего экрана. */

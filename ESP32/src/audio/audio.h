@@ -79,6 +79,7 @@ typedef struct {
     unsigned speech_ms;       // Длительность выделенной фразы, мс
     bool speech_playing;       // Идет прослушивание фразы
     bool speech_reply;         // Звучит готовый ответ питомца
+    uint32_t music_command_request; // Текущий номер фоновой команды плеера
     unsigned speech_output_level; // Пик отправленного речевого PCM с громкостью, 0-100
     bool speech_gateway;       // На карте задан адрес голосового шлюза
     uint32_t speech_request;    // Последняя обработанная команда отправки

@@ -29,6 +29,7 @@ typedef struct {
     const char *place; // Сохранённое место прогноза в процентном кодировании либо NULL
     const char *date; // Местная дата либо NULL
     const char *weather_at; // Метка свежих условий в секундах UTC либо NULL
+    bool music_only; // POST запрашивает только точную команду управления плеером
 } NetworkHttpsVoiceHeaders_t;
 
 /* Токен диалога состоит из 32 строчных шестнадцатеричных цифр. */

@@ -1,5 +1,5 @@
 if(PETBOX_GIFT)
-    set(petbox_wake_source "audio/wake_word.c")
+    set(petbox_wake_source "audio/wake_word.c" "audio/speech_interrupt.c")
     set(petbox_wake_dependency wake_model)
 endif()
 
@@ -38,7 +38,7 @@ idf_component_register(
     PRIV_REQUIRES spi_flash mqtt espressif__mdns ${petbox_wake_dependency})
 
 if(PETBOX_GIFT)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE PETBOX_FACE_GIFT)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PETBOX_FACE_GIFT PETBOX_MUSIC_VOICE)
 endif()
 
 idf_component_get_property(petbox_lvgl lvgl__lvgl COMPONENT_LIB)

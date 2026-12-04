@@ -50,7 +50,7 @@ _Static_assert(sizeof(LegacyStation_t) == 97 && sizeof(StationList_t) == 289 &&
     NETWORK_HOME_SSID_BYTES == SSID_BYTES + 1, "Station storage layout");
 
 typedef enum {
-    COMMAND, IP_READY, DISCONNECTED, CREDENTIALS, RADIO_WAKE, RESTART
+    COMMAND, IP_READY, DISCONNECTED, CREDENTIALS, TRAFFIC_WAKE, RESTART
 } MessageType_t;
 
 typedef struct {
@@ -59,7 +59,7 @@ typedef struct {
 } Message_t;
 
 static QueueHandle_t messages, snapshots, setup_snapshots;
-static atomic_bool overflow, credentials_pending, radio_active;
+static atomic_bool overflow, credentials_pending, radio_active, speech_active;
 static NetworkStatus_t status;
 static NetworkSetupInfo_t setup_info;
 static nvs_handle_t settings;
@@ -68,7 +68,7 @@ static bool legacy_stations;
 static esp_netif_t *station, *access_point;
 static bool captive_dns_ready; // DNS привязан к активной точке настройки
 static bool stack_ready, driver_ready, local_disconnect;
-static bool radio_power_applied;
+static bool traffic_power_applied;
 static wifi_ps_type_t saved_power_save;
 static PendingStation_t candidate;
 static unsigned active_slot = NETWORK_HOME_SLOTS;
@@ -302,25 +302,25 @@ static void EndSetup(void)
 /* Режим драйвера принадлежит сетевой задаче и живет до освобождения потока. */
 static void RestoreWifiPower(void)
 {
-    if (radio_power_applied &&
+    if (traffic_power_applied &&
         (saved_power_save == WIFI_PS_NONE || esp_wifi_set_ps(saved_power_save) == ESP_OK))
-        radio_power_applied = false;
+        traffic_power_applied = false;
 }
 
 static void UpdateWifiPower(void)
 {
     if (!driver_ready)
         return;
-    if (status.phase != NETWORK_ONLINE || !atomic_load(&radio_active)) {
+    if (status.phase != NETWORK_ONLINE || (!atomic_load(&radio_active) && !atomic_load(&speech_active))) {
         RestoreWifiPower();
         return;
     }
 
     wifi_ps_type_t mode;
-    if (!radio_power_applied && esp_wifi_get_ps(&mode) == ESP_OK &&
+    if (!traffic_power_applied && esp_wifi_get_ps(&mode) == ESP_OK &&
         (mode == WIFI_PS_NONE || esp_wifi_set_ps(WIFI_PS_NONE) == ESP_OK)) {
         saved_power_save = mode;
-        radio_power_applied = true;
+        traffic_power_applied = true;
     }
 }
 
@@ -348,7 +348,7 @@ static bool StopRadio(bool forget)
     station = NULL;
     driver_ready = esp_wifi_deinit() != ESP_OK;
     if (!driver_ready)
-        radio_power_applied = false;
+        traffic_power_applied = false;
     return stopped == ESP_OK && erased && !driver_ready;
 }
 
@@ -606,7 +606,7 @@ static void HandleMessage(Message_t message)
         OtaBoot_PrepareRestart();
         esp_restart();
     }
-    if (message.type == RADIO_WAKE)
+    if (message.type == TRAFFIC_WAKE)
         return;
     if (message.type == DISCONNECTED) {
         bool expected = local_disconnect && message.value == WIFI_REASON_ASSOC_LEAVE;
@@ -778,14 +778,25 @@ void Network_Restart(void)
     }
 }
 
-void Network_RadioActive(bool active)
+/* Сетевой поток видит последнее состояние каждого владельца передачи. */
+static void SetTrafficActive(atomic_bool *service, bool active)
 {
-    if (atomic_exchange(&radio_active, active) == active || !messages)
+    if (atomic_exchange(service, active) == active || !messages)
         return;
 
     /* Заполненная очередь уже будит владельца, последнее значение хранится отдельно. */
-    const Message_t wake = {RADIO_WAKE, 0};
+    const Message_t wake = {TRAFFIC_WAKE, 0};
     xQueueSend(messages, &wake, 0);
+}
+
+void Network_RadioActive(bool active)
+{
+    SetTrafficActive(&radio_active, active);
+}
+
+void Network_SpeechActive(bool active)
+{
+    SetTrafficActive(&speech_active, active);
 }
 
 /* SSID и пароль передаются ровно один раз и освобождаются сетевой задачей. */

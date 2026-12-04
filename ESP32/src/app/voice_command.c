@@ -13,7 +13,10 @@ VoiceCommand_t VoiceCommand_Parse(const char *text)
         [VOICE_COMMAND_MUSIC_PLAY] = "включи музыку",
         [VOICE_COMMAND_MUSIC_PAUSE] = "пауза музыки",
         [VOICE_COMMAND_TIMER_START] = "запусти таймер",
-        [VOICE_COMMAND_TIMER_PAUSE] = "пауза таймера"
+        [VOICE_COMMAND_TIMER_PAUSE] = "пауза таймера",
+        [VOICE_COMMAND_MUSIC_STOP] = "останови музыку",
+        [VOICE_COMMAND_MUSIC_NEXT] = "следующий трек",
+        [VOICE_COMMAND_MUSIC_PREVIOUS] = "предыдущий трек"
     };
     if (!text)
         return VOICE_COMMAND_NONE;

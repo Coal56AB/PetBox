@@ -46,6 +46,8 @@ bool Network_Request(NetworkCommand_t command);
 void Network_Restart(void);
 /* Передает состояние приема радио владельцу Wi-Fi без ожидания драйвера. */
 void Network_RadioActive(bool active);
+/* Обмен вопросом и WAV включает тот же быстрый профиль Wi-Fi. */
+void Network_SpeechActive(bool active);
 /* Передает данные одной сети из активного сеанса без ожидания драйвера. */
 bool Network_SetupNetwork(unsigned slot, const char *ssid, const char *password);
 /* Копирует снимок состояния без учетных данных */

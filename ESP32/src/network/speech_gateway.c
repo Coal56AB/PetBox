@@ -11,6 +11,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "mbedtls/base64.h"
+#include "network.h"
 #include "network_https.h"
 #include "network_clock.h"
 #include "sensors/services.h"
@@ -22,6 +23,7 @@ typedef struct {
     unsigned offset;    // Первый отсчет фразы от начала буфера
     unsigned samples;   // Число отсчетов фразы на 16 кГц
     SpeechMessageKind_t kind; // Выбранный перед отправкой тип
+    bool music_only;    // Только команда плеера или NO_COMMAND от шлюза
     unsigned conversation_epoch; // Номер открытого диалога при передаче
     char url[SPEECH_GATEWAY_URL_BYTES]; // UTF-8 адрес до 255 байт
     const char *ca_pem; // Постоянный PEM с карты или NULL для встроенных корней
@@ -163,20 +165,23 @@ static void SpeechTask(void *context)
             continue;
         uint8_t header[WAV_HEADER_BYTES];
         LocalVoice_t local = {0}; // Снимок для текущей отправки
-        ReadLocalInfo(&local);
         // Токен действителен только в том же сеансе и на том же шлюзе.
-        if (epoch != job.conversation_epoch || strcmp(conversation_url, job.url)) {
-            conversation[0] = 0;
-            epoch = job.conversation_epoch;
-            strlcpy(conversation_url, job.url, sizeof(conversation_url));
+        if (!job.music_only) {
+            ReadLocalInfo(&local);
+            if (epoch != job.conversation_epoch || strcmp(conversation_url, job.url)) {
+                conversation[0] = 0;
+                epoch = job.conversation_epoch;
+                strlcpy(conversation_url, job.url, sizeof(conversation_url));
+            }
         }
         NetworkHttpsVoiceHeaders_t voice = {
             .request = voice_types[job.kind],
-            .conversation = conversation[0] ? conversation : "new",
-            .local_info = local.info,
+            .conversation = job.music_only ? NULL : conversation[0] ? conversation : "new",
+            .local_info = job.music_only ? NULL : local.info,
             .place = local.place[0] ? local.place : NULL,
             .date = local.date[0] ? local.date : NULL,
             .weather_at = local.weather_at[0] ? local.weather_at : NULL,
+            .music_only = job.music_only,
         };
         NetworkHttpsPayload_t payload = {
             .content_type = "audio/wav",
@@ -194,18 +199,26 @@ static void SpeechTask(void *context)
             .request = job.request,
             .result = NETWORK_HTTPS_INVALID_ARGUMENT,
             .kind = job.kind == SPEECH_MESSAGE_AUTO ? SPEECH_MESSAGE_MESSAGE : job.kind,
+            .music_only = job.music_only,
         };
-        char *body = heap_caps_malloc(SPEECH_GATEWAY_REPLY_MAX_BYTES + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        char music_body[SPEECH_GATEWAY_TEXT_BYTES]; // Только короткая команда в байтах UTF-8
+        size_t body_capacity = job.music_only ? sizeof(music_body) : SPEECH_GATEWAY_REPLY_MAX_BYTES + 1;
+        char *body = job.music_only ? music_body : heap_caps_malloc(body_capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         int status = 0;
         size_t received = 0;
         if (!body)
             result.result = NETWORK_HTTPS_TRANSPORT_ERROR;
-        else if (Wav_MakeHeader(header, job.samples))
-            result.result = NetworkHttps_Post(job.url, &payload, body, SPEECH_GATEWAY_REPLY_MAX_BYTES + 1, &received, &status);
+        else if (Wav_MakeHeader(header, job.samples)) {
+            Network_SpeechActive(true);
+            result.result = NetworkHttps_Post(job.url, &payload, body, body_capacity, &received, &status);
+            Network_SpeechActive(false);
+        }
 
         if (result.result == NETWORK_HTTPS_OK) {
             if (Canceled(&job))
                 result.result = NETWORK_HTTPS_CANCELED;
+            else if (job.music_only && (status != 200 || !received || (received >= 4 && !memcmp(body, "RIFF", 4))))
+                result.result = NETWORK_HTTPS_INVALID_ARGUMENT;
             else if (received >= 4 && !memcmp(body, "RIFF", 4)) {
                 result.result = QueueReply(&job, body, received);
                 result.audio = result.result == NETWORK_HTTPS_OK;
@@ -221,19 +234,20 @@ static void SpeechTask(void *context)
             else
                 memcpy(result.text, body, received + 1);
         }
-        heap_caps_free(body);
+        if (!job.music_only)
+            heap_caps_free(body);
 
-        if (result.result == NETWORK_HTTPS_OK) {
+        if (!job.music_only && result.result == NETWORK_HTTPS_OK) {
             if (job.kind == SPEECH_MESSAGE_AUTO && !strcmp(voice.response_type, voice_types[SPEECH_MESSAGE_WISH]))
                 result.kind = SPEECH_MESSAGE_WISH;
             if (epoch == atomic_load_explicit(&conversation_epoch, memory_order_acquire) &&
                 !Canceled(&job) && NetworkHttps_VoiceToken(voice.response_conversation))
                 memcpy(conversation, voice.response_conversation, sizeof(conversation));
         }
-        else {
+        else if (result.result != NETWORK_HTTPS_OK) {
             result.text[0] = 0;
             SpeechGatewayClip_t clip = { .request = job.request, .allocation = job.allocation };
-            if (!Canceled(&job) && xQueueSend(returned, &clip, 0) == pdTRUE)
+            if (!job.music_only && !Canceled(&job) && xQueueSend(returned, &clip, 0) == pdTRUE)
                 job.allocation = NULL;
         }
         heap_caps_free(job.allocation);
@@ -270,8 +284,8 @@ static bool InitGateway(void)
     return false;
 }
 
-bool SpeechGateway_Start(const char *url, const char *ca_pem, uint32_t request, int16_t *allocation,
-    unsigned offset, unsigned samples, SpeechMessageKind_t kind)
+static bool Submit(const char *url, const char *ca_pem, uint32_t request, int16_t *allocation,
+    unsigned offset, unsigned samples, SpeechMessageKind_t kind, bool music_only)
 {
     if (!url || !request || request > INT32_MAX || !allocation || !samples || samples > (UINT32_MAX - 36) / 2 ||
         (unsigned)kind > SPEECH_MESSAGE_WISH)
@@ -286,7 +300,7 @@ bool SpeechGateway_Start(const char *url, const char *ca_pem, uint32_t request, 
     if (jobs || InitGateway()) {
         SpeechJob_t job = {
             .request = request, .allocation = allocation, .offset = offset, .samples = samples,
-            .kind = kind,
+            .kind = kind, .music_only = music_only,
             .conversation_epoch = atomic_load_explicit(&conversation_epoch, memory_order_acquire),
             .ca_pem = ca_pem
         };
@@ -296,6 +310,18 @@ bool SpeechGateway_Start(const char *url, const char *ca_pem, uint32_t request, 
     }
     atomic_store_explicit(&active, 0, memory_order_release);
     return false;
+}
+
+bool SpeechGateway_Start(const char *url, const char *ca_pem, uint32_t request, int16_t *allocation,
+    unsigned offset, unsigned samples, SpeechMessageKind_t kind)
+{
+    return Submit(url, ca_pem, request, allocation, offset, samples, kind, false);
+}
+
+bool SpeechGateway_Music(const char *url, const char *ca_pem, uint32_t request,
+    int16_t *allocation, unsigned samples)
+{
+    return Submit(url, ca_pem, request, allocation, 0, samples, SPEECH_MESSAGE_MESSAGE, true);
 }
 
 void SpeechGateway_Cancel(uint32_t request)

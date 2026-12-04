@@ -4,12 +4,62 @@
 #include "esp_check.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <string.h>
 
 enum { SAMPLE_RATE_HZ = 16000, FRAME_BYTES = 8, BLOCK_BYTES = CODEC_BLOCK_FRAMES * FRAME_BYTES,
     DMA_WINDOW_FRAMES = 6 * 240, IO_TIMEOUT_MS = 60, TX_MATCHABLE = 1,
     DMA_WINDOW_US = DMA_WINDOW_FRAMES * 1000000 / SAMPLE_RATE_HZ,
     DMA_BLOCK_US = CODEC_BLOCK_FRAMES * 1000000 / SAMPLE_RATE_HZ };
+enum { ECHO_RX_SIZE = 16, ECHO_TX_SIZE = 8, ECHO_JITTER_US = 2500 };
+enum { MIC_GAIN_NORMAL_DB = 30, MIC_GAIN_MUSIC_DB = 24, MIC_GAIN_RETRY_US = 200000 };
+
+typedef struct {
+    uint32_t end_us;                     // Завершение TX DMA, мкс
+    int16_t samples[CODEC_BLOCK_FRAMES]; // Моно из первого слота динамика
+} CodecEchoTx_t;
+
+struct CodecEcho {
+    atomic_bool enabled;                  // Признак активной привязки для обработчиков DMA
+    uint32_t rx_ends[ECHO_RX_SIZE];        // Отметки конца RX DMA по номеру блока
+    CodecEchoTx_t tx[ECHO_TX_SIZE];        // Завершенные блоки по порядку передачи
+    uint32_t rx_seq, tx_seq;               // Число отметок, пишет DMA на ядре владельца
+    unsigned tx_count;                     // Число доступных блоков до емкости кольца
+    uint32_t rx_next, rx_overruns, epoch;  // Курсор FIFO, потери и поколение захвата
+    uint32_t anchor_rx, anchor_tx;          // Номера одновременно выбранных блоков
+    int32_t anchor_age_us;                  // Измеренная фаза пары с запасом, мкс
+    bool rx_synced;                        // Номер очередного RX блока известен
+    bool tx_synced;                        // Установлено соответствие номеров RX и TX
+    bool music_gain;                       // Микрофон переведен в режим музыки или еще не восстановлен
+    int64_t gain_restore_at_us;             // Срок повтора после ошибки восстановления, мкс
+};
+static portMUX_TYPE echo_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static CodecEcho_t *IRAM_ATTR EchoActive(const Codec_t *codec)
+{
+    CodecEcho_t *echo = atomic_load_explicit(&codec->echo, memory_order_acquire);
+    if (!echo || !atomic_load_explicit(&echo->enabled, memory_order_relaxed))
+        return NULL;
+    if (xPortGetCoreID() != codec->echo_core) {
+        atomic_store_explicit(&echo->enabled, false, memory_order_relaxed);
+        return NULL;
+    }
+    return echo;
+}
+
+/* Метка публикуется до помещения дескриптора в очередь драйвера. */
+static bool IRAM_ATTR RxReceived(i2s_chan_handle_t channel, i2s_event_data_t *event, void *context)
+{
+    CodecEcho_t *echo = EchoActive(context);
+    if (echo && event->size == BLOCK_BYTES) {
+        unsigned seq = ++echo->rx_seq;
+        echo->rx_ends[seq % ECHO_RX_SIZE] = esp_timer_get_time();
+    }
+    return false;
+}
 
 /* RX ISR сообщает размер вытесненного дескриптора */
 static bool IRAM_ATTR RxOverrun(i2s_chan_handle_t channel, i2s_event_data_t *event, void *context)
@@ -55,6 +105,15 @@ static bool IRAM_ATTR TxSent(i2s_chan_handle_t channel, i2s_event_data_t *event,
     const uint32_t *words = event->dma_buf;
     if (!words || event->size != BLOCK_BYTES)
         return false;
+    CodecEcho_t *echo = EchoActive(codec);
+    if (echo) {
+        CodecEchoTx_t *block = &echo->tx[echo->tx_seq++ % ECHO_TX_SIZE];
+        block->end_us = esp_timer_get_time();
+        for (unsigned index = 0; index < CODEC_BLOCK_FRAMES; ++index)
+            block->samples[index] = (int16_t)(words[2 * index] >> 16);
+        if (echo->tx_count < ECHO_TX_SIZE)
+            ++echo->tx_count;
+    }
     unsigned mark = atomic_load_explicit(&codec->tx_mark, memory_order_acquire);
     if ((mark & TX_MATCHABLE) && mark != atomic_load_explicit(&codec->tx_match, memory_order_relaxed) &&
         BeforeDeadline(esp_timer_get_time(), atomic_load_explicit(&codec->tx_deadline_us, memory_order_relaxed)) &&
@@ -97,12 +156,174 @@ static bool TransferResult(CodecIo_t *io, int64_t *previous, int64_t start, esp_
     return result == ESP_OK && actual == requested;
 }
 
-bool Codec_Read(Codec_t *codec, int16_t *slots)
+static bool SetMicGain(Codec_t *codec, unsigned gain_db)
+{
+    return codec->microphone && esp_codec_dev_set_in_gain(codec->microphone, gain_db) == ESP_OK;
+}
+
+static bool RestoreMicGain(Codec_t *codec, CodecEcho_t *echo)
+{
+    bool restored = SetMicGain(codec, MIC_GAIN_NORMAL_DB);
+    echo->music_gain = !restored;
+    echo->gain_restore_at_us = restored ? 0 : esp_timer_get_time() + MIC_GAIN_RETRY_US;
+    return restored;
+}
+
+static bool EchoEnable(Codec_t *codec, bool enabled, bool music)
+{
+    if (!codec || xPortGetCoreID() != codec->echo_core || (enabled && (!codec->rx || !codec->microphone)))
+        return false;
+    CodecEcho_t *echo = atomic_load_explicit(&codec->echo, memory_order_acquire);
+    if (!echo) {
+        if (!enabled)
+            return true;
+        /* Прерывание с отключенным кэшем обращается только к внутренней памяти. */
+#if CONFIG_I2S_ISR_IRAM_SAFE || CONFIG_GDMA_ISR_IRAM_SAFE
+        unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+#else
+        unsigned caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+#endif
+        echo = heap_caps_calloc(1, sizeof(*echo), caps);
+        if (!echo)
+            return false;
+        atomic_init(&echo->enabled, false);
+        atomic_store_explicit(&codec->echo, echo, memory_order_release);
+    }
+    if (atomic_load_explicit(&echo->enabled, memory_order_relaxed) == enabled &&
+        echo->music_gain == music && !echo->gain_restore_at_us)
+        return true;
+    atomic_store_explicit(&echo->enabled, false, memory_order_relaxed);
+    ++echo->epoch;
+    echo->rx_synced = echo->tx_synced = false;
+    echo->tx_count = 0;
+    if (music) {
+        echo->music_gain = true;
+        if (!SetMicGain(codec, MIC_GAIN_MUSIC_DB)) {
+            RestoreMicGain(codec, echo);
+            return false;
+        }
+        echo->gain_restore_at_us = 0;
+    }
+    else if (echo->music_gain && !RestoreMicGain(codec, echo))
+        return false;
+    atomic_store_explicit(&echo->enabled, enabled, memory_order_release);
+    return true;
+}
+
+bool Codec_EchoEnable(Codec_t *codec, bool enabled)
+{
+    return EchoEnable(codec, enabled, false);
+}
+
+bool Codec_EchoEnableMusic(Codec_t *codec)
+{
+    return EchoEnable(codec, true, true);
+}
+
+bool Codec_ReadTimed(Codec_t *codec, int16_t *slots, CodecRxStamp_t *stamp)
 {
     int64_t start = esp_timer_get_time();
+    CodecEcho_t *pending = atomic_load_explicit(&codec->echo, memory_order_acquire);
+    if (pending && xPortGetCoreID() == codec->echo_core && pending->gain_restore_at_us &&
+        start >= pending->gain_restore_at_us)
+        RestoreMicGain(codec, pending);
+    CodecEcho_t *echo = EchoActive(codec);
     size_t actual = 0;
-    esp_err_t result = i2s_channel_read(codec->rx, slots, BLOCK_BYTES, &actual, IO_TIMEOUT_MS);
-    return TransferResult(&codec->rx_io, &codec->rx_at_us, start, result, BLOCK_BYTES, actual);
+    if (stamp)
+        stamp->valid = false;
+    if (echo && echo->rx_synced && codec->rx_overruns != echo->rx_overruns) {
+        ++echo->epoch;
+        echo->rx_synced = echo->tx_synced = false;
+    }
+    esp_err_t result = ESP_ERR_TIMEOUT;
+    if (echo && !echo->rx_synced) {
+        portENTER_CRITICAL(&echo_lock);
+        uint32_t seq = echo->rx_seq, lost = codec->rx_overruns;
+        portEXIT_CRITICAL(&echo_lock);
+        // Пустая очередь привязывает следующее чтение к следующему завершению DMA.
+        result = i2s_channel_read(codec->rx, slots, BLOCK_BYTES, &actual, 0);
+        portENTER_CRITICAL(&echo_lock);
+        if (result == ESP_ERR_TIMEOUT && !actual && seq == echo->rx_seq && lost == codec->rx_overruns) {
+            echo->rx_next = seq + 1;
+            echo->rx_overruns = lost;
+            echo->rx_synced = true;
+        }
+        portEXIT_CRITICAL(&echo_lock);
+    }
+    if (result == ESP_ERR_TIMEOUT && !actual)
+        result = i2s_channel_read(codec->rx, slots, BLOCK_BYTES, &actual, IO_TIMEOUT_MS);
+    bool complete = TransferResult(&codec->rx_io, &codec->rx_at_us, start, result, BLOCK_BYTES, actual);
+    if (!echo || !echo->rx_synced)
+        return complete;
+    portENTER_CRITICAL(&echo_lock);
+    uint32_t seq = echo->rx_next;
+    if (complete && codec->rx_overruns == echo->rx_overruns && echo->rx_seq - seq < ECHO_RX_SIZE) {
+        if (stamp)
+            *stamp = (CodecRxStamp_t){echo->rx_ends[seq % ECHO_RX_SIZE], seq, echo->epoch, true};
+        ++echo->rx_next;
+    }
+    else {
+        ++echo->epoch;
+        echo->rx_synced = echo->tx_synced = false;
+    }
+    portEXIT_CRITICAL(&echo_lock);
+    return complete;
+}
+
+bool Codec_Read(Codec_t *codec, int16_t *slots)
+{
+    return Codec_ReadTimed(codec, slots, NULL);
+}
+
+bool Codec_EchoReference(Codec_t *codec, CodecRxStamp_t stamp, int16_t *mono)
+{
+    CodecEcho_t *echo = EchoActive(codec);
+    if (!echo || !stamp.valid || !mono || stamp.epoch != echo->epoch)
+        return false;
+    bool found = false;
+    portENTER_CRITICAL(&echo_lock);
+    if (codec->rx_overruns != echo->rx_overruns)
+        goto exit;
+    if (!echo->tx_synced) {
+        // Запас в один блок оставляет фильтру положительные задержки.
+        int32_t distance = DMA_BLOCK_US / 2 + ECHO_JITTER_US;
+        for (unsigned index = 0; index < echo->tx_count; ++index) {
+            uint32_t seq = echo->tx_seq - 1 - index;
+            const CodecEchoTx_t *block = &echo->tx[seq % ECHO_TX_SIZE];
+            int32_t age = (int32_t)(stamp.end_us - block->end_us);
+            if (age < 0 || age > 2 * DMA_BLOCK_US)
+                continue;
+            int32_t error = age - DMA_BLOCK_US;
+            if (error < 0)
+                error = -error;
+            if (error < distance) {
+                distance = error;
+                echo->anchor_rx = stamp.seq;
+                echo->anchor_tx = seq;
+                echo->anchor_age_us = age;
+                echo->tx_synced = true;
+            }
+        }
+    }
+    if (echo->tx_synced) {
+        // После привязки номера сохраняют фазу при джиттере прерываний.
+        uint32_t seq = echo->anchor_tx + (stamp.seq - echo->anchor_rx);
+        if (echo->tx_seq - 1 - seq < echo->tx_count) {
+            const CodecEchoTx_t *block = &echo->tx[seq % ECHO_TX_SIZE];
+            int32_t age = (int32_t)(stamp.end_us - block->end_us);
+            if (age >= echo->anchor_age_us - ECHO_JITTER_US && age <= echo->anchor_age_us + ECHO_JITTER_US) {
+                memcpy(mono, block->samples, sizeof(block->samples));
+                found = true;
+            }
+        }
+        if (!found) {
+            echo->tx_synced = false;
+            ++echo->epoch;
+        }
+    }
+exit:
+    portEXIT_CRITICAL(&echo_lock);
+    return found;
 }
 
 bool Codec_Write(Codec_t *codec, const int32_t *stereo)
@@ -154,8 +375,10 @@ bool Codec_OutputPending(Codec_t *codec)
 /* Разделяет тактовые линии двух кодеков, сохраняет четырехканальную раскладку Waveshare */
 esp_err_t Codec_Init(Codec_t *codec, i2c_master_bus_handle_t bus)
 {
+    codec->echo_core = xPortGetCoreID();
+    atomic_init(&codec->echo, NULL);
     i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
-    channel.auto_clear = true;
+    channel.auto_clear_after_cb = true;
     /* Один вызов занимает весь дескриптор, общий запас DMA сохраняется */
     channel.dma_frame_num = CODEC_BLOCK_FRAMES;
     channel.dma_desc_num = DMA_WINDOW_FRAMES / CODEC_BLOCK_FRAMES;
@@ -165,7 +388,7 @@ esp_err_t Codec_Init(Codec_t *codec, i2c_master_bus_handle_t bus)
     ESP_RETURN_ON_ERROR(i2s_new_channel(&channel, &codec->tx, &codec->rx), "audio", "I2S");
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(codec->tx, &format), "audio", "TX");
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(codec->rx, &format), "audio", "RX");
-    i2s_event_callbacks_t rx_events = { .on_recv_q_ovf = RxOverrun };
+    i2s_event_callbacks_t rx_events = { .on_recv = RxReceived, .on_recv_q_ovf = RxOverrun };
     i2s_event_callbacks_t tx_events = { .on_send_q_ovf = TxQueueFull, .on_sent = TxSent };
     ESP_RETURN_ON_ERROR(i2s_channel_register_event_callback(codec->rx, &rx_events, codec), "audio", "RX events");
     ESP_RETURN_ON_ERROR(i2s_channel_register_event_callback(codec->tx, &tx_events, codec), "audio", "TX events");
@@ -199,6 +422,6 @@ esp_err_t Codec_Init(Codec_t *codec, i2c_master_bus_handle_t bus)
     esp_codec_dev_sample_info_t info = { .sample_rate = 16000, .channel = 2, .bits_per_sample = 32 };
     ESP_RETURN_ON_ERROR(esp_codec_dev_open(codec->microphone, &info), "audio", "MIC");
     ESP_RETURN_ON_ERROR(esp_codec_dev_open(codec->speaker, &info), "audio", "DAC");
-    ESP_RETURN_ON_ERROR(esp_codec_dev_set_in_gain(codec->microphone, 30), "audio", "MIC");
+    ESP_RETURN_ON_ERROR(esp_codec_dev_set_in_gain(codec->microphone, MIC_GAIN_NORMAL_DB), "audio", "MIC");
     return esp_codec_dev_set_out_vol(codec->speaker, 60);
 }

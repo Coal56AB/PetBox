@@ -639,6 +639,15 @@ static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command)
     case VOICE_COMMAND_VOLUME_DOWN:
         App_Adjust(app, SET_VOLUME, command == VOICE_COMMAND_VOLUME_UP ? 5 : -5);
         return SPEECH_STATUS_APPLIED;
+    case VOICE_COMMAND_MUSIC_STOP:
+        return app->audio.ready && Audio_Command(AUDIO_MUSIC_STOP, 0) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
+    case VOICE_COMMAND_MUSIC_NEXT:
+    case VOICE_COMMAND_MUSIC_PREVIOUS:
+        if (!app->audio.ready || app->alarms.ringing || app->audio.mode == AUDIO_RECORD ||
+            app->audio.mode == AUDIO_REPLAY || app->audio.mode == AUDIO_SPEECH)
+            return SPEECH_STATUS_BUSY;
+        return Audio_Command(command == VOICE_COMMAND_MUSIC_NEXT ? AUDIO_NEXT : AUDIO_PREVIOUS, 1) ?
+            SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
     case VOICE_COMMAND_MUSIC_PLAY:
     case VOICE_COMMAND_MUSIC_PAUSE: {
         bool play = command == VOICE_COMMAND_MUSIC_PLAY;
@@ -662,7 +671,19 @@ static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command)
 static void UpdateSpeech(App_t *app)
 {
     SpeechGatewayResponse_t response;
-    if (SpeechGateway_Response(&response) && app->speech_pending && response.request == app->speech_serial) {
+    bool received = SpeechGateway_Response(&response);
+    if (received && response.music_only && response.result == NETWORK_HTTPS_OK &&
+        response.request == app->audio.music_command_request) {
+        VoiceCommand_t command = VoiceCommand_Parse(response.text);
+        switch (command) {
+        case VOICE_COMMAND_MUSIC_PLAY: case VOICE_COMMAND_MUSIC_PAUSE: case VOICE_COMMAND_MUSIC_STOP:
+        case VOICE_COMMAND_MUSIC_NEXT: case VOICE_COMMAND_MUSIC_PREVIOUS:
+            ApplyVoiceCommand(app, command);
+            break;
+        default: break;
+        }
+    }
+    if (received && !response.music_only && app->speech_pending && response.request == app->speech_serial) {
         app->speech_pending = false;
         app->speech_reply_kind = response.result == NETWORK_HTTPS_OK ? response.kind : SPEECH_MESSAGE_AUTO;
         if (response.result != NETWORK_HTTPS_OK) {

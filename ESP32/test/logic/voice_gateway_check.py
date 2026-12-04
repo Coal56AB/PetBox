@@ -106,6 +106,7 @@ class VoiceGatewayTest(unittest.TestCase):
         self.handler.headers[gateway.VOICE_MODE_HEADER] = "music"
         self.handler.headers[gateway.CONVERSATION_HEADER] = conversation
         for phrase, command in (
+            ("ключи следующую", "следующий трек"),
             ("стоп", "останови музыку"), ("пауза", "пауза музыки"),
             ("включи музыку", "включи музыку"), ("продолжи музыку", "включи музыку"),
             ("следующая", "следующий трек"), ("следующее", "следующий трек"),

@@ -14,6 +14,7 @@ enum { IO_TIMEOUT_MS = 2000, GET_TIMEOUT_MS = 10000, POST_TIMEOUT_MS = 20000,
     READ_BYTES = 512, WRITE_BYTES = 1024, TYPE_BYTES = 128 };
 
 static const char voice_type_header[] = "X-PetBox-Voice-Type"; // Имя заголовка HTTP в ASCII
+static const char voice_mode_header[] = "X-PetBox-Voice-Mode"; // Необязательный режим голосового POST
 static const char voice_answer_header[] = "X-PetBox-Answer"; // Имя заголовка с подписью WAV
 static const char voice_conversation_header[] = "X-PetBox-Conversation"; // Имя заголовка диалога
 static const char voice_local_header[] = "X-PetBox-Local-Info"; // Время RTC и текущие условия погоды
@@ -114,6 +115,9 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
         if (voice_length == NETWORK_HTTPS_VOICE_TYPE_BYTES || strspn(request, "abcdefghijklmnopqrstuvwxyz") != voice_length)
             return false;
         const char *conversation = payload->voice->conversation;
+        if (payload->voice->music_only && (conversation || payload->voice->local_info ||
+            payload->voice->place || payload->voice->date || payload->voice->weather_at))
+            return false;
         if (conversation && strcmp(conversation, "new") && !NetworkHttps_VoiceToken(conversation))
             return false;
         if (!VoiceHeaderValid(payload->voice->local_info, NETWORK_HTTPS_VOICE_LOCAL_BYTES, "0123456789:;-") ||
@@ -233,6 +237,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         esp_err_t header = esp_http_client_set_header(client, "Content-Type", payload->content_type);
         if (header == ESP_OK && payload->voice)
             header = esp_http_client_set_header(client, voice_type_header, payload->voice->request);
+        if (header == ESP_OK && payload->voice && payload->voice->music_only)
+            header = esp_http_client_set_header(client, voice_mode_header, "music");
         if (header == ESP_OK && payload->voice && payload->voice->conversation)
             header = esp_http_client_set_header(client, voice_conversation_header, payload->voice->conversation);
         if (header == ESP_OK && payload->voice && payload->voice->local_info)
@@ -349,8 +355,8 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         .disable_auto_redirect = true,
         .max_authorization_retries = -1,
         .buffer_size = READ_BYTES,
-        .event_handler = reader.voice ? ReadVoiceHeader : NULL,
-        .user_data = reader.voice ? &reader : NULL
+        .event_handler = reader.voice && !reader.voice->music_only ? ReadVoiceHeader : NULL,
+        .user_data = reader.voice && !reader.voice->music_only ? &reader : NULL
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client)

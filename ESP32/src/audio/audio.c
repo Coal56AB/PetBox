@@ -5,6 +5,13 @@
 #include "mp3_source.h"
 #include "radio_playback.h"
 #include "speech_segment.h"
+#if defined(PETBOX_FACE_GIFT) && defined(PETBOX_MUSIC_VOICE)
+#include "speech_interrupt.h"
+#define SPEECH_INTERRUPT_ENABLED 1
+#endif
+#if defined(SPEECH_INTERRUPT_ENABLED) && defined(PETBOX_MUSIC_VOICE)
+#define MUSIC_VOICE_ENABLED 1
+#endif
 #include "wake_word.h"
 #include "wav_source.h"
 #include "network/radio_stream.h"
@@ -94,6 +101,14 @@ static const int16_t *replay_samples; // Текущий источник вос�
 static int16_t *speech_pcm; // Блоки ручной сессии, моно PCM16 в PSRAM
 static SpeechSegment_t speech;
 static bool speech_from_wake; // После слова активации применяется более мягкий порог
+#ifdef MUSIC_VOICE_ENABLED
+enum { MUSIC_VOICE_BLOCKS = 200, MUSIC_VOICE_TAIL_BLOCKS = 35 }; // Захват команды и хвост тишины, блоки по 10 мс
+static bool music_listener; // Состояние опорного канала во время музыки
+static bool music_aligned; // Непрерывная опора проходит в фильтр
+static int16_t *music_phrase; // Выделенная очищенная реплика
+static unsigned music_phrase_blocks, music_phrase_tail; // Позиция записи и тихий хвост, блоки
+static uint32_t music_voice_serial = UINT32_C(0x40000000); // Номера фоновых запросов
+#endif
 static float speech_background; // Оценка фона вопроса, единицы PCM16
 static int64_t speech_after_us; // Начало приема после касания и остаточного звука, мкс
 static uint32_t speech_overruns; // Счетчик потерь DMA на момент начала сессии
@@ -1013,9 +1028,29 @@ static void StartSelectedMusic(void)
         shuffled_tracks |= UINT64_C(1) << selected;
 }
 
+#ifdef MUSIC_VOICE_ENABLED
+/* Ручная смена состояния делает результат предыдущей реплики неактуальным. */
+static void CancelMusicVoice(void)
+{
+    if (state.music_command_request)
+        SpeechGateway_Cancel(state.music_command_request);
+    state.music_command_request = 0;
+    heap_caps_free(music_phrase);
+    music_phrase = NULL;
+    if (music_listener) {
+        Codec_EchoEnable(&codec, false);
+        SpeechInterrupt_Reset();
+        music_listener = music_aligned = false;
+    }
+}
+#endif
+
 /* Пауза освобождает аудиотракт, файл и позиция остаются у аудиозадачи */
 static void ToggleMusic(void)
 {
+#ifdef MUSIC_VOICE_ENABLED
+    CancelMusicVoice();
+#endif
     if (state.mode == AUDIO_MUSIC) {
         if (music.radio)
             RadioPlayback_Pause(&station, Now());
@@ -1054,6 +1089,9 @@ static void ToggleMusic(void)
 /* Стоп и смена композиции сбрасывают только источник музыки */
 static void StopMusic(void)
 {
+#ifdef MUSIC_VOICE_ENABLED
+    CancelMusicVoice();
+#endif
     if (state.mode == AUDIO_MUSIC)
         Stop();
     ReleaseMusicSource(&paused_music.source);
@@ -1320,6 +1358,9 @@ static void Command(Request_t request)
         unsigned adjacent = request.command == AUDIO_NEXT ? (selected + 1) % (track_count + 1) :
             (selected ? selected - 1 : track_count);
         SelectMusic(adjacent);
+        // Голосовая команда продолжает воспроизведение с выбранного трека.
+        if (request.value && state.mode != AUDIO_MUSIC)
+            ToggleMusic();
         return;
     }
     if (request.command == AUDIO_VOLUME || request.command == AUDIO_NOTICE) {
@@ -1613,6 +1654,66 @@ static void CaptureSpeech(AcousticBlock_t block)
         break;
     }
 }
+
+
+#ifdef MUSIC_VOICE_ENABLED
+/* Только сегмент голоса с очищенного входа попадает в командный запрос. */
+static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled)
+{
+    if (!enabled) {
+        if (music_listener)
+            CancelMusicVoice();
+        return;
+    }
+    if (!music_listener) {
+        if (!SpeechInterrupt_Init() || !Codec_EchoEnableMusic(&codec))
+            return;
+        SpeechInterrupt_Reset();
+        music_listener = true;
+    }
+
+    int16_t microphone[BLOCK], reference[BLOCK];
+    bool aligned = Codec_EchoReference(&codec, stamp, reference);
+    if (aligned) {
+        for (unsigned index = 0; index < BLOCK; ++index)
+            microphone[index] = input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT];
+        aligned = SpeechInterrupt_Feed(microphone, reference);
+    }
+    if (!aligned) {
+        if (music_aligned) {
+            SpeechInterrupt_Reset();
+            heap_caps_free(music_phrase);
+            music_phrase = NULL;
+        }
+        music_aligned = false;
+        return;
+    }
+    music_aligned = true;
+    if (!music_phrase && SpeechInterrupt_Triggered()) {
+        music_phrase = heap_caps_malloc(MUSIC_VOICE_BLOCKS * BLOCK * sizeof(*music_phrase), MALLOC_CAP_SPIRAM);
+        music_phrase_blocks = music_phrase_tail = 0;
+        if (!music_phrase)
+            SpeechInterrupt_Reset();
+    }
+    while (music_phrase && SpeechInterrupt_Read(mono)) {
+        memcpy(music_phrase + music_phrase_blocks * BLOCK, mono, sizeof(mono));
+        ++music_phrase_blocks;
+        AcousticBlock_t block = Acoustics_Measure(mono, BLOCK);
+        music_phrase_tail = block.mean < 85 ? music_phrase_tail + 1 : 0;
+        if (music_phrase_blocks == MUSIC_VOICE_BLOCKS || music_phrase_tail >= MUSIC_VOICE_TAIL_BLOCKS) {
+            if (++music_voice_serial > INT32_MAX)
+                music_voice_serial = UINT32_C(0x40000000);
+            unsigned frames = (music_phrase_blocks - music_phrase_tail / 2) * BLOCK;
+            if (SpeechGateway_Music(speech_url, speech_ca, music_voice_serial, music_phrase, frames))
+                state.music_command_request = music_voice_serial;
+            else
+                heap_caps_free(music_phrase);
+            music_phrase = NULL;
+            SpeechInterrupt_Reset();
+        }
+    }
+}
+#endif
 
 /* Обслуживает источник блоками по 10 мс */
 static void PlayBlock(void)
@@ -1986,6 +2087,10 @@ static void AudioTask(void *context)
         if (atomic_exchange_explicit(&speech_cancel, false, memory_order_acquire))
             CancelSpeech();
         ReturnSpeech();
+#ifdef MUSIC_VOICE_ENABLED
+        if (music_listener && state.mode != AUDIO_MUSIC)
+            CancelMusicVoice();
+#endif
         PlayGatewayReply();
         if (AudioIdle() && !cue_left && !alarm_left) {
             PollMessageArchive();
@@ -2010,7 +2115,13 @@ static void AudioTask(void *context)
         if (!ring_level)
             ring_frame = 0;
         /* Вход задает такт работы даже при отключенном динамике */
-        if (!Codec_Read(&codec, input)) {
+#ifdef SPEECH_INTERRUPT_ENABLED
+        CodecRxStamp_t stamp;
+        bool received = Codec_ReadTimed(&codec, input, &stamp);
+#else
+        bool received = Codec_Read(&codec, input);
+#endif
+        if (!received) {
             if (wake_listening)
                 WakeWord_Reset();
             wake_listening = false;
@@ -2027,6 +2138,10 @@ static void AudioTask(void *context)
             vTaskDelay(pdMS_TO_TICKS(40));
             continue;
         }
+#ifdef MUSIC_VOICE_ENABLED
+        CaptureMusicVoice(stamp, state.speech_gateway && state.mode == AUDIO_MUSIC && volume && !ringing && !timer_signal &&
+            atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED);
+#endif
         bool listen_wake = wake_ready && AudioIdle() && volume && !cue_left && !alarm_left &&
             atomic_load_explicit(&pet_on_face, memory_order_relaxed) &&
             atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
