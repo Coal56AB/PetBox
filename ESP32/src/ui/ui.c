@@ -16,6 +16,7 @@
 #include "message_history.h"
 #include "network/message_service.h"
 #include "audio/tracks_screen.h"
+#include "network/network.h"
 #include "network/network_screen.h"
 #include "network/weather_screen.h"
 
@@ -98,6 +99,7 @@ static bool clock_weather_focus, clock_weather_target; // Вид прогноз�
 static Page_t speech_return = RECORDER; // Экран, с которого открыли запись
 static bool wake_speech; // Открытый голосовой разговор с главного экрана
 static int64_t wake_next_ms; // Момент повторного захвата или возврата, мс
+static int64_t wake_reconnect_until_ms; // Крайний срок ожидания сети в разговоре, мс
 
 bool Ui_FaceVisible(void)
 {
@@ -1921,22 +1923,35 @@ void Ui_Update(void)
         target = SPEECH_PAGE;
         wake_speech = true;
         wake_next_ms = 0;
+        wake_reconnect_until_ms = 0;
         next_frame = 0;
     }
     if (wake_speech && page == SPEECH_PAGE && target == SPEECH_PAGE) {
         SpeechStatus_t status = App_SpeechStatus(app);
         bool busy = app->speech_auto_send || status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE ||
             app->speech_pending || app->audio.speech_reply || app->audio.speech_playing;
-        // После сетевого сбоя следующий запрос начинается только с новой речи.
-        bool followup = app->audio.mode == AUDIO_QUIET &&
-            (status == SPEECH_STATUS_ANSWER || status == SPEECH_STATUS_GATEWAY_ERROR || status == SPEECH_STATUS_TIMEOUT);
-        if (busy)
+        // Пока сеть восстанавливается, токен диалога остается у шлюза.
+        bool followup = app->audio.mode == AUDIO_QUIET && (status == SPEECH_STATUS_ANSWER ||
+            status == SPEECH_STATUS_OFFLINE || status == SPEECH_STATUS_GATEWAY_ERROR || status == SPEECH_STATUS_TIMEOUT);
+        NetworkStatus_t network = {0};
+        if (!busy && followup)
+            Network_Status(&network);
+        if (!busy && followup && network.phase != NETWORK_ONLINE) {
+            if (!wake_reconnect_until_ms)
+                wake_reconnect_until_ms = now + 60000;
+            wake_next_ms = 0;
+            if (now >= wake_reconnect_until_ms)
+                target = FACE;
+        }
+        else if (busy)
             wake_next_ms = 0;
         else if (!wake_next_ms)
             wake_next_ms = now + (followup ? 450 : 1600);
         else if (now >= wake_next_ms) {
-            if (followup && App_BeginWakeSpeech(app, false))
+            if (followup && App_BeginWakeSpeech(app, false)) {
                 wake_next_ms = 0;
+                wake_reconnect_until_ms = 0;
+            }
             else {
                 wake_finished = status == SPEECH_STATUS_ANSWER || status == SPEECH_STATUS_APPLIED ||
                     status == SPEECH_STATUS_EMPTY;
@@ -1963,6 +1978,7 @@ void Ui_Update(void)
             MessageHistory_Leave();
         if (page == SPEECH_PAGE) {
             wake_speech = false;
+            wake_reconnect_until_ms = 0;
             SpeechScreen_Visible(false);
             Face_Speech(false, false, false, 0);
             if (wake_finished)
