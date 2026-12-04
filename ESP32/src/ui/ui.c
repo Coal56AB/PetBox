@@ -38,7 +38,7 @@ typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALAR
     GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, GO_PERSONAL, GO_SPEECH, GO_HISTORY, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
     DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PICK_BACKGROUND, PICK_BROWS,
     PALETTE_RESET, CLOCK_AUTO, CLOCK_ZONE_CITY, CLOCK_ZONE_MANUAL, SEEK_BACK, SEEK_FORWARD,
-    CLOCK_WEATHER_LOCATION, CLOCK_TRANSITION, SETTINGS_MORE, MUSIC_SOURCE } Action_t;
+    CLOCK_WEATHER_LOCATION, CLOCK_TRANSITION, SETTINGS_MORE, MUSIC_SOURCE, OPEN_UTILITY_PREFS } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *root;         // Постоянный экран
@@ -124,6 +124,7 @@ static enum { TIMER_COUNTDOWN, TIMER_STOPWATCH, TIMER_POMODORO, TIMER_MODE_COUNT
 static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по MemoryKind_t
 static lv_obj_t *device_details, *device_backup, *device_personal;
 static lv_obj_t *player_previous, *player_next, *player_list;
+static Label_t player_volume;
 static lv_obj_t *player_seek_back, *player_seek_forward;
 static unsigned track_first; // Первый номер страницы от 1
 static unsigned track_shown; // Первый номер страницы, видимой на экране
@@ -291,6 +292,11 @@ static void Click(lv_event_t *event)
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
     if (page == UTILITY_PREFS) {
         ChangeUtilityPrefs(action);
+        return;
+    }
+    if (action == OPEN_UTILITY_PREFS) {
+        prefs_owner = page;
+        target = UTILITY_PREFS;
         return;
     }
     static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE,
@@ -941,7 +947,10 @@ static void Build(Page_t id)
     }
     if (id == TIMER) {
         UtilityArt_Attach(view->root, ART_TIMER);
-        view->value.object = Ui_Label(view->root, 40, 210, "");
+        view->value.object = Button(view, 180, 54, 168, "", OPEN_UTILITY_PREFS);
+        lv_obj_t *mode = lv_obj_get_parent(view->value.object);
+        lv_obj_set_height(mode, 30);
+        lv_obj_set_y(mode, 39);
         view->detail.object = Ui_Label(view->root, 193, 270, "");
         timer_minus = lv_obj_get_parent(Button(view, 77, 233, 54, "-", LESS));
         timer_plus = lv_obj_get_parent(Button(view, 283, 233, 54, "+", MORE));
@@ -987,7 +996,8 @@ static void Build(Page_t id)
         lv_obj_set_height(player_control.button, 64);
         player_previous = lv_obj_get_parent(Button(view, 90, 214, 58, "|<", PREVIOUS));
         player_next = lv_obj_get_parent(Button(view, 270, 214, 58, ">|", NEXT));
-        player_list = lv_obj_get_parent(Button(view, 180, 281, 100, "Треки", GO_TRACKS));
+        player_list = lv_obj_get_parent(Button(view, 115, 281, 100, "Треки", GO_TRACKS));
+        player_volume = (Label_t){ .object = Button(view, 232, 281, 116, "", OPEN_UTILITY_PREFS) };
     }
     else if (id == SETTINGS) {
         UtilityArt_Attach(view->root, ART_SETTINGS);
@@ -1619,7 +1629,7 @@ static void Refresh(View_t *view, int64_t now)
         break;
     case TIMER: {
         static const char *const modes[TIMER_MODE_COUNT] = { "Таймер", "Секундомер", "Помодоро" };
-        Ui_Text(&view->value, "%s", modes[timer_view]);
+        Ui_Text(&view->value, "%s >", modes[timer_view]);
         bool adjust = timer_view == TIMER_COUNTDOWN ||
             (timer_view == TIMER_POMODORO && app->pomodoro.state == POMODORO_READY);
         Visible(timer_minus, adjust);
@@ -1672,7 +1682,10 @@ static void Refresh(View_t *view, int64_t now)
             lv_obj_add_state(player_control.button, LV_STATE_DISABLED);
         Visible(player_previous, several);
         Visible(player_next, several);
-        Visible(player_list, !service && app->audio.ready);
+        bool show_tracks = !service && app->audio.ready;
+        Visible(player_list, show_tracks);
+        lv_obj_set_x(lv_obj_get_parent(player_volume.object), show_tracks ? 174 : 122);
+        Ui_Text(&player_volume, "Звук %u%%", Setting_Value(&app->settings, SET_VOLUME));
         Ui_Text(&view->value, "%s", service && !app->audio.music_service_selected ? "Выберите трек" :
             *app->audio.title ? app->audio.title : "Нет трека");
         if (app->audio.error)

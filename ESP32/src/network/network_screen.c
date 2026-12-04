@@ -32,7 +32,7 @@ static lv_obj_t *ap_button, *usb_button, *close_button, *boot_hint;
 static lv_obj_t *pair_button, *pair_back, *pair_retry;
 static Label_t pair_text;
 static bool pair_visible;
-static lv_obj_t *portal_address, *portal_qr_frame, *portal_qr;
+static lv_obj_t *portal_address, *portal_qr_frame, *portal_qr, *portal_show_address;
 static Label_t setup_status, ssid_label, key_label, portal_label;
 static char qr_host[NETWORK_SETUP_HOST_BYTES]; // Последний IP-адрес QR по позиции байта
 static bool qr_selected;
@@ -207,6 +207,7 @@ static void ClearSetup(void)
     }
     lv_obj_add_flag(portal_address, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(portal_qr_frame, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(portal_show_address, LV_OBJ_FLAG_HIDDEN);
     Ui_Text(&ssid_label, "");
     Ui_Text(&key_label, "");
     Ui_Text(&portal_label, "");
@@ -412,12 +413,17 @@ void NetworkSetupScreen_Build(lv_obj_t *screen)
     portal_qr_frame = lv_obj_create(screen);
     lv_obj_remove_style_all(portal_qr_frame);
     lv_obj_set_size(portal_qr_frame, SETUP_QR_FRAME, SETUP_QR_FRAME);
-    lv_obj_align(portal_qr_frame, LV_ALIGN_TOP_MID, 0, 134);
+    lv_obj_align(portal_qr_frame, LV_ALIGN_TOP_MID, 0, 106);
     lv_obj_set_style_bg_color(portal_qr_frame, lv_color_white(), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(portal_qr_frame, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_clear_flag(portal_qr_frame, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(portal_qr_frame, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(portal_qr_frame, ClickPortal, LV_EVENT_CLICKED, NULL);
+    portal_show_address = lv_obj_get_parent(Ui_Button(screen, 180, 273, 188, "Показать адрес"));
+    lv_obj_set_height(portal_show_address, 30);
+    lv_obj_set_y(portal_show_address, 258);
+    lv_obj_add_event_cb(portal_show_address, ClickPortal, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(portal_show_address, LV_OBJ_FLAG_HIDDEN);
 
     ap_button = lv_obj_get_parent(Ui_Button(screen, 180, USB_SETUP_AVAILABLE ? 137 : 166, 166, "Wi-Fi"));
     lv_obj_add_event_cb(ap_button, ClickSetup, LV_EVENT_CLICKED, NULL);
@@ -472,24 +478,26 @@ void NetworkSetupScreen_Refresh(void)
         if (status.setup_active && !setup_closing && Network_SetupInfo(&info)) {
             lv_obj_set_y(setup_status.object, 66 - 13);
             Ui_Text(&setup_status, info.usb ? "USB" : "Wi-Fi");
-            Ui_Text(&ssid_label, "%s", info.usb ? "" : info.ssid);
-            if (info.usb)
-                Ui_Text(&key_label, "");
-            else
-                Ui_Text(&key_label, "Ключ %s", info.key);
             if (info.named)
                 Ui_Text(&portal_label, "%s\n%s", NETWORK_SETUP_NAME, info.host);
             else
                 Ui_Text(&portal_label, "%s", info.host);
             if (qr_selected && !UpdatePortalQr(info.host))
                 qr_selected = false;
+            Ui_Text(&ssid_label, "%s", info.usb || qr_selected ? "" : info.ssid);
+            if (info.usb || qr_selected)
+                Ui_Text(&key_label, "");
+            else
+                Ui_Text(&key_label, "Ключ %s", info.key);
             if (qr_selected) {
                 lv_obj_add_flag(portal_address, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_clear_flag(portal_qr_frame, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_clear_flag(portal_show_address, LV_OBJ_FLAG_HIDDEN);
             }
             else {
                 lv_obj_clear_flag(portal_address, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_add_flag(portal_qr_frame, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(portal_show_address, LV_OBJ_FLAG_HIDDEN);
             }
         }
         else {
