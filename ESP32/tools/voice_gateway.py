@@ -29,7 +29,7 @@ from voice_cloud import CloudVoice, ResponseSocket
 from voice_monitor import VoiceMonitor, start_monitor
 from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, FALLBACK_HINTS, allows_action, command_from_model,
                          corroborates_command, direct_command, fallback_words, is_music_request, model_format,
-                         model_instructions, model_result, parse_context, unpack_context)
+                         model_instructions, model_result, parse_context, track_number, unpack_context)
 from voice_research import lookup_reference, research_intent
 
 
@@ -924,10 +924,11 @@ class SpeechHandler(BaseHTTPRequestHandler):
             self.trace_update(route="command", answer=command, output="command")
             self.reply(command.encode("ascii"), "text/plain; charset=utf-8", "message" if kind == "auto" else kind)
             return
+        missing_track = catalog is not None and track_number(transcript, len(catalog["tracks"])) is not None
         if music:
             command = MUSIC_COMMANDS.get(transcript)
             music_recognizer = getattr(self.server, "music_recognizer", None)
-            if command is None and music_recognizer is not None:
+            if command is None and not missing_track and music_recognizer is not None:
                 words = fallback_words(transcript)
                 if words:
                     try:
@@ -938,7 +939,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
                             self.trace_update(music_transcript=candidate)
                     except (RequestError, OSError, RuntimeError, TypeError, ValueError, KeyError) as error:
                         self.trace_update(music_fallback_error=str(error))
-            if command is None and catalog is not None and is_music_request(transcript, True):
+            if command is None and catalog is not None and not missing_track and is_music_request(transcript, True):
                 try:
                     answer = self.timed("model", generate_answer, self.server.llama_endpoint,
                                         self.server.llama_model, transcript, trace=self.trace, catalog=catalog,
@@ -970,7 +971,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
         facts = self.timed("location", local_facts, fact_headers, about_forecast(transcript))
         if facts:
             self.trace_update(device_facts=facts)
-        answer = local_answer(transcript, facts)
+        answer = "В списке нет трека с таким номером." if missing_track else local_answer(transcript, facts)
         facts = facts_for_model(transcript, facts)
         query = research_intent(transcript)
         hosted_search = query is not None and cloud is not None and cloud.web_search_model

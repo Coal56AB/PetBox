@@ -21,8 +21,14 @@ ORDER_PHRASES = {
     "играй в случайном порядке": "SHUFFLE",
     "выключи случайный порядок": "SINGLE",
 }
-POSITION_REQUEST = re.compile(r"(?:включи|поставь|проиграй|выбери) (первый|последний) "
-                              r"(?:трек|номер)(?: из списка| в списке)?")
+POSITION_REQUEST = re.compile(r"(?:включи|поставь|проиграй|выбери) (?:(?P<ordinal>[а-яё ]+) (?:трек|номер)|"
+                              r"трек(?: номер)? (?P<number>[а-яё0-9 ]+?))(?: из списка| в списке)?")
+CARDINALS = ("один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять", "десять",
+             "одиннадцать", "двенадцать", "тринадцать", "четырнадцать", "пятнадцать", "шестнадцать",
+             "семнадцать", "восемнадцать", "девятнадцать")
+ORDINALS = ("первый", "второй", "третий", "четвертый", "пятый", "шестой", "седьмой", "восьмой",
+            "девятый", "десятый", "одиннадцатый", "двенадцатый", "тринадцатый", "четырнадцатый",
+            "пятнадцатый", "шестнадцатый", "семнадцатый", "восемнадцатый", "девятнадцатый")
 TITLE_REQUEST = re.compile(r"(?:включи|поставь|проиграй|сыграй) "
                            r"(?:(?:песн\w*|трек\w*|мелоди\w*|композици\w*) )?(.+)")
 LATIN_TITLE = re.compile("[a-z]")
@@ -131,14 +137,34 @@ def normalized_title(title):
     return " ".join(re.findall(r"[^\W_]+", title.replace("ё", "е")))
 
 
+def track_number(text, count):
+    request = POSITION_REQUEST.fullmatch(text.replace("ё", "е"))
+    if not request:
+        return None
+    phrase = request["ordinal"] or request["number"]
+    if phrase == "последний":
+        return count
+    if re.fullmatch(r"[0-9]{1,2}", phrase):
+        return int(phrase)
+    if phrase in ("двадцать", "двадцатый"):
+        return 20
+    if phrase in ("тридцать", "тридцатый"):
+        return 30
+    tens = {"двадцать": 20, "тридцать": 30}
+    head, space, tail = phrase.partition(" ")
+    digits = ORDINALS if request["ordinal"] else CARDINALS
+    if space and head in tens and tail in digits[:9]:
+        return tens[head] + digits.index(tail) + 1
+    return digits.index(phrase) + 1 if phrase in digits else None
+
+
 def direct_command(text, catalog):
     order = ORDER_PHRASES.get(text)
     if order:
         return f"MUSIC ORDER {order}"
-    position = POSITION_REQUEST.fullmatch(text)
-    if position:
-        index = 0 if position[1] == "первый" else len(catalog["tracks"]) - 1
-        return f"MUSIC SELECT {catalog['generation']} {index}"
+    position = track_number(text, len(catalog["tracks"]))
+    if position is not None:
+        return f"MUSIC SELECT {catalog['generation']} {position - 1}" if 1 <= position <= len(catalog["tracks"]) else None
     request = TITLE_REQUEST.fullmatch(text)
     if request:
         target = normalized_title(request[1])

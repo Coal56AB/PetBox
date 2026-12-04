@@ -762,6 +762,20 @@ class VoiceGatewayTest(unittest.TestCase):
                 model.assert_not_called()
                 self.assertEqual(self.handler.reply.call_args.args[0], f"MUSIC ORDER {order}".encode("ascii"))
 
+    def test_exact_track_number_overrides_model_and_rejects_missing_position(self):
+        self.music_context()
+        for phrase in ("включи второй трек", "поставь трек номер два", "выбери трек 2 из списка"):
+            with self.subTest(phrase=phrase):
+                _, history, reply = self.request(phrase)
+                self.assertIsNone(history)
+                self.assertEqual(reply[0], b"MUSIC SELECT 23 1")
+        _, history, reply = self.request("включи трек номер семь", audio=False)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0].decode(), "ANSWER В списке нет трека с таким номером.")
+        large_catalog = {"generation": 42, "tracks": [str(i) for i in range(33)]}
+        self.assertEqual(gateway.direct_command("включи тридцать третий трек", large_catalog), "MUSIC SELECT 42 32")
+        self.assertEqual(gateway.direct_command("проиграй трек номер двадцать три", large_catalog), "MUSIC SELECT 42 22")
+
     def test_exact_transliterated_title_works_during_music(self):
         context = "23;0;0;1\nУтренний мотив\0Linkin Park\0Coldplay\0".encode()
         self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
