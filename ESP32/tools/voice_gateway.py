@@ -123,11 +123,14 @@ MUSIC_COMMANDS.update({
 })
 MUSIC_NO_COMMAND = b"NO_COMMAND"
 LEGACY_STOP_PHRASES = {"останови музыку", "выключи музыку"}
-TIME_QUESTIONS = {"который час", "сколько времени", "скажи время"}
-DATE_QUESTIONS = {"какое сегодня число", "какая сегодня дата", "скажи дату"}
+TIME_QUESTIONS = {"который час", "сколько времени", "скажи время", "сколько сейчас времени",
+                  "который сейчас час", "подскажи время"}
+DATE_QUESTIONS = {"какое сегодня число", "какая сегодня дата", "скажи дату", "какая сейчас дата"}
+WEEKDAY_QUESTIONS = {"какой сегодня день", "какой сегодня день недели", "сегодня какой день недели"}
 WEATHER_QUESTIONS = {"какая погода", "погода", "скажи погоду", "подскажи погоду", "подскажешь погоду",
                      "какая сейчас погода", "что с погодой", "можешь сказать погоду"}
 PLACE_QUESTIONS = {"где ты", "где ты находишься", "в каком ты городе", "в каком городе ты находишься",
+                   "ты в каком городе", "где ты сейчас", "в каком городе ты живешь", "в каком городе ты живёшь",
                    "в каком городе ты сейчас", "в каком городе находишься", "какой город сохранен",
                    "какой город сохранён", "для какого города погода", "какой это город", "что это за город",
                    "как называется это место", "почему москва", "москва что ли", "это москва",
@@ -144,6 +147,7 @@ CLOCK_TOPIC = re.compile(r"\b(?:который час|сколько време�
                          r"какой сегодня день|какая сегодня дата|какая сейчас дата|какой сегодня год)\b")
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
           "сентября", "октября", "ноября", "декабря")
+WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
 WEATHER_CONDITIONS = {
     code: label
     for codes, label in (
@@ -279,12 +283,13 @@ def local_answer(transcript, facts):
     if transcript in TIME_QUESTIONS:
         clock = facts.get("местное время устройства")
         return f"Сейчас {clock}." if clock is not None else "Не знаю текущее время"
-    if transcript in DATE_QUESTIONS:
+    if transcript in DATE_QUESTIONS or transcript in WEEKDAY_QUESTIONS:
         day = facts.get("местная дата устройства")
         if day is None:
             return "Не знаю текущую дату."
         local_day = date.fromisoformat(day)
-        return f"Сегодня {local_day.day} {MONTHS[local_day.month - 1]} {local_day.year} года."
+        weekday = f"{WEEKDAYS[local_day.weekday()]}, " if transcript in WEEKDAY_QUESTIONS else ""
+        return f"Сегодня {weekday}{local_day.day} {MONTHS[local_day.month - 1]} {local_day.year} года."
     if transcript in WEATHER_QUESTIONS:
         answer = weather_answer(facts.get("свежий прогноз"))
         place = facts.get("сохранённое место для прогноза")

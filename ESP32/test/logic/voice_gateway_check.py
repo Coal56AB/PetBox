@@ -1134,6 +1134,19 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertIsNone(history)
         self.assertTrue(response[0].decode().startswith("ANSWER Место прогноза — Санкт-Петербург"))
 
+    def test_conversational_questions_use_local_time_date_and_saved_place(self):
+        self.handler.headers[gateway.LOCAL_INFO_HEADER] = "13:25;25;2"
+        self.handler.headers[gateway.LOCAL_DATE_HEADER] = "2026-12-04"
+        self.handler.headers[gateway.LOCAL_PLACE_HEADER] = quote("Санкт-Петербург")
+        for phrase, expected in (
+                ("сколько сейчас времени", "Сейчас 13:25."),
+                ("какой сегодня день недели", "Сегодня пятница, 4 декабря 2026 года."),
+                ("ты в каком городе", "Для погоды сохранено место: Санкт-Петербург.")):
+            with self.subTest(phrase=phrase):
+                _, history, response = self.request(phrase, audio=False)
+                self.assertIsNone(history)
+                self.assertEqual(response[0].decode(), "ANSWER " + expected)
+
     def test_device_synchronizes_and_reuses_snapshot_across_local_answers(self):
         h = self.handler.headers
         h[gateway.CONVERSATION_HEADER] = "new"
