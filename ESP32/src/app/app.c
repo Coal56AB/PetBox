@@ -634,10 +634,11 @@ static void UpdateMessages(App_t *app)
             app->message_error = app->audio.message_status == AUDIO_MESSAGE_ERROR;
         }
     }
-    if (app->message_notice == SPEECH_MESSAGE_AUTO ||
-        Messages_Current(&app->messages) || app->alarms.ringing || app->audio.mode != AUDIO_QUIET)
+    bool music = app->audio.mode == AUDIO_MUSIC; // Уведомление смешивается с текущим треком
+    if (app->message_notice == SPEECH_MESSAGE_AUTO || Messages_Current(&app->messages) || app->alarms.ringing ||
+        (!music && app->audio.mode != AUDIO_QUIET))
         return;
-    if (!app->pet_face_visible) {
+    if (music || !app->pet_face_visible) {
         if (!app->message_notice_handled)
             app->message_notice_handled = Night(app) || !PetSounds(app) ||
                 Audio_Command(AUDIO_NOTICE, app->settings.values[SET_VOLUME]);
