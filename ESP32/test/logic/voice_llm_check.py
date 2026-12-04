@@ -102,7 +102,7 @@ class LlmPoolTest(unittest.TestCase):
             llm.LlmPool([paid, self.openrouter]).chat(prompt, trace)
         transport.assert_called_once()
         payload = json.loads(router.request.call_args.args[2])
-        self.assertEqual(payload["provider"]["max_price"], {"prompt": 0, "completion": 0})
+        self.assertEqual(payload["provider"]["max_price"], {"prompt": 0, "completion": 0, "request": 0})
         self.assertEqual(payload["response_format"], {"type": "json_object"})
         self.assertTrue({"route", "models", "plugins"}.isdisjoint(payload))
         self.assertEqual(trace["llm_model"], "google/model:free")

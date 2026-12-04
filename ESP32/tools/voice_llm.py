@@ -92,7 +92,7 @@ class Endpoint:
             # Общий режим JSON. Смысл и границы команды проверяет голосовой шлюз.
             fields["response_format"] = {"type": "json_object"}
         if self.openrouter and self.free:
-            fields["provider"] = {"max_price": {"prompt": 0, "completion": 0}}
+            fields["provider"] = {"max_price": {"prompt": 0, "completion": 0, "request": 0}}
             if "response_format" in fields:
                 fields["provider"]["require_parameters"] = True
         return json.dumps(fields).encode()

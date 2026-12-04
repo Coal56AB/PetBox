@@ -1,0 +1,302 @@
+# Внешний сервер PetBox
+
+Один Linux-сервер с systemd обслуживает пару PetBox. Nginx принимает HTTPS на 443, Mosquitto принимает MQTTS на 8883, голосовой шлюз и сервер сообщений слушают только loopback. У каждого устройства отдельные учётные данные MQTT и HTTPS сообщений. Домашний компьютер после настройки не нужен.
+
+Для первого развёртывания подойдёт VPS на x86-64 с Ubuntu 24.04 LTS, 2 vCPU и 2 ГиБ RAM. На стенде [D-187](agent/decisions.md#d-187--active--2026-12-04--сменяемые-облачные-модели-голосового-шлюза) стек с Vosk small и Piper занимал до 486 МиБ RSS при одном голосовом клиенте и имитаторе облака. Рекомендация оставляет запас для ОС, Nginx и одновременных запросов. Ёмкость архива зависит от числа вложений. Минута PCM16 16 кГц занимает около 1,9 МБ. Производительность конкретного VPS проверяется после установки.
+
+## Установка
+
+В примерах замените `petbox.example.net` на DNS-имя сервера и значения в угловых скобках на отдельные секреты. Разрешите входящие TCP 80, 443 и 8883 и свой доступ SSH. Имя должно указывать на VPS, включая запись AAAA, если она задана. Команды установки выполняются в оболочке администратора. Закрепите доверенный коммит в `/srv/petbox/app`. На сервере системные службы читают этот каталог без права записи.
+
+```sh
+apt update
+apt install ca-certificates certbot curl git libmosquitto1 mosquitto mosquitto-clients \
+  nginx openssl python3-venv sqlite3 unzip
+useradd --system --user-group --no-create-home --shell /usr/sbin/nologin petbox-voice
+useradd --system --user-group --no-create-home --shell /usr/sbin/nologin petbox-messages
+install -d -m 755 /srv/petbox /srv/petbox/models
+install -d -m 755 /etc/petbox
+install -d -m 750 -o root -g petbox-voice /etc/petbox/voice
+install -d -m 750 -o root -g petbox-messages /etc/petbox/messages
+install -d -m 750 -o root -g mosquitto /etc/mosquitto/petbox
+git clone https://github.com/Coal56AB/PetBox.git /srv/petbox/app
+git -C /srv/petbox/app checkout --detach <проверенный-коммит>
+python3 -m venv /srv/petbox/venv
+/srv/petbox/venv/bin/python -m pip install vosk==0.3.45 piper-tts==1.8.0
+cd /srv/petbox/models
+curl -fLO https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+unzip vosk-model-small-ru-0.22.zip
+voice_base=https://huggingface.co/rhasspy/piper-voices/resolve/cf910fb59f1d79ab3b625a63993a108751c6c25d/ru/ru_RU/denis/medium
+curl -fLO "$voice_base/ru_RU-denis-medium.onnx"
+curl -fLO "$voice_base/ru_RU-denis-medium.onnx.json"
+```
+
+Для местных учётных данных создавайте отдельные значения командой `openssl rand -hex 32`. Закрытые JSON-файлы принадлежат root и группе соответствующей службы, режим `0640`. Файл переменных окружения голосового шлюза принадлежит root, режим `0600`. Рабочий checkout, конфигурации и данные расположены отдельно. [Vosk](https://alphacephei.com/vosk/models) · [Piper](https://github.com/OHF-Voice/piper1-gpl)
+
+## Сертификаты
+
+Сначала используйте стандартный HTTP-сайт Nginx с корнем `/var/www/html` для получения публичного сертификата, затем установите конфигурацию HTTPS из следующего раздела.
+
+```sh
+certbot certonly --webroot -w /var/www/html --cert-name petbox.example.net -d petbox.example.net
+```
+
+У локальных HTTPS-сервисов отдельные сертификаты. Nginx проверяет их по отдельности. Публичный сертификат при этом остаётся единственным сертификатом, который видят устройства.
+
+```sh
+for part in voice messages; do
+  dir="/etc/petbox/$part"
+  umask 077
+  openssl req -x509 -newkey rsa:2048 -nodes -days 825 -sha256 \
+    -subj "/CN=petbox-$part.internal" \
+    -addext "subjectAltName=DNS:petbox-$part.internal" \
+    -keyout "$dir/key.pem" -out "$dir/cert.pem"
+  chown "root:petbox-$part" "$dir/key.pem"
+  chmod 0640 "$dir/key.pem"
+  install -m 0644 "$dir/cert.pem" "/etc/petbox/$part-ca.pem"
+done
+```
+
+Перед сроком окончания локального сертификата остановите соответствующую службу, повторите генерацию для её каталога, обновите публичную копию сертификата, запустите службу и перезагрузите конфигурацию Nginx. Возобновление публичного сертификата выполняет Certbot. Чтобы передать обновлённый ключ только брокеру, установите исполняемый hook `/etc/letsencrypt/renewal-hooks/deploy/petbox-tls` с режимом `0755` и владельцем root.
+
+```sh
+#!/bin/sh
+set -eu
+cert=/etc/letsencrypt/live/petbox.example.net
+[ "${RENEWED_LINEAGE:-$cert}" = "$cert" ] || exit 0
+dir=/etc/mosquitto/petbox
+install -o root -g mosquitto -m 0640 "$cert/fullchain.pem" "$dir/server-chain.pem"
+install -o root -g mosquitto -m 0640 "$cert/privkey.pem" "$dir/server-key.pem"
+systemctl reload nginx
+systemctl kill -s HUP --kill-who=main mosquitto
+```
+
+Для первой установки выполните только две команды `install` из hook до запуска брокера. После запуска проверьте `certbot renew --dry-run` и пробный запуск hook с текущим сертификатом. [Certbot](https://eff-certbot.readthedocs.io/en/stable/using.html#renewing-certificates) · [Mosquitto](https://mosquitto.org/man/mosquitto-conf-5.html)
+
+## Конфигурация сервисов
+
+`/etc/petbox/voice/config.json`
+
+```json
+{
+  "listen": {"host": "127.0.0.1", "port": 8443, "cert": "cert.pem", "key": "key.pem"},
+  "device_key_env": "PETBOX_VOICE_KEY",
+  "monitor_port": 8765,
+  "monitor_audio": false,
+  "stt_backend": "vosk",
+  "vosk_model": "/srv/petbox/models/vosk-model-small-ru-0.22",
+  "tts_backend": "command",
+  "tts_command": ["/srv/petbox/venv/bin/python", "/srv/petbox/app/ESP32/tools/voice_piper.py", "/srv/petbox/models/ru_RU-denis-medium.onnx"],
+  "allow_paid_llm": false,
+  "llm_timeout": 5,
+  "llm": [
+    {"provider": "groq", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "qwen/qwen3.8-27b", "key_env": "GROQ_API_KEY", "free": true, "timeout": 1.8, "reasoning_effort": "none"},
+    {"provider": "gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "model": "gemini-4-hydrogen", "key_env": "GEMINI_API_KEY", "free": true, "timeout": 1.6},
+    {"provider": "openrouter", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "google/gemma-4-26b-a4b-it:free", "key_env": "OPENROUTER_API_KEY", "free": true, "timeout": 1.5}
+  ]
+}
+```
+
+`/etc/petbox/voice/keys.env`
+
+```ini
+PETBOX_VOICE_KEY=<общий-ключ-голоса-для-доверенной-пары>
+GROQ_API_KEY=<ключ-Groq>
+GEMINI_API_KEY=<ключ-Gemini>
+OPENROUTER_API_KEY=<ключ-OpenRouter>
+```
+
+Пулы могут работать с одним настроенным поставщиком. Строки ненастроенных ключей удалите. Используйте аккаунты или проекты Free без привязанного платного плана. Шлюз исключает записи `free: false`, но не может прочитать состояние биллинга Groq или Gemini. У OpenRouter используйте модель с суффиксом `:free`. Проверяйте доступность модели и квоты в личном кабинете каждого поставщика. Бесплатная квота распределяется между двумя колонками при общем ключе. Поиск по умолчанию использует Википедию, поэтому отдельный ключ поиска для первого запуска не нужен. [Groq](https://console.groq.com/docs/rate-limits) · [Gemini API](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen) · [OpenRouter](https://openrouter.ai/docs/api_reference/limits)
+
+`/etc/petbox/messages/config.json`
+
+```json
+{
+  "data_dir": "/var/lib/petbox-messages",
+  "listen": {"host": "127.0.0.1", "port": 9443, "cert": "cert.pem", "key": "key.pem"},
+  "mqtt": {
+    "host": "petbox.example.net",
+    "port": 8883,
+    "ca": "/etc/ssl/certs/ca-certificates.crt",
+    "username": "delivery",
+    "password": "<пароль-delivery>"
+  },
+  "devices": {
+    "first": {"token": "<токен-first>", "peer": "second", "inbox": "petbox/first/inbox"},
+    "second": {"token": "<токен-second>", "peer": "first", "inbox": "petbox/second/inbox"}
+  }
+}
+```
+
+Если адрес VPS за NAT недоступен с него самого, добавьте его имя в локальный `/etc/hosts` со значением `127.0.0.1`, сохранив имя в конфигурации MQTT. Тогда брокер доступен по loopback и проверка имени в сертификате продолжает работать.
+
+`/etc/mosquitto/conf.d/petbox.conf`
+
+```text
+listener 8883
+certfile /etc/mosquitto/petbox/server-chain.pem
+keyfile /etc/mosquitto/petbox/server-key.pem
+allow_anonymous false
+password_file /etc/mosquitto/petbox/passwords
+acl_file /etc/mosquitto/petbox/acl
+```
+
+Сохраните пакетные параметры `persistence true` и `persistence_location /var/lib/mosquitto/` в основном конфиге Mosquitto. У этого брокера должен быть только указанный слушатель. Создайте пароли интерактивно.
+
+```sh
+mosquitto_passwd -c /etc/mosquitto/petbox/passwords first
+mosquitto_passwd /etc/mosquitto/petbox/passwords second
+mosquitto_passwd /etc/mosquitto/petbox/passwords delivery
+chown root:mosquitto /etc/mosquitto/petbox/passwords /etc/mosquitto/petbox/acl
+chmod 0640 /etc/mosquitto/petbox/passwords /etc/mosquitto/petbox/acl
+```
+
+Содержимое `/etc/mosquitto/petbox/acl`, которое нужно сохранить перед командами `chown` и `chmod` выше.
+
+```text
+user first
+topic read petbox/first/inbox
+
+user second
+topic read petbox/second/inbox
+
+user delivery
+topic write petbox/first/inbox
+topic write petbox/second/inbox
+```
+
+`/etc/nginx/sites-available/petbox`. Публичный обработчик отдаёт только маршруты, которыми пользуется прошивка. Директивы буферизации и HTTP/1.1 сохраняют поток речи в обе стороны. [Nginx](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
+
+```nginx
+server {
+    listen 80;
+    server_name petbox.example.net;
+    location ^~ /.well-known/acme-challenge/ { root /var/www/html; }
+    location / { return 301 https://$host$request_uri; }
+}
+
+server {
+    listen 443 ssl;
+    server_name petbox.example.net;
+    ssl_certificate /etc/letsencrypt/live/petbox.example.net/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/petbox.example.net/privkey.pem;
+
+    client_max_body_size 6m;
+    proxy_http_version 1.1;
+    proxy_set_header Authorization $http_authorization;
+    proxy_ssl_verify on;
+    proxy_ssl_server_name on;
+
+    location = /speech {
+        proxy_pass https://127.0.0.1:8443;
+        proxy_ssl_name petbox-voice.internal;
+        proxy_ssl_trusted_certificate /etc/petbox/voice-ca.pem;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 200s;
+        proxy_send_timeout 200s;
+    }
+
+    location ~ ^/(pair$|messages(?:/|$)) {
+        proxy_pass https://127.0.0.1:9443;
+        proxy_ssl_name petbox-messages.internal;
+        proxy_ssl_trusted_certificate /etc/petbox/messages-ca.pem;
+    }
+
+    location / { return 404; }
+}
+```
+
+Если опубликована AAAA, добавьте к серверам соответственно `listen [::]:80;` и `listen [::]:443 ssl;`. Активируйте файл ссылкой в `/etc/nginx/sites-enabled/` и проверьте `nginx -t`.
+
+## Автозапуск и диагностика
+
+`/etc/systemd/system/petbox-voice.service`
+
+```ini
+[Unit]
+Description=PetBox voice gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=petbox-voice
+Group=petbox-voice
+EnvironmentFile=/etc/petbox/voice/keys.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/srv/petbox/venv/bin/python -u /srv/petbox/app/ESP32/tools/voice_gateway.py /etc/petbox/voice/config.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`/etc/systemd/system/petbox-messages.service`
+
+```ini
+[Unit]
+Description=PetBox message archive
+After=network-online.target mosquitto.service
+Wants=network-online.target mosquitto.service
+
+[Service]
+User=petbox-messages
+Group=petbox-messages
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/srv/petbox/venv/bin/python -u /srv/petbox/app/ESP32/tools/message_server.py /etc/petbox/messages/config.json
+Restart=on-failure
+RestartSec=3
+StateDirectory=petbox-messages
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+systemd-analyze verify /etc/systemd/system/petbox-voice.service /etc/systemd/system/petbox-messages.service
+systemctl daemon-reload
+systemctl enable mosquitto petbox-messages petbox-voice nginx
+systemctl restart mosquitto
+systemctl start petbox-messages petbox-voice nginx
+systemctl reload nginx
+systemctl is-active mosquitto petbox-messages petbox-voice nginx
+journalctl -u petbox-voice -u petbox-messages -u mosquitto -b --no-pager -n 50
+```
+
+Из внешней сети запросы `POST /speech` и `GET /pair` без паролей должны вернуть 401, а путь `/monitor` — 404. Страницу журнала откройте через `ssh -L 8765:127.0.0.1:8765 user@petbox.example.net` и локальный адрес `http://127.0.0.1:8765/`. Проверяйте время распознавания, переход на резервную модель и доступность озвучки по журналу. После перезагрузки VPS ещё раз проверьте состояния служб и короткую реплику. [systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
+
+## Архив и восстановление
+
+Снимайте резервную копию архива сообщений в период без передачи. Метаданные SQLite и вложения копируются вместе. Для короткой остановки и гарантированного повторного запуска службы выполните от root.
+
+```sh
+(
+  set -eu
+  umask 077
+  install -d -m 0700 /var/backups/petbox
+  trap 'systemctl start petbox-messages' EXIT
+  systemctl stop petbox-messages
+  test "$(sqlite3 /var/lib/petbox-messages/history.sqlite3 'PRAGMA integrity_check;')" = ok
+  tar -C / -czf "/var/backups/petbox/messages-$(date -u +%F-%H%M%S).tar.gz" var/lib/petbox-messages
+)
+```
+
+Храните закрытую копию архива, `/etc/petbox`, конфигов и паролей Mosquitto, файлов systemd и конфигурации Nginx на отдельном носителе. Для восстановления остановите сервер сообщений, сохраните текущий каталог отдельно, разверните архив с правами `petbox-messages`, проверьте SQLite и запустите службу. Устройства повторно сверяют архив по HTTPS после переподключения MQTT. Резервное сохранение базы постоянных сессий брокера выполняйте после штатной остановки Mosquitto, если нужно сохранить необработанные сигналы.
+
+## Подключение двух PetBox
+
+На обе карты положите `VOICE.URL` с `https://petbox.example.net/speech` и `VOICE.KEY` с общим голосовым ключом доверенной пары. Параметры `PETBOX/MESSAGES/PAIR.JSON` берутся из [примера регистрации](architecture.md#пример-регистрации-пары). Укажите `https_base` без порта, `mqtt_uri` с портом 8883 и собственные учётные данные каждого устройства. Если публичная цепочка проверяется встроенными корнями, файлы `VOICE.CRT` и `PAIR.CRT` не нужны. При отсутствии нужного корня используйте соответствующий CA в PEM.
+
+После запуска подтвердите связь на обеих колонках, откройте «Сердце» на получателе и отправьте голосовой ответ в обратную сторону. Затем одновременно начните разговор с обеих колонок и проверьте задержку и доступность облачной модели. При общей очереди одна колонка может ждать освобождения голосового шлюза. Для первой приёмки достаточно одного сервера с общим пулом моделей и отдельными учётными данными сообщений.
