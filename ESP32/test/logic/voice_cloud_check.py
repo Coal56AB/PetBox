@@ -61,6 +61,20 @@ class CloudVoiceTest(unittest.TestCase):
         self.assertIn(b"name=\"file\"; filename=\"speech.wav\"", body)
         self.assertIn(b"RIFF fixture", body)
 
+    def test_groq_transcription_uses_its_own_host_key_and_model(self):
+        with patch.dict(voice_cloud.os.environ, {"GROQ_API_KEY": "groq-fixture"}):
+            groq = voice_cloud.GroqTranscription({})
+        self.server.response = (200, json.dumps({"text": "Таймер на пять минут."}).encode())
+        self.assertEqual(groq.recognize(b"RIFF fixture"), "таймер на пять минут")
+        self.assertEqual(self.connection.call_args.args[0], "api.groq.com")
+        path, headers, body = self.server.requests[-1]
+        self.assertEqual(path, "/openai/v1/audio/transcriptions")
+        self.assertEqual(headers["Authorization"], "Bearer groq-fixture")
+        self.assertIn(b'name="model"\r\n\r\nwhisper-large-v3-turbo', body)
+        self.server.response = (429, b"{}")
+        with self.assertRaisesRegex(RequestError, "^stt_cloud_failed$"):
+            groq.recognize(b"RIFF fixture")
+
     def test_chat_translates_local_prompt_to_remote_schema(self):
         self.server.response = (200, b'{"choices": []}')
         result = self.cloud.chat({"model": "local", "max_tokens": 128, "chat_template_kwargs": {}, "messages": []})

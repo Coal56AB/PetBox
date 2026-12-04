@@ -4,6 +4,7 @@ import http.client
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -620,6 +621,33 @@ class VoiceGatewayTest(unittest.TestCase):
                 config_path.write_text(json.dumps(config), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "cloud.stt_backend"):
                     gateway.main(config_path)
+
+    def test_groq_profile_selects_stt_without_enabling_openai(self):
+        config = {
+            "listen": {"cert": "cert", "key": "key"},
+            "stt_backend": "groq",
+            "groq_stt": {"model": "whisper-large-v3"},
+            "llm": [],
+            "tts_command": ["synthesizer"],
+        }
+        server = Mock(server_port=9443)
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, {"GROQ_API_KEY": "fixture"}), \
+                patch.object(gateway, "CloudVoice") as openai, \
+                patch.object(gateway, "LlmPool") as pool, \
+                patch.object(gateway.ssl, "SSLContext"), \
+                patch.object(gateway, "VoiceServer") as server_type:
+            server_type.return_value.__enter__.return_value = server
+            pool.return_value.label = "pool"
+            config_path = Path(folder) / "gateway.json"
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            gateway.main(config_path)
+        self.assertEqual(server.cloud_stt.stt_model, "whisper-large-v3")
+        self.assertIsNone(server.cloud_llm)
+        self.assertIsNone(server.cloud_tts)
+        self.assertIs(server.llm, pool.return_value)
+        self.assertIsNone(server.recognizer_factory)
+        openai.assert_not_called()
 
     def test_device_name_validates_size_utf8_and_duplicate_header(self):
         self.assertEqual(gateway.device_name(self.handler.headers), "esp")

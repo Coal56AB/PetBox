@@ -94,7 +94,7 @@ class LlmPoolTest(unittest.TestCase):
             llm.LlmPool([dict(self.openrouter, model="some-paid-model")])
         with self.assertRaises(ValueError):
             llm.LlmPool([dict(self.openrouter, model="some-paid-model", provider="any")])
-        router = connection(answer='{"action":"ANSWER","index":0,"answer":"Первый."}', model="google/model:free")
+        router = connection(answer='{"steps":[],"answer":"Первый."}', model="google/model:free")
         trace = {}
         prompt = dict(PROMPT, response_format={"type": "json_schema"}, route="fallback",
                       models=["paid"], plugins=[{"id": "web"}])

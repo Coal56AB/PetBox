@@ -1,0 +1,116 @@
+{
+  "rules": {
+    "pairs": {
+      "$pair": {
+        ".read": "auth != null && (auth.uid == data.child('first_uid').val() || auth.uid == data.child('second_uid').val())",
+        ".write": "auth != null && data.exists() && newData.exists() && newData.child('first').val() == data.child('first').val() && newData.child('second').val() == data.child('second').val() && newData.child('first_uid').val() == data.child('first_uid').val() && newData.child('second_uid').val() == data.child('second_uid').val() && newData.child('revision').val() == data.child('revision').val() + 1 && ((auth.uid == data.child('first_uid').val() && newData.child('second_consent').val() == data.child('second_consent').val() && !(newData.child('first_consent').val() == data.child('first_consent').val()) && (newData.child('first_consent').val() == false || newData.child('revision').val() < 4294967295)) || (auth.uid == data.child('second_uid').val() && newData.child('first_consent').val() == data.child('first_consent').val() && !(newData.child('second_consent').val() == data.child('second_consent').val()) && (newData.child('second_consent').val() == false || newData.child('revision').val() < 4294967295)))",
+        ".validate": "newData.hasChildren(['first','second','first_uid','second_uid','first_consent','second_consent','revision'])",
+        "first": {
+          ".validate": "newData.isString()"
+        },
+        "second": {
+          ".validate": "newData.isString()"
+        },
+        "first_uid": {
+          ".validate": "newData.isString()"
+        },
+        "second_uid": {
+          ".validate": "newData.isString()"
+        },
+        "first_consent": {
+          ".validate": "newData.isBoolean()"
+        },
+        "second_consent": {
+          ".validate": "newData.isBoolean()"
+        },
+        "revision": {
+          ".validate": "newData.isNumber() && newData.val() <= 4294967295"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "pending": {
+      "$pair": {
+        "$to": {
+          ".read": "auth != null && (($to == root.child('pairs').child($pair).child('first').val() && auth.uid == root.child('pairs').child($pair).child('first_uid').val()) || ($to == root.child('pairs').child($pair).child('second').val() && auth.uid == root.child('pairs').child($pair).child('second_uid').val())) && root.child('pairs').child($pair).child('first_consent').val() == true && root.child('pairs').child($pair).child('second_consent').val() == true",
+          "$id": {
+            ".read": "auth != null && (($to == root.child('pairs').child($pair).child('first').val() && auth.uid == root.child('pairs').child($pair).child('second_uid').val()) || ($to == root.child('pairs').child($pair).child('second').val() && auth.uid == root.child('pairs').child($pair).child('first_uid').val())) && root.child('pairs').child($pair).child('first_consent').val() == true && root.child('pairs').child($pair).child('second_consent').val() == true",
+            ".write": "auth != null && root.child('pairs').child($pair).child('first_consent').val() == true && root.child('pairs').child($pair).child('second_consent').val() == true && $id.matches(/^[a-zA-Z0-9_-]{1,36}$/) && (((($to == root.child('pairs').child($pair).child('first').val() && auth.uid == root.child('pairs').child($pair).child('second_uid').val()) || ($to == root.child('pairs').child($pair).child('second').val() && auth.uid == root.child('pairs').child($pair).child('first_uid').val())) && !data.exists() && newData.exists() && !root.child('receipts').child($pair).child($to).child($id).exists() && newData.child('revision').val() == root.child('pairs').child($pair).child('revision').val()) || ((($to == root.child('pairs').child($pair).child('first').val() && auth.uid == root.child('pairs').child($pair).child('first_uid').val()) || ($to == root.child('pairs').child($pair).child('second').val() && auth.uid == root.child('pairs').child($pair).child('second_uid').val())) && data.exists() && !newData.exists() && root.child('receipts').child($pair).child($to).child($id).exists()))",
+            ".validate": "newData.hasChildren(['version','id','type','sender_id','recipient_id','created_at','revision']) && ((newData.child('text').isString() && newData.child('text').val().length <= 96) || (newData.child('wav_bytes').isNumber() && newData.child('wav_bytes').val() >= 44 && newData.child('wav_bytes').val() <= 1921024 && newData.child('wav_bytes').val() % 1 == 0 && newData.child('sha256').isString() && newData.child('sha256').val().matches(/^[0-9a-f]{64}$/))) && newData.child('wav_bytes').exists() == newData.child('sha256').exists() && newData.child('audio_id').exists() == newData.child('wav_bytes').exists()",
+            "version": {
+              ".validate": "newData.val() == 1"
+            },
+            "id": {
+              ".validate": "newData.val() == $id"
+            },
+            "type": {
+              ".validate": "newData.val() == 'message' || newData.val() == 'wish'"
+            },
+            "sender_id": {
+              ".validate": "newData.val() == ($to == root.child('pairs').child($pair).child('first').val() ? root.child('pairs').child($pair).child('second').val() : root.child('pairs').child($pair).child('first').val())"
+            },
+            "recipient_id": {
+              ".validate": "newData.val() == $to"
+            },
+            "created_at": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 9007199254740991 && newData.val() % 1 == 0"
+            },
+            "reply_to": {
+              ".validate": "newData.isString() && newData.val().matches(/^[a-zA-Z0-9_-]{1,36}$/)"
+            },
+            "text": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 96"
+            },
+            "revision": {
+              ".validate": "newData.isNumber()"
+            },
+            "audio_id": {
+              ".validate": "newData.val() == $id && root.child('payload').child($pair).child($to).child($id).child(newData.parent().child('revision').val() + '').child('0').exists() && root.child('payload').child($pair).child($to).child($id).child(newData.parent().child('revision').val() + '').child((((newData.parent().child('wav_bytes').val() - 1) - ((newData.parent().child('wav_bytes').val() - 1) % 24576)) / 24576) + '').exists()"
+            },
+            "duration_ms": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 60000 && newData.val() % 1 == 0"
+            },
+            "wav_bytes": {
+              ".validate": "newData.isNumber() && newData.val() >= 44 && newData.val() <= 1921024 && newData.val() % 1 == 0"
+            },
+            "sha256": {
+              ".validate": "newData.isString() && newData.val().matches(/^[0-9a-f]{64}$/)"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        }
+      }
+    },
+    "payload": {
+      "$pair": {
+        "$to": {
+          "$id": {
+            ".write": "auth != null && !newData.exists() && (((($to == root.child('pairs').child($pair).child('first').val() && auth.uid == root.child('pairs').child($pair).child('first_uid').val()) || ($to == root.child('pairs').child($pair).child('second').val() && auth.uid == root.child('pairs').child($pair).child('second_uid').val())) && root.child('pairs').child($pair).child('first_consent').val() == true && root.child('pairs').child($pair).child('second_consent').val() == true && root.child('receipts').child($pair).child($to).child($id).exists()) || ((($to == root.child('pairs').child($pair).child('first').val() && auth.uid == root.child('pairs').child($pair).child('second_uid').val()) || ($to == root.child('pairs').child($pair).child('second').val() && auth.uid == root.child('pairs').child($pair).child('first_uid').val())) && !root.child('pending').child($pair).child($to).child($id).exists() && !root.child('receipts').child($pair).child($to).child($id).exists()))",
+            "$revision": {
+              "$block": {
+                ".read": "auth != null && root.child('pairs').child($pair).child('first_consent').val() == true && root.child('pairs').child($pair).child('second_consent').val() == true && (((($to == root.child('pairs').child($pair).child('first').val() && auth.uid == root.child('pairs').child($pair).child('second_uid').val()) || ($to == root.child('pairs').child($pair).child('second').val() && auth.uid == root.child('pairs').child($pair).child('first_uid').val())) && $revision == (root.child('pairs').child($pair).child('revision').val() + '')) || ((($to == root.child('pairs').child($pair).child('first').val() && auth.uid == root.child('pairs').child($pair).child('first_uid').val()) || ($to == root.child('pairs').child($pair).child('second').val() && auth.uid == root.child('pairs').child($pair).child('second_uid').val())) && root.child('pending').child($pair).child($to).child($id).child('audio_id').val() == $id && $revision == (root.child('pending').child($pair).child($to).child($id).child('revision').val() + '')))",
+                ".write": "auth != null && (($to == root.child('pairs').child($pair).child('first').val() && auth.uid == root.child('pairs').child($pair).child('second_uid').val()) || ($to == root.child('pairs').child($pair).child('second').val() && auth.uid == root.child('pairs').child($pair).child('first_uid').val())) && root.child('pairs').child($pair).child('first_consent').val() == true && root.child('pairs').child($pair).child('second_consent').val() == true && $id.matches(/^[a-zA-Z0-9_-]{1,36}$/) && $block.matches(/^([0-9]|[1-6][0-9]|7[0-8])$/) && $revision == (root.child('pairs').child($pair).child('revision').val() + '') && !root.child('pending').child($pair).child($to).child($id).exists() && !root.child('receipts').child($pair).child($to).child($id).exists()",
+                ".validate": "newData.isString() && newData.val().length <= 32768 && newData.val().length % 4 == 0 && newData.val().matches(/^[A-Za-z0-9+\\/]+={0,2}$/)"
+              }
+            }
+          }
+        }
+      }
+    },
+    "receipts": {
+      "$pair": {
+        "$to": {
+          "$id": {
+            ".read": "auth != null && ((($to == root.child('pairs').child($pair).child('first').val() && auth.uid == root.child('pairs').child($pair).child('second_uid').val()) || ($to == root.child('pairs').child($pair).child('second').val() && auth.uid == root.child('pairs').child($pair).child('first_uid').val())) || (($to == root.child('pairs').child($pair).child('first').val() && auth.uid == root.child('pairs').child($pair).child('first_uid').val()) || ($to == root.child('pairs').child($pair).child('second').val() && auth.uid == root.child('pairs').child($pair).child('second_uid').val()))) && root.child('pairs').child($pair).child('first_consent').val() == true && root.child('pairs').child($pair).child('second_consent').val() == true",
+            ".write": "auth != null && (($to == root.child('pairs').child($pair).child('first').val() && auth.uid == root.child('pairs').child($pair).child('first_uid').val()) || ($to == root.child('pairs').child($pair).child('second').val() && auth.uid == root.child('pairs').child($pair).child('second_uid').val())) && root.child('pairs').child($pair).child('first_consent').val() == true && root.child('pairs').child($pair).child('second_consent').val() == true && !data.exists() && root.child('pending').child($pair).child($to).child($id).exists() && newData.val() == root.child('pairs').child($pair).child('revision').val()",
+            ".validate": "newData.isNumber()"
+          }
+        }
+      }
+    }
+  }
+}

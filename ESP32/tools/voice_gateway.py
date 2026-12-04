@@ -25,7 +25,7 @@ from message_server import (
     Handler, RequestError, TlsServer, WAV_FRAMES, WAV_RATE, audio_command, automatic_type,
     encode, fail, synthesize, unique_object, wav_duration,
 )
-from voice_cloud import CloudVoice, ResponseSocket
+from voice_cloud import CloudVoice, GroqTranscription, ResponseSocket
 from voice_llm import LlmPool
 from voice_monitor import VoiceMonitor, start_monitor
 from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, FALLBACK_HINTS, command_from_model,
@@ -866,6 +866,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
         llm = getattr(self.server, "llm", None)
         cloud_tts = getattr(self.server, "cloud_tts", cloud)
         gigaam = getattr(self.server, "gigaam", None)
+        cloud_stt = getattr(self.server, "cloud_stt", cloud)
         monitor = getattr(self.server, "monitor", None)
         fact_headers = self.headers
         if resumed:
@@ -928,7 +929,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
                     transcript = self.timed("recognition", recognize,
                                             self.server.vosk_model, self.server.recognizer_factory, wav)
                 else:
-                    transcript = self.timed("recognition", cloud.recognize, wav)
+                    transcript = self.timed("recognition", cloud_stt.recognize, wav)
             except (OSError, RuntimeError, TypeError, ValueError, KeyError):
                 fail(503, "stt_failed")
             self.trace_update(transcript=transcript)
@@ -1197,8 +1198,8 @@ def main(path):
     legacy = llm_backend == "openai" and "llm_backend" not in config
     default_stt = (cloud_config or {}).get("stt_backend", "cloud" if legacy else "vosk")
     stt_backend = config.get("stt_backend", default_stt)
-    if stt_backend not in ("cloud", "vosk", "gigaam") or (stt_backend == "cloud" and cloud_config is None):
-        raise ValueError("Для stt_backend и cloud.stt_backend допустимы vosk, gigaam и cloud с настройками облака")
+    if stt_backend not in ("cloud", "vosk", "gigaam", "groq") or (stt_backend == "cloud" and cloud_config is None):
+        raise ValueError("Для stt_backend и cloud.stt_backend допустимы vosk, gigaam, groq и cloud с настройками OpenAI")
     tts_backend = config.get("tts_backend", "openai" if legacy else "command")
     if tts_backend not in ("command", "openai"):
         raise ValueError("Для tts_backend допустимы command и openai")
@@ -1214,6 +1215,9 @@ def main(path):
     if uses_openai and cloud_config is None:
         raise ValueError("Для выбранного компонента OpenAI нужны настройки cloud")
     cloud = CloudVoice(cloud_config) if uses_openai else None
+    cloud_stt = cloud if stt_backend == "cloud" else None
+    if stt_backend == "groq":
+        cloud_stt = GroqTranscription(config.get("groq_stt", {}))
     if search_backend == "openai" and not cloud.web_search_model:
         raise ValueError("Для поиска OpenAI требуется cloud.web_search_model")
     web_search = TavilySearch(search_config.get("key_env", "TAVILY_API_KEY")) if search_backend == "tavily" else None
@@ -1256,7 +1260,7 @@ def main(path):
         if music_fallback:
             asr_label += " / Vosk для команд"
     else:
-        asr_label = cloud.stt_model
+        asr_label = cloud_stt.stt_model
     if llm_backend == "local":
         endpoint = model_endpoint(config["llama_url"])
         model = config["llama_model"]
@@ -1271,6 +1275,7 @@ def main(path):
         server.tls = context
         server.device_auth = device_auth
         server.cloud = cloud
+        server.cloud_stt = cloud_stt
         server.cloud_tts = cloud if tts_backend == "openai" else None
         server.cloud_llm = cloud if llm_backend == "openai" else None
         server.llm = llm

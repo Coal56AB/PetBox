@@ -71,32 +71,18 @@ def resample_pcm(pcm, limit):
     return payload.getvalue(), len(filtered) / WAV_RATE
 
 
-class CloudVoice:
+class TranscriptionApi:
     def __init__(self, config):
-        key_env = config.get("key_env", "OPENAI_API_KEY")
+        key_env = config.get("key_env", self.default_key_env)
         if not isinstance(key_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_env):
-            raise ValueError("cloud.key_env должен содержать имя переменной окружения")
+            raise ValueError("key_env должен содержать имя переменной окружения")
         self.key = os.getenv(key_env, "")
         if not re.fullmatch(r"[!-~]{1,512}", self.key):
             raise ValueError(f"В окружении отсутствует допустимый ключ {key_env}")
-        values = {
-            "stt_model": "gpt-4o-mini-transcribe", "chat_model": "gpt-4o-mini",
-            "tts_model": "gpt-4o-mini-tts", "voice": "coral",
-        }
-        for field, default in values.items():
-            value = config.get(field, default)
-            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", value):
-                raise ValueError(f"Недопустимое значение cloud.{field}")
-            setattr(self, field, value)
-
-        self.web_search_model = config.get("web_search_model")
-        if self.web_search_model is not None and (not isinstance(self.web_search_model, str) or
-                not re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", self.web_search_model)):
-            raise ValueError("Недопустимое значение cloud.web_search_model")
 
     def post(self, endpoint, payload, content_type, limit, error, timeout=TIMEOUT_SECONDS):
         deadline = time.monotonic() + timeout
-        connection = CloudConnection(HOST, timeout=timeout)
+        connection = CloudConnection(self.host, timeout=timeout)
         try:
             connection.request("POST", endpoint, payload, {
                 "Authorization": "Bearer " + self.key, "Content-Type": content_type,
@@ -136,13 +122,50 @@ class CloudVoice:
                        'Content-Type: audio/wav\r\n\r\n'.encode())
         payload.extend(wav)
         payload.extend(f"\r\n--{boundary}--\r\n".encode())
-        raw = self.post("/v1/audio/transcriptions", bytes(payload), "multipart/form-data; boundary=" + boundary,
+        raw = self.post(self.transcription_path, bytes(payload), "multipart/form-data; boundary=" + boundary,
                         MAX_TEXT_BYTES, "stt_cloud_failed")
         try:
             transcript = json.loads(raw)["text"]
             return " ".join(re.findall(r"[а-яёa-z0-9]+", transcript.casefold()))
         except (AttributeError, KeyError, TypeError, ValueError):
             raise RequestError(502, "stt_cloud_failed") from None
+
+
+class GroqTranscription(TranscriptionApi):
+    host = "api.groq.com"
+    default_key_env = "GROQ_API_KEY"
+    transcription_path = "/openai/v1/audio/transcriptions"
+
+    def __init__(self, config):
+        if not isinstance(config, dict):
+            raise ValueError("groq_stt должен содержать объект настроек")
+        self.stt_model = config.get("model", "whisper-large-v3-turbo")
+        if self.stt_model not in ("whisper-large-v3-turbo", "whisper-large-v3"):
+            raise ValueError("groq_stt.model должен указывать модель Whisper v3")
+        super().__init__(config)
+
+
+class CloudVoice(TranscriptionApi):
+    host = HOST
+    default_key_env = "OPENAI_API_KEY"
+    transcription_path = "/v1/audio/transcriptions"
+
+    def __init__(self, config):
+        super().__init__(config)
+        values = {
+            "stt_model": "gpt-4o-mini-transcribe", "chat_model": "gpt-4o-mini",
+            "tts_model": "gpt-4o-mini-tts", "voice": "coral",
+        }
+        for field, default in values.items():
+            value = config.get(field, default)
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", value):
+                raise ValueError(f"Недопустимое значение cloud.{field}")
+            setattr(self, field, value)
+
+        self.web_search_model = config.get("web_search_model")
+        if self.web_search_model is not None and (not isinstance(self.web_search_model, str) or
+                not re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", self.web_search_model)):
+            raise ValueError("Недопустимое значение cloud.web_search_model")
 
     def chat(self, prompt):
         prompt = dict(prompt, model=self.chat_model)
