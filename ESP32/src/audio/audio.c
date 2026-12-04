@@ -59,6 +59,7 @@ enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3, CUE_FRAMES 
 enum { WAKE_CUE_FRAMES = RATE * 12 / 100, WAKE_CUE_TAIL_US = 60000 };
 enum { DIALOGUE_PURR_OFFSET = RATE * 18 / 100, DIALOGUE_PURR_FRAMES = RATE * 12 / 100, DIALOGUE_PURR_GAIN = 65 };
 enum { PERSONAL_NOTE_BYTES = 360, PERSONAL_AUDIO_FRAMES = RATE * 60 };
+enum { HOSTED_SELECTION_MAX_US = 120000000 };
 typedef struct {
     AudioCommand_t command; // Операция рабочего потока
     int value;              // Параметр операции, для перемотки в секундах
@@ -98,6 +99,7 @@ static AudioMusicCatalog_t *music_catalog; // Названия и состоян
 static uint32_t track_generation = 1; // Поколение списка в текущем сеансе
 static Codec_t codec;
 static AudioStatus_t state;
+static HostedMusicSelection_t hosted_selection; // Последний выбор веб-плеера в текущем сеансе
 static int volume, sensitivity;
 static unsigned selected, track_count, record_number, last_number;
 static uint64_t shuffled_tracks; // Бит номера трека от 0, прозвучавшего в цикле
@@ -1048,6 +1050,24 @@ static void StartSpeechReply(SpeechStatus_t status)
 
 static void CopyTrackTitle(unsigned index, char title[AUDIO_TRACK_TITLE_BYTES]);
 
+/* Короткоживущий сетевой адрес повторно открывается только в пределах срока выбора. */
+static bool HostedSelectionFresh(void)
+{
+    return hosted_selection.url[0] && Now() - hosted_selection.received_us <= HOSTED_SELECTION_MAX_US;
+}
+
+/* Выбранный сервис использует тот же декодер потока, что и интернет-радио. */
+static void StartHostedSelection(void)
+{
+    if (!HostedSelectionFresh())
+        return;
+    state.error = !RadioPlayback_Start(&station, hosted_selection.url, hosted_selection.ca_pem);
+    if (!state.error) {
+        music.radio = true;
+        state.mode = AUDIO_MUSIC;
+    }
+}
+
 /* Начало выбранной композиции используется для команды и автоматического перехода. */
 static void StartSelectedMusic(void)
 {
@@ -1114,6 +1134,8 @@ static void ToggleMusic(void)
         state.music_paused = false;
         paused_music = (MusicPause_t){0};
     }
+    else if (state.music_origin == MUSIC_ORIGIN_SERVICE)
+        StartHostedSelection();
     else
         StartSelectedMusic();
 }
@@ -1135,21 +1157,32 @@ static void StopMusic(void)
         state.error = false;
 }
 
-/* Сетевой выбор ждёт освобождения тракта и использует штатный MP3-плеер. */
+/* Выбор источника сбрасывает позицию прежнего трека и оставляет новое воспроизведение на усмотрение владельца. */
+static void SelectMusicOrigin(MusicOrigin_t origin)
+{
+    if ((origin != MUSIC_ORIGIN_LOCAL && origin != MUSIC_ORIGIN_SERVICE) || state.music_origin == origin)
+        return;
+    StopMusic();
+    state.music_origin = origin;
+    if (origin == MUSIC_ORIGIN_LOCAL)
+        CopyTrackTitle(selected, state.title);
+    else
+        strlcpy(state.title, hosted_selection.title, sizeof(state.title));
+}
+
+/* Сетевой выбор ждёт освобождения тракта и открывает выбранный веб-плеером трек. */
 static void PollHostedMusic(void)
 {
     HostedMusicSelection_t command;
     if ((!AudioIdle() && state.mode != AUDIO_MUSIC) || !HostedMusic_Take(&command) ||
-        Now() - command.received_us > INT64_C(120000000))
+        Now() - command.received_us > HOSTED_SELECTION_MAX_US)
         return;
     StopMusic();
     pending_held = SOUND_NONE;
-    state.error = !RadioPlayback_Start(&station, command.url, command.ca_pem);
-    if (state.error)
-        return;
-    music.radio = true;
-    state.mode = AUDIO_MUSIC;
-    strlcpy(state.title, command.title, sizeof(state.title));
+    hosted_selection = command;
+    state.music_origin = MUSIC_ORIGIN_SERVICE;
+    strlcpy(state.title, hosted_selection.title, sizeof(state.title));
+    StartHostedSelection();
 }
 
 /* Курсор на паузе меняется без возобновления звука. */
@@ -1190,7 +1223,10 @@ static void CopyTrackTitle(unsigned index, char title[AUDIO_TRACK_TITLE_BYTES])
 /* Смена трека сбрасывает позицию. Повторный выбор сохраняет текущее воспроизведение. */
 static void SelectMusic(unsigned index)
 {
-    if (index > track_count || index == selected)
+    if (index > track_count)
+        return;
+    SelectMusicOrigin(MUSIC_ORIGIN_LOCAL);
+    if (index == selected)
         return;
     StopMusic();
     selected = index;
@@ -1337,7 +1373,8 @@ static void ArchiveDelete(unsigned number)
         else if (selected > track)
             --selected;
         shuffled_tracks = 0;
-        CopyTrackTitle(selected, state.title);
+        if (state.music_origin == MUSIC_ORIGIN_LOCAL)
+            CopyTrackTitle(selected, state.title);
     }
 }
 
@@ -1410,6 +1447,9 @@ static void Command(Request_t request)
     case AUDIO_MUSIC_SEEK:
         SeekMusic(request.value);
         return;
+    case AUDIO_MUSIC_SOURCE:
+        SelectMusicOrigin(request.value);
+        return;
     case AUDIO_SPEECH_START:
     case AUDIO_SPEECH_WAKE:
         StartSpeech(request.command == AUDIO_SPEECH_WAKE, request.command == AUDIO_SPEECH_WAKE && request.value);
@@ -1442,6 +1482,8 @@ static void Command(Request_t request)
         return;
     }
     if (request.command == AUDIO_NEXT || request.command == AUDIO_PREVIOUS) {
+        if (state.music_origin == MUSIC_ORIGIN_SERVICE)
+            return;
         unsigned adjacent = request.command == AUDIO_NEXT ? (selected + 1) % (track_count + 1) :
             (selected ? selected - 1 : track_count);
         SelectMusic(adjacent);
@@ -2000,8 +2042,13 @@ static void PublishAudio(void)
     state.music_seekable = (state.music_paused || state.mode == AUDIO_MUSIC) &&
         !source->radio && (!source->mp3 || Mp3Source_CanSeek(source->mp3));
     state.music_seeking = Mp3Source_Seeking(source->mp3);
-    state.track_number = selected + 1;
-    state.track_total = track_count + 1;
+    bool service = state.music_origin == MUSIC_ORIGIN_SERVICE;
+    state.music_service_selected = HostedSelectionFresh() ||
+        (service && (state.mode == AUDIO_MUSIC || state.music_paused));
+    if (service && !state.music_service_selected)
+        state.title[0] = ' ';
+    state.track_number = service ? state.music_service_selected : selected + 1;
+    state.track_total = service ? state.music_service_selected : track_count + 1;
     state.track_generation = track_generation;
     PublishMusicCatalog();
     xQueueOverwrite(snapshots, &state);
@@ -2220,7 +2267,8 @@ static void LoadHostedMusicConfig(void)
     if (!key)
         return;
     char *ca = ReadServiceConfig("/sd/MUSIC.CRT", SPEECH_GATEWAY_CA_BYTES);
-    if (!HostedMusic_Start(url, key, ca))
+    state.music_service_configured = HostedMusic_Start(url, key, ca);
+    if (!state.music_service_configured)
         heap_caps_free(ca);
     heap_caps_free(key);
 }

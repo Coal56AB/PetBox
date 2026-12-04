@@ -14,7 +14,7 @@ enum {
 };
 
 typedef enum { PAGE_SAME, PAGE_OLDER, PAGE_NEWER } PageMove_t;
-typedef enum { MOVE_BACK, MOVE_FORWARD, CREATE, DELETE_CANCEL, DELETE_ACCEPT,
+typedef enum { MOVE_BACK, MOVE_FORWARD, CREATE, MANAGE, DELETE_CANCEL, DELETE_ACCEPT,
     PAIR_ACCEPT, PAIR_CANCEL, PAIR_KEEP, PAIR_REVOKE, COMPOSE_VOICE, COMPOSE_HEART,
     COMPOSE_HUG, COMPOSE_FLOWER, COMPOSE_CANCEL } Action_t;
 
@@ -22,18 +22,17 @@ typedef struct {
     lv_obj_t *item;             // Область выбора сообщения
     lv_obj_t *unheard;          // Метка непрослушанного
     Label_t title, description; // Основная и вспомогательная строки
-    lv_obj_t *remove;           // Область запроса удаления либо NULL
     MessageArchiveEntry_t entry; // Снимок записи до обновления страницы
 } Row_t;
 
 static Row_t rows[MESSAGE_HISTORY_PAGE_COUNT]; // Строки от новой к старой
 static lv_obj_t *back_button, *next_button, *retry_button, *new_button, *confirmation;
-static lv_obj_t *pair_accept, *pair_cancel, *pair_confirmation;
+static lv_obj_t *pair_accept, *pair_cancel, *pair_confirmation, *manage_button;
 static lv_obj_t *compose_popup;
-static lv_obj_t *heading;
+static Label_t heading, manage_label;
 static uint32_t event_at; // Время показа результата по монотонным тикам LVGL
 static bool event_result_visible;
-static bool composing;
+static bool composing, managing;
 static Label_t pair_label, empty_label;
 static MessagePairState_t pair_state = -1; // Состояние до первого снимка
 static bool pair_confirming;
@@ -78,21 +77,33 @@ static bool CanCompose(void)
 
 static bool CanRevoke(void)
 {
-    return pair_state == MESSAGE_PAIR_WAITING || pair_state == MESSAGE_PAIR_ACTIVE ||
-        pair_state == MESSAGE_PAIR_OFFLINE_CONSENT || pair_state == MESSAGE_PAIR_OFFLINE_ACTIVE;
+    return consent_action && (pair_state == MESSAGE_PAIR_WAITING || pair_state == MESSAGE_PAIR_ACTIVE ||
+        pair_state == MESSAGE_PAIR_OFFLINE_CONSENT || pair_state == MESSAGE_PAIR_OFFLINE_ACTIVE);
+}
+
+static bool CanDelete(void)
+{
+    return remove_action && card_available && row_count;
 }
 
 static void Controls(void)
 {
     bool modal = confirming || pair_confirming || composing;
-    Visible(heading, !modal);
+    bool show_manage = managing || CanRevoke() || CanDelete();
+    Visible(heading.object, !modal);
     Visible(pair_label.object, !modal);
+    Visible(manage_button, !modal && show_manage);
+    Ui_Text(&heading, "%s", managing && CanDelete() ? "Удалить запись" :
+        managing ? "Управление" : "Сообщения");
+    Ui_Text(&manage_label, "%s", managing ? "Готово" : "Правка");
+    lv_obj_set_width(pair_label.object, show_manage ? 138 : 216);
+    lv_obj_align(pair_label.object, LV_ALIGN_TOP_MID, show_manage ? -54 : 0, 50);
     Visible(back_button, card_available && shown_before != 0 && !modal);
     Visible(next_button, card_available && older_available && !reading_error && !modal);
     Visible(retry_button, card_available && reading_error && !modal);
-    Visible(new_button, !modal && !reading_error && CanCompose());
-    Visible(pair_accept, !modal && pair_state == MESSAGE_PAIR_AVAILABLE);
-    Visible(pair_cancel, !modal && CanRevoke());
+    Visible(new_button, !modal && !managing && !reading_error && CanCompose());
+    Visible(pair_accept, !modal && !managing && !reading_error && pair_state == MESSAGE_PAIR_AVAILABLE);
+    Visible(pair_cancel, !modal && managing && !reading_error && CanRevoke());
     Enable(back_button, !pending);
     Enable(next_button, !pending);
     Ui_Text(&empty_label, "%s", !card_checked ? "Проверка microSD" :
@@ -100,10 +111,8 @@ static void Controls(void)
         pending ? "Чтение архива" : reading_error ?
         "Архив недоступен" : "Нет сообщений");
     Visible(empty_label.object, row_count == 0 && !modal);
-    for (unsigned index = 0; index < MESSAGE_HISTORY_PAGE_COUNT; ++index) {
+    for (unsigned index = 0; index < MESSAGE_HISTORY_PAGE_COUNT; ++index)
         Visible(rows[index].item, index < row_count && !modal);
-        Visible(rows[index].remove, index < row_count && !modal);
-    }
 }
 
 static void CancelDelete(void)
@@ -168,17 +177,22 @@ static void Click(lv_event_t *event)
 
     if (confirming || pair_confirming || composing)
         return;
+    if (action == MANAGE && (managing || CanRevoke() || CanDelete())) {
+        managing = !managing;
+        Controls();
+        return;
+    }
     if (action == PAIR_ACCEPT && consent_action) {
         consent_action(true);
         return;
     }
-    if (action == PAIR_CANCEL) {
+    if (action == PAIR_CANCEL && managing && CanRevoke()) {
         pair_confirming = true;
         Visible(pair_confirmation, true);
         Controls();
         return;
     }
-    if (action == CREATE && CanCompose()) {
+    if (action == CREATE && !managing && CanCompose()) {
         SetComposePopup(true);
         return;
     }
@@ -192,23 +206,20 @@ static void Click(lv_event_t *event)
         Request(rows[row_count - 1].entry.sequence, PAGE_OLDER);
 }
 
-static void OpenRow(lv_event_t *event)
+/* В режиме правки первое касание сохраняет ID записи для подтверждения. */
+static void SelectRow(lv_event_t *event)
 {
     size_t index = (size_t)(uintptr_t)lv_event_get_user_data(event);
-    if (active && !pending && !confirming && !pair_confirming && !composing && open_action && index < row_count)
-        open_action(&rows[index].entry);
-}
-
-/* Модальное действие сохраняет ID выбранной записи до второго нажатия. */
-static void DeleteRow(lv_event_t *event)
-{
-    size_t index = (size_t)(uintptr_t)lv_event_get_user_data(event);
-    if (!active || pending || confirming || pair_confirming || composing || !remove_action || index >= row_count)
+    if (!active || pending || confirming || pair_confirming || composing || index >= row_count)
         return;
-    strcpy(delete_id, rows[index].entry.message.id);
-    confirming = true;
-    Visible(confirmation, true);
-    Controls();
+    if (managing && CanDelete()) {
+        strcpy(delete_id, rows[index].entry.message.id);
+        confirming = true;
+        Visible(confirmation, true);
+        Controls();
+    } else if (open_action) {
+        open_action(&rows[index].entry);
+    }
 }
 
 static lv_obj_t *Button(lv_obj_t *parent, int x, int y, int width, const char *text, Action_t action)
@@ -223,14 +234,14 @@ static void BuildRow(lv_obj_t *root, unsigned index)
     Row_t *row = &rows[index];
     *row = (Row_t){0};
     int y = 104 + (int)index * 49;
-    int width = remove_action ? ROW_WIDTH - 34 : ROW_WIDTH;
-    int x = 180 - ROW_WIDTH / 2;
-    row->item = lv_obj_get_parent(Ui_Button(root, x + width / 2, y, width, ""));
-    lv_obj_set_size(row->item, width, ROW_HEIGHT);
+    row->item = lv_obj_get_parent(Ui_Button(root, 180, y, ROW_WIDTH, ""));
+    lv_obj_set_size(row->item, ROW_WIDTH, ROW_HEIGHT);
     lv_obj_set_y(row->item, y - ROW_HEIGHT / 2);
     lv_obj_set_style_pad_all(row->item, 0, LV_PART_MAIN);
     lv_obj_set_style_radius(row->item, 13, LV_PART_MAIN);
-    lv_obj_add_event_cb(row->item, OpenRow, LV_EVENT_CLICKED, (void *)(uintptr_t)index);
+    lv_obj_set_style_bg_opa(row->item, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(row->item, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(row->item, SelectRow, LV_EVENT_CLICKED, (void *)(uintptr_t)index);
 
     row->unheard = lv_obj_create(row->item);
     lv_obj_remove_style_all(row->unheard);
@@ -242,21 +253,17 @@ static void BuildRow(lv_obj_t *root, unsigned index)
     Ui_ThemeStyle(row->unheard, UI_TONE_ACCENT, LV_PART_MAIN);
 
     row->title.object = lv_label_create(row->item);
-    lv_obj_set_width(row->title.object, width - 27);
+    lv_obj_set_width(row->title.object, ROW_WIDTH - 27);
     lv_obj_set_height(row->title.object, 25);
     lv_obj_set_pos(row->title.object, 20, 1);
     lv_label_set_long_mode(row->title.object, LV_LABEL_LONG_DOT);
 
     row->description.object = lv_label_create(row->item);
-    lv_obj_set_width(row->description.object, width - 27);
+    lv_obj_set_width(row->description.object, ROW_WIDTH - 27);
     lv_label_set_long_mode(row->description.object, LV_LABEL_LONG_CLIP);
     lv_obj_set_pos(row->description.object, 20, 26);
     lv_obj_set_style_text_font(row->description.object, LV_FONT_DEFAULT, LV_PART_MAIN);
     Ui_ThemeStyle(row->description.object, UI_TONE_MUTED, LV_PART_MAIN);
-    if (remove_action) {
-        row->remove = lv_obj_get_parent(Ui_Button(root, x + ROW_WIDTH - 15, y, 30, "X"));
-        lv_obj_add_event_cb(row->remove, DeleteRow, LV_EVENT_CLICKED, (void *)(uintptr_t)index);
-    }
 }
 
 void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
@@ -270,7 +277,7 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     consent_action = consent;
     event_action = send_event;
     confirmation = NULL;
-    heading = Ui_Label(root, 29, 185, "Сообщения");
+    heading.object = Ui_Label(root, 29, 214, "");
     pair_label.object = Ui_Label(root, 65, 216, "");
     Ui_ThemeStyle(pair_label.object, UI_TONE_MUTED, LV_PART_MAIN);
     empty_label.object = Ui_Label(root, 170, 240, "");
@@ -283,9 +290,11 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     next_button = Button(root, 265, 302, 43, ">", MOVE_FORWARD);
     retry_button = Button(root, 180, 302, 124, "Повторить", MOVE_FORWARD);
     pair_accept = Button(root, 180, 302, 108, "Связать", PAIR_ACCEPT);
-    pair_cancel = Button(root, 250, 63, 104, "Отвязать", PAIR_CANCEL);
-    lv_obj_set_height(pair_cancel, 32);
-    lv_obj_set_y(pair_cancel, 47);
+    pair_cancel = Button(root, 180, 302, 118, "Отвязать", PAIR_CANCEL);
+    manage_button = Button(root, 250, 63, 104, "", MANAGE);
+    manage_label.object = lv_obj_get_child(manage_button, 0);
+    lv_obj_set_height(manage_button, 32);
+    lv_obj_set_y(manage_button, 47);
 
     pair_confirmation = lv_obj_create(root);
     lv_obj_remove_style_all(pair_confirmation);
@@ -330,10 +339,6 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     MessageHistory_Leave();
     pair_state = -1;
     MessageHistory_Pair(MESSAGE_PAIR_UNCONFIGURED);
-    for (unsigned index = 0; index < MESSAGE_HISTORY_PAGE_COUNT; ++index) {
-        Visible(rows[index].item, false);
-        Visible(rows[index].remove, false);
-    }
 }
 
 void MessageHistory_Enter(void)
@@ -343,11 +348,8 @@ void MessageHistory_Enter(void)
     cursor_count = row_count = 0;
     shown_before = 0;
     older_available = pending = reading_error = refresh_deferred = false;
+    managing = false;
     CancelDelete();
-    for (unsigned index = 0; index < MESSAGE_HISTORY_PAGE_COUNT; ++index) {
-        Visible(rows[index].item, false);
-        Visible(rows[index].remove, false);
-    }
     Controls();
 }
 
@@ -366,6 +368,7 @@ void MessageHistory_Storage(bool checked, bool available)
 void MessageHistory_Leave(void)
 {
     active = pending = refresh_deferred = false;
+    managing = false;
     pair_confirming = false;
     Visible(pair_confirmation, false);
     CancelDelete();
@@ -436,18 +439,15 @@ void MessageHistory_Pair(MessagePairState_t pair)
         return;
     event_result_visible = false;
     pair_state = pair;
-    bool can_revoke = CanRevoke();
-    lv_obj_set_width(pair_label.object, can_revoke ? 138 : 216);
-    lv_obj_align(pair_label.object, LV_ALIGN_TOP_MID, can_revoke ? -54 : 0, 50);
     const char *label = "Без пары";
     switch (pair) {
-    case MESSAGE_PAIR_UNAVAILABLE: label = "Проверяем связь"; break;
+    case MESSAGE_PAIR_UNAVAILABLE: label = "Проверка"; break;
     case MESSAGE_PAIR_OFFLINE_CONSENT:
     case MESSAGE_PAIR_OFFLINE_ACTIVE: label = "Нет связи"; break;
-    case MESSAGE_PAIR_AVAILABLE: label = "Готово к сопряжению"; break;
-    case MESSAGE_PAIR_WAITING: label = "Ждём ответа"; break;
+    case MESSAGE_PAIR_AVAILABLE: label = "Есть пара"; break;
+    case MESSAGE_PAIR_WAITING: label = "Ждём пару"; break;
     case MESSAGE_PAIR_ACTIVE: label = "Подключено"; break;
-    case MESSAGE_PAIR_CHANGING: label = "Ожидаем сервер"; break;
+    case MESSAGE_PAIR_CHANGING: label = "Ожидание"; break;
     default: break;
     }
     Ui_Text(&pair_label, "%s", label);

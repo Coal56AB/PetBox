@@ -4,14 +4,14 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { LEVEL_SAMPLES = 33, NOISE_BAR_WIDTH = 106, SETTINGS_ARC_DEG = 70 };
+enum { LEVEL_SAMPLES = 33, NOISE_BAR_WIDTH = 106 };
 static unsigned timer_seconds, timer_degrees;
 static bool timer_has_duration;
 static bool timer_running;
 static uint8_t levels[LEVEL_SAMPLES]; // Уровень от старого к новому, проценты
 static bool record_red;
 static int64_t last_sample_ms;
-static unsigned scale_degrees, scale_field;
+static unsigned scale_field;
 static unsigned noise_width; // Заполненная часть шкалы микрофона, пиксели
 static bool noise_visible, noise_above_gate;
 static unsigned memory_percent[MEMORY_COUNT]; // Свободная память по MemoryKind_t, проценты
@@ -144,16 +144,12 @@ void RecorderArt_Update(lv_obj_t *screen, unsigned level, bool active, bool reco
         RefreshArea(screen, 66, 82, 298, 164);
 }
 
-/* Дуга соответствует диапазону параметра, нижние точки отмечают его место в списке */
+/* Метки между стрелками отмечают позицию параметра в списке. */
 static void DrawSettings(lv_event_t *event)
 {
     Surface_t s = Surface(event);
     if (!lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1))
         return;
-    if (scale_degrees <= SETTINGS_ARC_DEG) {
-        Arc(s, 180, 154, 94, 6, 235, SETTINGS_ARC_DEG, UI_TONE_CARD);
-        Arc(s, 180, 154, 94, 6, 235, scale_degrees, UI_TONE_ACCENT);
-    }
     if (noise_visible) {
         int x = 180 - NOISE_BAR_WIDTH / 2;
         Panel(s, x, 193, NOISE_BAR_WIDTH, 5, 2, UI_TONE_CARD);
@@ -162,24 +158,17 @@ static void DrawSettings(lv_event_t *event)
         Panel(s, 179, 193, 2, 5, 0, UI_TONE_TEXT);
     }
     for (unsigned i = 0; i < SET_COUNT; ++i) {
-        int x = 180 + (2 * (int)i - (SET_COUNT - 1)) * 7;
-        int width = i == scale_field ? 13 : 5;
-        Panel(s, x - width / 2, 301, width, 5, 2, i == scale_field ? UI_TONE_ACCENT : UI_TONE_LINE);
+        int x = 180 + (2 * (int)i - (SET_COUNT - 1)) * 4;
+        int width = i == scale_field ? 7 : 4;
+        Panel(s, x - width / 2, 221, width, 5, 2, i == scale_field ? UI_TONE_ACCENT : UI_TONE_LINE);
     }
 }
 
 void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value, unsigned noise, unsigned gate)
 {
-    unsigned low = Setting_Min(field), high = Setting_Max(field);
-    /* Для переключателей достаточно подписи выбранного режима. */
-    unsigned degrees = SETTINGS_ARC_DEG + 1;
-    if (field == SET_LIGHT || field == SET_VOLUME || field == SET_SENSE)
-        degrees = (LV_CLAMP(low, value, high) - low) * SETTINGS_ARC_DEG / (high - low);
-    if (scale_degrees != degrees)
-        RefreshArea(screen, 121, 57, 239, 81);
     if (scale_field != (unsigned)field) {
-        int half_width = (SET_COUNT - 1) * 7 + 7;
-        RefreshArea(screen, 180 - half_width, 300, 180 + half_width, 306);
+        int half_width = (SET_COUNT - 1) * 4 + 4;
+        RefreshArea(screen, 180 - half_width, 220, 180 + half_width, 226);
     }
     /* Середина соответствует порогу, край шкалы удвоенной амплитуде. */
     bool visible = field == SET_SENSE && value && gate;
@@ -190,7 +179,6 @@ void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value, unsig
     noise_width = width;
     noise_visible = visible;
     noise_above_gate = above;
-    scale_degrees = degrees;
     scale_field = field;
 }
 

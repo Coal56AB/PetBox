@@ -37,7 +37,8 @@ typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, CONNECTIONS, DIAG
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
     GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, GO_PERSONAL, GO_SPEECH, GO_HISTORY, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
     DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PICK_BACKGROUND, PICK_BROWS,
-    PALETTE_RESET, TIMER_MODE, CLOCK_AUTO, CLOCK_ZONE_CITY, CLOCK_ZONE_MANUAL, SEEK_BACK, SEEK_FORWARD, CLOCK_WEATHER_LOCATION, CLOCK_TRANSITION } Action_t;
+    PALETTE_RESET, CLOCK_AUTO, CLOCK_ZONE_CITY, CLOCK_ZONE_MANUAL, SEEK_BACK, SEEK_FORWARD,
+    CLOCK_WEATHER_LOCATION, CLOCK_TRANSITION, SETTINGS_MORE, MUSIC_SOURCE } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *root;         // Постоянный экран
@@ -76,7 +77,9 @@ static Page_t page, target;
 static Page_t last_utility = CLOCK, prefs_owner = CLOCK;
 static Label_t prefs_title, prefs_primary, prefs_second, prefs_value, clock_transition;
 static lv_obj_t *clock_location, *prefs_done;
-static lv_obj_t *prefs_minus, *prefs_plus, *prefs_volume;
+static lv_obj_t *prefs_minus, *prefs_plus;
+static lv_obj_t *settings_palette, *settings_locator, *settings_device;
+static Label_t music_source, music_source_status;
 static lv_obj_t *clock_period_minus, *clock_period_plus, *clock_alarm_button;
 static Label_t clock_period_value;
 static const unsigned clock_period_seconds[] = {5, 10, 15, 20, 30, 45, 60, 120}; // Период по индексу поля, с
@@ -109,12 +112,13 @@ static int64_t next_frame;
 static PetMood_t drawn_mood; // Последняя отрисованная эмоция на лице
 static Label_t clock_power, replay_action, device_version;
 #ifdef PETBOX_FACE_GIFT
-static lv_obj_t *recorder_archive, *recorder_speech; // Ссылки диктофона с настроенным шлюзом
+static lv_obj_t *recorder_speech;
 #endif
+static lv_obj_t *recorder_archive;
 static bool device_expanded;
 static bool device_has_personal;
 static TransportButton_t timer_control, player_control, record_control, replay_control;
-static Label_t timer_mode;
+static lv_obj_t *timer_reset;
 static lv_obj_t *timer_minus, *timer_plus;
 static enum { TIMER_COUNTDOWN, TIMER_STOPWATCH, TIMER_POMODORO, TIMER_MODE_COUNT } timer_view;
 static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по MemoryKind_t
@@ -182,12 +186,24 @@ static void ChangeUtilityPrefs(Action_t action)
         target = prefs_owner;
         return;
     }
+    if (prefs_owner == SETTINGS) {
+        if (action == GO_PALETTE)
+            target = PALETTE;
+        else if (action == GO_LOCATOR)
+            target = SOUND_LOCATOR;
+        else if (action == GO_DEVICE)
+            target = DIAGNOSTICS;
+        return;
+    }
     uint16_t *flags = &app->settings.utility_flags;
     if (prefs_owner == PLAYER) {
         if (action == LESS || action == MORE)
             App_Adjust(app, SET_VOLUME, action == LESS ? -5 : 5);
         else if (app->audio.music_seekable && (action == SEEK_BACK || action == SEEK_FORWARD))
             App_SeekMusic(app, action == SEEK_BACK ? -10 : 10);
+        else if (action == MUSIC_SOURCE && app->audio.music_service_configured)
+            Audio_Command(AUDIO_MUSIC_SOURCE, app->audio.music_origin == MUSIC_ORIGIN_LOCAL ?
+                MUSIC_ORIGIN_SERVICE : MUSIC_ORIGIN_LOCAL);
     }
     else if (prefs_owner == CLOCK && action != ACTION) {
         if (action == CLOCK_WEATHER_LOCATION) {
@@ -293,11 +309,7 @@ static void Click(lv_event_t *event)
     }
     int step = action == LESS ? -1 : 1;
     if (page == TIMER) {
-        if (action == TIMER_MODE) {
-            timer_view = (timer_view + 1) % TIMER_MODE_COUNT;
-            next_frame = 0;
-        }
-        else if (timer_view == TIMER_STOPWATCH) {
+        if (timer_view == TIMER_STOPWATCH) {
             if (action == ACTION)
                 Stopwatch_Toggle(&app->stopwatch, App_Now());
             else if (action == SECONDARY)
@@ -332,7 +344,11 @@ static void Click(lv_event_t *event)
             App_Audio(app, app->audio.mode == AUDIO_REPLAY ? AUDIO_STOP : AUDIO_LAST);
     }
     else if (page == SETTINGS) {
-        if (action == PREVIOUS)
+        if (action == SETTINGS_MORE) {
+            prefs_owner = SETTINGS;
+            target = UTILITY_PREFS;
+        }
+        else if (action == PREVIOUS)
             setting_field = (setting_field + SETTINGS_PAGES - 1) % SETTINGS_PAGES;
         else if (action == NEXT)
             setting_field = (setting_field + 1) % SETTINGS_PAGES;
@@ -839,22 +855,18 @@ static void Build(Page_t id)
         clock_period_plus = lv_obj_get_parent(Button(view, 277, 219, 44, "+", MORE));
         clock_period_value.object = Ui_Label(view->root, 208, 100, "");
         lv_obj_add_event_cb(lv_obj_get_parent(prefs_second.object), DrawPreference, LV_EVENT_DRAW_MAIN_END, (void *)1);
-        prefs_value.object = Ui_Label(view->root, 139, 120, "");
-        prefs_minus = lv_obj_get_parent(Button(view, 93, 139, 48, "-", LESS));
-        prefs_plus = lv_obj_get_parent(Button(view, 267, 139, 48, "+", MORE));
-        player_seek_back = lv_obj_get_parent(Button(view, 115, 230, 100, "-10 с", SEEK_BACK));
-        player_seek_forward = lv_obj_get_parent(Button(view, 245, 230, 100, "+10 с", SEEK_FORWARD));
-        prefs_volume = lv_bar_create(view->root);
-        lv_obj_remove_style_all(prefs_volume);
-        lv_obj_set_size(prefs_volume, 128, 7);
-        lv_obj_set_pos(prefs_volume, 116, 182);
-        lv_obj_set_style_bg_opa(prefs_volume, LV_OPA_COVER, LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(prefs_volume, LV_OPA_COVER, LV_PART_INDICATOR);
-        Ui_ThemeStyle(prefs_volume, UI_TONE_CARD, LV_PART_MAIN);
-        Ui_ThemeStyle(prefs_volume, UI_TONE_ACCENT, LV_PART_INDICATOR);
-        lv_obj_set_style_radius(prefs_volume, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-        lv_obj_set_style_radius(prefs_volume, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
-        lv_obj_clear_flag(prefs_volume, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        music_source.object = Button(view, 180, 111, 204, "", MUSIC_SOURCE);
+        lv_obj_set_style_opa(lv_obj_get_parent(music_source.object), LV_OPA_60, LV_STATE_DISABLED);
+        music_source_status.object = Ui_Label(view->root, 145, 260, "");
+        Ui_ThemeStyle(music_source_status.object, UI_TONE_MUTED, LV_PART_MAIN);
+        prefs_value.object = Ui_Label(view->root, 184, 130, "");
+        prefs_minus = lv_obj_get_parent(Button(view, 76, 184, 48, "-", LESS));
+        prefs_plus = lv_obj_get_parent(Button(view, 284, 184, 48, "+", MORE));
+        player_seek_back = lv_obj_get_parent(Button(view, 115, 239, 100, "-10 с", SEEK_BACK));
+        player_seek_forward = lv_obj_get_parent(Button(view, 245, 239, 100, "+10 с", SEEK_FORWARD));
+        settings_palette = lv_obj_get_parent(Button(view, 180, 111, 182, "Палитра", GO_PALETTE));
+        settings_locator = lv_obj_get_parent(Button(view, 180, 164, 182, "Откуда звук", GO_LOCATOR));
+        settings_device = lv_obj_get_parent(Button(view, 180, 217, 182, "Устройство", GO_DEVICE));
         clock_transition.object = Button(view, 180, 262, 200, "", CLOCK_TRANSITION);
         lv_obj_set_height(lv_obj_get_parent(clock_transition.object), 36);
         lv_obj_set_y(lv_obj_get_parent(clock_transition.object), 244);
@@ -936,8 +948,7 @@ static void Build(Page_t id)
         view->action.object = Button(view, 180, 233, 128, "Старт", ACTION);
         Ui_TransportAttach(&timer_control, view->action.object, TRANSPORT_PLAY);
         Ui_ThemeStyle(timer_control.button, UI_TONE_ACCENT, LV_PART_MAIN);
-        Button(view, 113, 282, 98, "Сброс", SECONDARY);
-        timer_mode.object = Button(view, 234, 282, 136, "Секундомер", TIMER_MODE);
+        timer_reset = lv_obj_get_parent(Button(view, 180, 282, 104, "Сброс", SECONDARY));
         return;
     }
     lv_obj_t *title = id == PLAYER ? NULL : Ui_Label(view->root, id == RECORDER ? 50 : 40,
@@ -946,19 +957,16 @@ static void Build(Page_t id)
         UtilityArt_Attach(view->root, ART_RECORDER);
         view->value.object = Ui_Label(view->root, 190, 270, "");
         view->detail.object = Ui_Label(view->root, 217, 300, "");
-        view->action.object = Button(view, 180, 255, 180, "Запись", ACTION);
+        view->action.object = Button(view, 180, 255, 88, "Запись", ACTION);
         Ui_TransportAttach(&record_control, view->action.object, TRANSPORT_RECORD);
         Ui_ThemeStyle(record_control.button, UI_TONE_ACCENT, LV_PART_MAIN);
         Ui_ThemeStyle(record_control.button, UI_TONE_STATUS, LV_STATE_CHECKED);
         replay_action.object = Button(view, 125, 302, 110, "Прослушка", SECONDARY);
         Ui_TransportAttach(&replay_control, replay_action.object, TRANSPORT_PLAY);
-        lv_obj_t *archive = Button(view, 242, 302, 94, "Записи", GO_RECORDINGS);
+        recorder_archive = lv_obj_get_parent(Button(view, 242, 302, 94, "Записи", GO_RECORDINGS));
 #ifdef PETBOX_FACE_GIFT
-        recorder_archive = lv_obj_get_parent(archive);
         recorder_speech = lv_obj_get_parent(Button(view, 270, 302, 54, "Речь", GO_SPEECH));
         lv_obj_add_flag(recorder_speech, LV_OBJ_FLAG_HIDDEN);
-#else
-        (void)archive;
 #endif
     }
     else if (id == PLAYER) {
@@ -998,12 +1006,9 @@ static void Build(Page_t id)
         night_button = lv_obj_get_parent(Button(view, 180, 179, 104, "Ночь", GO_NIGHT));
         lv_obj_set_height(night_button, 35);
         lv_obj_add_flag(night_button, LV_OBJ_FLAG_HIDDEN);
-        Button(view, 113, 221, 110, "Пред.", PREVIOUS);
-        Button(view, 247, 221, 110, "Далее", NEXT);
-        Button(view, 99, 269, 108, "Палитра", GO_PALETTE);
-        Button(view, 237, 269, 154, "Откуда звук", GO_LOCATOR);
-        lv_obj_t *device = Button(view, 180, 329, 134, "Устройство", GO_DEVICE);
-        lv_obj_set_height(lv_obj_get_parent(device), 30);
+        Button(view, 86, 223, 54, "<", PREVIOUS);
+        Button(view, 274, 223, 54, ">", NEXT);
+        Button(view, 180, 274, 104, "Ещё", SETTINGS_MORE);
     }
     else if (id == CONNECTIONS) {
         NetworkScreen_StyleLink(Button(view, 180, 113, 244, "Подключение", GO_NETWORK_SETUP), CONNECTION_SETUP);
@@ -1058,19 +1063,38 @@ static void Visible(lv_obj_t *object, bool visible)
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* Активный источник подтверждает аудиозадача. */
+static void RefreshMusicPrefs(void)
+{
+    const AudioStatus_t *audio = &app->audio;
+    bool service = audio->music_origin == MUSIC_ORIGIN_SERVICE;
+    lv_obj_t *source = lv_obj_get_parent(music_source.object);
+    Ui_Text(&music_source, "%s", service ? "Веб-плеер" : "Локально");
+    if (audio->music_service_configured)
+        lv_obj_clear_state(source, LV_STATE_DISABLED);
+    else
+        lv_obj_add_state(source, LV_STATE_DISABLED);
+    Ui_Text(&music_source_status, "%s", !audio->music_service_configured ? "Сервис не настроен" :
+        service && !audio->music_service_selected ? "Откройте веб-плеер" : "");
+    Visible(player_seek_back, audio->music_seekable);
+    Visible(player_seek_forward, audio->music_seekable);
+    unsigned volume = Setting_Value(&app->settings, SET_VOLUME);
+    Ui_Text(&prefs_value, "Звук %u%%", volume);
+}
+
 /* Образцы и переключатели показывают текущее значение параметра. */
 static void RefreshUtilityPrefs(void)
 {
     static const char *const titles[] = {
         [CLOCK] = "Часы", [TIMER] = "Таймер", [RECORDER] = "Диктофон", [PLAYER] = "Параметры музыки",
-        [WEATHER_PAGE] = "Погода", [CONNECTIONS] = "Связь"
+        [WEATHER_PAGE] = "Погода", [CONNECTIONS] = "Связь", [SETTINGS] = "Настройки"
     };
     static const char *const modes[] = { "Отсчет", "Секундомер", "Помодоро" };
     uint16_t flags = app->settings.utility_flags;
     Ui_Text(&prefs_title, "%s", titles[prefs_owner]);
     lv_obj_t *primary = lv_obj_get_parent(prefs_primary.object);
     lv_obj_t *second = lv_obj_get_parent(prefs_second.object);
-    Visible(primary, prefs_owner != PLAYER);
+    Visible(primary, prefs_owner != PLAYER && prefs_owner != SETTINGS);
     Visible(second, prefs_owner == CLOCK);
     bool slideshow = prefs_owner == CLOCK && (flags & UTILITY_CLOCK_SLIDESHOW);
     Visible(lv_obj_get_parent(clock_transition.object), slideshow);
@@ -1084,7 +1108,11 @@ static void RefreshUtilityPrefs(void)
     Visible(prefs_value.object, prefs_owner == PLAYER);
     Visible(prefs_minus, prefs_owner == PLAYER);
     Visible(prefs_plus, prefs_owner == PLAYER);
-    Visible(prefs_volume, prefs_owner == PLAYER);
+    Visible(lv_obj_get_parent(music_source.object), prefs_owner == PLAYER);
+    Visible(music_source_status.object, prefs_owner == PLAYER);
+    Visible(settings_palette, prefs_owner == SETTINGS);
+    Visible(settings_locator, prefs_owner == SETTINGS);
+    Visible(settings_device, prefs_owner == SETTINGS);
     Visible(player_seek_back, prefs_owner == PLAYER && app->audio.music_seekable);
     Visible(player_seek_forward, prefs_owner == PLAYER && app->audio.music_seekable);
     lv_obj_set_style_text_font(prefs_primary.object, prefs_owner == CLOCK ? &lv_font_montserrat_48 : &petbox_font, 0);
@@ -1111,12 +1139,9 @@ static void RefreshUtilityPrefs(void)
     case TIMER:
         Ui_Text(&prefs_primary, "%s", modes[(flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT]);
         break;
-    case PLAYER: {
-        unsigned volume = Setting_Value(&app->settings, SET_VOLUME);
-        Ui_Text(&prefs_value, "%u%%", volume);
-        lv_bar_set_value(prefs_volume, volume, LV_ANIM_OFF);
+    case PLAYER:
+        RefreshMusicPrefs();
         break;
-    }
     default:
         Ui_Text(&prefs_primary, "");
         break;
@@ -1356,7 +1381,7 @@ void Ui_Touch(bool down, int x, int y)
 
     /* Удержание на экране утилиты открывает ее параметры. */
     if (down && touch.down && !touch.skip_click &&
-        ((IsUtility(page) && page != SETTINGS) || (page == WEATHER_PAGE && !WeatherScreen_Editing())) &&
+        (IsUtility(page) || (page == WEATHER_PAGE && !WeatherScreen_Editing())) &&
         now - touch.start_ms >= TOUCH_HOLD_MS) {
         prefs_owner = page;
         target = UTILITY_PREFS;
@@ -1595,13 +1620,13 @@ static void Refresh(View_t *view, int64_t now)
     case TIMER: {
         static const char *const modes[TIMER_MODE_COUNT] = { "Таймер", "Секундомер", "Помодоро" };
         Ui_Text(&view->value, "%s", modes[timer_view]);
-        Ui_Text(&timer_mode, "%s", modes[(timer_view + 1) % TIMER_MODE_COUNT]);
         bool adjust = timer_view == TIMER_COUNTDOWN ||
             (timer_view == TIMER_POMODORO && app->pomodoro.state == POMODORO_READY);
         Visible(timer_minus, adjust);
         Visible(timer_plus, adjust);
         if (timer_view == TIMER_STOPWATCH) {
             int64_t elapsed = Stopwatch_Elapsed(&app->stopwatch, App_Now()) / 1000;
+            Visible(timer_reset, elapsed > 0 || app->stopwatch.running);
             TimerArt_Update(view->root, (unsigned)(elapsed % 3600), 0, app->stopwatch.running);
             if (elapsed >= 3600)
                 Ui_Text(&view->detail, "%lld ч", (long long)(elapsed / 3600));
@@ -1614,6 +1639,8 @@ static void Refresh(View_t *view, int64_t now)
         if (timer_view == TIMER_POMODORO) {
             const Pomodoro_t *pomodoro = &app->pomodoro;
             bool running = pomodoro->state == POMODORO_RUNNING;
+            Visible(timer_reset, pomodoro->state != POMODORO_READY || pomodoro->phase != POMODORO_WORK ||
+                pomodoro->work_done != 0);
             unsigned left = (Pomodoro_Remaining(pomodoro, App_Now()) + 999) / 1000;
             TimerArt_Update(view->root, left, pomodoro->minutes[pomodoro->phase], running);
             if (pomodoro->phase == POMODORO_WORK)
@@ -1625,6 +1652,7 @@ static void Refresh(View_t *view, int64_t now)
             break;
         }
         TimerArt_Update(view->root, seconds, app->duration_min, app->running);
+        Visible(timer_reset, app->running || app->finished || seconds != app->duration_min * 60u);
         if (app->finished)
             Ui_Text(&view->detail, "Время вышло");
         else if (app->running || seconds == app->duration_min * 60u)
@@ -1636,15 +1664,23 @@ static void Refresh(View_t *view, int64_t now)
         break;
     }
     case PLAYER: {
-        bool several = app->audio.track_total > 1;
+        bool service = app->audio.music_origin == MUSIC_ORIGIN_SERVICE;
+        bool several = !service && app->audio.track_total > 1;
+        if (app->audio.ready && (!service || app->audio.music_service_selected))
+            lv_obj_clear_state(player_control.button, LV_STATE_DISABLED);
+        else
+            lv_obj_add_state(player_control.button, LV_STATE_DISABLED);
         Visible(player_previous, several);
         Visible(player_next, several);
-        Visible(player_list, app->audio.ready);
-        Ui_Text(&view->value, "%s", *app->audio.title ? app->audio.title : "Нет трека");
+        Visible(player_list, !service && app->audio.ready);
+        Ui_Text(&view->value, "%s", service && !app->audio.music_service_selected ? "Выберите трек" :
+            *app->audio.title ? app->audio.title : "Нет трека");
         if (app->audio.error)
             Ui_Text(&view->detail, "Ошибка");
         else if (!app->audio.ready)
             Ui_Text(&view->detail, "Нет звука");
+        else if (service && !app->audio.music_service_selected)
+            Ui_Text(&view->detail, "В веб-плеере");
         else if (app->audio.music_seeking && !app->audio.music_paused)
             Ui_Text(&view->detail, "Перемотка");
         else if (app->audio.music_buffering)
@@ -1659,17 +1695,19 @@ static void Refresh(View_t *view, int64_t now)
         bool replaying = app->audio.mode == AUDIO_REPLAY;
         bool has_recording = app->audio.saved;
         lv_obj_t *replay = lv_obj_get_parent(replay_action.object);
-        if (replaying || (has_recording && !recording && app->audio.ready))
-            lv_obj_clear_state(replay, LV_STATE_DISABLED);
-        else
-            lv_obj_add_state(replay, LV_STATE_DISABLED);
+        bool show_replay = replaying || (has_recording && !recording && app->audio.ready);
+        Visible(replay, show_replay);
+        bool show_speech = false;
 #ifdef PETBOX_FACE_GIFT
-        Visible(recorder_speech, app->audio.speech_gateway);
-        lv_obj_set_x(lv_obj_get_parent(replay_action.object), app->audio.speech_gateway ? 62 : 70);
-        lv_obj_set_width(lv_obj_get_parent(replay_action.object), app->audio.speech_gateway ? 97 : 110);
-        lv_obj_set_x(recorder_archive, app->audio.speech_gateway ? 163 : 195);
-        lv_obj_set_width(recorder_archive, app->audio.speech_gateway ? 76 : 94);
+        show_speech = app->audio.speech_gateway;
+        Visible(recorder_speech, show_speech);
+        lv_obj_set_x(recorder_speech, show_replay ? 244 : 197);
+        lv_obj_set_width(recorder_speech, show_replay ? 57 : 88);
 #endif
+        lv_obj_set_x(replay, show_speech ? 62 : 70);
+        lv_obj_set_width(replay, show_speech ? 82 : 110);
+        lv_obj_set_x(recorder_archive, show_replay ? (show_speech ? 150 : 195) : (show_speech ? 75 : 126));
+        lv_obj_set_width(recorder_archive, show_replay ? 88 : 108);
         RecorderArt_Update(view->root, app->audio.level,
             !(app->settings.utility_flags & UTILITY_RECORDER_NO_METER) && app->audio.ready &&
             (app->audio.mode == AUDIO_QUIET || app->audio.mode == AUDIO_RECORD), app->audio.mode == AUDIO_RECORD, App_Now());
@@ -1681,7 +1719,7 @@ static void Refresh(View_t *view, int64_t now)
         else
             Ui_Text(&view->value, "");
         Ui_Text(&view->detail, "%s", app->audio.error ? "Ошибка записи или чтения" :
-            !app->audio.ready ? "Звук недоступен" : app->audio.card ? "Карта SD" : "Память до 30 с");
+            !app->audio.ready ? "Звук недоступен" : app->audio.card ? "" : "Память до 30 с");
         Ui_Text(&view->action, "%s", app->audio.mode == AUDIO_RECORD ? "Стоп" : "Запись");
         break;
     }
@@ -2012,9 +2050,8 @@ void Ui_Update(void)
     }
     else if (page == TRACKS_PAGE)
         RefreshTracks();
-    else if (page == UTILITY_PREFS && prefs_owner == PLAYER &&
-        lv_obj_has_flag(player_seek_back, LV_OBJ_FLAG_HIDDEN) == app->audio.music_seekable)
-        RefreshUtilityPrefs();
+    else if (page == UTILITY_PREFS && prefs_owner == PLAYER)
+        RefreshMusicPrefs();
     else if (page == BACKUP_PAGE)
         SettingsBackupScreen_Show(app->backup_status, app->audio.card);
     else if (page == PERSONAL_PAGE) {
