@@ -373,13 +373,13 @@ class Conversations:
         self.snapshots = OrderedDict()
         self.recoveries = OrderedDict()
 
-    def retain_recovery(self, transcript, kind, now=None):
+    def retain_recovery(self, transcript, kind, event_id=None, recording_finished_at=None, now=None):
         now = time.monotonic() if now is None else now
         self.expire(now)
         token = secrets.token_hex(16)
         while token in self.recoveries:
             token = secrets.token_hex(16)
-        self.recoveries[token] = (now + VOICE_RECOVERY_TTL_SECONDS, transcript, kind)
+        self.recoveries[token] = (now + VOICE_RECOVERY_TTL_SECONDS, transcript, kind, event_id, recording_finished_at)
         self.recoveries.move_to_end(token)
         while len(self.recoveries) > VOICE_RECOVERY_LIMIT:
             self.recoveries.popitem(last=False)
@@ -831,12 +831,12 @@ class SpeechHandler(BaseHTTPRequestHandler):
             recovery = self.server.conversations.consume_recovery(recover_values[0])
             if recovery is None:
                 fail(409, "voice_recovery_missing")
-            _, transcript, kind = recovery
+            _, transcript, kind, event_id, recording_finished_at = recovery
             self.state_conversation, fact_headers, catalog = self.server.conversations.synchronize(
                 "new", "full", self.headers, catalog)
             capture_started = time.monotonic()
-            self.recording_finished_at = capture_started
-            self.trace_update(pcm_recovery=True, transcript=transcript, request_bytes=body_size)
+            self.recording_finished_at = recording_finished_at if recording_finished_at is not None else capture_started
+            self.trace_update(pcm_recovery=True, recovery_for=event_id, transcript=transcript, request_bytes=body_size)
             resumed = True
             stream = False
         else:
@@ -889,7 +889,9 @@ class SpeechHandler(BaseHTTPRequestHandler):
             except RequestError as error:
                 if (error.status == 409 and str(error) == "voice_state_missing" and stream and
                         recover_values[0] == "1"):
-                    token = self.server.conversations.retain_recovery(transcript, kind)
+                    event_id = self.trace.get("id") if self.trace is not None else None
+                    token = self.server.conversations.retain_recovery(
+                        transcript, kind, event_id, self.recording_finished_at)
                     payload = ("VOICE STATE REQUIRED " + token).encode("ascii")
                     self.trace_update(route="state_recovery", output="text")
                     self.send_payload(200, payload, "text/plain")

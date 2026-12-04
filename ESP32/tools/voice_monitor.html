@@ -132,7 +132,8 @@
     const roles = {system: 'Инструкция', user: 'Пользователь', assistant: 'Модель', tool: 'Инструмент'};
     const routes = {
       model: 'Ответ модели', llm: 'Ответ модели', command: 'Команда',
-      local: 'Данные PetBox', research: 'Веб-поиск', time: 'Время', weather: 'Погода', message: 'Голосовое сообщение'
+      local: 'Данные PetBox', research: 'Веб-поиск', time: 'Время', weather: 'Погода', message: 'Голосовое сообщение',
+      state_recovery: 'Шлюз запросил состояние колонки'
     };
     const outputs = {wav: 'WAV', pcm16: 'PCM16', text: 'текст', command: 'команда', 'audio/wav': 'WAV', 'text/plain': 'текст'};
     const formatter = new Intl.DateTimeFormat('ru', {dateStyle: 'short', timeStyle: 'medium'});
@@ -299,13 +300,14 @@
         responseBytes = `Планируемый ответ: ${numbers.format(event.response_expected_bytes)} Б`;
       const meta = [
         routes[route] ?? route,
+        event.pcm_recovery ? 'Состояние восстановлено' : '',
         output ? `Выход: ${outputs[output] ?? output}` : '',
         event.response_status ? `HTTP ${event.response_status}` : '',
         requestBytes,
         responseBytes
       ].filter(Boolean);
       if (meta.length) row.append(element('p', 'meta', meta.join(' · ')));
-      if (Number.isFinite(event.reply_ready_ms)) {
+      if (route !== 'state_recovery' && Number.isFinite(event.reply_ready_ms)) {
         const ready = element('p', 'meta', `До готовности ответа после записи: ${numbers.format(event.reply_ready_ms)} мс`);
         ready.title = 'От последнего блока записи до начала отправки ответа со шлюза.';
         row.append(ready);
@@ -331,12 +333,50 @@
       return row;
     }
 
+    function dialogueEvents(events) {
+      const byId = new Map(events.map(event => [event.id, event]));
+      const completed = new Map();
+      const continuations = new Set();
+      for (const event of events) {
+        const original = byId.get(event.recovery_for);
+        if (!event.pcm_recovery || original?.route !== 'state_recovery') continue;
+        const combined = {...event.timings};
+        for (const [key, value] of Object.entries(original.timings ?? {})) {
+          combined[key] = (combined[key] ?? 0) + value;
+        }
+        completed.set(original.id, {
+          ...event, id: original.id, time: original.time, recording: original.recording,
+          request_bytes: original.request_bytes, timings: combined
+        });
+        continuations.add(event.id);
+      }
+      return events.filter(event => !continuations.has(event.id)).map(event => completed.get(event.id) ?? event);
+    }
+
+    function replaceTurn(current, replacement) {
+      const audio = current?.querySelector('[data-key="recording"]');
+      const nextAudio = replacement.querySelector('[data-key="recording"]');
+      if (!audio || !nextAudio || audio.querySelector('audio').src !== nextAudio.querySelector('audio').src) {
+        current?.remove();
+        return replacement;
+      }
+      // Активный проигрыватель остаётся в том же узле браузера при объединении реплик.
+      for (const child of [...current.children])
+        if (child !== audio) child.remove();
+      for (const child of [...replacement.children]) {
+        if (child === nextAudio) break;
+        current.insertBefore(child, audio);
+      }
+      while (nextAudio.nextElementSibling) current.append(nextAudio.nextElementSibling);
+      return current;
+    }
+
     function update(events) {
       const nearEnd = document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 120;
       let changed = false;
       const remaining = new Set(rows.keys());
       let before = list.firstElementChild;
-      for (const event of events) {
+      for (const event of dialogueEvents(events)) {
         const key = String(event.id);
         const signature = JSON.stringify(event);
         const previous = rows.get(key);
@@ -345,9 +385,10 @@
           changed = true;
           const open = new Set(Array.from(row?.querySelectorAll('details[open]') ?? [], details => details.dataset.key));
           const replacement = render(event, open);
-          if (row === before && row) before = row.nextElementSibling;
-          if (row) row.remove();
-          row = replacement;
+          const following = row?.nextElementSibling;
+          const updated = replaceTurn(row, replacement);
+          if (row === before && row && updated !== row) before = following;
+          row = updated;
           rows.set(key, {signature, row});
         }
         if (row !== before) list.insertBefore(row, before);

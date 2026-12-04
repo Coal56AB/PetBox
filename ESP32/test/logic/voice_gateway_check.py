@@ -281,6 +281,7 @@ class SpeechStreamTest(unittest.TestCase):
             self.assertEqual(original_event["transcript"], "расскажи короткую сказку")
             self.assertEqual(original_event["route"], "state_recovery")
             self.assertTrue(resumed_event["pcm_recovery"])
+            self.assertEqual(resumed_event["recovery_for"], original_event["id"])
             self.assertEqual(resumed_event["transcript"], "расскажи короткую сказку")
 
     def test_stream_without_recovery_opt_in_keeps_missing_state_409(self):
@@ -304,22 +305,20 @@ class SpeechStreamTest(unittest.TestCase):
         self.assertEqual(response.status, 401)
         self.assertIn(token, self.server.conversations.recoveries)
 
-        expired = "3" * 32
-        self.server.conversations.recoveries[expired] = (0, "старый текст", "message")
+        expired = self.server.conversations.retain_recovery(
+            "старый текст", "message", now=time.monotonic() - gateway.VOICE_RECOVERY_TTL_SECONDS - 1)
         headers = b"Authorization: " + auth.encode("ascii") + b"\r\n"
         response, _ = self.response(self.recovery_request(expired, extra=headers))
         self.assertEqual(response.status, 409)
         self.assertNotIn(expired, self.server.conversations.recoveries)
 
-        malformed = "6" * 32
-        self.server.conversations.recoveries[malformed] = (time.monotonic() + 30, "текст", "message")
+        malformed = self.server.conversations.retain_recovery("текст", "message")
         context_header = b"X-PetBox-Music-Context: 3\r\n"
         response, _ = self.response(self.recovery_request(malformed, b"bad", headers + context_header))
         self.assertEqual(response.status, 400)
         self.assertIn(malformed, self.server.conversations.recoveries)
 
-        valid = "4" * 32
-        self.server.conversations.recoveries[valid] = (time.monotonic() + 30, "расскажи сказку", "wish")
+        valid = self.server.conversations.retain_recovery("расскажи сказку", "wish")
         self.server.llama_endpoint = None
         self.server.llama_model = "test"
         self.server.tts_command = ["test"]
