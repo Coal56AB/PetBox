@@ -136,15 +136,6 @@ class MusicHandler(BaseHTTPRequestHandler):
         values = self.headers.get_all("Authorization", [])
         if len(values) != 1 or not hmac.compare_digest(values[0].encode("latin1"), expected):
             self._send(401, challenge=not device)
-            lengths = self.headers.get_all("Content-Length", [])
-            if (self.command == "POST" and len(lengths) == 1 and re.fullmatch(r"[0-9]{1,3}", lengths[0]) and
-                    "Transfer-Encoding" not in self.headers):
-                # Ответ успевает дойти до клиента до закрытия сокета с непрочитанным телом.
-                self.connection.settimeout(0.2)
-                try:
-                    self.rfile.read(int(lengths[0]))
-                except OSError:
-                    pass
             return False
         return True
 
@@ -165,6 +156,7 @@ class MusicHandler(BaseHTTPRequestHandler):
                 self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/json"):
             raise MusicError(400, "invalid_json_body")
         try:
+            self.body_read = True
             obj = json.loads(self.rfile.read(int(lengths[0])))
         except (ValueError, UnicodeDecodeError):
             raise MusicError(400, "invalid_json_body") from None
@@ -246,12 +238,28 @@ class MusicHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
 
     def _serve(self, post):
+        self.body_read = False
         try:
             self._handle(post)
         except MusicError as error:
             self._json({"error": error.code}, error.status)
         except (OSError, ValueError):
             self._json({"error": "request_failed"}, 502)
+        finally:
+            if post and not self.body_read:
+                self._discard_small_body()
+
+    def _discard_small_body(self):
+        lengths = self.headers.get_all("Content-Length", [])
+        if (len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,3}", lengths[0]) or
+                "Transfer-Encoding" in self.headers):
+            return
+        # Ответ успевает дойти до клиента до закрытия сокета с непрочитанным телом.
+        self.connection.settimeout(0.2)
+        try:
+            self.rfile.read(int(lengths[0]))
+        except OSError:
+            pass
 
     def do_GET(self):
         self._serve(False)

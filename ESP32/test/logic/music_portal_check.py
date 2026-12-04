@@ -1,7 +1,8 @@
 from contextlib import contextmanager
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPResponse
 import json
 from pathlib import Path
+import socket
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -194,6 +195,19 @@ class MusicPortalTest(unittest.TestCase):
                 server.revision = 8
                 server.expires = time.monotonic() - 1
             self.assertEqual(self.request(server, "/device/selection", auth="device")[0], 204)
+
+    def test_rejected_post_returns_status_when_body_arrives_after_headers(self):
+        with portal(self.provider) as server:
+            for user, key, expected in (("petbox", "d" * 32, 401), ("owner", "o" * 32, 400)):
+                with self.subTest(user=user), socket.create_connection(server.server_address, timeout=2) as link:
+                    link.sendall(b"POST /api/yandex/login HTTP/1.1\r\nHost: localhost\r\n"
+                                 b"Content-Type: text/plain\r\nContent-Length: 2\r\nAuthorization: " +
+                                 basic(user, key) + b"\r\n\r\n")
+                    response = HTTPResponse(link)
+                    response.begin()
+                    self.assertEqual(response.status, expected)
+                    link.sendall(b"{}")
+                    response.read()
 
     def test_owner_token_import_without_refresh_credentials(self):
         self.provider.client_id = self.provider.client_secret = None
