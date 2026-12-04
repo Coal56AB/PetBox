@@ -1847,7 +1847,9 @@ void Ui_Update(void)
         SpeechStatus_t status = App_SpeechStatus(app);
         bool busy = app->speech_auto_send || status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE ||
             app->speech_pending || app->audio.speech_reply || app->audio.speech_playing;
-        bool followup = status == SPEECH_STATUS_ANSWER && app->audio.mode == AUDIO_QUIET;
+        // После сетевого сбоя следующий запрос начинается только с новой речи.
+        bool followup = app->audio.mode == AUDIO_QUIET &&
+            (status == SPEECH_STATUS_ANSWER || status == SPEECH_STATUS_GATEWAY_ERROR || status == SPEECH_STATUS_TIMEOUT);
         if (busy)
             wake_next_ms = 0;
         else if (!wake_next_ms)

@@ -20,6 +20,20 @@
 #include "sensors/services.h"
 #include "weather_service.h"
 
+struct SpeechGatewayPcm {
+    StreamBufferHandle_t ring; // Один сетевой писатель и один аудиочитатель
+    atomic_uint owners; // Сетевой владелец и получатель очереди
+    atomic_int state; // Сетевой результат после последнего отсчёта
+    atomic_bool discarded; // Аудиозадача прекратила чтение
+    size_t bytes; // Полная длина потока, байты
+    bool queued; // Сетевой владелец передал право чтения
+    bool partial; // Остался младший байт последнего отсчёта
+    uint8_t low_byte; // Младший байт с границы сетевых порций
+};
+
+enum { REPLY_RING_BYTES = 64000, REPLY_START_BYTES = 6400 }; // Две секунды буфера и 200 мс перед стартом
+enum { REPLY_RECEIVING, REPLY_COMPLETE, REPLY_FAILED };
+
 typedef struct {
     uint32_t request;    // Номер ручной отправки
     int16_t *allocation; // Переданный буфер захвата в PSRAM
@@ -28,6 +42,7 @@ typedef struct {
     SpeechMessageKind_t kind; // Выбранный перед отправкой тип
     bool music_only;    // Только команда плеера или NO_COMMAND от шлюза
     bool streaming;     // PCM поступает параллельно записи от аудиозадачи
+    SpeechGatewayPcm_t *reply_pcm; // Сетевое владение кольцом ответа
     unsigned conversation_epoch; // Номер открытого диалога при передаче
     char url[SPEECH_GATEWAY_URL_BYTES]; // UTF-8 адрес до 255 байт
     const char *ca_pem; // Постоянный PEM с карты или NULL для встроенных корней
@@ -196,6 +211,121 @@ static NetworkHttpsResult_t QueueReply(SpeechJob_t *job, char *body, size_t rece
     return result;
 }
 
+static void ReleasePcm(SpeechGatewayPcm_t *pcm)
+{
+    if (atomic_fetch_sub_explicit(&pcm->owners, 1, memory_order_acq_rel) == 1) {
+        vStreamBufferDeleteWithCaps(pcm->ring);
+        heap_caps_free(pcm);
+    }
+}
+
+void SpeechGateway_ClosePcm(SpeechGatewayPcm_t *pcm)
+{
+    if (!pcm)
+        return;
+    atomic_store_explicit(&pcm->discarded, true, memory_order_release);
+    ReleasePcm(pcm);
+}
+
+unsigned SpeechGateway_ReadPcm(SpeechGatewayPcm_t *pcm, int16_t *samples, unsigned count, bool *ended, bool *failed)
+{
+    size_t bytes = count * sizeof(*samples); // Байты кадра аудиозадачи
+    int status = atomic_load_explicit(&pcm->state, memory_order_acquire);
+    size_t available = xStreamBufferBytesAvailable(pcm->ring);
+    *failed = status == REPLY_FAILED;
+    if (*failed || (status == REPLY_RECEIVING && available < bytes))
+        return 0;
+    size_t take = available < bytes ? available : bytes;
+    size_t read = take ? xStreamBufferReceive(pcm->ring, samples, take, 0) : 0;
+    *ended = status == REPLY_COMPLETE && read == available;
+    return read / sizeof(*samples);
+}
+
+/* Очередь удерживает кольцо, пока его не заберёт аудиозадача. */
+static NetworkHttpsResult_t QueuePcm(SpeechJob_t *job)
+{
+    SpeechGatewayPcm_t *pcm = job->reply_pcm;
+    SpeechGatewayReply_t reply = { .request = job->request, .samples = pcm->bytes / sizeof(int16_t), .pcm = pcm };
+    atomic_fetch_add_explicit(&pcm->owners, 1, memory_order_relaxed);
+    if (xQueueSend(replies, &reply, 0) != pdTRUE) {
+        ReleasePcm(pcm);
+        return NETWORK_HTTPS_TRANSPORT_ERROR;
+    }
+    pcm->queued = true;
+    return NETWORK_HTTPS_OK;
+}
+
+/* Ожидает место только в сетевой задаче. Читатель забирает целые отсчёты. */
+static NetworkHttpsResult_t WritePcm(SpeechJob_t *job, const void *data, size_t size)
+{
+    SpeechGatewayPcm_t *pcm = job->reply_pcm;
+    int64_t deadline = esp_timer_get_time() + 2000000; // Ожидание освободившегося места, мкс
+    while (xStreamBufferSpacesAvailable(pcm->ring) < size) {
+        if (Canceled(job))
+            return NETWORK_HTTPS_CANCELED;
+        if (atomic_load_explicit(&pcm->discarded, memory_order_acquire))
+            return NETWORK_HTTPS_OK;
+        if (esp_timer_get_time() >= deadline)
+            return NETWORK_HTTPS_TIMEOUT;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (atomic_load_explicit(&pcm->discarded, memory_order_acquire))
+        return NETWORK_HTTPS_OK;
+    return xStreamBufferSend(pcm->ring, data, size, 0) == size ?
+        NETWORK_HTTPS_OK : NETWORK_HTTPS_TRANSPORT_ERROR;
+}
+
+static NetworkHttpsResult_t ReceivePcm(void *context, const void *data, size_t size, size_t total)
+{
+    SpeechJob_t *job = context;
+    SpeechGatewayPcm_t *pcm = job->reply_pcm;
+    if (!data) {
+        if (total > SPEECH_GATEWAY_REPLY_MAX_SAMPLES * sizeof(int16_t))
+            return NETWORK_HTTPS_BODY_TOO_LARGE;
+        pcm = heap_caps_calloc(1, sizeof(*pcm), MALLOC_CAP_8BIT);
+        if (!pcm)
+            return NETWORK_HTTPS_TRANSPORT_ERROR;
+        pcm->ring = xStreamBufferCreateWithCaps(REPLY_RING_BYTES, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!pcm->ring) {
+            heap_caps_free(pcm);
+            return NETWORK_HTTPS_TRANSPORT_ERROR;
+        }
+        atomic_init(&pcm->owners, 1);
+        atomic_init(&pcm->state, REPLY_RECEIVING);
+        atomic_init(&pcm->discarded, false);
+        pcm->bytes = total;
+        job->reply_pcm = pcm;
+        return NETWORK_HTTPS_OK;
+    }
+
+    const uint8_t *input = data; // Порция TLS может завершиться посередине отсчёта
+    NetworkHttpsResult_t result = NETWORK_HTTPS_OK;
+    if (pcm->partial) {
+        uint8_t sample[] = { pcm->low_byte, *input++ }; // Два байта одного отсчёта
+        --size;
+        result = WritePcm(job, sample, sizeof(sample));
+    }
+    pcm->partial = size % sizeof(int16_t);
+    if (pcm->partial)
+        pcm->low_byte = input[--size];
+    if (result == NETWORK_HTTPS_OK && size)
+        result = WritePcm(job, input, size);
+    if (result == NETWORK_HTTPS_OK && !pcm->queued && xStreamBufferBytesAvailable(pcm->ring) >= REPLY_START_BYTES)
+        result = QueuePcm(job);
+    return result;
+}
+
+static NetworkHttpsResult_t CompletePcm(SpeechJob_t *job, NetworkHttpsResult_t result)
+{
+    SpeechGatewayPcm_t *pcm = job->reply_pcm;
+    if (result == NETWORK_HTTPS_OK && !pcm->queued)
+        result = QueuePcm(job);
+    atomic_store_explicit(&pcm->state, result == NETWORK_HTTPS_OK ? REPLY_COMPLETE : REPLY_FAILED, memory_order_release);
+    ReleasePcm(pcm);
+    job->reply_pcm = NULL;
+    return result;
+}
+
 /* За WAV передаётся поколение каталога и список названий по порядку индексов. */
 static size_t PackCatalog(AudioMusicCatalog_t *catalog, char *wire, size_t capacity)
 {
@@ -317,6 +447,7 @@ static void SpeechTask(void *context)
             .voice = &voice,
             .response_wait_ms = SPEECH_GATEWAY_RESPONSE_WAIT_MS,
             .ca_pem = job.ca_pem,
+            .receive_pcm = job.music_only ? NULL : ReceivePcm,
         };
         SpeechGatewayResponse_t result = {
             .request = job.request,
@@ -344,6 +475,9 @@ static void SpeechTask(void *context)
             }
             Network_SpeechActive(false);
         }
+        bool pcm_reply = job.reply_pcm != NULL;
+        if (pcm_reply)
+            result.result = CompletePcm(&job, result.result);
         if (!job.music_only) {
             if (result.result == NETWORK_HTTPS_OK) {
                 stream_from_reply = true;
@@ -373,6 +507,10 @@ static void SpeechTask(void *context)
                 result.result = NETWORK_HTTPS_CANCELED;
             else if (job.music_only && (status != 200 || !received || (received >= 4 && !memcmp(body, "RIFF", 4))))
                 result.result = NETWORK_HTTPS_INVALID_ARGUMENT;
+            else if (pcm_reply) {
+                result.audio = true;
+                DecodeAnswer(result.text, voice.response_answer);
+            }
             else if (received >= 4 && !memcmp(body, "RIFF", 4)) {
                 result.result = QueueReply(&job, body, received);
                 result.audio = result.result == NETWORK_HTTPS_OK;

@@ -19,7 +19,7 @@ typedef struct {
     uint32_t request; // Номер отправки фразы
     NetworkHttpsResult_t result; // Итог запроса или проверки ответа
     SpeechMessageKind_t kind; // Ручной выбор либо тип, определенный шлюзом
-    bool audio; // Очередь приняла проверенный WAV для этой отправки
+    bool audio; // Очередь приняла звук для этой отправки
     bool music_only; // Результат фоновой команды плеера или NO_COMMAND
     char text[SPEECH_GATEWAY_TEXT_BYTES]; // UTF-8 по позиции байта с завершающим нулем
 } SpeechGatewayResponse_t;
@@ -29,11 +29,14 @@ typedef struct {
     int16_t *allocation; // Возвращенный буфер захвата в PSRAM
 } SpeechGatewayClip_t;
 
+typedef struct SpeechGatewayPcm SpeechGatewayPcm_t;
+
 typedef struct {
     uint32_t request; // Номер отправки, которой принадлежит ответ
     FILE *stream;     // Поток в памяти на первом отсчете
     void *allocation; // Буфер WAV в PSRAM до закрытия потока
     uint32_t samples; // Число отсчетов PCM16 на 16 кГц
+    SpeechGatewayPcm_t *pcm; // Кольцо ответа HTTPS вместо буфера WAV
 } SpeechGatewayReply_t;
 
 /* Работник принимает буфер PCM16. Необязательные PEM и ключ доступны до выключения. */
@@ -58,5 +61,9 @@ void SpeechGateway_SetName(const char *name);
 bool SpeechGateway_Response(SpeechGatewayResponse_t *response);
 /* Передает аудиозадаче буфер после неуспешной отправки. */
 bool SpeechGateway_TakeClip(SpeechGatewayClip_t *clip);
-/* Передает аудиозадаче поток. Она закрывает его до освобождения буфера. */
+/* Передает аудиозадаче WAV или право чтения кольца PCM. */
 bool SpeechGateway_TakeReply(SpeechGatewayReply_t *reply);
+/* Читает до samples отсчётов из кольца без ожидания. */
+unsigned SpeechGateway_ReadPcm(SpeechGatewayPcm_t *pcm, int16_t *samples, unsigned count, bool *ended, bool *failed);
+/* Освобождает право чтения. После остановки сети освобождается кольцо. */
+void SpeechGateway_ClosePcm(SpeechGatewayPcm_t *pcm);

@@ -164,6 +164,7 @@ static uint64_t message_sequence; // Последняя опубликованн
 static uint64_t message_notice_sequence; // Первая запись текущего сеанса, 0 до появления
 static int64_t message_scan_at; // Следующий опрос карты, мкс
 static void *speech_reply_buffer; // Буфер HTTPS WAV, который читает текущий поток
+static SpeechGatewayPcm_t *speech_reply_pcm; // Право чтения кольца HTTPS PCM
 static MusicSource_t music; // Источник текущего потока плеера
 static MusicPause_t paused_music;
 static RadioPlayback_t station; // Единственное сетевое воспроизведение, включая паузу
@@ -375,6 +376,8 @@ static void Stop(void)
     }
     heap_caps_free(speech_reply_buffer);
     speech_reply_buffer = NULL;
+    SpeechGateway_ClosePcm(speech_reply_pcm);
+    speech_reply_pcm = NULL;
 
     /* Ошибка карты или пустая попытка оставляет длительность предыдущей записи */
     if (state.mode == AUDIO_RECORD)
@@ -981,6 +984,7 @@ static void PlayGatewayReply(void)
             !atomic_load_explicit(&speech_cancel, memory_order_relaxed)) {
             stream = reply.stream;
             speech_reply_buffer = reply.allocation;
+            speech_reply_pcm = reply.pcm;
             total = reply.samples;
             sound = SOUND_NONE;
             cue_left = 0;
@@ -990,8 +994,10 @@ static void PlayGatewayReply(void)
             return;
         }
     }
-    fclose(reply.stream);
+    if (reply.stream)
+        fclose(reply.stream);
     heap_caps_free(reply.allocation);
+    SpeechGateway_ClosePcm(reply.pcm);
 }
 
 /* Прослушивание ограничено границами выделенной фразы. */
@@ -1837,6 +1843,9 @@ static void PlayBlock(void)
     if (voice.pcm) {
         count = PetVoice_Read(&voice, mono, BLOCK);
         ended = !voice.pcm;
+    } else if (speech_reply_pcm) {
+        count = SpeechGateway_ReadPcm(speech_reply_pcm, mono, BLOCK, &ended, &failed);
+        position += count;
     } else if (music.radio) {
         count = RadioPlayback_Read(&station, mono, BLOCK, Now(), &ended, &failed);
     } else if (music.mp3) {

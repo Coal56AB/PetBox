@@ -35,6 +35,8 @@ typedef struct {
     const char *state; // Режим передачи снимка full, same либо NULL
     char response_state[3]; // Подтверждение снимка ok либо пустая строка
     char response_stream[6]; // Поддержка pcm16 либо пустая строка
+    char response_reply[6]; // Подтверждение потока ответа pcm16 либо пустая строка
+    bool response_pcm_type; // Content-Type соответствует сырым отсчётам PCM16
     bool music_only; // POST запрашивает только точную команду управления плеером
 } NetworkHttpsVoiceHeaders_t;
 
@@ -60,6 +62,7 @@ typedef struct {
     unsigned response_wait_ms; // Предельное ожидание заголовков, мс, или один вызов SDK при нуле
     const char *ca_pem; // Необязательный доверенный PEM для запроса без учетных данных
     NetworkHttpsStream_t (*stream)(void *context, const void **data, size_t *size); // Неблокирующий источник PCM либо NULL
+    NetworkHttpsResult_t (*receive_pcm)(void *context, const void *data, size_t size, size_t total); // Данные ответа в байтах; NULL открывает поток
 } NetworkHttpsPayload_t;
 
 typedef struct {

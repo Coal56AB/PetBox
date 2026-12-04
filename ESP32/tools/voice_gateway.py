@@ -44,6 +44,8 @@ STREAM_TEXT_CHARS = 24000
 REQUEST_IDLE_SECONDS = 3
 STREAM_IDLE_SECONDS = 6
 REPLY_MAX_FRAMES = WAV_RATE * 20
+REPLY_HEADER = "X-PetBox-Reply"
+REPLY_PCM_MEDIA = "application/x-petbox-pcm16"
 ANSWER_MAX_BYTES = 96
 MODEL_RESPONSE_MAX_BYTES = 8192
 CONVERSATION_HEADER = "X-PetBox-Conversation"
@@ -678,6 +680,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
 
     def reply(self, payload, media, kind, caption=None, conversation=None):
         headers = [("X-PetBox-Voice-Type", kind)]
+        if media == REPLY_PCM_MEDIA:
+            headers.append((REPLY_HEADER, "pcm16"))
         if self.supports_pcm():
             headers.append((STREAM_CAPABILITY_HEADER, "pcm16"))
         if caption:
@@ -862,20 +866,34 @@ class SpeechHandler(BaseHTTPRequestHandler):
         caption = ("ANSWER " + screen_text).encode("utf-8")
         self.trace_update(caption=screen_text)
         response_headers = {"conversation": token} if token is not None else {}
+        media = "audio/wav"
         try:
             if cloud is None:
                 audio, _ = self.timed("synthesis", synthesize, self.server.tts_command, spoken)
             else:
                 audio, _ = self.timed("synthesis", cloud.synthesize, spoken)
             with wave.open(io.BytesIO(audio), "rb") as sound:
-                if sound.getnframes() > REPLY_MAX_FRAMES:
+                frames = sound.getnframes()
+                if frames > REPLY_MAX_FRAMES:
                     fail(503, "answer_audio_too_long")
-        except RequestError as error:
+                if self.headers.get_all(REPLY_HEADER) == ["pcm16"]:
+                    audio_format = sound.getnchannels(), sound.getsampwidth(), sound.getframerate()
+                    if frames <= 0 or audio_format != (1, 2, WAV_RATE):
+                        fail(503, "tts_failed")
+                    audio = sound.readframes(frames)
+                    if len(audio) != frames * 2:
+                        fail(503, "tts_failed")
+                    if sys.byteorder == "big":
+                        samples = bytearray(audio)
+                        samples[::2], samples[1::2] = audio[1::2], audio[::2]
+                        audio = samples
+                    media = REPLY_PCM_MEDIA
+        except (RequestError, wave.Error, EOFError) as error:
             self.trace_update(output="text", error=str(error))
             self.reply(caption, "text/plain; charset=utf-8", kind, **response_headers)
         else:
-            self.trace_update(output="wav")
-            self.reply(audio, "audio/wav", kind, caption, **response_headers)
+            self.trace_update(output="pcm16" if media == REPLY_PCM_MEDIA else "wav")
+            self.reply(audio, media, kind, caption, **response_headers)
         if token is not None:
             self.server.conversations.remember(token, history, transcript, answer)
 

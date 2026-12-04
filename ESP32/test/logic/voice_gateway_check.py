@@ -1,3 +1,4 @@
+import base64
 import io
 import http.client
 from email.message import Message
@@ -59,7 +60,7 @@ class SpeechStreamTest(unittest.TestCase):
         return response, response.read()
 
     def test_recognition_starts_before_end_and_reply_keeps_command(self):
-        link = self.request()
+        link = self.request(b"X-PetBox-Reply: pcm16\r\n")
         link.sendall(b"4\r\n\x01\x00\x02\x00\r\n")
         self.assertTrue(self.started_recognition.wait(2))
         active = self.server.monitor.snapshot()["status"]
@@ -68,6 +69,8 @@ class SpeechStreamTest(unittest.TestCase):
         response, payload = self.response(link)
         self.assertEqual(response.status, 200)
         self.assertEqual(response.getheader(gateway.STREAM_CAPABILITY_HEADER), "pcm16")
+        self.assertIsNone(response.getheader("X-PetBox-Reply"))
+        self.assertEqual(response.getheader("Content-Type"), "text/plain; charset=utf-8")
         self.assertEqual(payload.decode(), "запусти таймер")
         self.assertEqual(self.chunks, [b"\x01\x00\x02\x00"])
 
@@ -91,11 +94,35 @@ class SpeechStreamTest(unittest.TestCase):
         response, payload = self.response(link)
         self.assertEqual(response.status, 200)
         self.assertEqual(response.getheader(gateway.STREAM_CAPABILITY_HEADER), "pcm16")
+        self.assertIsNone(response.getheader("X-PetBox-Reply"))
+        self.assertEqual(response.getheader("Content-Type"), "audio/wav")
         self.assertEqual(payload, wav)
         cloud.recognize.assert_not_called()
         cloud.chat.assert_called_once()
         self.assertIn("расскажи короткую сказку", cloud.chat.call_args.args[0]["messages"][-1]["content"])
         cloud.synthesize.assert_called_once_with("Hello.")
+
+    def test_pcm_reply_preserves_caption_conversation_and_exact_audio(self):
+        pcm = b"\x00\x80\xff\xff\x00\x00\xff\x7f" * 2048
+        self.server.llama_endpoint = None
+        self.server.llama_model = "test"
+        self.server.tts_command = ["test"]
+        self.server.recognizer_factory.return_value.FinalResult.return_value = (
+            '{"text":"расскажи короткую сказку"}'
+        )
+        link = self.request(b"X-PetBox-Reply: pcm16\r\nX-PetBox-Conversation: new\r\n")
+        with patch.object(gateway, "generate_answer", return_value="Жил кот."), \
+                patch.object(gateway, "synthesize", return_value=(gateway.pcm_wav(pcm), 512)):
+            link.sendall(b"4\r\n\x01\x00\x02\x00\r\n0\r\n\r\n")
+            response, payload = self.response(link)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader("Content-Type"), "application/x-petbox-pcm16")
+        self.assertEqual(response.getheader("Content-Length"), str(len(pcm)))
+        self.assertEqual(response.getheader("X-PetBox-Reply"), "pcm16")
+        self.assertEqual(response.getheader("X-PetBox-Voice-Type"), "message")
+        self.assertEqual(base64.b64decode(response.getheader("X-PetBox-Answer")), "ANSWER Жил кот.".encode())
+        self.assertRegex(response.getheader("X-PetBox-Conversation"), r"^[0-9a-f]{32}$")
+        self.assertEqual(payload, pcm)
 
     def test_stream_catalog_selects_track_and_reuses_snapshot(self):
         recognizer = self.server.recognizer_factory.return_value
