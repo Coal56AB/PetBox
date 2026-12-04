@@ -79,6 +79,49 @@ VoiceCommand_t VoiceCommand_Parse(const char *text)
     return VOICE_COMMAND_NONE;
 }
 
+/* Десятичный аргумент занимает целое поле и не выходит за предел uint32_t. */
+static bool VoiceUnsigned(const char **text, uint32_t *value)
+{
+    const char *input = *text;
+    if (*input < '0' || *input > '9')
+        return false;
+    uint32_t parsed = 0;
+    do {
+        unsigned digit = *input++ - '0';
+        if (parsed > (UINT32_MAX - digit) / 10)
+            return false;
+        parsed = parsed * 10 + digit;
+    } while (*input >= '0' && *input <= '9');
+    *text = input;
+    *value = parsed;
+    return true;
+}
+
+VoiceMusicAction_t VoiceCommand_Music(const char *text)
+{
+    static const char select[] = "MUSIC SELECT "; // Префикс поколения и индекса
+    static const char order[] = "MUSIC ORDER "; // Префикс режима
+    static const char *const modes[PLAY_ORDER_COUNT] = {
+        [PLAY_ORDER_SINGLE] = "SINGLE",
+        [PLAY_ORDER_REPEAT] = "TRACK",
+        [PLAY_ORDER_SHUFFLE] = "SHUFFLE",
+        [PLAY_ORDER_REPEAT_ALL] = "REPEAT",
+    };
+    if (text && !strncmp(text, select, sizeof(select) - 1)) {
+        text += sizeof(select) - 1;
+        uint32_t generation, index;
+        if (VoiceUnsigned(&text, &generation) && generation && *text++ == ' ' &&
+            VoiceUnsigned(&text, &index) && index < AUDIO_TRACK_LIMIT && !*text)
+            return (VoiceMusicAction_t){ .kind = VOICE_MUSIC_SELECT, .generation = generation, .index = index };
+    } else if (text && !strncmp(text, order, sizeof(order) - 1)) {
+        text += sizeof(order) - 1;
+        for (unsigned mode = 0; mode < PLAY_ORDER_COUNT; ++mode)
+            if (!strcmp(text, modes[mode]))
+                return (VoiceMusicAction_t){ .kind = VOICE_MUSIC_ORDER, .order = mode };
+    }
+    return (VoiceMusicAction_t){0};
+}
+
 const char *VoiceCommand_Answer(const char *text)
 {
     static const char prefix[] = "ANSWER ";

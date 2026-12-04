@@ -22,7 +22,7 @@ typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUD
     AUDIO_TRACK_PAGE, AUDIO_TRACK_SELECT, AUDIO_MUSIC_ORDER_NEXT, AUDIO_MUSIC_SEEK,
     AUDIO_SPEECH_START, AUDIO_SPEECH_WAKE, AUDIO_SPEECH_CANCEL, AUDIO_SPEECH_REPLAY, AUDIO_SPEECH_SEND, AUDIO_SPEECH_REPLY,
     AUDIO_PERSONAL_TOGGLE, AUDIO_PERSONAL_STOP, AUDIO_MESSAGE_PLAY, AUDIO_MESSAGE_STOP, AUDIO_MESSAGE_DRAFT,
-    AUDIO_MESSAGE_EVENT, AUDIO_DIALOGUE_PURR } AudioCommand_t;
+    AUDIO_MESSAGE_EVENT, AUDIO_DIALOGUE_PURR, AUDIO_TRACK_PLAY, AUDIO_MUSIC_ORDER_SET } AudioCommand_t;
 
 typedef enum {
     AUDIO_MESSAGE_IDLE, AUDIO_MESSAGE_PLAYING, AUDIO_MESSAGE_FINISHED, AUDIO_MESSAGE_INTERRUPTED, AUDIO_MESSAGE_ERROR
@@ -105,6 +105,7 @@ typedef struct {
     PlayOrder_t play_order;   // Порядок автоматического воспроизведения
     unsigned track_number;    // Порядковый номер композиции вместе со встроенной
     unsigned track_total;     // Число композиций вместе со встроенной
+    uint32_t track_generation; // Поколение голосового списка, 0 до первого снимка
     bool error;               // Последняя операция завершилась ошибкой
     char title[AUDIO_TRACK_TITLE_BYTES]; // Байт UTF-8 по позиции в имени композиции
 } AudioStatus_t;
@@ -155,3 +156,7 @@ void Audio_PersonalDate(const struct tm *date);
 const char *Audio_PersonalNote(void);
 /* Копирует последнюю страницу списка по запросу AUDIO_TRACK_PAGE. */
 bool Audio_TrackPage(AudioTrackPage_t *page);
+/* Возвращает согласованный список и состояние плеера или false до загрузки. */
+bool Audio_MusicCatalog(AudioMusicCatalog_t *catalog);
+/* Ставит команду запуска трека только для указанного поколения списка. */
+bool Audio_PlayTrack(uint32_t generation, unsigned index);

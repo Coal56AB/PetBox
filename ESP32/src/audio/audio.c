@@ -46,8 +46,9 @@
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 
-enum { RATE = MIC_RATE_HZ, BLOCK = CODEC_BLOCK_FRAMES, RAM_SECONDS = 30, MAX_TRACKS = 32, PATH_BYTES = 272 };
+enum { RATE = MIC_RATE_HZ, BLOCK = CODEC_BLOCK_FRAMES, RAM_SECONDS = 30, MAX_TRACKS = AUDIO_TRACK_LIMIT - 1, PATH_BYTES = 272 };
 enum { PLAYLIST_SCAN_BYTES = 4096 };
 enum { PET_MUTED = -1, PET_EVENT_MAX_US = 180000, PET_GAP_US = 220000 };
 enum { PRESS_LOOKAHEAD_BLOCKS = 3 };
@@ -61,6 +62,7 @@ typedef struct {
     int value;              // Параметр операции, для перемотки в секундах
     int64_t queued_us;      // Монотонное время команды, мкс
     SpeechMessageKind_t speech_kind; // Тип голосового сообщения для отправки
+    uint32_t track_generation; // Поколение списка для голосового выбора композиции
     uint32_t message_attempt; // Номер попытки проигрывания вложения
     char message_audio[MESSAGE_ID_BYTES]; // ID вложения по позиции байта
     char message_id[MESSAGE_ID_BYTES]; // ID сообщения по позиции байта
@@ -88,6 +90,9 @@ typedef struct {
 } MusicPause_t;
 
 static QueueHandle_t requests, snapshots, track_pages;
+static SemaphoreHandle_t music_catalog_lock; // Снимок читает сетевая задача
+static AudioMusicCatalog_t *music_catalog; // Названия и состояние плеера в PSRAM
+static uint32_t track_generation = 1; // Поколение списка в текущем сеансе
 static Codec_t codec;
 static AudioStatus_t state;
 static int volume, sensitivity;
@@ -186,6 +191,13 @@ static AcousticFocus_t focus;
 static SoundBearing_t impulse_bearing = BEARING_UNKNOWN; // Первая достоверная сторона фронта хлопка
 static ListenBlock_t listen_blocks[PRESS_LOOKAHEAD_BLOCKS]; // Соседние блоки по порядку приема
 static unsigned listen_index, listen_count;
+
+/* Нулевое поколение зарезервировано для отсутствующего снимка. */
+static void TrackCatalogChanged(void)
+{
+    if (++track_generation == 0)
+        ++track_generation;
+}
 
 /* Время поступает с монотонного таймера в микросекундах */
 static int64_t Now(void)
@@ -329,8 +341,10 @@ static void Stop(void)
             if (recordings)
                 RecordingIndex_Mark(recordings, record_number);
             ArchiveNewest();
-            if (tracks && track_count < MAX_TRACKS)
+            if (tracks && track_count < MAX_TRACKS) {
                 strlcpy(tracks[track_count++], final_path, PATH_BYTES);
+                TrackCatalogChanged();
+            }
             shuffled_tracks = 0;
         }
         else {
@@ -1148,6 +1162,25 @@ static void SelectMusic(unsigned index)
     CopyTrackTitle(selected, state.title);
 }
 
+/* Ответ шлюза действует только пока индекс относится к тому же списку. */
+static void PlayCatalogTrack(uint32_t generation, unsigned index)
+{
+    if (generation != track_generation || index > track_count || PlaybackBlocked())
+        return;
+    SelectMusic(index);
+    if (state.mode != AUDIO_MUSIC)
+        ToggleMusic();
+}
+
+/* Повтор списка перебирает локальные источники в порядке плеера. */
+static unsigned NextLocalTrack(void)
+{
+    for (unsigned index = selected + 1; index <= track_count; ++index)
+        if (!HasSuffix(tracks[index - 1], ".m3u"))
+            return index;
+    return 0;
+}
+
 /* Случайный цикл охватывает локальные треки и пропускает сейчас звучавший. */
 static unsigned ShuffleMusic(void)
 {
@@ -1193,6 +1226,8 @@ static void FinishPlayback(bool error)
         return;
     if (state.play_order == PLAY_ORDER_SHUFFLE)
         SelectMusic(ShuffleMusic());
+    else if (state.play_order == PLAY_ORDER_REPEAT_ALL)
+        SelectMusic(NextLocalTrack());
     StartSelectedMusic();
 }
 
@@ -1261,6 +1296,7 @@ static void ArchiveDelete(unsigned number)
         if (track < track_count)
             memmove(tracks + track - 1, tracks + track, (track_count - track) * sizeof(*tracks));
         --track_count;
+        TrackCatalogChanged();
         if (selected == track)
             selected = 0;
         else if (selected > track)
@@ -1279,6 +1315,16 @@ static bool DialoguePurrAllowed(void)
         !atomic_load_explicit(&ring_volume, memory_order_relaxed) &&
         atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED &&
         Now() >= speech_after_us;
+}
+
+/* Графика и голос используют один порядок и один цикл случайного выбора. */
+static void SetMusicOrder(PlayOrder_t order)
+{
+    if (order == state.play_order || (unsigned)order >= PLAY_ORDER_COUNT)
+        return;
+    state.play_order = order;
+    shuffled_tracks = order == PLAY_ORDER_SHUFFLE && state.mode == AUDIO_MUSIC && !music.radio ?
+        UINT64_C(1) << selected : 0;
 }
 
 static void Command(Request_t request)
@@ -1318,9 +1364,13 @@ static void Command(Request_t request)
             SelectMusic((unsigned)request.value - 1);
         return;
     case AUDIO_MUSIC_ORDER_NEXT:
-        state.play_order = (state.play_order + 1) % PLAY_ORDER_COUNT;
-        shuffled_tracks = state.play_order == PLAY_ORDER_SHUFFLE && state.mode == AUDIO_MUSIC && !music.radio ?
-            UINT64_C(1) << selected : 0;
+        SetMusicOrder((state.play_order + 1) % PLAY_ORDER_COUNT);
+        return;
+    case AUDIO_MUSIC_ORDER_SET:
+        SetMusicOrder(request.value);
+        return;
+    case AUDIO_TRACK_PLAY:
+        PlayCatalogTrack(request.track_generation, request.value);
         return;
     case AUDIO_MUSIC_SEEK:
         SeekMusic(request.value);
@@ -1845,6 +1895,27 @@ static void RunProbe(void)
 }
 #endif
 
+/* Полный список меняется только при добавлении или удалении файла. */
+static void PublishMusicCatalog(void)
+{
+    bool playing = state.mode == AUDIO_MUSIC;
+    if (!music_catalog || (music_catalog->generation == track_generation && music_catalog->selected == selected &&
+        music_catalog->order == state.play_order && music_catalog->playing == playing) ||
+        xSemaphoreTake(music_catalog_lock, 0) != pdTRUE)
+        return;
+    if (music_catalog->generation != track_generation) {
+        memset(music_catalog->titles, 0, sizeof(music_catalog->titles));
+        music_catalog->count = track_count + 1;
+        for (unsigned index = 0; index < music_catalog->count; ++index)
+            CopyTrackTitle(index, music_catalog->titles[index]);
+        music_catalog->generation = track_generation;
+    }
+    music_catalog->selected = selected;
+    music_catalog->order = state.play_order;
+    music_catalog->playing = playing;
+    xSemaphoreGive(music_catalog_lock);
+}
+
 /* Номер композиции публикуется вместе с ее названием и состоянием */
 static void PublishAudio(void)
 {
@@ -1856,6 +1927,8 @@ static void PublishAudio(void)
     state.music_seeking = Mp3Source_Seeking(source->mp3);
     state.track_number = selected + 1;
     state.track_total = track_count + 1;
+    state.track_generation = track_generation;
+    PublishMusicCatalog();
     xQueueOverwrite(snapshots, &state);
 }
 
@@ -2237,6 +2310,9 @@ bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity)
     requests = xQueueCreate(16, sizeof(Request_t));
     snapshots = xQueueCreate(1, sizeof(state));
     track_pages = xQueueCreate(1, sizeof(AudioTrackPage_t));
+    music_catalog_lock = xSemaphoreCreateMutex();
+    if (music_catalog_lock)
+        music_catalog = heap_caps_calloc(1, sizeof(*music_catalog), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     message_store_jobs = xQueueCreate(1, sizeof(AudioMessageStore_t));
     message_store_results = xQueueCreate(1, sizeof(bool));
     message_unheard = xQueueCreate(1, sizeof(AudioMessageIncoming_t));
@@ -2442,4 +2518,21 @@ const char *Audio_PersonalNote(void)
 bool Audio_TrackPage(AudioTrackPage_t *page)
 {
     return track_pages && xQueueReceive(track_pages, page, 0) == pdTRUE;
+}
+
+bool Audio_MusicCatalog(AudioMusicCatalog_t *catalog)
+{
+    if (!catalog || !music_catalog || xSemaphoreTake(music_catalog_lock, pdMS_TO_TICKS(20)) != pdTRUE)
+        return false;
+    bool ready = music_catalog->generation != 0;
+    if (ready)
+        *catalog = *music_catalog;
+    xSemaphoreGive(music_catalog_lock);
+    return ready;
+}
+
+bool Audio_PlayTrack(uint32_t generation, unsigned index)
+{
+    Request_t request = { .command = AUDIO_TRACK_PLAY, .value = index, .track_generation = generation };
+    return requests && generation && index < AUDIO_TRACK_LIMIT && xQueueSend(requests, &request, 0) == pdTRUE;
 }

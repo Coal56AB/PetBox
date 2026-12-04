@@ -14,6 +14,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import voice_gateway as gateway
+from voice_music import MusicDecision
 
 
 class VoiceGatewayTest(unittest.TestCase):
@@ -138,6 +139,63 @@ class VoiceGatewayTest(unittest.TestCase):
                 with self.assertRaisesRegex(gateway.RequestError, "invalid_voice_mode"):
                     self.handler.speech()
         self.handler.body.assert_not_called()
+
+    def music_context(self):
+        suffix = "23;1;0;1\nУтренний мотив\x00Северный ветер\x00".encode()
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(suffix))
+        self.handler.body.return_value = self.wav + suffix
+
+    def test_music_catalog_selects_generation_and_index(self):
+        self.music_context()
+        for background in (False, True):
+            if background:
+                self.handler.headers[gateway.VOICE_MODE_HEADER] = "music"
+            self.handler.reply.reset_mock()
+            with patch.object(gateway, "recognize", return_value="включи песню про ветер") as recognize, \
+                    patch.object(gateway, "generate_answer", return_value=MusicDecision("SELECT", 1, "")) as model:
+                self.handler.speech()
+            self.assertEqual(recognize.call_args.args[-1], self.wav)
+            self.assertEqual(model.call_args.kwargs["catalog"]["tracks"], ["Утренний мотив", "Северный ветер"])
+            self.handler.reply.assert_called_once_with(b"MUSIC SELECT 23 1", "text/plain; charset=utf-8", "message")
+
+    def test_music_catalog_invalid_index_and_negative_do_not_execute(self):
+        self.music_context()
+        for text, output in (("включи песню про ветер", MusicDecision("SELECT", 2, "")),
+                             ("не включай эту песню", MusicDecision("SELECT", 1, "")),
+                             ("включи песню про ветер", MusicDecision("ANSWER", 0, "SELECT 1"))):
+            _, _, reply = self.request(text, audio=False, answer=output)
+            self.assertTrue(reply[0].startswith(b"ANSWER "))
+
+    def test_music_direct_repeat_and_invalid_catalog(self):
+        self.music_context()
+        with patch.object(gateway, "recognize", return_value="повторяй все треки"), \
+                patch.object(gateway, "generate_answer") as model:
+            self.handler.speech()
+        model.assert_not_called()
+        self.handler.reply.assert_called_once_with(b"MUSIC ORDER REPEAT", "text/plain; charset=utf-8", "message")
+        _, history, reply = self.request("включи последний трек из списка")
+        self.assertIsNone(history)
+        self.assertEqual(reply[0], b"MUSIC SELECT 23 1")
+        _, history, reply = self.request("включи мелодии утренней мотив")
+        self.assertIsNone(history)
+        self.assertEqual(reply[0], b"MUSIC SELECT 23 0")
+        self.handler.body.return_value += b"bad"
+        with self.assertRaisesRegex(gateway.RequestError, "invalid_music_context"):
+            self.handler.speech()
+
+    def test_research_attaches_references_without_catalog(self):
+        self.music_context()
+        self.handler.trace = {"timings": {}}
+        reference = {"title": "Байкал", "excerpt": "Пресное озеро", "url": "https://ru.wikipedia.org/wiki/Байкал"}
+        with patch.object(gateway, "lookup_reference", return_value=[reference]) as lookup, \
+                patch.object(gateway, "recognize", return_value="поищи в интернете байкал"), \
+                patch.object(gateway, "generate_answer", return_value="Байкал — озеро.") as model, \
+                patch.object(gateway, "synthesize", return_value=(self.wav, 10)):
+            self.handler.speech()
+        lookup.assert_called_once_with("байкал")
+        self.assertNotIn("catalog", model.call_args.kwargs)
+        self.assertEqual(model.call_args.kwargs["facts"]["online_reference"], [reference])
+        self.assertEqual(self.handler.trace["research_sources"], [reference["url"]])
 
     def test_local_facts_skip_model_and_preserve_conversation(self):
         conversation, _, _ = self.request("запомни вопрос", "new")

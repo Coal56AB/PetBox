@@ -1,6 +1,7 @@
 #include "network_https.h"
 
 #include <limits.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include "esp_crt_bundle.h"
@@ -97,7 +98,9 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
 {
     if (!payload || !payload->content_type || !payload->content_type[0] ||
         (payload->prefix_size && !payload->prefix) || (payload->data_size && !payload->data) ||
-        payload->prefix_size > INT_MAX || payload->data_size > INT_MAX - payload->prefix_size)
+        (payload->suffix_size && (!payload->suffix || !payload->voice)) ||
+        payload->prefix_size > INT_MAX || payload->data_size > INT_MAX - payload->prefix_size ||
+        payload->suffix_size > INT_MAX - payload->prefix_size - payload->data_size)
         return false;
     size_t length = strnlen(payload->content_type, TYPE_BYTES);
     if (length == TYPE_BYTES)
@@ -251,13 +254,18 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             header = esp_http_client_set_header(client, "X-PetBox-Weather-At", payload->voice->weather_at);
         if (header == ESP_OK && payload->pair_revision)
             header = esp_http_client_set_header(client, "X-PetBox-Pair-Revision", payload->pair_revision);
+        if (header == ESP_OK && payload->suffix_size) {
+            char size[16]; // Десятичный размер приложения к WAV, байты
+            snprintf(size, sizeof(size), "%u", (unsigned)payload->suffix_size);
+            header = esp_http_client_set_header(client, "X-PetBox-Music-Context", size);
+        }
         result = PrepareIo(client, deadline, payload);
         if (result != NETWORK_HTTPS_OK)
             return result;
         if (header != ESP_OK)
             return NETWORK_HTTPS_TRANSPORT_ERROR;
     }
-    int request_size = payload ? (int)(payload->prefix_size + payload->data_size) : 0;
+    int request_size = payload ? (int)(payload->prefix_size + payload->data_size + payload->suffix_size) : 0;
     esp_err_t opened = esp_http_client_open(client, request_size);
     result = PrepareIo(client, deadline, payload);
     if (result != NETWORK_HTTPS_OK)
@@ -271,6 +279,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         result = WritePart(client, payload->prefix, payload->prefix_size, deadline, payload);
         if (result == NETWORK_HTTPS_OK)
             result = WritePart(client, payload->data, payload->data_size, deadline, payload);
+        if (result == NETWORK_HTTPS_OK && payload->suffix_size)
+            result = WritePart(client, payload->suffix, payload->suffix_size, deadline, payload);
         if (result != NETWORK_HTTPS_OK)
             return result;
     }

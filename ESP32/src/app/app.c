@@ -668,19 +668,39 @@ static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command)
     }
 }
 
+/* Операции каталога сохраняют приоритет записи и будильника. */
+static SpeechStatus_t ApplyVoiceMusic(App_t *app, VoiceMusicAction_t action)
+{
+    if (!app->audio.ready)
+        return SPEECH_STATUS_BUSY;
+    if (action.kind == VOICE_MUSIC_ORDER)
+        return Audio_Command(AUDIO_MUSIC_ORDER_SET, action.order) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
+
+    if (action.generation != app->audio.track_generation || action.index >= app->audio.track_total ||
+        app->alarms.ringing || app->audio.mode == AUDIO_RECORD || app->audio.mode == AUDIO_REPLAY ||
+        app->audio.mode == AUDIO_SPEECH)
+        return SPEECH_STATUS_BUSY;
+    return Audio_PlayTrack(action.generation, action.index) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
+}
+
 static void UpdateSpeech(App_t *app)
 {
     SpeechGatewayResponse_t response;
     bool received = SpeechGateway_Response(&response);
     if (received && response.music_only && response.result == NETWORK_HTTPS_OK &&
         response.request == app->audio.music_command_request) {
-        VoiceCommand_t command = VoiceCommand_Parse(response.text);
-        switch (command) {
-        case VOICE_COMMAND_MUSIC_PLAY: case VOICE_COMMAND_MUSIC_PAUSE: case VOICE_COMMAND_MUSIC_STOP:
-        case VOICE_COMMAND_MUSIC_NEXT: case VOICE_COMMAND_MUSIC_PREVIOUS:
-            ApplyVoiceCommand(app, command);
-            break;
-        default: break;
+        VoiceMusicAction_t action = VoiceCommand_Music(response.text);
+        if (action.kind != VOICE_MUSIC_NONE)
+            ApplyVoiceMusic(app, action);
+        else {
+            VoiceCommand_t command = VoiceCommand_Parse(response.text);
+            switch (command) {
+            case VOICE_COMMAND_MUSIC_PLAY: case VOICE_COMMAND_MUSIC_PAUSE: case VOICE_COMMAND_MUSIC_STOP:
+            case VOICE_COMMAND_MUSIC_NEXT: case VOICE_COMMAND_MUSIC_PREVIOUS:
+                ApplyVoiceCommand(app, command);
+                break;
+            default: break;
+            }
         }
     }
     if (received && !response.music_only && app->speech_pending && response.request == app->speech_serial) {
@@ -712,8 +732,11 @@ static void UpdateSpeech(App_t *app)
                 strlcpy(app->speech_answer, answer, sizeof(app->speech_answer));
                 app->speech_report = SPEECH_STATUS_ANSWER;
             }
-            else
-                app->speech_report = ApplyVoiceCommand(app, VoiceCommand_Parse(response.text));
+            else {
+                VoiceMusicAction_t action = VoiceCommand_Music(response.text);
+                app->speech_report = action.kind != VOICE_MUSIC_NONE ? ApplyVoiceMusic(app, action) :
+                    ApplyVoiceCommand(app, VoiceCommand_Parse(response.text));
+            }
         }
         if (app->speech_report != SPEECH_STATUS_ANSWER && PetSounds(app)) {
             SpeechStatus_t reply = response.result == NETWORK_HTTPS_OK ? app->speech_report : SPEECH_STATUS_GATEWAY_ERROR;

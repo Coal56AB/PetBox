@@ -4,6 +4,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#include "audio/audio.h"
 #include "audio/wav.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
@@ -152,7 +153,24 @@ static NetworkHttpsResult_t QueueReply(SpeechJob_t *job, char *body, size_t rece
     return result;
 }
 
-/* Сетевой поток владеет принятым буфером и собирает WAV из двух частей. */
+/* За WAV передаётся поколение каталога и список названий по порядку индексов. */
+static size_t PackCatalog(AudioMusicCatalog_t *catalog, char *wire, size_t capacity)
+{
+    if (!Audio_MusicCatalog(catalog) || !catalog->generation || !catalog->count || catalog->count > AUDIO_TRACK_LIMIT)
+        return 0;
+    size_t used = snprintf(wire, capacity, "%" PRIu32 ";%u;%u;%u\n",
+        catalog->generation, catalog->selected, (unsigned)catalog->order, (unsigned)catalog->playing);
+    for (unsigned index = 0; index < catalog->count; ++index) {
+        size_t bytes = strlen(catalog->titles[index]) + 1;
+        if (bytes > capacity - used)
+            return 0;
+        memcpy(wire + used, catalog->titles[index], bytes);
+        used += bytes;
+    }
+    return used;
+}
+
+/* Сетевой поток собирает WAV и необязательный снимок плеера. */
 static void SpeechTask(void *context)
 {
     QueueHandle_t inbox = context;
@@ -164,6 +182,11 @@ static void SpeechTask(void *context)
         if (xQueueReceive(inbox, &job, portMAX_DELAY) != pdTRUE)
             continue;
         uint8_t header[WAV_HEADER_BYTES];
+        enum { CATALOG_BYTES = 32 + AUDIO_TRACK_LIMIT * AUDIO_TRACK_TITLE_BYTES };
+        char *catalog_buffer = heap_caps_malloc(sizeof(AudioMusicCatalog_t) + CATALOG_BYTES, MALLOC_CAP_SPIRAM);
+        char *catalog_wire = catalog_buffer ? catalog_buffer + sizeof(AudioMusicCatalog_t) : NULL;
+        size_t catalog_size = catalog_wire ? PackCatalog((AudioMusicCatalog_t *)catalog_buffer,
+            catalog_wire, CATALOG_BYTES) : 0;
         LocalVoice_t local = {0}; // Снимок для текущей отправки
         // Токен действителен только в том же сеансе и на том же шлюзе.
         if (!job.music_only) {
@@ -189,6 +212,8 @@ static void SpeechTask(void *context)
             .prefix_size = sizeof(header),
             .data = job.allocation + job.offset,
             .data_size = job.samples * sizeof(*job.allocation),
+            .suffix = catalog_wire,
+            .suffix_size = catalog_size,
             .canceled = Canceled,
             .context = &job,
             .voice = &voice,
@@ -213,6 +238,7 @@ static void SpeechTask(void *context)
             result.result = NetworkHttps_Post(job.url, &payload, body, body_capacity, &received, &status);
             Network_SpeechActive(false);
         }
+        heap_caps_free(catalog_buffer);
 
         if (result.result == NETWORK_HTTPS_OK) {
             if (Canceled(&job))

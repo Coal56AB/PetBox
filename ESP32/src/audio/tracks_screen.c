@@ -81,7 +81,7 @@ void TracksScreen_Build(lv_obj_t *root, void (*page_step)(int step), void (*choo
 
 void TracksScreen_Order(PlayOrder_t order)
 {
-    static const char *const names[PLAY_ORDER_COUNT] = { "Один", "Повтор", "Случайно" }; // Подпись по режиму
+    static const char *const names[PLAY_ORDER_COUNT] = { "Один", "Повтор", "Случайно", "По кругу" }; // Подпись по режиму
     if ((unsigned)order >= PLAY_ORDER_COUNT)
         return;
     lv_obj_t *button = lv_obj_get_parent(order_label.object);

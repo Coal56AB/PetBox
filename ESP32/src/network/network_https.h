@@ -42,6 +42,8 @@ typedef struct {
     const void *data;         // Второй участок тела, доступный до возврата функции
     size_t data_size;         // Размер второго участка, байты
     bool (*canceled)(void *context); // Неблокирующая проверка отмены либо NULL
+    const void *suffix;      // Приложение к данным голосового запроса либо NULL
+    size_t suffix_size;      // Размер приложения, байты
     void *context;                   // Аргумент проверки отмены до возврата функции
     NetworkHttpsVoiceHeaders_t *voice; // Необязательные заголовки голосового шлюза
     const char *pair_revision; // Значение ревизии пары в десятичной записи либо NULL
