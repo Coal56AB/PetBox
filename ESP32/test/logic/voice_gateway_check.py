@@ -72,10 +72,18 @@ class VoiceGatewayTest(unittest.TestCase):
         self.handler.reply.assert_called_once_with("запусти таймер".encode(), "text/plain; charset=utf-8", "message")
         generate.assert_not_called()
 
-    def test_exact_music_aliases_return_existing_commands(self):
+    def test_exact_music_phrases_return_distinct_player_commands(self):
         for alias, command in (
-            ("выключи музыку", "пауза музыки"), ("останови музыку", "пауза музыки"),
-            ("поставь музыку на паузу", "пауза музыки"), ("продолжи музыку", "включи музыку"),
+            ("включи музыку", "включи музыку"), ("продолжи музыку", "включи музыку"),
+            ("продолжи воспроизведение", "включи музыку"), ("сними музыку с паузы", "включи музыку"),
+            ("пауза музыки", "пауза музыки"), ("поставь музыку на паузу", "пауза музыки"),
+            ("приостанови музыку", "пауза музыки"),
+            ("останови музыку", "пауза музыки"), ("выключи музыку", "пауза музыки"),
+            ("останови воспроизведение", "останови музыку"),
+            ("следующий трек", "следующий трек"), ("следующая песня", "следующий трек"),
+            ("переключи на следующий трек", "следующий трек"),
+            ("предыдущий трек", "предыдущий трек"), ("предыдущая песня", "предыдущий трек"),
+            ("переключи на предыдущий трек", "предыдущий трек"),
         ):
             with self.subTest(alias=alias):
                 token, history, response = self.request(alias, "new")
@@ -86,6 +94,47 @@ class VoiceGatewayTest(unittest.TestCase):
                     _, history, response = self.request(phrase, audio=False)
                     self.assertEqual(history, ())
                     self.assertEqual(response[0], "ANSWER Ответ".encode())
+        for ambiguous in ("стоп", "пауза", "следующая", "предыдущая", "включи следующую", "включи предыдущую"):
+            with self.subTest(ambiguous=ambiguous):
+                _, history, response = self.request(ambiguous, audio=False)
+                self.assertEqual(history, ())
+                self.assertEqual(response[0], "ANSWER Ответ".encode())
+
+    def test_music_mode_routes_only_player_commands_without_dialogue_or_synthesis(self):
+        conversation, _, _ = self.request("запомни вопрос", "new")
+        previous = list(self.handler.server.conversations.active.items())
+        self.handler.headers[gateway.VOICE_MODE_HEADER] = "music"
+        self.handler.headers[gateway.CONVERSATION_HEADER] = conversation
+        for phrase, command in (
+            ("стоп", "останови музыку"), ("пауза", "пауза музыки"),
+            ("включи музыку", "включи музыку"), ("продолжи музыку", "включи музыку"),
+            ("следующая", "следующий трек"), ("следующее", "следующий трек"),
+            ("включи следующую", "следующий трек"),
+            ("предыдущая", "предыдущий трек"), ("предыдущее", "предыдущий трек"),
+            ("включи предыдущую", "предыдущий трек"),
+            ("поставь музыку на паузу", "пауза музыки"), ("погода", None),
+            ("запусти таймер", None), ("не включай следующую", None),
+            ("мы сказали включи следующую", None), ("", None),
+        ):
+            with self.subTest(phrase=phrase), patch.object(gateway, "recognize", return_value=phrase), \
+                    patch.object(gateway, "generate_answer") as model, patch.object(gateway, "synthesize") as synth:
+                self.handler.reply.reset_mock()
+                self.handler.speech()
+                body = command.encode() if command is not None else gateway.MUSIC_NO_COMMAND
+                self.handler.reply.assert_called_once_with(body, "text/plain; charset=utf-8", "message")
+                model.assert_not_called()
+                synth.assert_not_called()
+        self.assertEqual(list(self.handler.server.conversations.active.items()), previous)
+
+    def test_music_mode_rejects_unknown_or_duplicate_mode_before_upload(self):
+        for values in ([""], ["dialogue"], ["MUSIC"], ["music", "music"]):
+            with self.subTest(values=values):
+                del self.handler.headers[gateway.VOICE_MODE_HEADER]
+                for value in values:
+                    self.handler.headers[gateway.VOICE_MODE_HEADER] = value
+                with self.assertRaisesRegex(gateway.RequestError, "invalid_voice_mode"):
+                    self.handler.speech()
+        self.handler.body.assert_not_called()
 
     def test_local_facts_skip_model_and_preserve_conversation(self):
         conversation, _, _ = self.request("запомни вопрос", "new")

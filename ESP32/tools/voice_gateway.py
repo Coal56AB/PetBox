@@ -32,6 +32,7 @@ REPLY_MAX_FRAMES = WAV_RATE * 20
 ANSWER_MAX_BYTES = 96
 MODEL_RESPONSE_MAX_BYTES = 8192
 CONVERSATION_HEADER = "X-PetBox-Conversation"
+VOICE_MODE_HEADER = "X-PetBox-Voice-Mode"
 CONVERSATION_TTL_SECONDS = 120
 CONVERSATION_LIMIT = 8
 CONVERSATION_TURNS = 2
@@ -53,14 +54,37 @@ LAN_NETWORKS = tuple(ipaddress.ip_network(block) for block in (
 ))
 # Этот список соответствует локальному парсеру VoiceCommand_Parse.
 COMMANDS = {phrase: phrase for phrase in (
-    "громче", "тише", "включи музыку", "пауза музыки", "запусти таймер", "пауза таймера",
+    "громче", "тише", "включи музыку", "пауза музыки", "останови музыку",
+    "следующий трек", "предыдущий трек", "запусти таймер", "пауза таймера",
 )}
 COMMANDS.update({
-    "выключи музыку": "пауза музыки",
-    "останови музыку": "пауза музыки",
+    "выключи музыку": "останови музыку",
+    "останови воспроизведение": "останови музыку",
     "поставь музыку на паузу": "пауза музыки",
+    "приостанови музыку": "пауза музыки",
     "продолжи музыку": "включи музыку",
+    "продолжи воспроизведение": "включи музыку",
+    "сними музыку с паузы": "включи музыку",
+    "следующая песня": "следующий трек",
+    "переключи на следующий трек": "следующий трек",
+    "предыдущая песня": "предыдущий трек",
+    "переключи на предыдущий трек": "предыдущий трек",
 })
+MUSIC_ACTIONS = {"включи музыку", "пауза музыки", "останови музыку", "следующий трек", "предыдущий трек"}
+MUSIC_COMMANDS = {phrase: command for phrase, command in COMMANDS.items() if command in MUSIC_ACTIONS}
+MUSIC_COMMANDS.update({
+    "пауза": "пауза музыки",
+    "стоп": "останови музыку",
+    "следующая": "следующий трек",
+    "следующее": "следующий трек",
+    "включи следующую": "следующий трек",
+    "предыдущая": "предыдущий трек",
+    "предыдущее": "предыдущий трек",
+    "включи предыдущую": "предыдущий трек",
+})
+MUSIC_NO_COMMAND = b"NO_COMMAND"
+# Старые прошивки диалога знали остановку музыки как паузу.
+COMMANDS.update({"останови музыку": "пауза музыки", "выключи музыку": "пауза музыки"})
 TIME_QUESTIONS = {"который час", "сколько времени", "скажи время"}
 DATE_QUESTIONS = {"какое сегодня число", "какая сегодня дата", "скажи дату"}
 WEATHER_QUESTIONS = {"какая погода", "погода", "скажи погоду"}
@@ -437,11 +461,15 @@ class SpeechHandler(BaseHTTPRequestHandler):
     def speech(self):
         if self.path != "/speech":
             fail(404, "not_found")
+        modes = self.headers.get_all(VOICE_MODE_HEADER, [None])
+        if len(modes) != 1 or modes[0] not in (None, "music"):
+            fail(400, "invalid_voice_mode")
+        music = modes[0] == "music"
         voice_types = self.headers.get_all("X-PetBox-Voice-Type", ["auto"])
         if len(voice_types) != 1 or voice_types[0] not in ("auto", "message", "wish"):
             fail(400, "invalid_voice_type")
         kind = voice_types[0]
-        requested = self.headers.get_all(CONVERSATION_HEADER, [None])
+        requested = [None] if music else self.headers.get_all(CONVERSATION_HEADER, [None])
         if len(requested) != 1 or (requested[0] not in (None, "new") and
                                   not CONVERSATION_TOKEN.fullmatch(requested[0])):
             fail(400, "invalid_conversation")
@@ -454,6 +482,15 @@ class SpeechHandler(BaseHTTPRequestHandler):
         except (OSError, RuntimeError, TypeError, ValueError, KeyError):
             fail(503, "stt_failed")
         self.trace_update(transcript=transcript)
+        if music:
+            command = MUSIC_COMMANDS.get(transcript)
+            if command is None:
+                self.trace_update(route="music", output="text")
+                self.reply(MUSIC_NO_COMMAND, "text/plain; charset=utf-8", "message")
+            else:
+                self.trace_update(route="command", answer=command, output="command")
+                self.reply(command.encode("utf-8"), "text/plain; charset=utf-8", "message")
+            return
         if not transcript:
             fail(422, "speech_not_recognized")
         if kind == "auto":
