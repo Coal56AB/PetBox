@@ -114,6 +114,8 @@ bool Audio_Init(Board_t *board, int volume, int sensitivity);
 bool Audio_Command(AudioCommand_t command, int value);
 /* Передает номер фразы и выбор типа одним сообщением очереди. */
 bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind);
+/* Забирает одно локальное срабатывание слова активации. */
+bool Audio_TakeWake(void);
 /* Запускает сохраненное вложение или останавливает указанную попытку. */
 bool Audio_PlayMessage(uint32_t attempt, const Message_t *entry);
 bool Audio_StopMessage(uint32_t attempt);

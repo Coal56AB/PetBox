@@ -81,6 +81,8 @@ static const unsigned clock_period_seconds[] = {5, 10, 15, 20, 30, 45, 60, 120};
 static int64_t clock_slide_started_ms; // Вход на экран часов, мс
 static bool clock_weather_focus; // Действующий вид прогноза
 static Page_t speech_return = RECORDER; // Экран, с которого открыли запись
+static bool wake_speech; // Режим одного вопроса с главного экрана
+static int64_t wake_return_ms; // Момент возврата после показа ответа, мс
 
 bool Ui_FaceVisible(void)
 {
@@ -1755,6 +1757,7 @@ void Ui_Update(void)
         target = FACE;
     was_finished = app->finished;
     bool ringing = app->alarms.ringing != 0;
+    bool wake_finished = false; // Естественный возврат сохраняет короткий разговор
 #ifdef PETBOX_FACE_GIFT
     if (welcome_until_ms && (now >= welcome_until_ms || ringing || target != FACE))
         FinishWelcome();
@@ -1766,6 +1769,26 @@ void Ui_Update(void)
         Gesture_Reset(&touch, Services_Touch(&x, &y, NULL));
         AlarmScreen_Notice();
         was_ringing = ringing;
+    }
+    if (Audio_TakeWake() && Ui_FaceVisible() && !ringing && !app->finished && App_BeginWakeSpeech(app)) {
+        speech_return = FACE;
+        target = SPEECH_PAGE;
+        wake_speech = true;
+        wake_return_ms = 0;
+        next_frame = 0;
+    }
+    if (wake_speech && page == SPEECH_PAGE && target == SPEECH_PAGE) {
+        SpeechStatus_t status = App_SpeechStatus(app);
+        bool busy = status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE ||
+            app->speech_pending || app->audio.speech_reply || app->audio.speech_playing;
+        if (busy)
+            wake_return_ms = 0;
+        else if (!wake_return_ms)
+            wake_return_ms = now + 1600;
+        else if (now >= wake_return_ms) {
+            wake_finished = status == SPEECH_STATUS_ANSWER || status == SPEECH_STATUS_APPLIED;
+            target = FACE;
+        }
     }
     if (target == PERSONAL_PAGE && !PersonalAvailable()) {
         if (page == PERSONAL_PAGE)
@@ -1785,9 +1808,13 @@ void Ui_Update(void)
         if (page == MESSAGE_HISTORY)
             MessageHistory_Leave();
         if (page == SPEECH_PAGE) {
+            wake_speech = false;
             SpeechScreen_Visible(false);
             Face_Speech(false, false, false, 0);
-            App_LeaveSpeech(app);
+            if (wake_finished)
+                App_FinishWakeSpeech(app);
+            else
+                App_LeaveSpeech(app);
         }
         if (page == PERSONAL_PAGE)
             App_Audio(app, AUDIO_PERSONAL_STOP);

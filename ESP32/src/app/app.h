@@ -20,6 +20,7 @@ typedef struct {
     SpeechMessageKind_t speech_kind; // Выбор перед отправкой
     SpeechMessageKind_t speech_reply_kind; // Тип принятого ответа
     bool speech_pending;       // Ответ еще может исполнить команду
+    bool speech_auto_send;     // Слово активации разрешило отправку одного вопроса
     Messages_t messages;       // Текущие метаданные личных сообщений
     SpeechMessageKind_t message_notice; // Самая свежая ожидающая реакция
     bool message_notice_handled; // Звуковое уведомление обработано в утилите
@@ -106,6 +107,8 @@ bool App_SelectTrack(const App_t *app, unsigned number);
 void App_SeekMusic(const App_t *app, int seconds);
 /* Явные действия на экране ручного голосового ввода. */
 void App_ToggleSpeech(App_t *app);
+bool App_BeginWakeSpeech(App_t *app);
+void App_FinishWakeSpeech(App_t *app);
 void App_SendSpeech(App_t *app);
 MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry);
 bool App_MessagePlay(App_t *app, bool repeat);

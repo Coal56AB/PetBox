@@ -6,6 +6,7 @@
 #include "audio/wav.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "mbedtls/base64.h"
@@ -200,7 +201,10 @@ static bool InitGateway(void)
     QueueHandle_t outbox = xQueueCreate(1, sizeof(SpeechGatewayResponse_t));
     QueueHandle_t clips = xQueueCreate(1, sizeof(SpeechGatewayClip_t));
     QueueHandle_t audio = xQueueCreate(1, sizeof(SpeechGatewayReply_t));
-    if (inbox && outbox && clips && audio && xTaskCreate(SpeechTask, "speech_net", 6144, inbox, 3, NULL) == pdPASS) {
+    // Стек сетевой задачи не занимает память DMA, пока работает локальный детектор.
+    unsigned stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    if (inbox && outbox && clips && audio &&
+        xTaskCreateWithCaps(SpeechTask, "speech_net", 6144, inbox, 3, NULL, stack_caps) == pdPASS) {
         jobs = inbox;
         returned = clips;
         replies = audio;

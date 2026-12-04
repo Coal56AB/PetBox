@@ -5,6 +5,7 @@
 #include "mp3_source.h"
 #include "radio_playback.h"
 #include "speech_segment.h"
+#include "wake_word.h"
 #include "wav_source.h"
 #include "network/radio_stream.h"
 #include "network/speech_gateway.h"
@@ -93,6 +94,7 @@ static SpeechSegment_t speech;
 static int64_t speech_after_us; // Начало приема после касания и остаточного звука, мкс
 static uint32_t speech_overruns; // Счетчик потерь DMA на момент начала сессии
 static atomic_bool speech_cancel; // Отмена сессии обходит заполненную очередь
+static atomic_bool wake_detected; // Локальное срабатывание для задачи интерфейса
 static atomic_bool personal_stop; // Выход из записки обходит заполненную очередь
 static atomic_bool personal_note_ready; // Признак публикации неизменяемой строки
 static atomic_uint personal_open_day = UINT32_MAX; // ГГГГММДД, 0 без даты, UINT32_MAX при ошибке или до чтения
@@ -1889,6 +1891,8 @@ static void AudioTask(void *context)
     }
 
     unsigned ring_frame = 0;
+    bool wake_ready = state.speech_gateway && WakeWord_Init(); // Модель нужна только с настроенным шлюзом
+    bool wake_listening = false; // Предыдущий блок доступен детектору непрерывно
     for (;;) {
 #ifdef PETBOX_AUDIO_DIAG
         if (atomic_load_explicit(&probe_state, memory_order_acquire) == PROBE_PENDING)
@@ -1928,6 +1932,9 @@ static void AudioTask(void *context)
             ring_frame = 0;
         /* Вход задает такт работы даже при отключенном динамике */
         if (!Codec_Read(&codec, input)) {
+            if (wake_listening)
+                WakeWord_Reset();
+            wake_listening = false;
             state.error = true;
             state.locating = false;
             state.signal_ms = 0;
@@ -1941,12 +1948,20 @@ static void AudioTask(void *context)
             vTaskDelay(pdMS_TO_TICKS(40));
             continue;
         }
+        bool listen_wake = wake_ready && AudioIdle() && volume && !cue_left && !alarm_left &&
+            atomic_load_explicit(&pet_on_face, memory_order_relaxed) &&
+            atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
+        if (wake_listening && !listen_wake)
+            WakeWord_Reset();
+        wake_listening = listen_wake;
         if (state.mode == AUDIO_QUIET || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH) {
             for (unsigned index = 0; index < BLOCK; ++index)
                 mono[index] = ((int)input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] +
                     input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT]) / 2;
             bool cue = cue_left != 0;
             AcousticBlock_t block = Acoustics_Measure(mono, BLOCK);
+            if (wake_listening && WakeWord_Feed(mono, BLOCK))
+                atomic_store_explicit(&wake_detected, true, memory_order_release);
             Analyze(block, state.mode == AUDIO_QUIET && !ringing && !cue);
             if (state.mode == AUDIO_SPEECH)
                 CaptureSpeech(block);
@@ -2051,6 +2066,11 @@ bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind)
 {
     Request_t job = { .command = AUDIO_SPEECH_SEND, .value = (int)request, .speech_kind = kind };
     return requests && xQueueSend(requests, &job, 0) == pdTRUE;
+}
+
+bool Audio_TakeWake(void)
+{
+    return atomic_exchange_explicit(&wake_detected, false, memory_order_acquire);
 }
 
 bool Audio_PlayMessage(uint32_t attempt, const Message_t *entry)

@@ -425,17 +425,29 @@ SpeechStatus_t App_SpeechStatus(const App_t *app)
     return app->speech_report == SPEECH_STATUS_IDLE ? app->audio.speech_status : app->speech_report;
 }
 
-/* Выход отменяет обмен и лишает запоздалый ответ права исполнить команду. */
-void App_CancelSpeech(App_t *app)
+/* Закрытие освобождает фразу. Явная отмена завершает разговор. */
+static void ClearSpeech(App_t *app, bool end_conversation)
 {
-    SpeechGateway_EndConversation();
+    if (end_conversation)
+        SpeechGateway_EndConversation();
     if (app->speech_pending)
         SpeechGateway_Cancel(app->speech_serial);
     app->speech_pending = false;
+    app->speech_auto_send = false;
     app->speech_report = SPEECH_STATUS_IDLE;
     app->speech_answer[0] = 0;
     app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
     App_Audio(app, AUDIO_SPEECH_CANCEL);
+}
+
+void App_CancelSpeech(App_t *app)
+{
+    ClearSpeech(app, true);
+}
+
+void App_FinishWakeSpeech(App_t *app)
+{
+    ClearSpeech(app, false);
 }
 
 void App_LeaveSpeech(App_t *app)
@@ -457,6 +469,22 @@ void App_ToggleSpeech(App_t *app)
         app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
         App_Audio(app, AUDIO_SPEECH_START);
     }
+}
+
+/* Голосовая активация открывает штатный захват и разрешает одну отправку. */
+bool App_BeginWakeSpeech(App_t *app)
+{
+    if (!app->audio.speech_gateway || app->audio.mode != AUDIO_QUIET ||
+        app->audio.speech_status == SPEECH_STATUS_READY || app->speech_pending ||
+        app->message_composing || app->alarms.ringing || !PetSounds(app) ||
+        !Audio_Command(AUDIO_SPEECH_START, 0))
+        return false;
+    app->speech_kind = SPEECH_MESSAGE_AUTO;
+    app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
+    app->speech_answer[0] = 0;
+    app->speech_report = SPEECH_STATUS_IDLE;
+    app->speech_auto_send = true;
+    return true;
 }
 
 bool App_CanSendSpeech(const App_t *app)
@@ -795,6 +823,10 @@ void App_Update(App_t *app, bool face_visible)
     bool sleep_requested = false;
     Audio_Status(&app->audio);
     UpdateSpeech(app);
+    if (app->speech_auto_send && App_CanSendSpeech(app)) {
+        app->speech_auto_send = false;
+        App_SendSpeech(app);
+    }
     Services_Read(&app->sensors);
     Audio_PersonalDate(app->sensors.clock_valid ? &app->sensors.date : NULL);
     UpdateBackup(app);
