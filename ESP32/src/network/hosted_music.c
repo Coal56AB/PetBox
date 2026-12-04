@@ -58,8 +58,14 @@ static void PollMusic(void *argument)
         NetworkHttpsResult_t result = NetworkHttps_GetAuth(url, &auth, body, sizeof(body), &received, &status);
         if (result == NETWORK_HTTPS_OK && status == 200 && strlen(body) == received) {
             HostedMusicSelection_t selection;
-            if (ParseSelection(body, &after, &selection))
+            if (ParseSelection(body, &after, &selection)) {
+                // Частный корень действует только для того же HTTPS-сервера и порта.
+                size_t origin = 8 + strcspn(settings->url + 8, "/");
+                bool same_origin = !strncmp(selection.url, settings->url, origin) &&
+                    selection.url[origin] == '/';
+                selection.ca_pem = same_origin ? settings->ca : NULL;
                 xQueueOverwrite(selections, &selection);
+            }
         }
         bool network_pending = result == NETWORK_HTTPS_OFFLINE || result == NETWORK_HTTPS_CLOCK_UNAVAILABLE;
         vTaskDelay(pdMS_TO_TICKS(result == NETWORK_HTTPS_OK || network_pending ? POLL_MS : RETRY_MS));

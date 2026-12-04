@@ -8,6 +8,7 @@
 typedef struct {
     char url[RADIO_URL_BYTES]; // HTTPS-адрес MP3 по позиции байта
     char title[AUDIO_TRACK_TITLE_BYTES]; // Название по позиции байта UTF-8
+    const char *ca_pem; // PEM для источника на том же HTTPS-адресе
     int64_t received_us; // Момент получения адреса, мкс
 } HostedMusicSelection_t;
 

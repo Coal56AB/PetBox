@@ -29,6 +29,7 @@ typedef struct {
     uint32_t generation;        // Номер команды запуска или остановки
     RadioState_t state;         // Итог текущего поколения
     char url[RADIO_URL_BYTES];  // Адрес активного запроса, байты ASCII
+    const char *ca_pem;         // Постоянный доверенный PEM или NULL
     size_t readPos;             // Позиция чтения в кольце, байты
     size_t used;                // Число доступных байтов
 } RadioShared_t;
@@ -276,7 +277,7 @@ static RadioState_t Receive(esp_http_client_handle_t client, uint32_t generation
 }
 
 /* Один GET поддерживает прямой MP3 без изменяющих тело кодировок и авторизации. */
-static RadioState_t Run(const char *url, uint32_t generation)
+static RadioState_t Run(const char *url, const char *ca_pem, uint32_t generation)
 {
     bool secure = !strncmp(url, "https://", 8);
     time_t utc;
@@ -288,7 +289,8 @@ static RadioState_t Run(const char *url, uint32_t generation)
         .url = url,
         .method = HTTP_METHOD_GET,
         .transport_type = secure ? HTTP_TRANSPORT_OVER_SSL : HTTP_TRANSPORT_OVER_TCP,
-        .crt_bundle_attach = secure ? esp_crt_bundle_attach : NULL,
+        .cert_pem = secure ? ca_pem : NULL,
+        .crt_bundle_attach = secure && !ca_pem ? esp_crt_bundle_attach : NULL,
         .skip_cert_common_name_check = false,
         .timeout_ms = SETUP_TIMEOUT_MS,
         .disable_auto_redirect = true,
@@ -333,6 +335,7 @@ static void RadioTask(void *context)
         char url[RADIO_URL_BYTES];
         portENTER_CRITICAL(&guard);
         uint32_t generation = shared.generation;
+        const char *ca_pem = shared.ca_pem;
         bool start = generation != previous && shared.state == RADIO_OPEN;
         if (start)
             memcpy(url, shared.url, sizeof(url));
@@ -343,7 +346,7 @@ static void RadioTask(void *context)
             continue;
         }
         Network_RadioActive(true);
-        RadioState_t result = Run(url, generation);
+        RadioState_t result = Run(url, ca_pem, generation);
         Network_RadioActive(false);
         portENTER_CRITICAL(&guard);
         if (shared.generation == generation)
@@ -353,7 +356,7 @@ static void RadioTask(void *context)
 }
 
 /* Первый запрос создает кольцо в PSRAM и единственного владельца HTTP. */
-bool RadioStream_Start(const char *url)
+bool RadioStream_Start(const char *url, const char *ca_pem)
 {
     if (!RadioStream_ValidUrl(url))
         return false;
@@ -376,6 +379,7 @@ bool RadioStream_Start(const char *url)
     shared.used = 0;
     shared.state = RADIO_OPEN;
     memcpy(shared.url, url, strlen(url) + 1);
+    shared.ca_pem = ca_pem;
     portEXIT_CRITICAL(&guard);
     xTaskNotifyGive(worker);
     return true;

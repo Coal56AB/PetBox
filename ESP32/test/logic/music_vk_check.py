@@ -1,0 +1,183 @@
+"""Контракт API VK, выдача трека устройству и фильтрация HLS."""
+
+from contextlib import contextmanager
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+import music_portal_check
+from music_portal import MusicPortal
+from music_vk import VKMusic, media_url
+from music_vk_relay import HLS, VKRelay
+from music_yandex import MusicError
+
+
+TRACK = {"owner_id": 321, "id": 12, "title": "Композиция", "artist": "Автор"}
+CDN = "https://cs9-18v4.vkuseraudio.ru/s/v1/ac/signed"
+TOKEN = "fixture-authorized-vk-audio-token"
+
+
+class API:
+    def __init__(self):
+        self.calls = []
+        self.url = CDN + "/clip.mp3"
+
+    def __call__(self, request, timeout):
+        path = urlsplit(request.full_url)
+        assert path.netloc == "api.vk.com" and path.scheme == "https" and not path.query and timeout == 8
+        fields = {key: items[0] for key, items in parse_qs(request.data.decode()).items()}
+        name = path.path.rsplit("/", 1)[-1]
+        self.calls.append((name, fields))
+        if fields["access_token"] != TOKEN:
+            data = {"error": {"error_code": 15, "error_msg": "not permitted"}}
+        elif name == "users.get":
+            data = {"response": [{"id": 321, "first_name": "Владелец"}]}
+        elif name == "audio.getPlaylists":
+            data = {"response": {"items": [{"owner_id": 321, "id": 16, "title": "Плейлист"}]}}
+        elif name == "audio.getById":
+            data = {"response": [dict(TRACK, url=self.url)]}
+        else:
+            data = {"response": {"count": 2, "items": [dict(TRACK, url=self.url)]}}
+        return io.BytesIO(json.dumps(data).encode())
+
+
+class RelayFixture:
+    origin = "https://petbox.example"
+
+    @contextmanager
+    def stream(self, source):
+        assert source == CDN + "/index.m3u8"
+        yield io.BytesIO(b"synthetic MP3")
+
+
+class VKMusicTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "vk.json"
+        self.api = API()
+        self.vk = VKMusic(self.path, self.api)
+        self.request = music_portal_check.MusicPortalTest.request.__get__(self)
+
+    @contextmanager
+    def portal(self, relay=None):
+        with MusicPortal(("127.0.0.1", 0), object(), "o" * 32, "d" * 32, self.vk, relay) as server:
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                yield server
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_owner_access_persistence_catalogue_and_direct_selection(self):
+        with self.portal() as server:
+            request = lambda path, *args, **kwargs: self.request(server, path, *args, **kwargs)
+            self.assertEqual(request("/api/providers"), (200, ["yandex", "vk"]))
+            self.assertEqual(request("/api/vk/import", {"token": TOKEN}, auth="device")[0], 401)
+            self.assertEqual(request("/api/vk/import", {"token": "fixture-invalid-vk-audio-token"})[0], 401)
+            self.assertFalse(self.path.exists())
+            self.assertEqual(request("/api/vk/import", {"token": TOKEN}),
+                             (200, {"state": "connected", "account": "Владелец"}))
+            self.assertEqual(VKMusic(self.path, self.api).status()["state"], "connected")
+            page = request("/api/vk/library")[1]
+            self.assertEqual(page, {"tracks": [{"id": "321_12", "title": "Композиция", "artist": "Автор"}],
+                                    "playlists": [{"id": "16", "title": "Плейлист"}], "next": 1})
+            self.assertEqual(request("/api/vk/library?playlist=16")[0], 200)
+            self.assertEqual(self.api.calls[-1][1]["album_id"], "16")
+            self.assertEqual(request("/api/vk/library?q=track")[0], 200)
+            self.assertEqual(self.api.calls[-1][0], "audio.search")
+            status, queued = request("/api/vk/play", {"id": "321_12"})
+            self.assertEqual(status, 200)
+            self.assertNotIn("url", queued)
+            self.assertEqual(request("/device/selection", auth="device"),
+                             (200, dict(queued, url=self.api.url)))
+            self.assertEqual(request("/api/vk/disconnect", {}), (204, b""))
+            self.assertFalse(self.path.exists())
+            self.assertEqual(request("/device/selection", auth="device")[0], 204)
+
+    def test_signed_hls_grant(self):
+        self.vk.import_token(TOKEN)
+        self.api.url = CDN + "/index.m3u8"
+        with self.portal() as server:
+            self.assertEqual(self.request(server, "/api/vk/play", {"id": "321_12"})[0], 503)
+        with self.portal(RelayFixture()) as server:
+            self.assertEqual(self.request(server, "/api/vk/play", {"id": "321_12"})[0], 200)
+            code = server.relay_access["code"]
+            path = "/device/vk-audio/" + code
+            self.assertEqual(self.request(server, path, auth=None)[0], 404)
+            status, selection = self.request(server, "/device/selection", auth="device")
+            self.assertEqual((status, selection["url"]), (200, RelayFixture.origin + path))
+            self.assertNotIn("vkuseraudio.ru", selection["url"])
+            self.assertEqual(self.request(server, path, auth=None), (200, b"synthetic MP3"))
+            with self.assertRaises(MusicError):
+                server.relay_source(code, "192.0.2.1")
+            server.expires = time.monotonic() - 1
+            self.assertEqual(self.request(server, path, auth=None)[0], 404)
+
+    def test_disallowed_streams(self):
+        self.vk.import_token(TOKEN)
+        for url in (f"{CDN}/clip.mp3?access_token={TOKEN}", f"{CDN}/{TOKEN}/clip.mp3",
+                    "https://vkuseraudio.ru.example.com/clip.mp3", "http://cs.vkuseraudio.ru/clip.mp3",
+                    "https://cs.vkuseraudio.ru:8443/clip.mp3", "https://192.0.2.1/clip.mp3",
+                    "https://someone@cs.vkuseraudio.ru/clip.mp3"):
+            self.api.url = url
+            with self.subTest(url=url), self.assertRaises(MusicError):
+                self.vk.stream("321_12")
+
+    def test_hls_rewriting_and_denials(self):
+        src = CDN + "/index.m3u8"
+        hls = HLS(src)
+        master = b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nsub/index.m3u8\n'
+        self.assertIn(b"/1/index.m3u8", hls.manifest(src, master))
+        playlist = (b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="track.key"\n#EXTINF:4,\n'
+                    b'track.ts\n#EXT-X-ENDLIST\n')
+        rewritten = hls.manifest(src, playlist)
+        self.assertIn(b'URI="/2/key.bin"', rewritten)
+        self.assertIn(b"/3/segment.ts", rewritten)
+        self.assertTrue(media_url(hls.urls[2][0]))
+        for denied in (b'METHOD=SAMPLE-AES', b'URI="https://127.0.0.1/key"',
+                       b'URI="http://cs.vkuseraudio.ru/key"', b'KEYFORMAT="com.apple.streamingkeydelivery"',
+                       b'URI="https://cs.vkuseraudio.ru/key?access_token=secret"'):
+            extra = (playlist.replace(b"METHOD=AES-128", denied) if denied.startswith(b"METHOD=") else
+                     playlist.replace(b'URI="track.key"', denied + b',URI="track.key"'))
+            with self.subTest(denied=denied), self.assertRaises(ValueError):
+                hls.manifest(src, extra)
+
+    @unittest.skipUnless(os.environ.get("PETBOX_TEST_FFMPEG"), "FFmpeg unavailable")
+    def test_hls_transcodes_with_ffmpeg(self):
+        ffmpeg = os.environ["PETBOX_TEST_FFMPEG"]
+        tmp = self.path.parent
+        key = tmp / "key.bin"
+        key.write_bytes(b"0123456789abcdef")
+        key_info = tmp / "keys.txt"
+        key_info.write_text("key.bin\n" + str(key) + "\n", encoding="utf-8")
+        subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440",
+                        "-t", "2", "-c:a", "aac", "-hls_time", "1", "-hls_key_info_file", str(key_info),
+                        "-f", "hls", str(tmp / "index.m3u8")], check=True)
+        requests = []
+
+        def open_cdn(url, timeout):
+            self.assertTrue(media_url(url))
+            requests.append(url)
+            return (tmp / urlsplit(url).path.rsplit("/", 1)[-1]).open("rb")
+
+        relay = VKRelay("https://petbox.example", ffmpeg)
+        with patch("music_vk_relay.HLS", side_effect=lambda url: HLS(url, open_cdn)):
+            with relay.stream(CDN + "/index.m3u8") as response:
+                audio = response.read()
+        self.assertGreater(len(audio), 16000)
+        self.assertEqual(audio[:3], b"ID3")
+        self.assertIn(CDN + "/key.bin", requests)
+
+
+if __name__ == "__main__":
+    unittest.main()

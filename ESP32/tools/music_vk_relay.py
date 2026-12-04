@@ -1,0 +1,170 @@
+"""Поток MP3 из обычного HLS VK через локальный фильтр сетевых запросов."""
+
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+from urllib.parse import urljoin, urlsplit
+from urllib.request import build_opener
+
+from music_vk import NoRedirect, media_url
+from music_yandex import MusicError, https_url
+
+
+MANIFEST_LIMIT = 256 * 1024
+SEGMENT_LIMIT = 16 * 1024 * 1024
+PLAYBACK_SECONDS = 900
+RESOURCE_SECONDS = 15
+URI = re.compile(r'(?<=[,:])URI="([^"]*)"')
+URI_TAGS = {"#EXT-X-KEY", "#EXT-X-MAP", "#EXT-X-MEDIA", "#EXT-X-I-FRAME-STREAM-INF"}
+
+
+class HLS:
+    def __init__(self, source, opener=None):
+        self.opener = opener or build_opener(NoRedirect()).open
+        self.urls = []
+        self.ids = {}
+        self.path(source, "index.m3u8")
+
+    def path(self, url, name):
+        if not media_url(url) or len(self.urls) >= 4096:
+            raise ValueError("Invalid HLS resource")
+        key = (url, name)
+        if key not in self.ids:
+            self.ids[key] = len(self.urls)
+            self.urls.append(key)
+        return f"/{self.ids[key]}/{name}"
+
+    def manifest(self, url, data):
+        lines = data.decode("utf-8").splitlines()
+        if not lines or lines[0] != "#EXTM3U":
+            raise ValueError("Invalid HLS manifest")
+        if "#EXT-X-ENDLIST" not in lines and not any(line.startswith("#EXT-X-STREAM-INF:") for line in lines):
+            raise ValueError("HLS playback requires VOD")
+        result = []
+        next_manifest = False
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            if not line.startswith("#"):
+                name = "index.m3u8" if next_manifest else "segment.ts"
+                result.append(self.path(urljoin(url, line), name))
+                next_manifest = False
+                continue
+            tag = line.partition(":")[0]
+            if tag in {"#EXT-X-DEFINE", "#EXT-X-SESSION-KEY", "#EXT-X-SESSION-DATA", "#EXT-X-CONTENT-STEERING"}:
+                raise ValueError("Unsupported HLS tag")
+            if tag == "#EXT-X-KEY" and (
+                    not re.search(r'(?:[:,])METHOD=(?:AES-128|NONE)(?:,|$)', line) or
+                    ("KEYFORMAT=" in line and not re.search(r'(?:[:,])KEYFORMAT="identity"(?:,|$)', line))):
+                raise ValueError("Unsupported HLS key")
+            if tag in URI_TAGS:
+                name = {"#EXT-X-KEY": "key.bin", "#EXT-X-MAP": "init.mp4"}.get(tag, "index.m3u8")
+                if line.count("URI=") > 1 or line.count("URI=") != len(URI.findall(line)):
+                    raise ValueError("Invalid HLS URI attribute")
+                line = URI.sub(lambda match: 'URI="' + self.path(urljoin(url, match[1]), name) + '"', line)
+            elif "URI=" in line:
+                raise ValueError("Unsupported HLS URI")
+            next_manifest = next_manifest or tag == "#EXT-X-STREAM-INF"
+            result.append(line)
+        return ("\n".join(result) + "\n").encode("utf-8")
+
+    def resource(self, path):
+        match = re.fullmatch(r"/([0-9]{1,4})/([a-z0-9.]+)", path)
+        if match is None:
+            raise ValueError("Invalid proxy path")
+        url, name = self.urls[int(match[1])]
+        if match[2] != name:
+            raise ValueError("Invalid resource type")
+        maximum = MANIFEST_LIMIT if name.endswith(".m3u8") else SEGMENT_LIMIT
+        with self.opener(url, timeout=6) as result:
+            data = bytearray()
+            deadline = time.monotonic() + RESOURCE_SECONDS
+            while True:
+                block = result.read1(65536)
+                if not block:
+                    break
+                data.extend(block)
+                if len(data) > maximum or time.monotonic() > deadline:
+                    raise ValueError("HLS resource limit exceeded")
+        if name.endswith(".m3u8"):
+            return self.manifest(url, data), "application/vnd.apple.mpegurl"
+        return data, "application/octet-stream"
+
+
+class HLSHandler(BaseHTTPRequestHandler):
+    def log_message(self, _format, *_args):
+        pass
+
+    def do_GET(self):
+        try:
+            data, kind = self.server.hls.resource(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except (IndexError, ValueError):
+            self.send_error(404)
+        except OSError:
+            self.close_connection = True
+
+
+class VKRelay:
+    def __init__(self, origin, ffmpeg):
+        if not media_url_origin(origin):
+            raise ValueError("VK media origin must be a public HTTPS origin")
+        self.origin = origin.rstrip("/")
+        self.ffmpeg = shutil.which(ffmpeg)
+        if self.ffmpeg is None:
+            raise ValueError("FFmpeg executable required for VK HLS")
+        # Прежний поток может закрываться, пока PetBox открывает следующий трек.
+        self.playing = threading.BoundedSemaphore(2)
+
+    @contextmanager
+    def stream(self, source):
+        if not self.playing.acquire(blocking=False):
+            raise MusicError(503, "vk_player_busy")
+        try:
+            with HTTPServer(("127.0.0.1", 0), HLSHandler) as server:
+                server.hls = HLS(source)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    port = server.server_port
+                    args = [self.ffmpeg, "-nostdin", "-loglevel", "error", "-protocol_whitelist", "http,tcp,crypto",
+                            "-analyzeduration", "1000000",
+                            "-rw_timeout", "8000000", "-i", f"http://127.0.0.1:{port}/0/index.m3u8",
+                            "-vn", "-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", "pipe:1"]
+                    env = dict(os.environ, no_proxy="127.0.0.1", NO_PROXY="127.0.0.1")
+                    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                          stderr=subprocess.DEVNULL, env=env) as process:
+                        timer = threading.Timer(PLAYBACK_SECONDS, process.kill)
+                        timer.daemon = True
+                        timer.start()
+                        try:
+                            yield process.stdout
+                        finally:
+                            timer.cancel()
+                            if process.poll() is None:
+                                process.kill()
+                finally:
+                    server.shutdown()
+                    thread.join()
+        finally:
+            self.playing.release()
+
+
+def media_url_origin(url):
+    if not https_url(url, 384):
+        return False
+    parts = urlsplit(url)
+    try:
+        return parts.path in ("", "/") and not parts.query and parts.port != 0
+    except ValueError:
+        return False

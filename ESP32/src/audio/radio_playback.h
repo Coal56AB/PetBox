@@ -8,6 +8,7 @@ enum { RADIO_RETRY_DELAY_US = 1000000, RADIO_RETRY_LIMIT_US = 12000000 };
 typedef struct {
     Mp3Source_t *decoder;        // Декодер текущего подключения, NULL между попытками
     char url[RADIO_URL_BYTES];   // Байты адреса выбранной станции
+    const char *ca_pem;          // Постоянный PEM локального плеера или NULL
     int64_t retry_at_us;         // Время начала повторного подключения, мкс
     int64_t retry_limit_us;      // Срок получения новых кадров, мкс
     int64_t paused_at_us;        // Время начала паузы, мкс
@@ -17,7 +18,7 @@ typedef struct {
 } RadioPlayback_t;
 
 /* Выбирает станцию и начинает отдельную сессию воспроизведения. */
-bool RadioPlayback_Start(RadioPlayback_t *station, const char *url);
+bool RadioPlayback_Start(RadioPlayback_t *station, const char *url, const char *ca_pem);
 /* Отменяет подключение и освобождает декодер. */
 void RadioPlayback_Stop(RadioPlayback_t *station);
 /* Учитывает ручную паузу в сроке повторной попытки. */

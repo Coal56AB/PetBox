@@ -679,7 +679,7 @@ static void StartStation(FILE *playlist)
     bool valid = ReadMediaUrl(playlist, url, sizeof(url));
     fclose(playlist);
     stream = NULL;
-    music.radio = valid && RadioPlayback_Start(&station, url);
+    music.radio = valid && RadioPlayback_Start(&station, url, NULL);
 }
 
 /* Название сохраняет целую строку UTF-8 по границе буфера. */
@@ -1136,7 +1136,7 @@ static void PollHostedMusic(void)
         return;
     StopMusic();
     pending_held = SOUND_NONE;
-    state.error = !RadioPlayback_Start(&station, command.url);
+    state.error = !RadioPlayback_Start(&station, command.url, command.ca_pem);
     if (state.error)
         return;
     music.radio = true;

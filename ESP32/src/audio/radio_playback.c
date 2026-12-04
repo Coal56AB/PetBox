@@ -20,7 +20,7 @@ static size_t ReadStation(void *context, uint8_t *dst, size_t capacity, bool *en
 static bool Connect(RadioPlayback_t *station)
 {
     station->transport_failed = false;
-    if (!RadioStream_Start(station->url))
+    if (!RadioStream_Start(station->url, station->ca_pem))
         return false;
     station->decoder = Mp3Source_OpenInput(ReadStation, station);
     if (!station->decoder)
@@ -28,12 +28,13 @@ static bool Connect(RadioPlayback_t *station)
     return station->decoder != NULL;
 }
 
-bool RadioPlayback_Start(RadioPlayback_t *station, const char *url)
+bool RadioPlayback_Start(RadioPlayback_t *station, const char *url, const char *ca_pem)
 {
     size_t length = strnlen(url, sizeof(station->url));
     if (station->url[0] || !length || length == sizeof(station->url))
         return false;
     memcpy(station->url, url, length + 1);
+    station->ca_pem = ca_pem;
     if (Connect(station))
         return true;
     *station = (RadioPlayback_t){0};

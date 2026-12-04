@@ -9,7 +9,7 @@ enum { RADIO_URL_BYTES = 512 }; // Адрес MP3-потока с парамет
 /* Проверяет адрес прямого HTTP или HTTPS потока без учетных данных. */
 bool RadioStream_ValidUrl(const char *url);
 /* Принимает команду аудиозадачи и сохраняет собственную копию адреса. */
-bool RadioStream_Start(const char *url);
+bool RadioStream_Start(const char *url, const char *ca_pem);
 /* Немедленно прекращает выдачу байтов прежнего потока. */
 void RadioStream_Stop(void);
 /* Выдает доступные байты без ожидания. Ноль без признаков конца и ошибки означает ожидание. */
