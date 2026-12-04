@@ -43,6 +43,8 @@ typedef struct {
 void Gesture_Reset(TouchGesture_t *gesture, bool finger_down);
 /* Кнопки страниц и лицо используют общий контакт с одним владельцем */
 TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int x, int y, EyeHit_t eye, int64_t now_ms);
+/* Диалог отдает горизонтальное движение мимике. */
+TouchAction_t Gesture_SampleDialogue(TouchGesture_t *gesture, bool down, int x, int y, EyeHit_t eye, int64_t now_ms);
 
 /* Средняя путевая скорость замера, пиксели/с. Короткий или неподвижный контакт дает 0 */
 uint16_t Gesture_MeasuredSpeed(const TouchGesture_t *gesture);

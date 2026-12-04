@@ -80,7 +80,7 @@ static void ScratchAxis(const TouchGesture_t *gesture, float *axis_x, float *axi
 }
 
 /* Каждый суффикс заканчивается под пальцем. Предыдущий жест не входит в новую фигуру */
-static TouchAction_t Figure(const TouchGesture_t *gesture, bool released)
+static TouchAction_t Figure(const TouchGesture_t *gesture, bool reserve_swipe)
 {
     unsigned index = gesture->newest;
     TracePoint_t tip = gesture->points[index];
@@ -92,7 +92,7 @@ static TouchAction_t Figure(const TouchGesture_t *gesture, bool released)
     bool stroke = false;
     bool detailed = gesture->active == TOUCH_CIRCLE || gesture->active == TOUCH_SCRATCH;
     int horizontal = abs(tip.x - gesture->origin_x);
-    bool navigation = !released && !gesture->expressed && gesture->cross_travel * 2 <= horizontal &&
+    bool navigation = reserve_swipe && !gesture->expressed && gesture->cross_travel * 2 <= horizontal &&
         gesture->travel <= horizontal * 1.16f + 6;
     ScratchAxis(gesture, &axis_x, &axis_y);
     for (unsigned offset = 1; offset < gesture->count; ++offset) {
@@ -180,7 +180,8 @@ void Gesture_Reset(TouchGesture_t *gesture, bool finger_down)
 }
 
 /* Навигация использует прямой ход, мимика доступна только на лице */
-TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int x, int y, EyeHit_t eye, int64_t now_ms)
+static TouchAction_t Sample(TouchGesture_t *gesture, bool face, bool navigation,
+    bool down, int x, int y, EyeHit_t eye, int64_t now_ms)
 {
     if (gesture->blocked || (gesture->down && gesture->face != face)) {
         Gesture_Reset(gesture, down);
@@ -253,20 +254,20 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
             gesture->burst_count = 0;
 
         int forward = abs(dx);
-        if (!gesture->expressed && gesture->count >= 3 && forward >= MENU_SWIPE_PX &&
+        if (navigation && !gesture->expressed && gesture->count >= 3 && forward >= MENU_SWIPE_PX &&
             FastEnough(forward, (uint32_t)(now_ms - gesture->start_ms), NAV_PX_PER_S) &&
             gesture->cross_travel * 4 <= forward && gesture->travel <= 1.16f * forward)
             return dx > 0 ? TOUCH_SWIPE_RIGHT : TOUCH_SWIPE_LEFT;
         if (!face || gesture->expressed || now_ms - gesture->start_ms >= TOUCH_SETTLE_MS)
             return TOUCH_NONE;
         if (gesture->shifted)
-            return Figure(gesture, true) == TOUCH_STROKE && (uint32_t)now_ms - gesture->points[gesture->newest].time_ms < 100 ?
+            return Figure(gesture, false) == TOUCH_STROKE && (uint32_t)now_ms - gesture->points[gesture->newest].time_ms < 100 ?
                 TOUCH_STROKE : TOUCH_NONE;
     }
     else {
         if (!face)
             return TOUCH_NONE;
-        TouchAction_t action = advanced ? Figure(gesture, false) : TOUCH_NONE;
+        TouchAction_t action = advanced ? Figure(gesture, navigation) : TOUCH_NONE;
         if (action == TOUCH_CIRCLE || action == TOUCH_SCRATCH)
             BeginFigure(gesture, x, y, (uint32_t)now_ms);
         if (held && !gesture->shifted && !gesture->expressed)
@@ -315,6 +316,16 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int 
     gesture->tap_x = x;
     gesture->tap_y = y;
     return TOUCH_TAP;
+}
+
+TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int x, int y, EyeHit_t eye, int64_t now_ms)
+{
+    return Sample(gesture, face, true, down, x, y, eye, now_ms);
+}
+
+TouchAction_t Gesture_SampleDialogue(TouchGesture_t *gesture, bool down, int x, int y, EyeHit_t eye, int64_t now_ms)
+{
+    return Sample(gesture, true, false, down, x, y, eye, now_ms);
 }
 
 uint16_t Gesture_MeasuredSpeed(const TouchGesture_t *gesture)

@@ -1333,7 +1333,8 @@ void Ui_Touch(bool down, int x, int y)
     // Прокрутка ответа сохраняет владение контактом до его конца.
     bool face_touch = face || (wake_face && (touch.down ? touch.face : !SpeechScreen_AnswerAt(x, y)));
     EyeHit_t eye = face_touch && started ? Face_EyeAt(x, y) : EYE_OUTSIDE;
-    TouchAction_t action = Gesture_Sample(&touch, face_touch, down, x, y, eye, now);
+    TouchAction_t action = wake_face && face_touch ? Gesture_SampleDialogue(&touch, down, x, y, eye, now) :
+        Gesture_Sample(&touch, face_touch, down, x, y, eye, now);
 
     if (page == PALETTE && ((down && touch.down) || released) && PaletteDrag(x, y, released))
         return;
@@ -1462,7 +1463,10 @@ void Ui_Touch(bool down, int x, int y)
         break;
     case TOUCH_CIRCLE: TouchExpression(PET_DIZZY, down ? SOUND_NONE : SOUND_DIZZY, down); break;
     case TOUCH_SCRATCH: TouchExpression(PET_GIGGLE, down ? SOUND_NONE : SOUND_GIGGLE, down); break;
-    case TOUCH_STROKE: TouchExpression(PET_LOVE, down ? SOUND_NONE : SOUND_PURR, down); break;
+    case TOUCH_STROKE:
+        if (!wake_face || (!app->audio.speech_reply && !app->audio.speech_playing))
+            TouchExpression(PET_LOVE, down ? SOUND_NONE : SOUND_PURR, down);
+        break;
     case TOUCH_HOLD: TouchExpression(PET_SHY, SOUND_SHY, down); break;
     case TOUCH_DOUBLE: TouchExpression(PET_SURPRISED, SOUND_SURPRISE, false); break;
     case TOUCH_WINK_LEFT:
@@ -1996,8 +2000,10 @@ void Ui_Update(void)
     else if (page == SPEECH_PAGE) {
         SpeechMessageKind_t kind = app->speech_reply_kind == SPEECH_MESSAGE_AUTO ?
             app->speech_kind : app->speech_reply_kind;
-        Face_Speech(true, app->audio.speech_reply || app->audio.speech_playing,
-            kind == SPEECH_MESSAGE_WISH, app->audio.speech_output_level);
+        bool talking = app->audio.speech_reply || app->audio.speech_playing;
+        if (wake_speech && talking && app->pet.mood == PET_LOVE && app->pet.touch_expression != PET_TOUCH_NONE)
+            Pet_React(&app->pet, PET_IDLE, now, false);
+        Face_Speech(true, talking, kind == SPEECH_MESSAGE_WISH, app->audio.speech_output_level);
         Face_Draw();
         SpeechScreen_Show(App_SpeechStatus(app), app->audio.speech_ms, app->audio.speech_playing,
             App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer, app->speech_kind, wake_speech,
