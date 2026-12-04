@@ -16,7 +16,7 @@ enum { CENTER = 180, RIM = 168, WEATHER_Y = 214,
     WEATHER_ICON_WIDTH = 36, WEATHER_ICON_HEIGHT = 35, WEATHER_ICON_SCALE = 43, WEATHER_GAP = 3,
     COMPACT_WEATHER_Y = 224, COMPACT_ICON_WIDTH = 60, COMPACT_ICON_HEIGHT = 57, COMPACT_ICON_SCALE = 70,
     COMPACT_TIME_Y = 160, COMPACT_TIME_WEATHER_Y = 149, COMPACT_DIGIT_SCALE = 125,
-    TIME_TEXT_WIDTH = 200,
+    DETAIL_TEXT_SCALE = 170, COMPACT_TEXT_SCALE = 175, FOCUS_TEXT_SCALE = 40,
     FOCUS_ICON_WIDTH = 164, FOCUS_ICON_HEIGHT = 115, FOCUS_ICON_Y = 61, FOCUS_ICON_SCALE = 150,
     FOCUS_TEMP_WIDTH = 260, FOCUS_TEMP_Y = 174, FOCUS_TIME_Y = 261 };
 enum { SLIDE_HALF_MS = 210, SLIDE_SHIFT_PX = 12 };
@@ -25,7 +25,7 @@ static int shown_weather_code = -1, shown_temperature;
 static bool shown_text_font, shown_weather, shown_focus, shown_compact;
 static ClockAnimation_t shown_animation;
 static int morph_tenths; // Последняя текущая температура, десятые доли градуса
-static Label_t text_time, weather_temperature;
+static Label_t weather_temperature;
 static lv_obj_t *weather_icon;
 static lv_font_t weather_numbers;
 static int slide_ms; // Положение между видами, мс
@@ -95,7 +95,7 @@ typedef struct {
     int scale;              // Масштаб шрифта, проценты
 } ScaledFont_t;
 
-enum { GLYPH_BYTES = 2048 };
+enum { GLYPH_BYTES = 3072 };
 
 static int Scaled(int pixels, int scale)
 {
@@ -122,6 +122,13 @@ static unsigned GlyphPixel(const uint8_t *bitmap, unsigned width, unsigned x, un
     return (bitmap[index / 2] >> (index % 2 ? 0 : 4)) & 15;
 }
 
+/* Центр крайнего пикселя при увеличении остаётся в пределах исходного глифа. */
+static unsigned GlyphCoordinate(unsigned index, unsigned size, unsigned source)
+{
+    int coordinate = ((2 * (int)index + 1) * (int)source - (int)size) * 128 / (int)size;
+    return LV_CLAMP(0, coordinate, ((int)source - 1) * 256);
+}
+
 /* Выборка исходного сглаженного глифа сохраняет форму при изменении размера. */
 static const uint8_t *ScaledBitmap(const lv_font_t *font, uint32_t letter)
 {
@@ -135,11 +142,11 @@ static const uint8_t *ScaledBitmap(const lv_font_t *font, uint32_t letter)
     if (!bitmap || !width || !height || width * height > 2 * GLYPH_BYTES)
         return NULL;
     for (unsigned y = 0; y < height; ++y) {
-        unsigned peak_y = ((2 * y + 1) * glyph.box_h - height) * 128 / height;
+        unsigned peak_y = GlyphCoordinate(y, height, glyph.box_h);
         unsigned y0 = peak_y / 256, y1 = LV_MIN(y0 + 1, glyph.box_h - 1u);
         unsigned dy = peak_y % 256;
         for (unsigned x = 0; x < width; ++x) {
-            unsigned peak_x = ((2 * x + 1) * glyph.box_w - width) * 128 / width;
+            unsigned peak_x = GlyphCoordinate(x, width, glyph.box_w);
             unsigned x0 = peak_x / 256, x1 = LV_MIN(x0 + 1, glyph.box_w - 1u);
             unsigned dx = peak_x % 256;
             unsigned top = GlyphPixel(bitmap, glyph.box_w, x0, y0) * (256 - dx) +
@@ -164,15 +171,19 @@ static void DrawText(lv_draw_ctx_t *ctx, int x, int y, const lv_font_t *font, co
         .get_glyph_dsc = ScaledGlyph, .get_glyph_bitmap = ScaledBitmap, .dsc = &data,
         .line_height = Scaled(font->line_height, scale), .base_line = Scaled(font->base_line, scale),
     };
-    if (scale < 100) {
-        data.bitmap = lv_mem_buf_get(GLYPH_BYTES);
-        if (!data.bitmap)
-            return;
+    if (scale != 100)
         font = &scaled;
-    }
     int width = lv_txt_get_width(text, strlen(text), font, 0, LV_TEXT_FLAG_NONE);
     lv_area_t box = {x - width / 2, y - font->line_height / 2,
         x - width / 2 + width, y + font->line_height / 2};
+    lv_area_t visible;
+    if (!_lv_area_intersect(&visible, &box, ctx->clip_area))
+        return;
+    if (scale != 100) {
+        data.bitmap = lv_mem_buf_get(GLYPH_BYTES);
+        if (!data.bitmap)
+            return;
+    }
     lv_draw_label_dsc_t label;
     lv_draw_label_dsc_init(&label);
     label.font = font;
@@ -204,8 +215,9 @@ static void DrawTime(lv_draw_ctx_t *ctx, const lv_area_t *box, int progress, int
     if (shown_text_font) {
         char text[16];
         snprintf(text, sizeof(text), "%02d:%02d", shown_minute / 60, shown_minute % 60);
+        int full_scale = shown_compact ? COMPACT_TEXT_SCALE : DETAIL_TEXT_SCALE;
         DrawText(ctx, x, time_y, shown_compact ? &clock_large_font : &lv_font_montserrat_48,
-            text, Between(100, 40, progress), UI_TONE_TEXT);
+            text, Between(full_scale, FOCUS_TEXT_SCALE, progress), UI_TONE_TEXT);
     }
     else {
         int scale = Between(shown_compact ? COMPACT_DIGIT_SCALE : 100, 27, progress);
@@ -287,8 +299,8 @@ static void DrawDial(lv_event_t *event)
     }
     if (morph)
         DrawMorph(ctx, &box);
-    else if (shown_focus)
-        DrawTime(ctx, &box, 1000, slide_shift);
+    else if (shown_focus || shown_text_font)
+        DrawTime(ctx, &box, shown_focus ? 1000 : 0, slide_shift);
     else if (shown_minute >= 0 && !shown_text_font) {
         int scale = shown_compact ? COMPACT_DIGIT_SCALE : 100;
         int top = shown_compact ? box.y1 + (shown_weather ? COMPACT_TIME_WEATHER_Y : COMPACT_TIME_Y) - 46 :
@@ -376,10 +388,6 @@ void ClockFace_Build(lv_obj_t *screen)
 {
     lv_obj_add_event_cb(screen, DrawDial, LV_EVENT_DRAW_MAIN_END, NULL);
 
-    text_time.object = Ui_Label(screen, CENTER, TIME_TEXT_WIDTH, "");
-    lv_obj_set_style_text_font(text_time.object, &lv_font_montserrat_48, 0);
-    lv_obj_add_flag(text_time.object, LV_OBJ_FLAG_HIDDEN);
-
     weather_numbers = petbox_font;
     weather_numbers.fallback = &lv_font_montserrat_14;
     weather_temperature.object = Ui_Label(screen, WEATHER_Y, LV_SIZE_CONTENT, "");
@@ -434,26 +442,6 @@ bool ClockFace_Update(lv_obj_t *screen, const struct tm *date, bool valid, bool 
         shown_compact != compact || shown_animation != animation;
     if (!arrangement_changed && !slide_changed && shown_minute == minute && shown_second == second)
         return focus;
-
-    bool text_was_visible = shown_animation != CLOCK_ANIMATION_MORPH && !shown_focus && shown_text_font && shown_minute >= 0;
-    if (!morph && !focus && text_font && valid) {
-        if (shown_minute != minute || !text_was_visible)
-            Ui_Text(&text_time, "%02d:%02d", date->tm_hour, date->tm_min);
-        if (arrangement_changed || !text_was_visible) {
-            const lv_font_t *font = compact ? &clock_large_font : &lv_font_montserrat_48;
-            lv_obj_set_style_text_font(text_time.object, font, 0);
-        }
-        if (arrangement_changed || !text_was_visible || slide_changed) {
-            const lv_font_t *font = lv_obj_get_style_text_font(text_time.object, 0);
-            int center_y = compact ? (weather ? COMPACT_TIME_WEATHER_Y : COMPACT_TIME_Y) :
-                CENTER - (weather ? 17 : 0);
-            lv_obj_set_y(text_time.object, center_y - font->line_height / 2 + slide_shift);
-        }
-        if (!text_was_visible)
-            lv_obj_clear_flag(text_time.object, LV_OBJ_FLAG_HIDDEN);
-    }
-    else if (text_was_visible)
-        lv_obj_add_flag(text_time.object, LV_OBJ_FLAG_HIDDEN);
 
     /* За обычную секунду обновляются лишь две соседние метки */
     if (!arrangement_changed && !slide_changed && minute == shown_minute && shown_second >= 0 && second == shown_second + 1) {

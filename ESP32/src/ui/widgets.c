@@ -215,7 +215,9 @@ void Ui_DigitalTimeScaled(lv_draw_ctx_t *ctx, int center_x, int top, unsigned fi
     Digit(ctx, center_x + 70 * scale / 100, top, second % 10, &pen, scale);
     pen.color = Ui_ThemeTone(UI_TONE_ACCENT);
     for (int y = 22; y <= 52; y += 30) {
-        lv_point_t from = { center_x, top + y * scale / 100 }, to = { center_x, top + (y + 2) * scale / 100 };
+        lv_point_t from = { center_x, top + y * scale / 100 };
+        // При малом масштабе LVGL пропускает штрих нулевой длины.
+        lv_point_t to = { center_x, from.y + LV_MAX(1, (y + 2) * scale / 100 - y * scale / 100) };
         lv_draw_line(ctx, &pen, &from, &to);
     }
 }
