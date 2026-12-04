@@ -3,8 +3,9 @@
 #include <stdatomic.h>
 #include "esp_netif_sntp.h"
 
-enum { SNTP_INIT_RETRY_MS = 5000 };
+enum { SNTP_INIT_RETRY_MS = 5000, SNTP_FIRST_SERVER_MS = 12000 }; // Сроки инициализации и первого ответа, мс
 static bool sntp_ready;
+static bool fallback; // Первая попытка ещё не подтвердила часы
 static int64_t retry_at_ms;
 static atomic_bool receiving;
 static _Atomic uint32_t published_serial;
@@ -37,6 +38,7 @@ int64_t NetworkClock_Update(bool online, int64_t now_ms)
 {
     if (!online) {
         retry_at_ms = 0;
+        fallback = false;
         atomic_store_explicit(&receiving, false, memory_order_relaxed);
         if (sntp_ready) {
             esp_netif_sntp_deinit();
@@ -44,17 +46,33 @@ int64_t NetworkClock_Update(bool online, int64_t now_ms)
         }
         return 0;
     }
-    if (sntp_ready || now_ms < retry_at_ms)
+    bool confirmed = atomic_load_explicit(&published_serial, memory_order_acquire) != 0;
+    if (sntp_ready) {
+        if (confirmed)
+            retry_at_ms = 0;
+        if (!retry_at_ms || now_ms < retry_at_ms)
+            return retry_at_ms;
+        // На холодном старте второй сервер отвечает независимо от первого DNS-адреса.
+        atomic_store_explicit(&receiving, false, memory_order_relaxed);
+        esp_netif_sntp_deinit();
+        sntp_ready = false;
+        fallback = true;
+    } else if (now_ms < retry_at_ms)
         return retry_at_ms;
 
-    esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+    const char *server = fallback ? "time.cloudflare.com" : "pool.ntp.org";
+    esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG(server);
     config.wait_for_sync = false;
     config.sync_cb = SyncTime;
     atomic_store_explicit(&receiving, true, memory_order_relaxed);
     sntp_ready = esp_netif_sntp_init(&config) == ESP_OK;
-    retry_at_ms = sntp_ready ? 0 : now_ms + SNTP_INIT_RETRY_MS;
-    if (!sntp_ready)
+    if (!sntp_ready) {
+        retry_at_ms = now_ms + SNTP_INIT_RETRY_MS;
         atomic_store_explicit(&receiving, false, memory_order_relaxed);
+    } else if (!fallback && !confirmed)
+        retry_at_ms = now_ms + SNTP_FIRST_SERVER_MS;
+    else
+        retry_at_ms = 0;
     return retry_at_ms;
 }
 
