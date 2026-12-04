@@ -35,6 +35,16 @@ INTENT = re.compile(
 REQUEST = re.compile(r"^(?:да )?(?:пожалуйста |можешь |не могла бы )?(?:включи(?:ть)?|поставь|поставить|"
                      r"проиграй|запусти|сыграй|выбери|перемешай|повторяй|выключи|сними|"
                      r"давай послушаем|хочу послушать)\b")
+FALLBACK_WORDS = re.compile(r"[а-яёa-z0-9]+")
+FALLBACK_NEGATION = {"не", "нет", "ни", "нельзя", "непрерывно"}
+FALLBACK_HINTS = {
+    "включи музыку": ("продолж", "возобнов"),
+    "пауза музыки": ("пауз", "приостанов"),
+    "останови музыку": ("стоп",),
+    "следующий трек": ("следующ", "дальше"),
+    "предыдущий трек": ("предыдущ", "назад"),
+}
+FALLBACK_AUDIO_WORDS = ("музык", "песн", "трек", "мелоди", "проигрыв", "воспроизвед")
 
 
 class MusicDecision(NamedTuple):
@@ -145,3 +155,24 @@ def direct_command(text, catalog):
         if matches and (len(matches) == 1 or matches[0][0] - matches[1][0] >= 0.1):
             return f"MUSIC SELECT {catalog['generation']} {matches[0][1]}"
     return None
+
+
+def fallback_words(text):
+    words = FALLBACK_WORDS.findall(text.casefold())
+    return words if 0 < len(words) <= 4 and not FALLBACK_NEGATION.intersection(words) else []
+
+
+def corroborates_command(words, candidate, command):
+    hints = {action for action, prefixes in FALLBACK_HINTS.items()
+             if any(word.startswith(prefixes) for word in words)}
+    if hints - {command}:
+        return False
+    heard = FALLBACK_WORDS.findall(candidate.casefold())
+    # Совпадение общего глагола само по себе не подтверждает другой объект.
+    if any(len(word) >= 3 and not any(SequenceMatcher(None, word, other).ratio() >= 0.6
+                                     for other in heard) for word in words):
+        return False
+    similarity = SequenceMatcher(None, " ".join(words), " ".join(heard)).ratio()
+    if similarity >= 0.72:
+        return True
+    return command in hints and (len(words) == 1 or any(word.startswith(FALLBACK_AUDIO_WORDS) for word in words))

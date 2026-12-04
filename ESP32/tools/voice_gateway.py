@@ -27,8 +27,9 @@ from message_server import (
 )
 from voice_cloud import CloudVoice, ResponseSocket
 from voice_monitor import VoiceMonitor, start_monitor
-from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, allows_action, command_from_model, direct_command,
-                         is_music_request, model_format, model_instructions, model_result, parse_context, unpack_context)
+from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, allows_action, command_from_model, corroborates_command,
+                         direct_command, fallback_words, is_music_request, model_format, model_instructions,
+                         model_result, parse_context, unpack_context)
 from voice_research import lookup_reference, research_intent
 
 
@@ -84,6 +85,8 @@ COMMANDS = {phrase: phrase for phrase in (
 COMMANDS.update({
     "выключи музыку": "останови музыку",
     "останови воспроизведение": "останови музыку",
+    "остановим музыку": "останови музыку",
+    "музыка стоп": "останови музыку",
     "поставь музыку на паузу": "пауза музыки",
     "приостанови музыку": "пауза музыки",
     "продолжи музыку": "включи музыку",
@@ -108,8 +111,7 @@ MUSIC_COMMANDS.update({
     "включи предыдущую": "предыдущий трек",
 })
 MUSIC_NO_COMMAND = b"NO_COMMAND"
-# Старые прошивки диалога знали остановку музыки как паузу.
-COMMANDS.update({"останови музыку": "пауза музыки", "выключи музыку": "пауза музыки"})
+LEGACY_STOP_PHRASES = {"останови музыку", "выключи музыку"}
 TIME_QUESTIONS = {"который час", "сколько времени", "скажи время"}
 DATE_QUESTIONS = {"какое сегодня число", "какая сегодня дата", "скажи дату"}
 WEATHER_QUESTIONS = {"какая погода", "погода", "скажи погоду", "подскажи погоду", "подскажешь погоду",
@@ -569,7 +571,9 @@ class SpeechHandler(BaseHTTPRequestHandler):
                 self.trace_update(interrupted=True, interrupted_phase=phase)
             raise
         finally:
-            self.trace["timings"][phase + "_ms"] = round((time.monotonic() - started) * 1000)
+            timings = self.trace["timings"]
+            key = phase + "_ms"
+            timings[key] = timings.get(key, 0) + round((time.monotonic() - started) * 1000)
 
     def setup(self):
         super().setup()
@@ -741,6 +745,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
         self.state_conversation = None
         if self.path != "/speech":
             fail(404, "not_found")
+        pcm_reply = self.headers.get_all(REPLY_HEADER) == ["pcm16"]
         modes = self.headers.get_all(VOICE_MODE_HEADER, [None])
         if len(modes) != 1 or modes[0] not in (None, "music"):
             fail(400, "invalid_voice_mode")
@@ -825,6 +830,18 @@ class SpeechHandler(BaseHTTPRequestHandler):
             return
         if music:
             command = MUSIC_COMMANDS.get(transcript)
+            music_recognizer = getattr(self.server, "music_recognizer", None)
+            if command is None and music_recognizer is not None:
+                words = fallback_words(transcript)
+                if words:
+                    try:
+                        candidate = self.timed("recognition", music_recognizer, wav)
+                        action = MUSIC_COMMANDS.get(candidate)
+                        if action is not None and corroborates_command(words, candidate, action):
+                            command = action
+                            self.trace_update(music_transcript=candidate)
+                    except (RequestError, OSError, RuntimeError, TypeError, ValueError, KeyError) as error:
+                        self.trace_update(music_fallback_error=str(error))
             if command is None and catalog is not None and is_music_request(transcript, True):
                 try:
                     answer = self.timed("model", generate_answer, self.server.llama_endpoint,
@@ -847,6 +864,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
 
         # Команда приходит только из точного результата распознавания, до обращения к модели.
         command = COMMANDS.get(transcript)
+        if not pcm_reply and transcript in LEGACY_STOP_PHRASES:
+            command = "пауза музыки"
         if command is not None:
             self.trace_update(route="command", answer=command, output="command")
             self.reply(command.encode("utf-8"), "text/plain; charset=utf-8", kind)
@@ -911,7 +930,6 @@ class SpeechHandler(BaseHTTPRequestHandler):
         self.trace_update(caption=screen_text)
         response_headers = {"conversation": token} if token is not None else {}
         media = "audio/wav"
-        pcm_reply = self.headers.get_all(REPLY_HEADER) == ["pcm16"]
         long_reply = pcm_reply and self.headers.get_all(REPLY_LIMIT_HEADER) == ["60"]
         max_frames = WAV_FRAMES if long_reply else REPLY_MAX_FRAMES
         try:
@@ -1036,14 +1054,27 @@ def main(path):
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(path.parent / listen["cert"], path.parent / listen["key"])
 
-    gigaam, vosk_model, KaldiRecognizer = None, None, None
-    if stt_backend == "vosk":
+    music_fallback = config.get("music_vosk_fallback", False)
+    if type(music_fallback) is not bool or (music_fallback and stt_backend != "gigaam"):
+        raise ValueError("music_vosk_fallback допустим только с stt_backend=gigaam")
+    gigaam, vosk_model, KaldiRecognizer, music_recognizer = None, None, None, None
+    if stt_backend == "vosk" or music_fallback:
         from vosk import KaldiRecognizer, Model
 
         model_path = config.get("vosk_model")
         if not isinstance(model_path, str) or not model_path.strip():
             raise ValueError("vosk_model должен содержать путь к модели Vosk")
         vosk_model = Model(str(path.parent / model_path))
+    if music_fallback:
+        grammar = json.dumps(list(MUSIC_COMMANDS), ensure_ascii=False)
+
+        def grammar_recognizer(model, rate):
+            return KaldiRecognizer(model, rate, grammar)
+
+        def music_recognizer(wav):
+            return recognize(vosk_model, grammar_recognizer, wav)
+
+    if stt_backend == "vosk":
         asr_label = Path(model_path).name
     elif stt_backend == "gigaam":
         from voice_asr import GigaAm
@@ -1053,6 +1084,8 @@ def main(path):
             raise ValueError("gigaam_model должен содержать путь к экспорту GigaAM")
         gigaam = GigaAm(path.parent / model_path)
         asr_label = "GigaAM v3 CTC INT8"
+        if music_fallback:
+            asr_label += " / Vosk для команд"
     else:
         asr_label = cloud.stt_model
     if cloud is None:
@@ -1068,7 +1101,8 @@ def main(path):
         server.device_auth = device_auth
         server.cloud = cloud
         server.vosk_model = vosk_model
-        server.recognizer_factory = KaldiRecognizer
+        server.recognizer_factory = KaldiRecognizer if stt_backend == "vosk" else None
+        server.music_recognizer = music_recognizer
         server.gigaam = gigaam
         server.llama_endpoint = endpoint
         server.llama_model = model

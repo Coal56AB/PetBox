@@ -553,6 +553,31 @@ class VoiceGatewayTest(unittest.TestCase):
                 self.assertEqual(self.handler.trace["voice_mode"], "music")
         self.assertEqual(list(self.handler.server.conversations.active.items()), previous)
 
+    def test_current_dialogue_can_stop_playback(self):
+        self.handler.headers[gateway.REPLY_HEADER] = "pcm16"
+        for phrase in ("останови музыку", "выключи музыку", "остановим музыку", "музыка стоп"):
+            _, _, reply = self.request(phrase, "new")
+            self.assertEqual(reply[0], "останови музыку".encode())
+
+    def test_background_fallback_requires_the_same_meaning(self):
+        self.handler.headers[gateway.VOICE_MODE_HEADER] = "music"
+        backup = Mock()
+        self.handler.server.music_recognizer = backup
+        for primary, candidate, expected, called in (
+                ("предидущая", "предыдущая", "предыдущий трек".encode(), True),
+                ("следующая", "предыдущая", "следующий трек".encode(), False),
+                ("переключи на предыдущий", "следующий трек", gateway.MUSIC_NO_COMMAND, True),
+                ("переключи на следующий шаг", "переключи на следующий трек", gateway.MUSIC_NO_COMMAND, True),
+                ("приостанови таймер", "приостанови музыку", gateway.MUSIC_NO_COMMAND, True),
+                ("не включай предыдущую", "предыдущая", gateway.MUSIC_NO_COMMAND, False)):
+            with self.subTest(primary=primary):
+                backup.reset_mock(return_value=True)
+                backup.return_value = candidate
+                _, history, reply = self.request(primary, audio=False)
+                self.assertEqual(backup.called, called)
+                self.assertIsNone(history)
+                self.assertEqual(reply[0], expected)
+
     def test_music_mode_rejects_unknown_or_duplicate_mode_before_upload(self):
         for values in ([""], ["dialogue"], ["MUSIC"], ["music", "music"]):
             with self.subTest(values=values):
