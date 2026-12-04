@@ -1,0 +1,2 @@
+# Параллельные TLS-потоки не выделяют буферы аппаратного AES во внутренней RAM.
+# CONFIG_MBEDTLS_HARDWARE_AES is not set
