@@ -38,7 +38,7 @@ typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALAR
     GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, GO_PERSONAL, GO_SPEECH, GO_HISTORY, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
     DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PICK_BACKGROUND, PICK_BROWS,
     PALETTE_RESET, CLOCK_AUTO, CLOCK_ZONE_CITY, CLOCK_ZONE_MANUAL, SEEK_BACK, SEEK_FORWARD,
-    CLOCK_WEATHER_LOCATION, CLOCK_TRANSITION, SETTINGS_MORE, MUSIC_SOURCE, OPEN_UTILITY_PREFS } Action_t;
+    CLOCK_WEATHER_LOCATION, CLOCK_TRANSITION, SETTINGS_MORE, MUSIC_SOURCE, OPEN_UTILITY_PREFS, REPLAY_WELCOME } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *root;         // Постоянный экран
@@ -64,7 +64,17 @@ static int64_t startup_profile_until_ms;
 enum { WELCOME_DURATION_MS = 3200 };
 static int64_t welcome_until_ms; // Момент завершения знакомства, мс
 static bool first_name_setup; // Первое знакомство ещё ждёт сохранения имени
+static bool welcome_needs_marker; // После первого знакомства нужна отметка в NVS
 static uint32_t first_name_write; // Запись имени в NVS перед завершением знакомства
+static lv_obj_t *settings_welcome; // Повтор знакомства в дополнительных настройках
+
+/* Первый запуск и повтор используют одну последовательность экранов. */
+static void StartWelcome(void)
+{
+    first_name_setup = true;
+    Face_Welcome(true);
+    welcome_until_ms = App_Now() + WELCOME_DURATION_MS;
+}
 
 /* После приветствия имя подтверждается на отдельном экране. */
 static void FinishWelcome(void)
@@ -194,6 +204,12 @@ static void ChangeUtilityPrefs(Action_t action)
             target = SOUND_LOCATOR;
         else if (action == GO_DEVICE)
             target = DIAGNOSTICS;
+#ifdef PETBOX_FACE_GIFT
+        else if (action == REPLAY_WELCOME && !app->alarms.ringing) {
+            target = FACE;
+            StartWelcome();
+        }
+#endif
         return;
     }
     uint16_t *flags = &app->settings.utility_flags;
@@ -646,6 +662,11 @@ static bool SavePetName(const char *name)
         return false;
 #ifdef PETBOX_FACE_GIFT
     if (first_name_setup) {
+        if (!written && !welcome_needs_marker) {
+            first_name_setup = false;
+            target = FACE;
+            return true;
+        }
         first_name_write = written ? written : Services_Save(&app->settings);
         return first_name_write != 0;
     }
@@ -873,6 +894,12 @@ static void Build(Page_t id)
         settings_palette = lv_obj_get_parent(Button(view, 180, 111, 182, "Палитра", GO_PALETTE));
         settings_locator = lv_obj_get_parent(Button(view, 180, 164, 182, "Откуда звук", GO_LOCATOR));
         settings_device = lv_obj_get_parent(Button(view, 180, 217, 182, "Устройство", GO_DEVICE));
+#ifdef PETBOX_FACE_GIFT
+        lv_obj_set_y(settings_palette, 78);
+        lv_obj_set_y(settings_locator, 126);
+        lv_obj_set_y(settings_device, 174);
+        settings_welcome = lv_obj_get_parent(Button(view, 180, 243, 182, "Знакомство", REPLAY_WELCOME));
+#endif
         clock_transition.object = Button(view, 180, 262, 200, "", CLOCK_TRANSITION);
         lv_obj_set_height(lv_obj_get_parent(clock_transition.object), 36);
         lv_obj_set_y(lv_obj_get_parent(clock_transition.object), 244);
@@ -1123,6 +1150,9 @@ static void RefreshUtilityPrefs(void)
     Visible(settings_palette, prefs_owner == SETTINGS);
     Visible(settings_locator, prefs_owner == SETTINGS);
     Visible(settings_device, prefs_owner == SETTINGS);
+#ifdef PETBOX_FACE_GIFT
+    Visible(settings_welcome, prefs_owner == SETTINGS);
+#endif
     Visible(player_seek_back, prefs_owner == PLAYER && app->audio.music_seekable);
     Visible(player_seek_forward, prefs_owner == PLAYER && app->audio.music_seekable);
     lv_obj_set_style_text_font(prefs_primary.object, prefs_owner == CLOCK ? &lv_font_montserrat_48 : &petbox_font, 0);
@@ -1324,11 +1354,9 @@ void Ui_Init(App_t *device)
     AlarmScreen_BuildNotice(pages[FACE].root, device);
     AlarmScreen_BuildReminder(lv_layer_top());
 #ifdef PETBOX_FACE_GIFT
-    if (Services_WelcomePending()) {
-        first_name_setup = true;
-        Face_Welcome(true);
-        welcome_until_ms = App_Now() + WELCOME_DURATION_MS;
-    }
+    welcome_needs_marker = Services_WelcomePending();
+    if (welcome_needs_marker)
+        StartWelcome();
 #endif
     startup_profile_until_ms = App_Now() + 4000;
     profile = true;
@@ -1869,7 +1897,10 @@ void Ui_Update(void)
         first_name_write = 0;
         if (!app->sensors.storage_error) {
             first_name_setup = false;
-            Services_FinishWelcome();
+            if (welcome_needs_marker) {
+                Services_FinishWelcome();
+                welcome_needs_marker = false;
+            }
             if (target == PET_NAME_PAGE)
                 target = FACE;
         }
