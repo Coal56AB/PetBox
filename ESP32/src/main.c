@@ -15,13 +15,13 @@ static Board_t board;
 static App_t app;
 static bool startup_ok;
 static int64_t reveal_until_ms;
-enum { SLEEP_VISIBLE_MS = 5000, UI_ACTIVE_PERIOD_MS = 2, UI_DARK_PERIOD_MS = 8 };
+enum { TOUCH_REVEAL_MS = 5000, UI_ACTIVE_PERIOD_MS = 2 };
 
 /* Касание открывает лицо и передается распознавателю без смены жеста */
 static void TouchSample(bool down, int x, int y)
 {
     if (down)
-        reveal_until_ms = App_Now() + SLEEP_VISIBLE_MS;
+        reveal_until_ms = App_Now() + TOUCH_REVEAL_MS;
     Ui_Touch(down, x, y);
 }
 
@@ -29,16 +29,15 @@ static void TouchSample(bool down, int x, int y)
 static unsigned BacklightLevel(int64_t now_ms)
 {
     unsigned normal = app.settings.values[SET_LIGHT];
-    if (!Ui_FaceVisible() || app.alarms.ringing || now_ms < reveal_until_ms ||
+    if (!Ui_FaceVisible() || app.alarms.ringing || app.finished || now_ms < reveal_until_ms ||
         (!app.settings.dnd && now_ms < app.reminder_until_ms))
         return normal;
     if (app.pet.mood != PET_DROWSY && app.pet.mood != PET_SLEEP)
         return normal;
-    if (app.pet.mood == PET_SLEEP && now_ms - app.pet.since_ms >= SLEEP_VISIBLE_MS)
-        return 0;
-
-    unsigned dimmed = (normal + 1) / 2;
     unsigned minimum = Setting_Min(SET_LIGHT);
+    if (Ui_SleepClockVisible())
+        return minimum;
+    unsigned dimmed = (normal + 1) / 2;
     return dimmed > minimum ? dimmed : minimum;
 }
 
@@ -62,7 +61,6 @@ static void UiTask(void *unused)
         }
         App_Update(&app, !screen || Ui_FaceVisible());
         int64_t now = App_Now();
-        unsigned delay_ms = UI_ACTIVE_PERIOD_MS;
         if (screen) {
             lv_tick_inc((uint32_t)(now - previous_ms));
             Ui_Update();
@@ -70,12 +68,10 @@ static void UiTask(void *unused)
             OtaBoot_Check(startup_ok && app.audio.ready && Display_HasTransfer());
             unsigned level = BacklightLevel(now);
             Display_Brightness(level);
-            if (!level)
-                delay_ms = UI_DARK_PERIOD_MS;
             Performance_Report();
         }
         previous_ms = now;
-        vTaskDelay(pdMS_TO_TICKS(delay_ms));
+        vTaskDelay(pdMS_TO_TICKS(UI_ACTIVE_PERIOD_MS));
     }
 }
 

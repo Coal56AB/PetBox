@@ -101,10 +101,17 @@ static bool wake_speech; // Открытый голосовой разговор
 static int64_t wake_next_ms; // Момент повторного захвата или возврата, мс
 static int64_t wake_reconnect_until_ms; // Крайний срок ожидания сети в разговоре, мс
 static int64_t wake_music_until_ms; // Срок ожидания следующей реплики поверх музыки, мс
+static bool sleep_clock_visible; // Часы замещают мимику после засыпания
+enum { SLEEP_FACE_MS = 45000 }; // Лицо перед появлением часов, мс
 
 bool Ui_FaceVisible(void)
 {
     return page == FACE && target == FACE && !screen_loading;
+}
+
+bool Ui_SleepClockVisible(void)
+{
+    return sleep_clock_visible;
 }
 static bool profile, setting_clock;
 /* Скрытые замеры остаются совместимыми с сохраненными данными версии 5 */
@@ -1353,6 +1360,7 @@ void Ui_Init(App_t *device)
     NetworkScreen_AnimationEnabled((app->settings.utility_flags & UTILITY_CONNECTION_STATIC) == 0);
     Build(FACE);
     Face_Build(pages[FACE].root, device);
+    ClockFace_BuildSleep(pages[FACE].root);
     Face_MessageControls(OpenFaceMessage, RepeatFaceMessage, StopFaceMessage, ReplyFaceMessage);
     AlarmScreen_BuildNotice(pages[FACE].root, device);
     AlarmScreen_BuildReminder(lv_layer_top());
@@ -1388,6 +1396,13 @@ void Ui_Touch(bool down, int x, int y)
     }
     if (screen_loading || target != page || app->alarms.ringing)
         return;
+    if (sleep_clock_visible && down) {
+        face_control_touch = true;
+        Gesture_Reset(&touch, false);
+        lv_indev_wait_release(lv_indev_get_act());
+        App_Contact(app, PET_WAKE, SOUND_WAKE);
+        return;
+    }
 #ifdef PETBOX_FACE_GIFT
     if (welcome_until_ms && down) {
         FinishWelcome();
@@ -2111,6 +2126,21 @@ void Ui_Update(void)
     }
     if (page == GAME_PLAY && !screen_loading)
         GameScreen_Update(now);
+    bool show_sleep_clock = Ui_FaceVisible() && app->pet.mood == PET_SLEEP && !ringing && !app->finished &&
+        now - app->pet.since_ms >= SLEEP_FACE_MS;
+    if (show_sleep_clock != sleep_clock_visible) {
+        sleep_clock_visible = show_sleep_clock;
+        if (!sleep_clock_visible)
+            ClockFace_ShowSleep(false, NULL, false);
+        next_frame = 0;
+    }
+    if (sleep_clock_visible) {
+        if (now >= next_frame) {
+            ClockFace_ShowSleep(true, &app->sensors.date, app->sensors.clock_valid);
+            next_frame = now + 500;
+        }
+        return;
+    }
     if (now < next_frame && (page != FACE || drawn_mood == app->pet.mood))
         return;
     if (page == FACE) {

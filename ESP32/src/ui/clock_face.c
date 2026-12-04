@@ -21,7 +21,41 @@ enum { CENTER = 180, RIM = 168, WEATHER_Y = 214,
     FOCUS_TEMP_WIDTH = 260, FOCUS_TEMP_Y = 174, FOCUS_TIME_Y = 261 };
 enum { SLIDE_HALF_MS = 210, SLIDE_SHIFT_PX = 12 };
 static int shown_minute = -1, shown_second = -1;
+static lv_obj_t *sleep_backdrop; // Фон часов поверх лица
+static Label_t sleep_time; // Местное время до минуты
 static int shown_weather_code = -1, shown_temperature;
+
+void ClockFace_BuildSleep(lv_obj_t *screen)
+{
+    sleep_backdrop = lv_obj_create(screen);
+    lv_obj_remove_style_all(sleep_backdrop);
+    lv_obj_set_size(sleep_backdrop, lv_pct(100), lv_pct(100));
+    lv_obj_center(sleep_backdrop);
+    lv_obj_set_style_bg_color(sleep_backdrop, lv_color_black(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(sleep_backdrop, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_clear_flag(sleep_backdrop, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(sleep_backdrop, LV_OBJ_FLAG_HIDDEN);
+    sleep_time.object = lv_label_create(sleep_backdrop);
+    lv_obj_set_style_text_color(sleep_time.object, lv_color_white(), LV_PART_MAIN);
+    lv_obj_set_style_text_font(sleep_time.object, &lv_font_montserrat_48, LV_PART_MAIN);
+    lv_obj_center(sleep_time.object);
+}
+
+void ClockFace_ShowSleep(bool visible, const struct tm *date, bool valid)
+{
+    if (visible) {
+        if (valid)
+            Ui_Text(&sleep_time, "%02d:%02d", date->tm_hour, date->tm_min);
+        else
+            Ui_Text(&sleep_time, "--:--");
+    }
+    if (visible == lv_obj_has_flag(sleep_backdrop, LV_OBJ_FLAG_HIDDEN)) {
+        if (visible)
+            lv_obj_clear_flag(sleep_backdrop, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_add_flag(sleep_backdrop, LV_OBJ_FLAG_HIDDEN);
+    }
+}
 static bool shown_text_font, shown_weather, shown_focus, shown_compact;
 static ClockAnimation_t shown_animation;
 static int morph_tenths; // Последняя текущая температура, десятые доли градуса
