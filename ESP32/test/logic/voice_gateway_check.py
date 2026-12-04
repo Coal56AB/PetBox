@@ -334,6 +334,16 @@ class VoiceGatewayTest(unittest.TestCase):
         wire.server.monitor = monitor
         return wire, monitor
 
+    def test_forecast_coordinates_get_city_when_requested(self):
+        headers = Message()
+        headers[gateway.LOCAL_PLACE_HEADER] = "59.96%2C%2030.16"
+        with patch.object(gateway, "reverse_weather_place", return_value="Санкт-Петербург, Россия") as lookup:
+            facts = gateway.local_facts(headers, True)
+            self.assertEqual(facts["сохранённое место для прогноза"], "Санкт-Петербург, Россия")
+            self.assertEqual(lookup.call_args.args[:2], ("59.96", "30.16"))
+            lookup.return_value = None
+            self.assertEqual(gateway.local_facts(headers, True)["сохранённое место для прогноза"], "59.96, 30.16")
+
     def test_monitor_separates_body_phases_and_sizes(self):
         wire, monitor = self.monitor_wire()
         now = [0]
@@ -357,7 +367,7 @@ class VoiceGatewayTest(unittest.TestCase):
             wire.do_POST()
         event = monitor.events[0]
         self.assertEqual(event["timings"], {
-            "upload_ms": 6030, "recognition_ms": 188, "model_ms": 609, "synthesis_ms": 281,
+            "upload_ms": 6030, "recognition_ms": 188, "location_ms": 0, "model_ms": 609, "synthesis_ms": 281,
             "download_ms": 60, "other_ms": 41, "total_ms": 7209,
         })
         self.assertEqual(event["request_bytes"], len(self.wav))

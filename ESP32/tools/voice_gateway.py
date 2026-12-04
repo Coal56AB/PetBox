@@ -3,6 +3,7 @@
 import base64
 from collections import OrderedDict
 from datetime import date, datetime, timezone
+from functools import lru_cache
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
@@ -15,6 +16,7 @@ import ssl
 import sys
 import time
 from urllib.parse import unquote_to_bytes, urlsplit
+from urllib.request import urlopen
 import wave
 
 from message_server import (
@@ -107,7 +109,26 @@ def local_place(headers):
     return None
 
 
-def local_facts(headers):
+@lru_cache(maxsize=32)
+def reverse_weather_place(latitude, longitude, cache_window):
+    """Название выбранной точки прогноза по тому же сервису, что веб-настройки."""
+    url = (f"https://photon.komoot.io/reverse?lat={latitude}&lon={longitude}&limit=1&radius=20"
+           "&layer=locality&layer=district&layer=city&layer=county&layer=state")
+    try:
+        with urlopen(url, timeout=1.5) as response:
+            properties = json.loads(response.read(16384))["features"][0]["properties"]
+        name = properties.get("city") or properties.get("name")
+        country = properties.get("country")
+        if not isinstance(name, str) or not name.strip() or len(name) > 80 or not name.isprintable():
+            return None
+        if isinstance(country, str) and country.isprintable() and 0 < len(country) <= 64:
+            return f"{name.strip()}, {country.strip()}"
+        return name.strip()
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, http.client.HTTPException):
+        return None
+
+
+def local_facts(headers, resolve_place=False):
     facts = {}
     parts = single_header(headers, LOCAL_INFO_HEADER).split(";")
     clock, temperature, code = parts if len(parts) == 3 else ("-", "-", "-")
@@ -121,6 +142,11 @@ def local_facts(headers):
             pass
     place = local_place(headers)
     if place is not None:
+        coordinates = re.fullmatch(r"(-?[0-9]{1,2}\.[0-9]{2}), (-?[0-9]{1,3}\.[0-9]{2})", place)
+        if coordinates and resolve_place:
+            latitude, longitude = coordinates.groups()
+            if abs(float(latitude)) <= 90 and abs(float(longitude)) <= 180:
+                place = reverse_weather_place(latitude, longitude, int(time.monotonic() // 600)) or place
         facts["сохранённое место для прогноза"] = place
     if (LOCAL_TEMPERATURE.fullmatch(temperature) and LOCAL_WEATHER_CODE.fullmatch(code)
             and -1500 <= int(temperature) <= 1500):
@@ -440,7 +466,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
             self.reply(command.encode("utf-8"), "text/plain; charset=utf-8", kind)
             return
         token, history = None, ()
-        facts = local_facts(self.headers)
+        facts = self.timed("location", local_facts, self.headers, True)
         answer = local_answer(transcript, facts)
         if answer is None:
             self.trace_update(route="model")
