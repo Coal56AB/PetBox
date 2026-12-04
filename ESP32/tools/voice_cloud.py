@@ -10,6 +10,7 @@ import secrets
 import sys
 import time
 import wave
+from urllib.parse import urlsplit
 
 from message_server import RequestError, WAV_RATE
 
@@ -20,6 +21,8 @@ MAX_AUDIO_SECONDS = 20
 MAX_TEXT_BYTES = 16_384
 MAX_AUDIO_BYTES = PCM_RATE * MAX_AUDIO_SECONDS * 2
 TIMEOUT_SECONDS = 3
+SEARCH_TIMEOUT_SECONDS = 7
+SEARCH_RESPONSE_BYTES = 48_000
 
 
 class ResponseSocket:
@@ -87,9 +90,14 @@ class CloudVoice:
                 raise ValueError(f"Недопустимое значение cloud.{field}")
             setattr(self, field, value)
 
-    def post(self, endpoint, payload, content_type, limit, error):
-        deadline = time.monotonic() + TIMEOUT_SECONDS
-        connection = CloudConnection(HOST, timeout=TIMEOUT_SECONDS)
+        self.web_search_model = config.get("web_search_model")
+        if self.web_search_model is not None and (not isinstance(self.web_search_model, str) or
+                not re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", self.web_search_model)):
+            raise ValueError("Недопустимое значение cloud.web_search_model")
+
+    def post(self, endpoint, payload, content_type, limit, error, timeout=TIMEOUT_SECONDS):
+        deadline = time.monotonic() + timeout
+        connection = CloudConnection(HOST, timeout=timeout)
         try:
             connection.request("POST", endpoint, payload, {
                 "Authorization": "Bearer " + self.key, "Content-Type": content_type,
@@ -143,6 +151,47 @@ class CloudVoice:
         prompt["max_completion_tokens"] = prompt.pop("max_tokens")
         return self.post("/v1/chat/completions", json.dumps(prompt).encode(), "application/json",
                          MAX_TEXT_BYTES, "model_cloud_failed")
+
+    def search(self, query, history=()):
+        prompt = [
+            {"role": "developer", "content": "Ответь по-русски кратко, за 1–3 законченных предложения. "
+             "Опирайся на найденные источники. Если данных недостаточно, скажи об этом или уточни тему. "
+             "Ответ будет озвучен. Не включай в текст URL, служебные метки и разметку."},
+        ]
+        for question, answer in history[-2:]:
+            prompt.extend(({"role": "user", "content": question}, {"role": "assistant", "content": answer}))
+        prompt.append({"role": "user", "content": query})
+        payload = {
+            "model": self.web_search_model, "input": prompt, "store": False,
+            "tools": [{"type": "web_search"}], "tool_choice": "required", "max_output_tokens": 550,
+        }
+        raw = self.post("/v1/responses", json.dumps(payload).encode(), "application/json",
+                        SEARCH_RESPONSE_BYTES, "web_search_failed", SEARCH_TIMEOUT_SECONDS)
+        try:
+            result = json.loads(raw)
+            if result["status"] != "completed":
+                raise ValueError
+            parts, sources = [], {}
+            for item in result["output"]:
+                if item["type"] != "message" or item.get("role") != "assistant":
+                    continue
+                for part in item["content"]:
+                    if part["type"] != "output_text":
+                        continue
+                    parts.append(part["text"])
+                    for citation in part.get("annotations", ()):
+                        if citation.get("type") == "url_citation":
+                            url, title = citation.get("url"), citation.get("title")
+                            if isinstance(url, str) and len(url) <= 2048 and isinstance(title, str):
+                                parsed = urlsplit(url)
+                                if parsed.scheme in ("https", "http") and parsed.hostname and not parsed.username:
+                                    sources.setdefault(url, title.strip()[:160] or parsed.hostname)
+            answer = " ".join(" ".join(parts).split())
+            if not answer:
+                raise ValueError
+            return answer, [{"url": url, "title": title} for url, title in list(sources.items())[:8]]
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise RequestError(502, "web_search_failed") from None
 
     def synthesize(self, text):
         payload = json.dumps({

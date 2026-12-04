@@ -657,7 +657,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
 
     def reply(self, payload, media, kind, caption=None, conversation=None):
         headers = [("X-PetBox-Voice-Type", kind)]
-        if getattr(self.server, "cloud", None) is None:
+        if self.server.recognizer_factory is not None:
             headers.append((STREAM_CAPABILITY_HEADER, "pcm16"))
         if caption:
             headers.append(("X-PetBox-Answer", base64.b64encode(caption).decode("ascii")))
@@ -699,7 +699,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
         monitor = getattr(self.server, "monitor", None)
         catalog = None
         if stream:
-            if cloud is not None:
+            if self.server.recognizer_factory is None:
                 fail(415, "speech_stream_unsupported")
             transfer = self.headers.get_all("Transfer-Encoding", [])
             if (len(transfer) != 1 or transfer[0].strip().lower() != "chunked" or
@@ -735,7 +735,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
             if monitor is not None:
                 monitor.capture(self.trace, wav)
             try:
-                if cloud is None:
+                if self.server.recognizer_factory is not None:
                     transcript = self.timed("recognition", recognize,
                                             self.server.vosk_model, self.server.recognizer_factory, wav)
                 else:
@@ -783,7 +783,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
         answer = local_answer(transcript, facts)
         facts = facts_for_model(transcript, facts)
         query = research_intent(transcript)
-        if query is not None:
+        hosted_search = query is not None and cloud is not None and cloud.web_search_model
+        if query is not None and not hosted_search:
             references = self.timed("research", lookup_reference, query)
             if references and references[0]["title"].casefold() == query.casefold():
                 references = references[:1]
@@ -793,11 +794,21 @@ class SpeechHandler(BaseHTTPRequestHandler):
                 answer = None
             else:
                 answer = "Я не нашла подходящей статьи в Википедии. Попробуй уточнить запрос."
-        if answer is None:
-            self.trace_update(route="model")
+        if answer is None or hosted_search:
             token, history = self.server.conversations.resume(self.state_conversation or requested[0])
             if self.state_conversation is not None:
                 token = self.state_conversation
+        if hosted_search:
+            self.trace_update(route="research")
+            try:
+                answer, sources = self.timed("research", cloud.search, transcript, history)
+                self.trace_update(research_sources=sources)
+            except RequestError as error:
+                self.trace_update(error=str(error))
+                answer = "Поиск сейчас недоступен. Попробуй чуть позже."
+                token = None
+        elif answer is None:
+            self.trace_update(route="model")
             music_context = catalog if query is None and is_music_request(transcript, False) else None
             extra = {"catalog": music_context} if music_context is not None else {}
             answer = self.timed("model", generate_answer, self.server.llama_endpoint,
@@ -890,25 +901,34 @@ def main(path):
     cloud_config = config.get("cloud")
     if cloud_config is not None and not isinstance(cloud_config, dict):
         raise ValueError("cloud должен содержать объект настроек")
+    stt_backend = "vosk" if cloud_config is None else cloud_config.get("stt_backend", "cloud")
+    if stt_backend not in ("cloud", "vosk"):
+        raise ValueError("cloud.stt_backend должен быть cloud или vosk")
     cloud = CloudVoice(cloud_config) if cloud_config is not None else None
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(path.parent / listen["cert"], path.parent / listen["key"])
 
-    if cloud is None:
+    if stt_backend == "vosk":
         from vosk import KaldiRecognizer, Model
 
+        model_path = config.get("vosk_model")
+        if not isinstance(model_path, str) or not model_path.strip():
+            raise ValueError("vosk_model должен содержать путь к модели Vosk")
+        vosk_model = Model(str(path.parent / model_path))
+        asr_label = Path(model_path).name
+    else:
+        vosk_model, KaldiRecognizer = None, None
+        asr_label = cloud.stt_model
+    if cloud is None:
         endpoint = model_endpoint(config["llama_url"])
         model = config["llama_model"]
         tts_command = audio_command(config, "tts_command", path.parent)
         if not isinstance(model, str) or not model.strip() or tts_command is None:
             raise ValueError("Нужны llama_model и tts_command")
-        vosk_model = Model(str(path.parent / config["vosk_model"]))
-        asr_label = Path(config["vosk_model"]).name
     else:
-        endpoint, vosk_model, KaldiRecognizer, tts_command = None, None, None, None
-        model, asr_label = cloud.chat_model, cloud.stt_model
+        endpoint, model, tts_command = None, cloud.chat_model, None
     with VoiceServer((str(host), int(listen.get("port", 9443))), SpeechHandler) as server:
         server.tls = context
         server.cloud = cloud

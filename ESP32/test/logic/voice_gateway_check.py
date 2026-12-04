@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import socket
 import sys
+import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
@@ -67,6 +68,32 @@ class SpeechStreamTest(unittest.TestCase):
         self.assertEqual(response.getheader(gateway.STREAM_CAPABILITY_HEADER), "pcm16")
         self.assertEqual(payload.decode(), "запусти таймер")
         self.assertEqual(self.chunks, [b"\x01\x00\x02\x00"])
+
+    def test_hybrid_stream_uses_local_recognition_and_cloud_answer(self):
+        pcm = b"\x01\x00\x02\x00"
+        wav = gateway.pcm_wav(pcm)
+        cloud = Mock()
+        cloud.chat.return_value = b'{"choices":[{"message":{"content":"Hello."}}]}'
+        cloud.synthesize.return_value = wav, 0.01
+        self.server.cloud = cloud
+        self.server.llama_endpoint = None
+        self.server.llama_model = "cloud-chat"
+        self.server.recognizer_factory.return_value.FinalResult.return_value = (
+            '{"text":"расскажи короткую сказку"}'
+        )
+        link = self.request()
+        link.sendall(b"4\r\n" + pcm + b"\r\n")
+        self.assertTrue(self.started_recognition.wait(2))
+        cloud.chat.assert_not_called()
+        link.sendall(b"0\r\n\r\n")
+        response, payload = self.response(link)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader(gateway.STREAM_CAPABILITY_HEADER), "pcm16")
+        self.assertEqual(payload, wav)
+        cloud.recognize.assert_not_called()
+        cloud.chat.assert_called_once()
+        self.assertIn("расскажи короткую сказку", cloud.chat.call_args.args[0]["messages"][-1]["content"])
+        cloud.synthesize.assert_called_once_with("Hello.")
 
     def test_stream_catalog_selects_track_and_reuses_snapshot(self):
         recognizer = self.server.recognizer_factory.return_value
@@ -141,11 +168,27 @@ class SpeechStreamTest(unittest.TestCase):
         response, payload = self.response(self.request(b"Content-Length: 1\r\n"))
         self.assertEqual(response.status, 400)
         self.assertEqual(json.loads(payload)["error"], "invalid_speech_stream")
+        factory = self.server.recognizer_factory
+        self.server.recognizer_factory = None
         self.server.cloud = object()
         response, payload = self.response(self.request())
         self.assertEqual(response.status, 415)
         self.assertEqual(json.loads(payload)["error"], "speech_stream_unsupported")
-        self.server.recognizer_factory.assert_not_called()
+        factory.assert_not_called()
+
+    def test_cloud_wav_reply_does_not_advertise_pcm_streaming(self):
+        self.server.recognizer_factory = None
+        self.server.cloud = Mock()
+        self.server.cloud.recognize.return_value = "запусти таймер"
+        wav = gateway.pcm_wav(b"\x01\x00\x02\x00")
+        connection = http.client.HTTPConnection(*self.server.server_address, timeout=4)
+        self.addCleanup(connection.close)
+        connection.request("POST", "/speech", body=wav, headers={"Content-Type": "audio/wav"})
+        with connection.getresponse() as response:
+            self.assertEqual(response.status, 200)
+            self.assertIsNone(response.getheader(gateway.STREAM_CAPABILITY_HEADER))
+            self.assertEqual(response.read().decode(), "запусти таймер")
+        self.server.cloud.recognize.assert_called_once_with(wav)
 
 
 class VoiceGatewayTest(unittest.TestCase):
@@ -190,6 +233,7 @@ class VoiceGatewayTest(unittest.TestCase):
         }).encode()
         cloud.synthesize.return_value = self.wav, 0.01
         self.handler.server.cloud = cloud
+        self.handler.server.recognizer_factory = None
         self.handler.server.llama_endpoint = None
         self.handler.headers["X-PetBox-Name"] = quote("Рыжик")
         with patch.object(gateway, "recognize") as local_recognition, patch.object(gateway, "synthesize") as local_tts:
@@ -204,6 +248,49 @@ class VoiceGatewayTest(unittest.TestCase):
         self.handler.reply.assert_called_once_with(
             self.wav, "audio/wav", "message", "ANSWER Жил маленький кот.".encode(),
         )
+
+    def test_hybrid_wav_uses_local_recognition_and_cloud_answer(self):
+        cloud = Mock()
+        cloud.chat.return_value = b'{"choices":[{"message":{"content":"Hello."}}]}'
+        cloud.synthesize.return_value = self.wav, 0.01
+        self.handler.server.cloud = cloud
+        with patch.object(gateway, "recognize", return_value="расскажи короткую сказку") as recognize:
+            self.handler.speech()
+        recognize.assert_called_once_with(self.handler.server.vosk_model,
+                                          self.handler.server.recognizer_factory, self.wav)
+        cloud.recognize.assert_not_called()
+        cloud.chat.assert_called_once()
+        cloud.synthesize.assert_called_once_with("Hello.")
+
+    def test_cloud_config_selects_recognizer_without_local_model_or_synthesizer(self):
+        config = {"listen": {"cert": "cert", "key": "key"}, "cloud": {}}
+        cloud = Mock(chat_model="cloud-chat", stt_model="cloud-stt")
+        vosk = Mock()
+        server = Mock(server_port=9443)
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(gateway, "CloudVoice", return_value=cloud), \
+                patch.object(gateway.ssl, "SSLContext"), \
+                patch.object(gateway, "VoiceServer") as server_type, \
+                patch.dict(sys.modules, vosk=vosk):
+            server_type.return_value.__enter__.return_value = server
+            config_path = Path(folder) / "gateway.json"
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            gateway.main(config_path)
+            vosk.Model.assert_not_called()
+            self.assertIsNone(server.recognizer_factory)
+            config.update(vosk_model="models/ru", cloud={"stt_backend": "vosk"})
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            gateway.main(config_path)
+            vosk.Model.assert_called_once_with(str(config_path.parent.resolve() / "models/ru"))
+            self.assertIs(server.recognizer_factory, vosk.KaldiRecognizer)
+            self.assertIs(server.vosk_model, vosk.Model.return_value)
+            self.assertIs(server.cloud, cloud)
+            self.assertIsNone(server.tts_command)
+            for invalid in ("other", None, {}):
+                config["cloud"]["stt_backend"] = invalid
+                config_path.write_text(json.dumps(config), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "cloud.stt_backend"):
+                    gateway.main(config_path)
 
     def test_device_name_validates_size_utf8_and_duplicate_header(self):
         self.assertEqual(gateway.device_name(self.handler.headers), "esp")
@@ -349,6 +436,25 @@ class VoiceGatewayTest(unittest.TestCase):
         self.handler.body.return_value += b"bad"
         with self.assertRaisesRegex(gateway.RequestError, "invalid_music_context"):
             self.handler.speech()
+
+    def test_release_question_uses_configured_hosted_search_and_voices_answer(self):
+        cloud = Mock(web_search_model="gpt-4.1-mini")
+        cloud.recognize.return_value = "найди дату выхода игры гта шесть"
+        sources = [{"title": "Издатель", "url": "https://example.com/release"}]
+        cloud.search.return_value = ("Издатель пока не объявил дату.", sources)
+        cloud.synthesize.return_value = (self.wav, 0.02)
+        self.handler.server.cloud = cloud
+        self.handler.server.recognizer_factory = None
+        self.handler.trace = {"timings": {}}
+        with patch.object(gateway, "lookup_reference") as local_search:
+            self.handler.speech()
+        cloud.search.assert_called_once_with("найди дату выхода игры гта шесть", ())
+        cloud.chat.assert_not_called()
+        local_search.assert_not_called()
+        cloud.synthesize.assert_called_once_with("Издатель пока не объявил дату.")
+        self.assertEqual(self.handler.trace["research_sources"], sources)
+        self.assertEqual(self.handler.trace["route"], "research")
+        self.assertEqual(self.handler.trace["output"], "wav")
 
     def test_research_attaches_references_without_catalog(self):
         self.music_context()

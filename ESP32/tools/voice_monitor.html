@@ -87,6 +87,7 @@
     .problem .label { color: #ffc0b7; }
     .content { white-space: pre-wrap; }
     .meta { overflow-wrap: anywhere; }
+    .sources a { color: inherit; margin-inline-end: .75rem; }
     details { width: 100%; color: var(--muted); }
     summary { width: fit-content; cursor: pointer; font-size: .88rem; }
     summary:hover { color: var(--text); }
@@ -131,13 +132,13 @@
     const roles = {system: 'Инструкция', user: 'Пользователь', assistant: 'Модель', tool: 'Инструмент'};
     const routes = {
       model: 'Ответ модели', llm: 'Ответ модели', command: 'Команда',
-      local: 'Данные PetBox', time: 'Время', weather: 'Погода', message: 'Голосовое сообщение'
+      local: 'Данные PetBox', research: 'Веб-поиск', time: 'Время', weather: 'Погода', message: 'Голосовое сообщение'
     };
     const outputs = {wav: 'WAV', text: 'текст', command: 'команда', 'audio/wav': 'WAV', 'text/plain': 'текст'};
     const formatter = new Intl.DateTimeFormat('ru', {dateStyle: 'short', timeStyle: 'medium'});
     const numbers = new Intl.NumberFormat('ru', {maximumFractionDigits: 1});
     const timings = {
-      upload_ms: 'Приём записи', recognition_ms: 'Распознавание', location_ms: 'Место прогноза', model_ms: 'Модель',
+      upload_ms: 'Приём записи', recognition_ms: 'Распознавание', location_ms: 'Место прогноза', model_ms: 'Модель', research_ms: 'Поиск',
       synthesis_ms: 'Озвучка', download_ms: 'Отправка ответа', other_ms: 'Прочее',
       total_ms: 'Всего на шлюзе'
     };
@@ -257,6 +258,22 @@
         row.append(recording);
       }
       if (answer) bubble(row, route === 'command' ? 'Команда' : 'Ответ', answer);
+      if (Array.isArray(event.research_sources)) {
+        const sources = element('p', 'meta sources');
+        for (const source of event.research_sources) {
+          const href = typeof source === 'string' ? source : source?.url;
+          if (typeof href !== 'string') continue;
+          let url;
+          try { url = new URL(href); } catch { continue; }
+          if (!['https:', 'http:'].includes(url.protocol)) continue;
+          const link = element('a', '', source?.title || url.hostname);
+          link.href = url.href;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          sources.append(link);
+        }
+        if (sources.childElementCount) row.append(sources);
+      }
       if ((output === 'text' || output === 'text/plain') && caption && caption !== answer)
         disclosure(row, 'caption', 'На экране колонки', caption);
       if (event.interrupted) {

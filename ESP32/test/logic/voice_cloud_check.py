@@ -70,6 +70,34 @@ class CloudVoiceTest(unittest.TestCase):
         self.assertEqual(path, "/v1/chat/completions")
         self.assertEqual(payload, {"model": "gpt-4o-mini", "max_completion_tokens": 128, "messages": []})
 
+    def test_hosted_web_search_uses_question_and_keeps_citations(self):
+        self.cloud.web_search_model = "gpt-4.1-mini"
+        self.server.response = (200, json.dumps({"status": "completed", "output": [
+            {"type": "web_search_call"},
+            {"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": "Релиз в мае.", "annotations": [
+                    {"type": "url_citation", "url": "https://example.com/news", "title": "Издатель"},
+                    {"type": "url_citation", "url": "javascript:alert(1)", "title": "Недопустимый адрес"},
+                ]},
+            ]},
+        ]}).encode())
+        answer, sources = self.cloud.search("Когда выйдет игра?", (("Поговорим об игре", "Давай."),))
+        self.assertEqual(answer, "Релиз в мае.")
+        self.assertEqual(sources, [{"url": "https://example.com/news", "title": "Издатель"}])
+        path, _, body = self.server.requests[-1]
+        self.assertEqual(path, "/v1/responses")
+        payload = json.loads(body)
+        self.assertEqual(payload["tools"], [{"type": "web_search"}])
+        self.assertEqual(payload["tool_choice"], "required")
+        self.assertEqual(payload["input"][-1], {"role": "user", "content": "Когда выйдет игра?"})
+        self.assertFalse(payload["store"])
+        self.assertEqual(self.connection.call_args.kwargs["timeout"], voice_cloud.SEARCH_TIMEOUT_SECONDS)
+
+    def test_hosted_web_search_rejects_incomplete_output(self):
+        self.server.response = (200, b'{"status":"incomplete","output":[]}')
+        with self.assertRaisesRegex(RequestError, "^web_search_failed$"):
+            self.cloud.search("контрольный запрос")
+
     def test_synthesis_converts_pcm_for_board(self):
         self.server.response = (200, struct.pack("<hhh", 300, 600, 900) * 5)
         audio, duration = self.cloud.synthesize("Привет")

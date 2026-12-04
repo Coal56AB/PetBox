@@ -21,6 +21,11 @@ RESEARCH_PREFIX = re.compile(
     r"|погугли(?:те)?\s+",
     re.IGNORECASE,
 )
+RELEASE_PREFIX = re.compile(
+    r"(?:(?:найди|найдите|поищи|поищите|проверь|проверьте)\s+)?"
+    r"(?:дат[ау] (?:выхода|релиза)|когда (?:выйдет|выходит|вышл[аои]))\b",
+    re.IGNORECASE,
+)
 DEFINITION_PREFIX = re.compile(r"^(?:что такое|кто такой|кто такая|кто такие)\s+", re.IGNORECASE)
 
 
@@ -32,6 +37,8 @@ def research_intent(text):
             text = text[len(prefix):]
             break
     match = RESEARCH_PREFIX.match(text)
+    if not match:
+        match = RELEASE_PREFIX.match(text)
     if not match:
         return None
     query = text[match.end():].strip(" ,:?!.")
