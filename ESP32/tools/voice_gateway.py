@@ -37,7 +37,7 @@ CAPTURE_MAX_BYTES = CAPTURE_MAX_FRAMES * 2 + 1024
 STREAM_MEDIA = "application/vnd.petbox.pcm"
 STREAM_PROBE_MEDIA = "application/vnd.petbox.voice-probe"
 STREAM_CAPABILITY_HEADER = "X-PetBox-Voice-Stream"
-STREAM_MAX_CHUNK_BYTES = 8192
+STREAM_READ_BYTES = 8192
 STREAM_MAX_SECONDS = 180
 STREAM_MAX_CHUNKS = STREAM_MAX_SECONDS * 200
 STREAM_TEXT_CHARS = 24000
@@ -593,31 +593,53 @@ class SpeechHandler(BaseHTTPRequestHandler):
 
     def pcm_chunks(self, context_size):
         deadline = time.monotonic() + STREAM_MAX_SECONDS + 5
-        size_total = 0
+        total = 0
+        catalog = bytearray()
+        pending = bytearray()
+        limit = context_size + WAV_RATE * 2 * STREAM_MAX_SECONDS
         for index in range(STREAM_MAX_CHUNKS + 1):
             line = bytearray()
-            while len(line) < 6 and not line.endswith(b"\n"):
+            while len(line) < 10 and not line.endswith(b"\n"):
                 line.extend(self.read_stream_bytes(1, deadline))
-            if not re.fullmatch(rb"[0-9A-Fa-f]{1,4}\r\n", line):
+            if not re.fullmatch(rb"[0-9A-Fa-f]{1,8}\r\n", line):
                 fail(400, "invalid_speech_chunk")
             size = int(line[:-2], 16)
-            context = index == 0 and context_size
-            if (context and size != context_size) or size > STREAM_MAX_CHUNK_BYTES or (not context and size % 2):
-                fail(400, "invalid_speech_chunk")
-            if size and (index == STREAM_MAX_CHUNKS or size_total + size > WAV_RATE * 2 * STREAM_MAX_SECONDS):
+            if size and (index == STREAM_MAX_CHUNKS or total + size > limit):
                 fail(413, "speech_stream_too_long")
-            packet = self.read_stream_bytes(size + 2, deadline)
-            if packet[-2:] != b"\r\n":
-                fail(400, "invalid_speech_chunk")
+            total += size
+            left = size
+            while True:
+                part = min(left, STREAM_READ_BYTES)
+                left -= part
+                packet = self.read_stream_bytes(part + (0 if left else 2), deadline)
+                if not left:
+                    if packet[-2:] != b"\r\n":
+                        fail(400, "invalid_speech_chunk")
+                    del packet[-2:]
+                # Прокси может объединять и делить HTTP-блоки без изменения тела.
+                if len(catalog) < context_size:
+                    prefix = min(len(packet), context_size - len(catalog))
+                    catalog.extend(packet[:prefix])
+                    del packet[:prefix]
+                    if len(catalog) == context_size:
+                        yield bytes(catalog)
+                if packet:
+                    packet[:0] = pending
+                    pending = packet[-1:] if len(packet) % 2 else bytearray()
+                    if pending:
+                        del packet[-1:]
+                    if packet:
+                        yield bytes(packet)
+                if not left:
+                    break
             if not size:
-                if not size_total:
+                if total <= context_size:
                     fail(400, "empty_body")
+                if pending:
+                    fail(400, "invalid_speech_chunk")
                 self.recording_finished_at = time.monotonic()
                 self.connection.settimeout(REQUEST_IDLE_SECONDS)
                 return
-            if not context:
-                size_total += size
-            yield bytes(packet[:-2])
 
     def recognize_stream(self, monitor, chunks):
         gigaam = getattr(self.server, "gigaam", None)

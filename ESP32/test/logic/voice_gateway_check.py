@@ -290,7 +290,7 @@ class SpeechStreamTest(unittest.TestCase):
             self.assertEqual(sound.readframes(2), b"\x01\x00\x02\x00")
 
     def test_bad_framing_never_feeds_recognizer(self):
-        for body in (b"3\r\nabc\r\n0\r\n\r\n", b"4\r\nabcdxx", b"4;x\r\nabcd\r\n", b"0\r\nx\r\n"):
+        for body in (b"4\r\nabcdxx", b"4;x\r\nabcd\r\n", b"0\r\nx\r\n"):
             with self.subTest(body=body):
                 link = self.request()
                 link.sendall(body)
@@ -298,6 +298,30 @@ class SpeechStreamTest(unittest.TestCase):
                 self.assertEqual(response.status, 400)
                 self.assertEqual(json.loads(payload)["error"], "invalid_speech_chunk")
         self.assertEqual(self.chunks, [])
+
+    def test_stream_can_reframe_the_catalog_and_pcm_samples(self):
+        catalog = b"23;0;0;0\nFirst\0Second\0"
+        pcm = b"\x01\x00\x02\x00" * 2500
+        header = f"X-PetBox-Music-Context: {len(catalog)}\r\n".encode()
+        link = self.request(header)
+        parts = (catalog[:7], catalog[7:] + pcm[:3], pcm[3:])
+        link.sendall(b"".join(f"{len(part):x}\r\n".encode() + part + b"\r\n" for part in parts))
+        self.assertTrue(self.started_recognition.wait(2))
+        link.sendall(b"0\r\n\r\n")
+        response, payload = self.response(link)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(payload.decode(), "запусти таймер")
+        self.assertEqual(b"".join(self.chunks), pcm)
+        self.assertTrue(all(len(chunk) % 2 == 0 for chunk in self.chunks))
+
+    def test_half_sample_at_end_does_not_finalize_recognition(self):
+        link = self.request()
+        link.sendall(b"3\r\nabc\r\n0\r\n\r\n")
+        response, payload = self.response(link)
+        self.assertEqual(response.status, 400)
+        self.assertEqual(json.loads(payload)["error"], "invalid_speech_chunk")
+        self.assertEqual(self.chunks, [b"ab"])
+        self.server.recognizer_factory.return_value.FinalResult.assert_not_called()
 
     def test_conflicting_length_and_cloud_have_early_errors(self):
         response, payload = self.response(self.request(b"Content-Length: 1\r\n"))
