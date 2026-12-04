@@ -1118,22 +1118,6 @@ static void StopMusic(void)
         state.error = false;
 }
 
-/* Курсор на паузе меняется без возобновления звука. */
-static void SeekMusic(int seconds)
-{
-    bool paused = state.music_paused;
-    if ((!paused && state.mode != AUDIO_MUSIC) || !seconds)
-        return;
-    MusicSource_t *source = paused ? &paused_music.source : &music;
-    if (source->radio)
-        return;
-    if (source->wav) {
-        if (!WavSource_Seek(source->wav, seconds)) {
-            StopMusic();
-            state.error = true;
-        }
-    } else if (source->mp3) {
-        if (Mp3Source_CanSeek(source->mp3))
 /* Сетевой выбор ждёт освобождения тракта и использует штатный MP3-плеер. */
 static void PollHostedMusic(void)
 {
@@ -1151,6 +1135,22 @@ static void PollHostedMusic(void)
     strlcpy(state.title, command.title, sizeof(state.title));
 }
 
+/* Курсор на паузе меняется без возобновления звука. */
+static void SeekMusic(int seconds)
+{
+    bool paused = state.music_paused;
+    if ((!paused && state.mode != AUDIO_MUSIC) || !seconds)
+        return;
+    MusicSource_t *source = paused ? &paused_music.source : &music;
+    if (source->radio)
+        return;
+    if (source->wav) {
+        if (!WavSource_Seek(source->wav, seconds)) {
+            StopMusic();
+            state.error = true;
+        }
+    } else if (source->mp3) {
+        if (Mp3Source_CanSeek(source->mp3))
             state.error = !Mp3Source_Seek(source->mp3, seconds);
     } else {
         uint32_t *frame = paused ? &paused_music.position : &position;
@@ -2124,6 +2124,29 @@ static void LoadSpeechConfig(void)
     state.speech_gateway = speech_ca || (stat(ca_path, &status) != 0 && errno == ENOENT);
 }
 
+/* Одноразово читает адрес и отдельный секрет устройства с карты. */
+static void LoadHostedMusicConfig(void)
+{
+    FILE *file = fopen("/sd/MUSIC.URL", "rb");
+    if (!file)
+        return;
+    char url[256]; // Адрес управляющего ресурса UTF-8 по позиции байта
+    bool valid = ReadMediaUrl(file, url, sizeof(url));
+    fclose(file);
+    if (!valid)
+        return;
+    char *key = ReadServiceConfig("/sd/MUSIC.KEY", 130);
+    if (!key)
+        return;
+    size_t length = strlen(key);
+    while (length && (key[length - 1] == '\r' || key[length - 1] == '\n'))
+        key[--length] = 0;
+    char *ca = ReadServiceConfig("/sd/MUSIC.CRT", SPEECH_GATEWAY_CA_BYTES);
+    if (!HostedMusic_Start(url, key, ca))
+        heap_caps_free(ca);
+    heap_caps_free(key);
+}
+
 static void AudioTask(void *context)
 {
     state.card = Board_MountCard();
@@ -2151,6 +2174,9 @@ static void AudioTask(void *context)
         return;
     }
 
+    if (state.card)
+        LoadHostedMusicConfig();
+
     unsigned ring_frame = 0;
     bool wake_ready = state.speech_gateway && WakeWord_Init(); // Модель нужна только с настроенным шлюзом
     bool wake_listening = false; // Предыдущий блок доступен детектору непрерывно
@@ -2172,6 +2198,8 @@ static void AudioTask(void *context)
         Request_t request;
         while (xQueueReceive(requests, &request, 0))
             Command(request);
+        if (!PlaybackBlocked())
+            PollHostedMusic();
         bool stop_personal = atomic_exchange_explicit(&personal_stop, false, memory_order_acquire);
         if (state.personal_playing && (stop_personal || !PersonalAvailableNow()))
             Stop();
@@ -2190,29 +2218,6 @@ static void AudioTask(void *context)
         if (BackupIo_Poll(state.card, AudioIdle() && !cue_left && !alarm_left))
             quiet_until = Now() + 350000;
         ApplyPetState();
-/* Одноразово читает адрес и отдельный секрет устройства с карты. */
-static void LoadHostedMusicConfig(void)
-{
-    FILE *file = fopen("/sd/MUSIC.URL", "rb");
-    if (!file)
-        return;
-    char url[256]; // Адрес управляющего ресурса UTF-8 по позиции байта
-    bool valid = ReadMediaUrl(file, url, sizeof(url));
-    fclose(file);
-    if (!valid)
-        return;
-    char *key = ReadServiceConfig("/sd/MUSIC.KEY", 130);
-    if (!key)
-        return;
-    size_t length = strlen(key);
-    while (length && (key[length - 1] == '\r' || key[length - 1] == '\n'))
-        key[--length] = 0;
-    char *ca = ReadServiceConfig("/sd/MUSIC.CRT", SPEECH_GATEWAY_CA_BYTES);
-    if (!HostedMusic_Start(url, key, ca))
-        heap_caps_free(ca);
-    heap_caps_free(key);
-}
-
         unsigned ring_level = atomic_load_explicit(&ring_volume, memory_order_relaxed);
         bool timer_signal = alarm_left || (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER);
         bool ringing = ring_level && !timer_signal;
@@ -2239,8 +2244,6 @@ static void LoadHostedMusicConfig(void)
             if (wake_listening)
                 WakeWord_Reset();
             wake_listening = false;
-    if (state.card)
-        LoadHostedMusicConfig();
             state.error = true;
             state.locating = false;
             state.signal_ms = 0;
@@ -2263,8 +2266,6 @@ static void LoadHostedMusicConfig(void)
             atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
         if (wake_listening && !listen_wake)
             WakeWord_Reset();
-        if (!PlaybackBlocked())
-            PollHostedMusic();
         wake_listening = listen_wake;
         if (state.mode == AUDIO_QUIET || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH) {
             for (unsigned index = 0; index < BLOCK; ++index)
