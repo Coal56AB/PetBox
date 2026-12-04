@@ -751,11 +751,11 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertEqual(history, ())
         updated, history, response = self.request("продолжение", first, audio=False)
         self.assertEqual(updated, first)
-        self.assertEqual(history, ((long_text[:512], "Первый"),))
+        self.assertEqual(history, ((long_text, "Первый"),))
         self.assertEqual(response, ("ANSWER Ответ".encode(), "text/plain; charset=utf-8", "message"))
         same, history, _ = self.request("ещё вопрос", first)
         self.assertEqual(same, first)
-        self.assertEqual(history, ((long_text[:512], "Первый"), ("продолжение", "Ответ")))
+        self.assertEqual(history, ((long_text, "Первый"), ("продолжение", "Ответ")))
         _, history, _ = self.request("четвёртый вопрос", first)
         self.assertEqual(history, (("продолжение", "Ответ"), ("ещё вопрос", "Ответ")))
         _, history, _ = self.request("продолжить второй", second)
@@ -764,6 +764,16 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertIsNone(token)
         self.assertEqual(history, ())
         self.assertEqual(len(self.handler.server.conversations.active), 2)
+
+    def test_followup_keeps_the_end_of_an_overlong_question(self):
+        long_text = "Вопрос о коробке. " + "середина " * 220 + "Код в конце — синий маяк."
+        token, _, _ = self.request(long_text, "new", answer="Запомнила")
+        _, history, _ = self.request("Какой был код?", token)
+        previous, answer = history[0]
+        self.assertEqual(answer, "Запомнила")
+        self.assertTrue(previous.startswith("Вопрос о коробке. "))
+        self.assertTrue(previous.endswith("Код в конце — синий маяк."))
+        self.assertLessEqual(len(previous), gateway.CONVERSATION_INPUT_CHARS)
 
     def test_unknown_expired_and_least_recent_tokens_start_fresh(self):
         unknown = "a" * 32

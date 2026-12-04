@@ -54,7 +54,7 @@ VOICE_STATE_HEADER = "X-PetBox-Voice-State"
 CONVERSATION_TTL_SECONDS = 120
 CONVERSATION_LIMIT = 8
 CONVERSATION_TURNS = 2
-CONVERSATION_INPUT_CHARS = 512
+CONVERSATION_INPUT_CHARS = 1536
 CONVERSATION_TOKEN = re.compile(r"[0-9a-f]{32}")
 DEVICE_KEY = re.compile(r"[A-Za-z0-9._~-]{32,128}")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
@@ -405,7 +405,19 @@ class Conversations:
         self.expire(now)
         # Успешный ответ продлевает срок и переносит диалог в конец очереди.
         self.active.pop(token, None)
-        turn = (text[:CONVERSATION_INPUT_CHARS], answer)
+        if len(text) > CONVERSATION_INPUT_CHARS:
+            # В начале пользователь задаёт тему, в конце формулирует вопрос или уточнение.
+            separator = " ... "
+            start_limit = CONVERSATION_INPUT_CHARS // 3
+            end_limit = CONVERSATION_INPUT_CHARS - start_limit - len(separator)
+            start = text[:start_limit]
+            end = text[-end_limit:]
+            if not text[start_limit].isspace():
+                start = start.rpartition(" ")[0] or start
+            if not text[-end_limit - 1].isspace():
+                end = end.partition(" ")[2] or end
+            text = start.rstrip() + separator + end.lstrip()
+        turn = (text, answer)
         self.active[token] = (now + CONVERSATION_TTL_SECONDS, (*history, turn)[-CONVERSATION_TURNS:])
         if len(self.active) > CONVERSATION_LIMIT:
             self.active.popitem(last=False)
