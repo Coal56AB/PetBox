@@ -253,7 +253,7 @@
         player.controls = true;
         player.preload = 'none';
         player.src = '/audio/' + event.id;
-        const label = event.recording_truncated ? 'Что услышал микрофон (первые 20 с)' : 'Что услышал микрофон';
+        const label = event.interrupted_phase === 'upload' ? 'Что услышал микрофон до обрыва' : 'Что услышал микрофон';
         recording.append(element('summary', '', label), player);
         row.append(recording);
       }

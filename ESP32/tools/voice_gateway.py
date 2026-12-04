@@ -39,7 +39,6 @@ STREAM_CAPABILITY_HEADER = "X-PetBox-Voice-Stream"
 STREAM_MAX_CHUNK_BYTES = 8192
 STREAM_MAX_SECONDS = 180
 STREAM_MAX_CHUNKS = STREAM_MAX_SECONDS * 200
-STREAM_RECORD_BYTES = WAV_RATE * 20 * 2
 STREAM_TEXT_CHARS = 24000
 REQUEST_IDLE_SECONDS = 3
 STREAM_IDLE_SECONDS = 6
@@ -626,8 +625,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
             recognition_time += time.monotonic() - turn
             for pcm in chunks:
                 byte_count += len(pcm)
-                if recording is not None and len(recording) < STREAM_RECORD_BYTES:
-                    recording.extend(pcm[:STREAM_RECORD_BYTES - len(recording)])
+                if recording is not None:
+                    recording.extend(pcm)
                 turn = time.monotonic()
                 if gigaam is not None:
                     append(recognizer.feed(pcm))
@@ -644,10 +643,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
                 self.trace["timings"]["upload_ms"] = round((time.monotonic() - started - recognition_time) * 1000)
                 self.trace["timings"]["recognition_ms"] = round(recognition_time * 1000)
             self.trace_update(request_bytes=byte_count)
-        if recording:
-            monitor.capture(self.trace, pcm_wav(recording))
-            if len(recording) < byte_count:
-                self.trace_update(recording_truncated=True)
+            if recording:
+                monitor.capture(self.trace, pcm_wav(recording))
         return " ".join(parts)
 
     def write_response(self, status, payload, media, headers):
@@ -898,7 +895,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
                 self.send_payload(error.status, payload, "application/json; charset=utf-8")
         except OSError:
             # Колонка могла закрыть соединение при отмене запроса.
-            self.trace_update(error="connection_closed", interrupted=True)
+            phase = "upload" if self.recording_finished_at is None else "download"
+            self.trace_update(error="connection_closed", interrupted=True, interrupted_phase=phase)
         finally:
             if monitor is not None:
                 total_ms = round((time.monotonic() - started) * 1000)

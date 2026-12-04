@@ -175,33 +175,23 @@ class SpeechStreamTest(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(payload.decode(), "запусти таймер")
 
-    def test_stream_keeps_only_prefix_for_monitor(self):
-        link = self.request()
-        with patch.object(gateway, "STREAM_RECORD_BYTES", 4):
-            link.sendall(b"4\r\n\x01\x00\x02\x00\r\n4\r\n\x03\x00\x04\x00\r\n0\r\n\r\n")
-            self.assertEqual(self.response(link)[0].status, 200)
-        self.server.shutdown()
-        self.worker.join()
-        with wave.open(io.BytesIO(self.server.monitor.recording(1)), "rb") as sound:
-            self.assertEqual(sound.readframes(8), b"\x01\x00\x02\x00")
-        event = self.server.monitor.snapshot()["events"][0]
-        self.assertTrue(event["recording_truncated"])
-        self.assertEqual(event["request_bytes"], 8)
-
     def test_stream_accepts_more_than_wav_limit(self):
         link = self.request()
         pcm = b"\x00\x00" * gateway.WAV_RATE
+        tail = b"\x2a\x00" * 800
         for _ in range(22):
             for offset in range(0, len(pcm), 8000):
                 chunk = pcm[offset:offset + 8000]
                 link.sendall(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
-        link.sendall(b"0\r\n\r\n")
+        link.sendall(f"{len(tail):x}\r\n".encode() + tail + b"\r\n0\r\n\r\n")
         self.assertEqual(self.response(link)[0].status, 200)
         self.server.shutdown()
         self.worker.join()
-        self.assertEqual(sum(map(len, self.chunks)), 22 * len(pcm))
+        self.assertEqual(sum(map(len, self.chunks)), 22 * len(pcm) + len(tail))
         with wave.open(io.BytesIO(self.server.monitor.recording(1)), "rb") as sound:
-            self.assertEqual(sound.getnframes(), 20 * gateway.WAV_RATE)
+            self.assertEqual(sound.getnframes(), 22 * gateway.WAV_RATE + 800)
+            sound.setpos(22 * gateway.WAV_RATE)
+            self.assertEqual(sound.readframes(800), tail)
 
     def test_stream_incomplete_body_does_not_finalize(self):
         link = self.request()
@@ -212,6 +202,10 @@ class SpeechStreamTest(unittest.TestCase):
         self.assertEqual(response.status, 400)
         self.assertEqual(json.loads(payload)["error"], "incomplete_body")
         self.server.recognizer_factory.return_value.FinalResult.assert_not_called()
+        self.server.shutdown()
+        self.worker.join()
+        with wave.open(io.BytesIO(self.server.monitor.recording(1)), "rb") as sound:
+            self.assertEqual(sound.readframes(2), b"\x01\x00\x02\x00")
 
     def test_bad_framing_never_feeds_recognizer(self):
         for body in (b"3\r\nabc\r\n0\r\n\r\n", b"4\r\nabcdxx", b"4;x\r\nabcd\r\n", b"0\r\nx\r\n"):
@@ -816,6 +810,17 @@ class VoiceGatewayTest(unittest.TestCase):
             response = client.getresponse()
             self.assertEqual((response.status, response.getheader("Content-Type"), response.read()),
                              (200, "audio/wav", self.wav))
+            for header, expected, bounds in (("bytes=46-71", self.wav[46:72], (46, 71)),
+                                             ("bytes=-16", self.wav[-16:], (len(self.wav) - 16, len(self.wav) - 1)),
+                                             ("bytes=46-", self.wav[46:], (46, len(self.wav) - 1))):
+                client.request("GET", "/audio/2", headers={"Range": header})
+                part = client.getresponse()
+                self.assertEqual((part.status, part.read()), (206, expected))
+                self.assertEqual(part.getheader("Content-Range"), f"bytes {bounds[0]}-{bounds[1]}/{len(self.wav)}")
+            client.request("GET", "/audio/2", headers={"Range": f"bytes={len(self.wav)}-"})
+            error = client.getresponse()
+            self.assertEqual((error.status, error.read()), (416, b""))
+            self.assertEqual(error.getheader("Content-Range"), f"bytes */{len(self.wav)}")
             client.close()
         finally:
             server.shutdown()

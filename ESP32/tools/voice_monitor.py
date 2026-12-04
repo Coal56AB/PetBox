@@ -89,6 +89,19 @@ class VoiceMonitor:
         return {"events": events, "model": self.model, "status": status}
 
 
+def audio_range(value, size):
+    match = re.fullmatch(r"bytes=([0-9]{0,16})-([0-9]{0,16})", value)
+    if not match:
+        return None
+    first, last = match.groups()
+    if not first:
+        suffix = int(last) if last else 0
+        return (max(0, size - suffix), size - 1) if suffix else None
+    start = int(first)
+    end = min(int(last), size - 1) if last else size - 1
+    return (start, end) if start <= end else None
+
+
 class MonitorHandler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -115,14 +128,33 @@ class MonitorHandler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             media = "audio/wav"
-        self.send_response(200)
+        selected = memoryview(content)
+        status = 200
+        span = None
+        ranges = self.headers.get_all("Range", []) if media == "audio/wav" else []
+        if ranges:
+            span = audio_range(ranges[0], len(content)) if len(ranges) == 1 else None
+            if span is None:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{len(content)}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            start, end = span
+            selected = selected[start:end + 1]
+            status = 206
+        self.send_response(status)
         self.send_header("Content-Type", media)
-        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Content-Length", str(len(selected)))
+        if media == "audio/wav":
+            self.send_header("Accept-Ranges", "bytes")
+        if span is not None:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(content)}")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
-        self.wfile.write(content)
+        self.wfile.write(selected)
 
 
 def start_monitor(port, monitor):
