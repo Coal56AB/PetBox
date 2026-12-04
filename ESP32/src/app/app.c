@@ -4,6 +4,7 @@
 #include <math.h>
 #include <string.h>
 #include "input/gesture.h"
+#include "network/network.h"
 #include "network/network_clock.h"
 #include "network/message_service.h"
 #include "network/speech_gateway.h"
@@ -488,6 +489,7 @@ bool App_BeginWakeSpeech(App_t *app, bool first_question)
     app->speech_answer[0] = 0;
     app->speech_report = SPEECH_STATUS_IDLE;
     app->speech_auto_send = true;
+    app->speech_clock_until_ms = 0;
     return true;
 }
 
@@ -499,6 +501,24 @@ bool App_CanSendSpeech(const App_t *app)
     return app->audio.speech_gateway && app->audio.speech_status == SPEECH_STATUS_READY && !app->audio.speech_playing &&
         (status == SPEECH_STATUS_READY || status == SPEECH_STATUS_GATEWAY_ERROR || status == SPEECH_STATUS_OFFLINE ||
             status == SPEECH_STATUS_SYNC_TIME || status == SPEECH_STATUS_TIMEOUT);
+}
+
+/* Готовая автоматическая реплика ждёт подтверждения UTC только при действующем Wi-Fi. */
+static bool AutoSpeechReady(App_t *app)
+{
+    enum { WAIT_FOR_CLOCK_MS = 16000 }; // Срок ожидания UTC после окончания записи, мс
+    time_t utc;
+    uint32_t serial;
+    if (NetworkClock_Now(&utc, &serial))
+        return true;
+    NetworkStatus_t network;
+    Network_Status(&network);
+    if (network.phase != NETWORK_ONLINE)
+        return true;
+    int64_t now = App_Now();
+    if (!app->speech_clock_until_ms)
+        app->speech_clock_until_ms = now + WAIT_FOR_CLOCK_MS;
+    return now >= app->speech_clock_until_ms;
 }
 
 void App_SendSpeech(App_t *app)
@@ -881,7 +901,7 @@ void App_Update(App_t *app, bool face_visible)
     UpdateSpeech(app);
     if (app->speech_auto_send) {
         SpeechStatus_t status = App_SpeechStatus(app);
-        if (App_CanSendSpeech(app)) {
+        if (App_CanSendSpeech(app) && AutoSpeechReady(app)) {
             app->speech_auto_send = false;
             App_SendSpeech(app);
         }

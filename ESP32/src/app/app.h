@@ -21,6 +21,7 @@ typedef struct {
     SpeechMessageKind_t speech_reply_kind; // Тип принятого ответа
     bool speech_pending;       // Ответ еще может исполнить команду
     bool speech_auto_send;     // Слово активации разрешило отправку одного вопроса
+    int64_t speech_clock_until_ms; // Монотонный предел ожидания сетевых часов перед автоотправкой, мс
     Messages_t messages;       // Текущие метаданные личных сообщений
     SpeechMessageKind_t message_notice; // Самая свежая ожидающая реакция
     bool message_notice_handled; // Звуковое уведомление обработано в утилите
