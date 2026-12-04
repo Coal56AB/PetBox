@@ -1772,7 +1772,7 @@ void Ui_Update(void)
         AlarmScreen_Notice();
         was_ringing = ringing;
     }
-    if (Audio_TakeWake() && Ui_FaceVisible() && !ringing && !app->finished && App_BeginWakeSpeech(app)) {
+    if (Audio_TakeWake() && Ui_FaceVisible() && !ringing && !app->finished && App_BeginWakeSpeech(app, true)) {
         speech_return = FACE;
         target = SPEECH_PAGE;
         wake_speech = true;
@@ -1789,7 +1789,7 @@ void Ui_Update(void)
         else if (!wake_next_ms)
             wake_next_ms = now + (followup ? 450 : 1600);
         else if (now >= wake_next_ms) {
-            if (followup && App_BeginWakeSpeech(app))
+            if (followup && App_BeginWakeSpeech(app, false))
                 wake_next_ms = 0;
             else {
                 wake_finished = status == SPEECH_STATUS_ANSWER || status == SPEECH_STATUS_APPLIED ||

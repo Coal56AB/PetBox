@@ -109,7 +109,7 @@ bool App_SelectTrack(const App_t *app, unsigned number);
 void App_SeekMusic(const App_t *app, int seconds);
 /* Явные действия на экране ручного голосового ввода. */
 void App_ToggleSpeech(App_t *app);
-bool App_BeginWakeSpeech(App_t *app);
+bool App_BeginWakeSpeech(App_t *app, bool first_question);
 void App_FinishWakeSpeech(App_t *app);
 void App_SendSpeech(App_t *app);
 MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry);

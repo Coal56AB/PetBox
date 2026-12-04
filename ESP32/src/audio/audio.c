@@ -46,6 +46,7 @@ enum { PET_MUTED = -1, PET_EVENT_MAX_US = 180000, PET_GAP_US = 220000 };
 enum { PRESS_LOOKAHEAD_BLOCKS = 3 };
 enum { REPLAY_UNITY = 256, REPLAY_LIMIT = 8, REPLAY_TARGET = 15000 };
 enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3, CUE_FRAMES = RATE / 10 };
+enum { WAKE_CUE_FRAMES = RATE * 12 / 100, WAKE_CUE_TAIL_US = 60000 };
 enum { PERSONAL_NOTE_BYTES = 360, PERSONAL_AUDIO_FRAMES = RATE * 60 };
 typedef struct {
     AudioCommand_t command; // Операция рабочего потока
@@ -109,6 +110,7 @@ static bool last_in_ram;
 static unsigned last_recorded_ms;
 static unsigned alarm_left;
 static unsigned cue_left;
+static unsigned wake_cue_left; // Отсчёты оставшейся ноты активации
 static int cue_volume;
 static atomic_uint ring_volume;
 static FILE *stream;
@@ -339,6 +341,7 @@ static void Stop(void)
     if (state.mode != AUDIO_QUIET && state.mode != AUDIO_RECORD && state.mode != AUDIO_SPEECH)
         quiet_until = Now() + 350000;
     alarm_left = 0;
+    wake_cue_left = 0;
     voice = (PetVoice_t){0};
     pending_wink = false;
     replay_peak = 0;
@@ -785,7 +788,7 @@ static void RequestPet(Sound_t effect, int64_t queued_us)
 }
 
 /* Касание открывает одну ограниченную сессию в тихом тракте. */
-static void StartSpeech(bool wake)
+static void StartSpeech(bool wake, bool announce)
 {
     if (state.speech_playing || state.speech_reply)
         Stop();
@@ -810,6 +813,7 @@ static void StartSpeech(bool wake)
         speech_after_us = quiet_until;
     speech_overruns = codec.rx_overruns;
     cue_left = 0;
+    wake_cue_left = announce ? WAKE_CUE_FRAMES : 0;
     state.error = false;
     state.speech_status = SPEECH_STATUS_WAITING;
     state.mode = AUDIO_SPEECH;
@@ -1269,7 +1273,7 @@ static void Command(Request_t request)
         return;
     case AUDIO_SPEECH_START:
     case AUDIO_SPEECH_WAKE:
-        StartSpeech(request.command == AUDIO_SPEECH_WAKE);
+        StartSpeech(request.command == AUDIO_SPEECH_WAKE, request.command == AUDIO_SPEECH_WAKE && request.value);
         return;
     case AUDIO_SPEECH_REPLAY:
         ReplaySpeech();
@@ -1385,6 +1389,9 @@ static bool WritePlayback(const int16_t *samples, bool track_output)
         int32_t sample = samples ? (int32_t)samples[index] * volume / 100 : 0;
         if (cue_left)
             sample += (int32_t)Tone(SOUND_TIMER, CUE_FRAMES - cue_left + index, CUE_FRAMES * 3) * cue_volume / 100;
+        if (wake_cue_left)
+            sample += (int32_t)Tone(SOUND_TIMER, WAKE_CUE_FRAMES - wake_cue_left + index, WAKE_CUE_FRAMES * 3) *
+                volume * 65 / 10000;
         if (sample > INT16_MAX)
             sample = INT16_MAX;
         if (sample < INT16_MIN)
@@ -1394,6 +1401,8 @@ static bool WritePlayback(const int16_t *samples, bool track_output)
     }
     if (cue_left)
         cue_left -= BLOCK;
+    if (wake_cue_left)
+        wake_cue_left -= BLOCK;
     return track_output ? Codec_WriteMarked(&codec, output) : Codec_Write(&codec, output);
 }
 
@@ -1987,7 +1996,11 @@ static void AudioTask(void *context)
             if (wake_listening && WakeWord_Feed(mono, BLOCK))
                 atomic_store_explicit(&wake_detected, true, memory_order_release);
             Analyze(block, state.mode == AUDIO_QUIET && !ringing && !cue);
-            if (state.mode == AUDIO_SPEECH)
+            if (wake_cue_left) {
+                state.error = !WritePlayback(NULL, false);
+                speech_after_us = Now() + WAKE_CUE_TAIL_US;
+            }
+            else if (state.mode == AUDIO_SPEECH)
                 CaptureSpeech(block);
             if (cue) {
                 state.error = !WritePlayback(NULL, false);

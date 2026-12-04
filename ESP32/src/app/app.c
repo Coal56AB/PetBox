@@ -472,12 +472,12 @@ void App_ToggleSpeech(App_t *app)
 }
 
 /* Голосовая активация открывает штатный захват и разрешает одну отправку. */
-bool App_BeginWakeSpeech(App_t *app)
+bool App_BeginWakeSpeech(App_t *app, bool first_question)
 {
     if (!app->audio.speech_gateway || app->audio.mode != AUDIO_QUIET ||
         app->audio.speech_status == SPEECH_STATUS_READY || app->speech_pending ||
         app->message_composing || app->alarms.ringing || !PetSounds(app) ||
-        !Audio_Command(AUDIO_SPEECH_WAKE, 0))
+        !Audio_Command(AUDIO_SPEECH_WAKE, first_question))
         return false;
     Pet_React(&app->pet, PET_WAKE, App_Now(), true);
     app->speech_kind = SPEECH_MESSAGE_AUTO;
@@ -682,8 +682,7 @@ static void UpdateSpeech(App_t *app)
             }
         }
         else if (response.audio) {
-            const char *answer = VoiceCommand_Answer(response.text);
-            strlcpy(app->speech_answer, answer ? answer : "", sizeof(app->speech_answer));
+            app->speech_answer[0] = 0;
             app->speech_report = SPEECH_STATUS_ANSWER;
         }
         else {
