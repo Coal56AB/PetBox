@@ -116,6 +116,8 @@ static uint32_t streaming_speech; // Аудиозадача ещё переда�
 #ifdef MUSIC_VOICE_ENABLED
 enum { MUSIC_VOICE_BLOCKS = 400, MUSIC_VOICE_TAIL_BLOCKS = 55 }; // Захват команды и хвост тишины, блоки по 10 мс
 static bool music_listener; // Состояние опорного канала во время музыки
+enum { MUSIC_VOICE_MIC_DELAY = 64 }; // Отсчёты микрофона между DMA и входом AEC, 4 мс
+static int16_t music_voice_history[MUSIC_VOICE_MIC_DELAY];
 static bool music_aligned; // Непрерывная опора проходит в фильтр
 static int16_t *music_phrase; // Выделенная очищенная реплика
 static unsigned music_phrase_blocks, music_phrase_tail; // Позиция записи и тихий хвост, блоки
@@ -1847,8 +1849,13 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled)
     int16_t microphone[BLOCK], reference[BLOCK];
     bool aligned = Codec_EchoReference(&codec, stamp, reference);
     if (aligned) {
-        for (unsigned index = 0; index < BLOCK; ++index)
-            microphone[index] = input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT];
+        /* Запас по задержке удерживает опорный сигнал перед эхом микрофона. */
+        for (unsigned index = 0; index < MUSIC_VOICE_MIC_DELAY; ++index)
+            microphone[index] = music_aligned ? music_voice_history[index] : 0;
+        for (unsigned index = MUSIC_VOICE_MIC_DELAY; index < BLOCK; ++index)
+            microphone[index] = input[(index - MUSIC_VOICE_MIC_DELAY) * MIC_FRAME_WORDS + MIC_FIRST_SLOT];
+        for (unsigned index = 0; index < MUSIC_VOICE_MIC_DELAY; ++index)
+            music_voice_history[index] = input[(BLOCK - MUSIC_VOICE_MIC_DELAY + index) * MIC_FRAME_WORDS + MIC_FIRST_SLOT];
         aligned = SpeechInterrupt_Feed(microphone, reference);
     }
     if (!aligned) {
