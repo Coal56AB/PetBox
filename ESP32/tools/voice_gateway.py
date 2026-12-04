@@ -41,7 +41,8 @@ STREAM_MAX_SECONDS = 180
 STREAM_MAX_CHUNKS = STREAM_MAX_SECONDS * 200
 STREAM_RECORD_BYTES = WAV_RATE * 20 * 2
 STREAM_TEXT_CHARS = 24000
-STREAM_IDLE_SECONDS = 3
+REQUEST_IDLE_SECONDS = 3
+STREAM_IDLE_SECONDS = 6
 REPLY_MAX_FRAMES = WAV_RATE * 20
 ANSWER_MAX_BYTES = 96
 MODEL_RESPONSE_MAX_BYTES = 8192
@@ -531,6 +532,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
     body = Handler.body
     log_message = Handler.log_message
     trace = None
+    recording_finished_at = None
     state_conversation = None
 
     def trace_update(self, **fields):
@@ -552,7 +554,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
 
     def setup(self):
         super().setup()
-        self.request.settimeout(STREAM_IDLE_SECONDS)
+        self.request.settimeout(REQUEST_IDLE_SECONDS)
 
     def read_stream_bytes(self, size, deadline):
         data = bytearray()
@@ -591,13 +593,15 @@ class SpeechHandler(BaseHTTPRequestHandler):
             if not size:
                 if not size_total:
                     fail(400, "empty_body")
-                self.connection.settimeout(STREAM_IDLE_SECONDS)
+                self.recording_finished_at = time.monotonic()
+                self.connection.settimeout(REQUEST_IDLE_SECONDS)
                 return
             if not context:
                 size_total += size
             yield bytes(packet[:-2])
 
     def recognize_stream(self, monitor, chunks):
+        gigaam = getattr(self.server, "gigaam", None)
         started = time.monotonic()
         recognition_time = 0
         part_chars = 0
@@ -605,9 +609,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
         byte_count = 0
         recording = bytearray() if monitor is not None and monitor.record_audio else None
 
-        def append(result):
+        def append(part):
             nonlocal part_chars
-            part = json.loads(result)["text"]
             if not isinstance(part, str):
                 raise TypeError("invalid_recognition_text")
             if part:
@@ -618,18 +621,21 @@ class SpeechHandler(BaseHTTPRequestHandler):
 
         try:
             turn = time.monotonic()
-            recognizer = self.server.recognizer_factory(self.server.vosk_model, WAV_RATE)
+            recognizer = gigaam.stream() if gigaam is not None else self.server.recognizer_factory(
+                self.server.vosk_model, WAV_RATE)
             recognition_time += time.monotonic() - turn
             for pcm in chunks:
                 byte_count += len(pcm)
                 if recording is not None and len(recording) < STREAM_RECORD_BYTES:
                     recording.extend(pcm[:STREAM_RECORD_BYTES - len(recording)])
                 turn = time.monotonic()
-                if recognizer.AcceptWaveform(pcm):
-                    append(recognizer.Result())
+                if gigaam is not None:
+                    append(recognizer.feed(pcm))
+                elif recognizer.AcceptWaveform(pcm):
+                    append(json.loads(recognizer.Result())["text"])
                 recognition_time += time.monotonic() - turn
             turn = time.monotonic()
-            append(recognizer.FinalResult())
+            append(recognizer.finish() if gigaam is not None else json.loads(recognizer.FinalResult())["text"])
             recognition_time += time.monotonic() - turn
         except (RuntimeError, ValueError, TypeError, KeyError):
             fail(503, "stt_failed")
@@ -645,6 +651,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
         return " ".join(parts)
 
     def write_response(self, status, payload, media, headers):
+        if self.recording_finished_at is not None and 200 <= status < 300:
+            self.trace_update(reply_ready_ms=round((time.monotonic() - self.recording_finished_at) * 1000))
         self.send_response(status)
         self.send_header("Content-Type", media)
         self.send_header("Content-Length", str(len(payload)))
@@ -662,7 +670,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
 
     def reply(self, payload, media, kind, caption=None, conversation=None):
         headers = [("X-PetBox-Voice-Type", kind)]
-        if self.server.recognizer_factory is not None:
+        if self.server.recognizer_factory is not None or getattr(self.server, "gigaam", None) is not None:
             headers.append((STREAM_CAPABILITY_HEADER, "pcm16"))
         if caption:
             headers.append(("X-PetBox-Answer", base64.b64encode(caption).decode("ascii")))
@@ -704,10 +712,11 @@ class SpeechHandler(BaseHTTPRequestHandler):
         stream = self.headers.get_content_type() == STREAM_MEDIA
         capture_started = time.monotonic() if stream else None
         cloud = getattr(self.server, "cloud", None)
+        gigaam = getattr(self.server, "gigaam", None)
         monitor = getattr(self.server, "monitor", None)
         catalog = None
         if stream:
-            if self.server.recognizer_factory is None:
+            if self.server.recognizer_factory is None and gigaam is None:
                 fail(415, "speech_stream_unsupported")
             transfer = self.headers.get_all("Transfer-Encoding", [])
             if (len(transfer) != 1 or transfer[0].strip().lower() != "chunked" or
@@ -723,6 +732,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
             transcript = self.recognize_stream(monitor, chunks)
         else:
             wav = self.timed("upload", self.body, CAPTURE_MAX_BYTES + context_size, "audio/wav")
+            self.recording_finished_at = time.monotonic()
             self.trace_update(request_bytes=len(wav))
             if context_size:
                 try:
@@ -740,7 +750,11 @@ class SpeechHandler(BaseHTTPRequestHandler):
             if monitor is not None:
                 monitor.capture(self.trace, wav)
             try:
-                if self.server.recognizer_factory is not None:
+                if gigaam is not None:
+                    with wave.open(io.BytesIO(wav), "rb") as sound:
+                        transcript = self.timed("recognition", gigaam.recognize_pcm,
+                                                sound.readframes(sound.getnframes()))
+                elif self.server.recognizer_factory is not None:
                     transcript = self.timed("recognition", recognize,
                                             self.server.vosk_model, self.server.recognizer_factory, wav)
                 else:
@@ -926,15 +940,17 @@ def main(path):
     cloud_config = config.get("cloud")
     if cloud_config is not None and not isinstance(cloud_config, dict):
         raise ValueError("cloud должен содержать объект настроек")
-    stt_backend = "vosk" if cloud_config is None else cloud_config.get("stt_backend", "cloud")
-    if stt_backend not in ("cloud", "vosk"):
-        raise ValueError("cloud.stt_backend должен быть cloud или vosk")
+    default_stt = "vosk" if cloud_config is None else cloud_config.get("stt_backend", "cloud")
+    stt_backend = config.get("stt_backend", default_stt)
+    if stt_backend not in ("cloud", "vosk", "gigaam") or (stt_backend == "cloud" and cloud_config is None):
+        raise ValueError("Для stt_backend и cloud.stt_backend допустимы vosk, gigaam и cloud с настройками облака")
     cloud = CloudVoice(cloud_config) if cloud_config is not None else None
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(path.parent / listen["cert"], path.parent / listen["key"])
 
+    gigaam, vosk_model, KaldiRecognizer = None, None, None
     if stt_backend == "vosk":
         from vosk import KaldiRecognizer, Model
 
@@ -943,8 +959,15 @@ def main(path):
             raise ValueError("vosk_model должен содержать путь к модели Vosk")
         vosk_model = Model(str(path.parent / model_path))
         asr_label = Path(model_path).name
+    elif stt_backend == "gigaam":
+        from voice_asr import GigaAm
+
+        model_path = config.get("gigaam_model")
+        if not isinstance(model_path, str) or not model_path.strip():
+            raise ValueError("gigaam_model должен содержать путь к экспорту GigaAM")
+        gigaam = GigaAm(path.parent / model_path)
+        asr_label = "GigaAM v3 CTC INT8"
     else:
-        vosk_model, KaldiRecognizer = None, None
         asr_label = cloud.stt_model
     if cloud is None:
         endpoint = model_endpoint(config["llama_url"])
@@ -960,6 +983,7 @@ def main(path):
         server.cloud = cloud
         server.vosk_model = vosk_model
         server.recognizer_factory = KaldiRecognizer
+        server.gigaam = gigaam
         server.llama_endpoint = endpoint
         server.llama_model = model
         server.tts_command = tts_command

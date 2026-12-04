@@ -5,6 +5,7 @@
 #include <string.h>
 #include <strings.h>
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_timer.h"
 #include "esp_tls_errors.h"
@@ -189,10 +190,18 @@ static NetworkHttpsResult_t CheckWindow(int64_t deadline, int *timeout, const Ne
     return NETWORK_HTTPS_OK;
 }
 
-static NetworkHttpsResult_t PrepareIo(esp_http_client_handle_t client, int64_t deadline, const NetworkHttpsPayload_t *payload)
+static NetworkHttpsResult_t PrepareIo(esp_http_client_handle_t client, int64_t deadline,
+    const NetworkHttpsPayload_t *payload, bool stream_upload)
 {
     int timeout;
     NetworkHttpsResult_t result = CheckWindow(deadline, &timeout, payload);
+    // В потоке кольцо PCM покрывает короткую задержку TCP без потери фразы.
+    if (result == NETWORK_HTTPS_OK && stream_upload) {
+        int64_t remaining = deadline - Now();
+        if (remaining <= 0)
+            return NETWORK_HTTPS_TIMEOUT;
+        timeout = remaining < STREAM_IDLE_MS ? (int)remaining : STREAM_IDLE_MS;
+    }
     if (result == NETWORK_HTTPS_OK && esp_http_client_set_timeout_ms(client, timeout) != ESP_OK)
         return NETWORK_HTTPS_TRANSPORT_ERROR;
     return result;
@@ -203,7 +212,7 @@ static NetworkHttpsResult_t ReadBody(esp_http_client_handle_t client, char *body
     size_t capacity, size_t expected, size_t *received, int64_t deadline, const NetworkHttpsPayload_t *payload)
 {
     while (!expected || *received < expected) {
-        NetworkHttpsResult_t result = PrepareIo(client, deadline, payload);
+        NetworkHttpsResult_t result = PrepareIo(client, deadline, payload, false);
         if (result != NETWORK_HTTPS_OK)
             return result;
         size_t remaining = (expected ? expected : capacity - 1) - *received;
@@ -233,10 +242,10 @@ static NetworkHttpsResult_t WritePart(esp_http_client_handle_t client, const voi
 {
     const char *data = bytes;
     while (size) {
-        NetworkHttpsResult_t result = PrepareIo(client, deadline, payload);
+        NetworkHttpsResult_t result = PrepareIo(client, deadline, payload, payload->stream != NULL);
         if (result != NETWORK_HTTPS_OK)
             return result;
-        int length = size > WRITE_BYTES ? WRITE_BYTES : (int)size;
+        int length = !payload->stream && size > WRITE_BYTES ? WRITE_BYTES : (int)size;
         int sent = esp_http_client_write(client, data, length);
         result = CheckWindow(deadline, NULL, payload);
         if (result != NETWORK_HTTPS_OK)
@@ -252,24 +261,27 @@ static NetworkHttpsResult_t WritePart(esp_http_client_handle_t client, const voi
     return NETWORK_HTTPS_OK;
 }
 
-/* Разметка одинаково обрамляет снимок каталога и участки PCM. */
-static NetworkHttpsResult_t WriteChunk(esp_http_client_handle_t client, const void *data, size_t size,
+enum { STREAM_FRAME_BYTES = NETWORK_HTTPS_STREAM_CHUNK_BYTES + sizeof("2000\r\n\r\n") };
+
+/* Заголовок, PCM и завершающий CRLF уходят одной записью TLS. */
+static NetworkHttpsResult_t WriteChunk(esp_http_client_handle_t client, char *frame, const void *data, size_t size,
     int64_t deadline, const NetworkHttpsPayload_t *payload)
 {
-    char header[sizeof("2000\r\n")]; // Размер участка в шестнадцатеричной записи, байты ASCII
-    int length = snprintf(header, sizeof(header), "%x\r\n", (unsigned)size);
-    NetworkHttpsResult_t result = WritePart(client, header, (size_t)length, deadline, payload);
-    if (result == NETWORK_HTTPS_OK)
-        result = WritePart(client, data, size, deadline, payload);
-    if (result == NETWORK_HTTPS_OK)
-        result = WritePart(client, "\r\n", sizeof("\r\n") - 1, deadline, payload);
-    return result;
+    size_t header = (size_t)snprintf(frame, sizeof("2000\r\n"), "%x\r\n", (unsigned)size);
+    memcpy(frame + header, data, size);
+    memcpy(frame + header + size, "\r\n", 2);
+    return WritePart(client, frame, header + size + 2, deadline, payload);
 }
 
 /* SDK объявляет chunked при открытии, а участки PCM передаются с собственной разметкой HTTP. */
-static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, int64_t deadline,
+static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, char *frame, int64_t deadline,
     const NetworkHttpsPayload_t *payload)
 {
+    if (payload->suffix_size) {
+        NetworkHttpsResult_t result = WriteChunk(client, frame, payload->suffix, payload->suffix_size, deadline, payload);
+        if (result != NETWORK_HTTPS_OK)
+            return result;
+    }
     int64_t idle = Now() + STREAM_IDLE_MS;
     for (;;) {
         int64_t window = idle < deadline ? idle : deadline;
@@ -292,7 +304,7 @@ static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, int64_t
         if (!data || !size || size > NETWORK_HTTPS_STREAM_CHUNK_BYTES || size % 2)
             return NETWORK_HTTPS_INVALID_ARGUMENT;
 
-        result = WriteChunk(client, data, size, window, payload);
+        result = WriteChunk(client, frame, data, size, window, payload);
         if (result != NETWORK_HTTPS_OK)
             return result;
         idle = Now() + STREAM_IDLE_MS;
@@ -304,7 +316,7 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
     char *body, size_t capacity, size_t *received, int *http_status, int64_t *deadline_at)
 {
     int64_t deadline = *deadline_at;
-    NetworkHttpsResult_t result = PrepareIo(client, deadline, payload);
+    NetworkHttpsResult_t result = PrepareIo(client, deadline, payload, false);
     if (result != NETWORK_HTTPS_OK)
         return result;
     if (payload) {
@@ -334,7 +346,7 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             snprintf(size, sizeof(size), "%u", (unsigned)payload->suffix_size);
             header = esp_http_client_set_header(client, "X-PetBox-Music-Context", size);
         }
-        result = PrepareIo(client, deadline, payload);
+        result = PrepareIo(client, deadline, payload, false);
         if (result != NETWORK_HTTPS_OK)
             return result;
         if (header != ESP_OK)
@@ -344,7 +356,7 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
     if (payload)
         request_size = payload->stream ? -1 : (int)(payload->prefix_size + payload->data_size + payload->suffix_size);
     esp_err_t opened = esp_http_client_open(client, request_size);
-    result = PrepareIo(client, deadline, payload);
+    result = PrepareIo(client, deadline, payload, false);
     if (result != NETWORK_HTTPS_OK)
         return result;
     if (opened != ESP_OK) {
@@ -353,12 +365,11 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             NETWORK_HTTPS_TIMEOUT : NETWORK_HTTPS_TRANSPORT_ERROR;
     }
     if (payload && payload->stream) {
-        if (payload->suffix_size) {
-            result = WriteChunk(client, payload->suffix, payload->suffix_size, deadline, payload);
-            if (result != NETWORK_HTTPS_OK)
-                return result;
-        }
-        result = WriteStream(client, deadline, payload);
+        char *frame = heap_caps_malloc(STREAM_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!frame)
+            return NETWORK_HTTPS_TRANSPORT_ERROR;
+        result = WriteStream(client, frame, deadline, payload);
+        heap_caps_free(frame);
         if (result != NETWORK_HTTPS_OK)
             return result;
         deadline = *deadline_at = Now() + POST_TIMEOUT_MS;
@@ -381,7 +392,7 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
     }
     int64_t length;
     do {
-        result = PrepareIo(client, header_deadline, payload);
+        result = PrepareIo(client, header_deadline, payload, false);
         if (result != NETWORK_HTTPS_OK)
             return result;
         length = esp_http_client_fetch_headers(client);

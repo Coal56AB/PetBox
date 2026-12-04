@@ -1,0 +1,74 @@
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+import voice_asr as asr
+
+
+class GigaAmTest(unittest.TestCase):
+    def test_local_files_are_checked_before_optional_runtime_is_imported(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, onnx_asr=None):
+            with self.assertRaisesRegex(ValueError, "config.json"):
+                asr.GigaAm(folder)
+
+    def test_resolves_local_export_and_sets_cpu_thread_count(self):
+        runtime = Mock()
+        adapter = Mock()
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(sys.modules, numpy=Mock(), onnx_asr=adapter, onnxruntime=runtime):
+            path = Path(folder).resolve()
+            for name in ("config.json", "v3_ctc.int8.onnx", "v3_vocab.txt"):
+                (path / name).touch()
+            engine = asr.GigaAm(path, threads=3)
+            options = runtime.SessionOptions.return_value
+            self.assertEqual(options.intra_op_num_threads, 3)
+            self.assertEqual(options.inter_op_num_threads, 1)
+            adapter.load_model.assert_called_once_with("gigaam-v3-ctc", path=path, quantization="int8",
+                                                       providers=["CPUExecutionProvider"], sess_options=options)
+            self.assertIs(engine._model, adapter.load_model.return_value)
+
+    def test_short_pcm_is_normalized_and_odd_pcm_fails(self):
+        model = asr.GigaAm.__new__(asr.GigaAm)
+        model._recognize_chunk = Mock(return_value="  ПривЕТ, Ёлка! ")
+        self.assertEqual(model.recognize_pcm(b"\x00\x00"), "привет ёлка")
+        self.assertEqual(model.recognize_pcm(b""), "")
+        with self.assertRaisesRegex(ValueError, "PCM16"):
+            model.recognize_pcm(b"x")
+        model._recognize_chunk.assert_called_once_with(b"\x00\x00")
+
+    def test_quiet_cut_covers_original_audio_and_keeps_final_word(self):
+        speech = b"\xe8\x03"
+        beginning = speech * (asr.CHUNK_SAMPLES - asr.RATE)
+        silence = b"\0\0" * asr.CUT_WINDOW_SAMPLES
+        tail = speech * (asr.RATE * 2)
+        pcm = beginning + silence + tail
+        recognize = Mock(side_effect=["Начало", "Конец"])
+        stream = asr.GigaAmStream(recognize)
+        results = [stream.feed(pcm[i:i + 8192]) for i in range(0, len(pcm), 8192)]
+        self.assertEqual(list(filter(None, results)), ["начало"])
+        self.assertEqual(stream.finish(), "конец")
+        first, second = [call.args[0] for call in recognize.call_args_list]
+        self.assertEqual(len(first), len(beginning) + len(silence) // 2)
+        self.assertEqual(first + second, pcm)
+        self.assertEqual(stream.finish(), "")
+        with self.assertRaisesRegex(ValueError, "завершён"):
+            stream.feed(b"\x00\x00")
+
+    def test_loud_cut_keeps_overlap_and_does_not_repeat_boundary_word(self):
+        pcm = b"\xe8\x03" * (asr.CHUNK_SAMPLES * 2 + 23)
+        model = asr.GigaAm.__new__(asr.GigaAm)
+        model._recognize_chunk = Mock(side_effect=["один два", "ДВА, три", "три ЧЕТЫРЕ"])
+        self.assertEqual(model.recognize_pcm(pcm), "один два три четыре")
+        first, second, last = [call.args[0] for call in model._recognize_chunk.call_args_list]
+        overlap = asr.OVERLAP_SAMPLES * asr.FRAME_BYTES
+        self.assertEqual(first + second[overlap:] + last[overlap:], pcm)
+        self.assertTrue(all(len(chunk) <= asr.CHUNK_SAMPLES * asr.FRAME_BYTES
+                            for chunk in (first, second, last)))
+
+
+if __name__ == "__main__":
+    unittest.main()

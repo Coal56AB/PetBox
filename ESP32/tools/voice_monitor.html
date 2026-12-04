@@ -301,6 +301,11 @@
         responseBytes
       ].filter(Boolean);
       if (meta.length) row.append(element('p', 'meta', meta.join(' · ')));
+      if (Number.isFinite(event.reply_ready_ms)) {
+        const ready = element('p', 'meta', `До готовности ответа после записи: ${numbers.format(event.reply_ready_ms)} мс`);
+        ready.title = 'От последнего блока записи до начала отправки ответа со шлюза.';
+        row.append(ready);
+      }
       const measurements = Object.entries(timings)
         .filter(([key]) => Number.isFinite(event.timings?.[key]))
         .map(([key, label]) => `${label}: ${numbers.format(event.timings[key])} мс`);

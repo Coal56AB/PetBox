@@ -43,7 +43,7 @@ static StreamBufferHandle_t stream_pcm;      // Кольцо PCM16 в PSRAM, о�
 static int16_t *stream_chunk;               // Читаемая сетевая порция в PSRAM
 static atomic_bool stream_supported;        // Возможность подтверждена обслуживающим шлюзом
 static atomic_bool stream_finished;         // Писатель больше не добавляет отсчёты
-enum { STREAM_RING_BYTES = 64000, STREAM_CHUNK_BYTES = 2048 }; // Байты PCM16
+enum { STREAM_RING_BYTES = 192000, STREAM_CHUNK_BYTES = 2048 }; // Байты PCM16
 static portMUX_TYPE name_guard = portMUX_INITIALIZER_UNLOCKED;
 static char voice_name[25] = "esp"; // Имя колонки с завершающим нулём, байты UTF-8
 

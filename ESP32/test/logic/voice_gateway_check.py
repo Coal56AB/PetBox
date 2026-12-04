@@ -116,6 +116,25 @@ class SpeechStreamTest(unittest.TestCase):
         self.assertEqual(payload, b"MUSIC SELECT 23 1")
         self.assertEqual(self.chunks, [b"\x01\x00\x02\x00"] * 2)
 
+    def test_gigaam_stream_keeps_transport_and_decodes_before_finish(self):
+        self.server.recognizer_factory = None
+        self.server.gigaam = Mock()
+        recognizer = self.server.gigaam.stream.return_value
+        def feed(pcm):
+            self.accept(pcm)
+            return ""
+
+        recognizer.feed.side_effect = feed
+        recognizer.finish.return_value = "запусти таймер"
+        link = self.request()
+        link.sendall(b"4\r\n\x01\x00\x02\x00\r\n")
+        self.assertTrue(self.started_recognition.wait(2))
+        recognizer.finish.assert_not_called()
+        link.sendall(b"0\r\n\r\n")
+        response, payload = self.response(link)
+        self.assertEqual(response.getheader(gateway.STREAM_CAPABILITY_HEADER), "pcm16")
+        self.assertEqual(payload.decode(), "запусти таймер")
+
     def test_long_stream_renews_snapshot_for_followup(self):
         recognizer = self.server.recognizer_factory.return_value
         recognizer.FinalResult.return_value = '{"text":"включи последний трек"}'
@@ -288,6 +307,16 @@ class VoiceGatewayTest(unittest.TestCase):
         self.handler.reply.assert_called_once_with(
             self.wav, "audio/wav", "message", "ANSWER Жил маленький кот.".encode(),
         )
+
+    def test_gigaam_wav_path_passes_pcm_without_container(self):
+        self.handler.server.recognizer_factory = None
+        self.handler.server.gigaam = Mock()
+        self.handler.server.gigaam.recognize_pcm.return_value = "запусти таймер"
+        self.handler.speech()
+        with wave.open(io.BytesIO(self.wav), "rb") as sound:
+            expected = sound.readframes(sound.getnframes())
+        self.handler.server.gigaam.recognize_pcm.assert_called_once_with(expected)
+        self.handler.reply.assert_called_once_with("запусти таймер".encode(), "text/plain; charset=utf-8", "message")
 
     def test_hybrid_wav_uses_local_recognition_and_cloud_answer(self):
         cloud = Mock()
