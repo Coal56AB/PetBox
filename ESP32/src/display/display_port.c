@@ -13,7 +13,8 @@
 #include "esp_lcd_st77916.h"
 #include "panel_table.inc"
 
-enum { WIDTH = 360, STRIPE = 24 };
+/* Две полосы по 18 строк оставляют внутреннюю память сетевым задачам. */
+enum { WIDTH = 360, STRIPE = 18 };
 static esp_lcd_panel_handle_t panel;
 static esp_lcd_panel_io_handle_t pixel_io;
 static lv_disp_drv_t display;
