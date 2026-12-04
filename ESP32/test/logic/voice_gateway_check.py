@@ -552,6 +552,19 @@ class VoiceGatewayTest(unittest.TestCase):
         with self.assertRaisesRegex(gateway.RequestError, "invalid_music_context"):
             self.handler.speech()
 
+    def test_exact_transliterated_title_works_during_music(self):
+        context = "23;0;0;1\nУтренний мотив\0Linkin Park\0Coldplay\0".encode()
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+        self.handler.headers[gateway.VOICE_MODE_HEADER] = "music"
+        self.handler.body.return_value = self.wav + context
+        with patch.object(gateway, "recognize", return_value="включи линкин парк"), \
+                patch.object(gateway, "generate_answer") as model:
+            self.handler.speech()
+        model.assert_not_called()
+        self.handler.reply.assert_called_once_with(b"MUSIC SELECT 23 1", "text/plain; charset=utf-8", "message")
+        ambiguous = {"generation": 23, "tracks": ["Linkin Park", "Линкин парк"]}
+        self.assertIsNone(gateway.direct_command("включи линкин парк", ambiguous))
+
     def test_release_question_uses_configured_hosted_search_and_voices_answer(self):
         cloud = Mock(web_search_model="gpt-4.1-mini")
         cloud.recognize.return_value = "найди дату выхода игры гта шесть"

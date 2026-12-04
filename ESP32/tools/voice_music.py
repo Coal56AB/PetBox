@@ -20,6 +20,13 @@ POSITION_REQUEST = re.compile(r"(?:включи|поставь|проиграй|
                               r"(?:трек|номер)(?: из списка| в списке)?")
 TITLE_REQUEST = re.compile(r"(?:включи|поставь|проиграй|сыграй) "
                            r"(?:(?:песн\w*|трек\w*|мелоди\w*|композици\w*) )?(.+)")
+LATIN_TITLE = re.compile("[a-z]")
+CYRILLIC_TITLE = re.compile("[а-я]")
+TITLE_TRANSLITERATION = str.maketrans(dict(zip(
+    "абвгдежзийклмнопрстуфхцчшщъыьэюя",
+    ("a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p",
+     "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya"),
+)))
 ORDER_INTENT = re.compile(r"\b(?:повтор\w*|перемеша\w*|случайн\w*|вразнобой|по кругу|один раз)\b")
 INTENT = re.compile(
     r"\b(?:музык\w*|трек\w*|песн\w*|мелоди\w*|композици\w*|плейлист\w*|"
@@ -120,10 +127,15 @@ def direct_command(text, catalog):
     request = TITLE_REQUEST.fullmatch(text)
     if request:
         target = normalized_title(request[1])
+        latin = target.translate(TITLE_TRANSLITERATION)
         matches = []
         for index, title in enumerate(catalog["tracks"]):
             name = normalized_title(title)
             if target == name and target:
+                matches.append((1.0, index))
+            elif (len(latin) >= 5 and latin == name.translate(TITLE_TRANSLITERATION) and
+                  ((CYRILLIC_TITLE.search(target) and LATIN_TITLE.search(name)) or
+                   (LATIN_TITLE.search(target) and CYRILLIC_TITLE.search(name)))):
                 matches.append((1.0, index))
             elif len(target) >= 8 and target.count(" ") == name.count(" "):
                 score = SequenceMatcher(None, target, name, autojunk=False).ratio()
