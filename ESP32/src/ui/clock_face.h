@@ -5,6 +5,12 @@
 #include <time.h>
 #include "lvgl.h"
 
+typedef enum {
+    CLOCK_ANIMATION_MORPH, // Перемещение и изменение размера
+    CLOCK_ANIMATION_FADE,  // Затухание со сменой раскладки
+    CLOCK_ANIMATION_CUT,   // Мгновенная смена
+} ClockAnimation_t;
+
 /* Вид циферблата выбирает размер времени, подробный вид добавляет обод секунд. */
 void ClockFace_Build(lv_obj_t *screen);
 /* Повторный вход сразу показывает часы. */
@@ -15,4 +21,4 @@ bool ClockFace_Animating(void);
 lv_opa_t ClockFace_Opacity(void);
 /* Возвращает признак показа крупной погоды с малым временем. */
 bool ClockFace_Update(lv_obj_t *screen, const struct tm *date, bool valid, bool text_font, bool show_weather,
-    bool weather_focus, int64_t now_ms);
+    bool weather_focus, bool force_weather, ClockAnimation_t animation, int64_t now_ms);

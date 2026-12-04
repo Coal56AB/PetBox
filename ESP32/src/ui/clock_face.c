@@ -1,5 +1,6 @@
 #include "clock_face.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "network/weather_screen.h"
@@ -22,6 +23,8 @@ enum { SLIDE_HALF_MS = 210, SLIDE_SHIFT_PX = 12 };
 static int shown_minute = -1, shown_second = -1;
 static int shown_weather_code = -1, shown_temperature;
 static bool shown_text_font, shown_weather, shown_focus, shown_compact;
+static ClockAnimation_t shown_animation;
+static int morph_tenths; // Последняя текущая температура, десятые доли градуса
 static Label_t text_time, weather_temperature;
 static lv_obj_t *weather_icon;
 static lv_font_t weather_numbers;
@@ -49,10 +52,12 @@ lv_opa_t ClockFace_Opacity(void)
 }
 
 /* Порядок элементов и шрифты меняются в середине, когда предыдущий вид уже затух. */
-static bool SlideStep(bool enabled, bool weather_focus, int64_t now_ms)
+static bool SlideStep(bool enabled, bool weather_focus, ClockAnimation_t animation, int64_t now_ms)
 {
     if (!enabled)
         slide_ms = 0;
+    else if (animation == CLOCK_ANIMATION_CUT)
+        slide_ms = weather_focus ? 2 * SLIDE_HALF_MS : 0;
     else if (slide_target == weather_focus && slide_tick_ms >= 0 && now_ms > slide_tick_ms) {
         int elapsed_ms = (int)LV_MIN(now_ms - slide_tick_ms, 2 * SLIDE_HALF_MS);
         slide_ms = LV_CLAMP(0, slide_ms + (weather_focus ? elapsed_ms : -elapsed_ms), 2 * SLIDE_HALF_MS);
@@ -69,13 +74,182 @@ static bool SlideStep(bool enabled, bool weather_focus, int64_t now_ms)
     return focus;
 }
 
-/* Равномерная маска затухания действует и на примитивы в обработчике отрисовки. */
-static int16_t SlideMask(lv_draw_mask_fade_param_t *mask, const lv_area_t *box)
+/* Готовая композиция смешивается с фоном один раз, включая пересечения штрихов. */
+static void DrawSlideFade(lv_event_t *event)
 {
-    if (slide_opacity == LV_OPA_COVER)
-        return -1;
-    lv_draw_mask_fade_init(mask, box, slide_opacity, box->y1, slide_opacity, box->y2);
-    return lv_draw_mask_add(mask, NULL);
+    if (shown_animation != CLOCK_ANIMATION_FADE || slide_opacity == LV_OPA_COVER)
+        return;
+    lv_obj_t *overlay = lv_event_get_target(event);
+    lv_area_t box;
+    lv_obj_get_coords(overlay, &box);
+    lv_draw_rect_dsc_t fade;
+    lv_draw_rect_dsc_init(&fade);
+    fade.bg_color = lv_obj_get_style_bg_color(lv_obj_get_parent(overlay), LV_PART_MAIN);
+    fade.bg_opa = LV_OPA_COVER - slide_opacity;
+    lv_draw_rect(lv_event_get_draw_ctx(event), &fade, &box);
+}
+
+typedef struct {
+    const lv_font_t *source; // Исходный шрифт одного вида
+    uint8_t *bitmap;        // Временный буфер одного глифа в 4 битах на пиксель
+    int scale;              // Масштаб шрифта, проценты
+} ScaledFont_t;
+
+enum { GLYPH_BYTES = 2048 };
+
+static int Scaled(int pixels, int scale)
+{
+    return (pixels * scale + (pixels < 0 ? -50 : 50)) / 100;
+}
+
+static bool ScaledGlyph(const lv_font_t *font, lv_font_glyph_dsc_t *glyph, uint32_t letter, uint32_t next)
+{
+    const ScaledFont_t *state = font->dsc;
+    if (!lv_font_get_glyph_dsc(state->source, glyph, letter, next) || glyph->bpp != 4)
+        return false;
+    int scale = state->scale;
+    glyph->adv_w = Scaled(glyph->adv_w, scale);
+    glyph->ofs_x = Scaled(glyph->ofs_x, scale);
+    glyph->ofs_y = Scaled(glyph->ofs_y, scale);
+    glyph->box_w = Scaled(glyph->box_w, scale);
+    glyph->box_h = Scaled(glyph->box_h, scale);
+    return glyph->box_w * glyph->box_h <= 2 * GLYPH_BYTES;
+}
+
+static unsigned GlyphPixel(const uint8_t *bitmap, unsigned width, unsigned x, unsigned y)
+{
+    unsigned index = y * width + x;
+    return (bitmap[index / 2] >> (index % 2 ? 0 : 4)) & 15;
+}
+
+/* Выборка исходного сглаженного глифа сохраняет форму при изменении размера. */
+static const uint8_t *ScaledBitmap(const lv_font_t *font, uint32_t letter)
+{
+    const ScaledFont_t *state = font->dsc;
+    lv_font_glyph_dsc_t glyph;
+    if (!lv_font_get_glyph_dsc(state->source, &glyph, letter, 0))
+        return NULL;
+    const uint8_t *bitmap = lv_font_get_glyph_bitmap(glyph.resolved_font, letter);
+    unsigned width = Scaled(glyph.box_w, state->scale);
+    unsigned height = Scaled(glyph.box_h, state->scale);
+    if (!bitmap || !width || !height || width * height > 2 * GLYPH_BYTES)
+        return NULL;
+    for (unsigned y = 0; y < height; ++y) {
+        unsigned peak_y = ((2 * y + 1) * glyph.box_h - height) * 128 / height;
+        unsigned y0 = peak_y / 256, y1 = LV_MIN(y0 + 1, glyph.box_h - 1u);
+        unsigned dy = peak_y % 256;
+        for (unsigned x = 0; x < width; ++x) {
+            unsigned peak_x = ((2 * x + 1) * glyph.box_w - width) * 128 / width;
+            unsigned x0 = peak_x / 256, x1 = LV_MIN(x0 + 1, glyph.box_w - 1u);
+            unsigned dx = peak_x % 256;
+            unsigned top = GlyphPixel(bitmap, glyph.box_w, x0, y0) * (256 - dx) +
+                GlyphPixel(bitmap, glyph.box_w, x1, y0) * dx;
+            unsigned bottom = GlyphPixel(bitmap, glyph.box_w, x0, y1) * (256 - dx) +
+                GlyphPixel(bitmap, glyph.box_w, x1, y1) * dx;
+            unsigned pixel = (top * (256 - dy) + bottom * dy + 32768) / 65536;
+            unsigned index = y * width + x;
+            if (index % 2)
+                state->bitmap[index / 2] |= pixel;
+            else
+                state->bitmap[index / 2] = pixel << 4;
+        }
+    }
+    return state->bitmap;
+}
+
+static void DrawText(lv_draw_ctx_t *ctx, int x, int y, const lv_font_t *font, const char *text, int scale, UiTone_t tone)
+{
+    ScaledFont_t data = {.source = font, .scale = scale};
+    lv_font_t scaled = {
+        .get_glyph_dsc = ScaledGlyph, .get_glyph_bitmap = ScaledBitmap, .dsc = &data,
+        .line_height = Scaled(font->line_height, scale), .base_line = Scaled(font->base_line, scale),
+    };
+    if (scale < 100) {
+        data.bitmap = lv_mem_buf_get(GLYPH_BYTES);
+        if (!data.bitmap)
+            return;
+        font = &scaled;
+    }
+    int width = lv_txt_get_width(text, strlen(text), font, 0, LV_TEXT_FLAG_NONE);
+    lv_area_t box = {x - width / 2, y - font->line_height / 2,
+        x - width / 2 + width, y + font->line_height / 2};
+    lv_draw_label_dsc_t label;
+    lv_draw_label_dsc_init(&label);
+    label.font = font;
+    label.color = Ui_ThemeTone(tone);
+    lv_draw_label(ctx, &label, &box, text, NULL);
+    if (data.bitmap)
+        lv_mem_buf_release(data.bitmap);
+}
+
+static int Ease(int fraction)
+{
+    return fraction * fraction * (3000 - 2 * fraction) / 1000000;
+}
+
+static int Between(int from, int to, int fraction)
+{
+    return from + (to - from) * fraction / 1000;
+}
+
+/* Малое время сохраняет выбранный шрифт и геометрию сегментов во всех переходах. */
+static void DrawTime(lv_draw_ctx_t *ctx, const lv_area_t *box, int progress, int shift)
+{
+    if (shown_minute < 0)
+        return;
+    int x = box->x1 + CENTER;
+    int top_y = shown_compact ? (shown_weather ? COMPACT_TIME_WEATHER_Y : COMPACT_TIME_Y) :
+        CENTER - (shown_weather ? 24 : 0);
+    int time_y = box->y1 + Between(top_y, FOCUS_TIME_Y, progress) + shift;
+    if (shown_text_font) {
+        char text[16];
+        snprintf(text, sizeof(text), "%02d:%02d", shown_minute / 60, shown_minute % 60);
+        DrawText(ctx, x, time_y, shown_compact ? &clock_large_font : &lv_font_montserrat_48,
+            text, Between(100, 40, progress), UI_TONE_TEXT);
+    }
+    else {
+        int scale = Between(shown_compact ? COMPACT_DIGIT_SCALE : 100, 27, progress);
+        Ui_DigitalTimeScaled(ctx, x, time_y - Scaled(37, scale),
+            shown_minute / 60, shown_minute % 60, scale);
+    }
+}
+
+/* Значок и температура меняют место через точку. */
+static void DrawMorph(lv_draw_ctx_t *ctx, const lv_area_t *box)
+{
+    int phase = 1000 * slide_ms / (2 * SLIDE_HALF_MS);
+    int x = box->x1 + CENTER;
+    DrawTime(ctx, box, Ease(phase), 0);
+    if (!shown_weather) {
+        if (shown_focus)
+            DrawText(ctx, x, box->y1 + FOCUS_TEMP_Y, &petbox_font, "Нет прогноза", 100, UI_TONE_MUTED);
+        return;
+    }
+
+    int fraction = Ease(LV_ABS(2 * phase - 1000)) / 10;
+    if (fraction < 10)
+        return;
+    bool focus = phase >= 500;
+    int width = shown_compact ? COMPACT_ICON_WIDTH : WEATHER_ICON_WIDTH;
+    int center_y = shown_compact ? COMPACT_WEATHER_Y : WEATHER_Y;
+    int small_scale = shown_compact ? COMPACT_ICON_SCALE : WEATHER_ICON_SCALE;
+    char small[16], detailed[20];
+    int tenths = morph_tenths;
+    unsigned magnitude = tenths < 0 ? -tenths : tenths;
+    snprintf(small, sizeof(small), "%d\xc2\xb0", (tenths + (tenths < 0 ? -5 : 5)) / 10);
+    snprintf(detailed, sizeof(detailed), "%s%u,%u \xc2\xb0" "C", tenths < 0 ? "-" : "",
+        magnitude / 10, magnitude % 10);
+    int text_width = lv_txt_get_width(small, strlen(small), &weather_numbers, 0, LV_TEXT_FLAG_NONE);
+    int small_x = x - (WEATHER_GAP + text_width) / 2;
+    int icon_x = focus ? x : small_x;
+    int icon_y = box->y1 + (focus ? FOCUS_ICON_Y + 51 : center_y + 24 * phase / 500);
+    int scale = Scaled(focus ? FOCUS_ICON_SCALE : small_scale, fraction);
+    if (scale >= 10)
+        WeatherScreen_DrawIcon(ctx, (lv_point_t){icon_x, icon_y}, shown_weather_code, scale);
+    int caption_x = focus ? icon_x : icon_x + Scaled((width + text_width) / 2 + WEATHER_GAP, fraction);
+    int caption_y = focus ? icon_y + Scaled(FOCUS_TEMP_Y + 26 - (FOCUS_ICON_Y + 51), fraction) : icon_y;
+    DrawText(ctx, caption_x, caption_y, focus ? &lv_font_montserrat_48 : &weather_numbers,
+        focus ? detailed : small, fraction, UI_TONE_TEXT);
 }
 
 /* Отсчет по часовой стрелке от верхней метки */
@@ -91,16 +265,15 @@ static void DrawDial(lv_event_t *event)
 {
     lv_area_t box;
     lv_obj_get_coords(lv_event_get_target(event), &box);
-    if (shown_focus || slide_opacity == LV_OPA_TRANSP)
+    bool morph = shown_animation == CLOCK_ANIMATION_MORPH;
+    if (!morph && slide_opacity == LV_OPA_TRANSP)
         return;
     lv_point_t center = { box.x1 + CENTER, box.y1 + CENTER };
     lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(event);
     lv_draw_line_dsc_t pen;
     lv_draw_line_dsc_init(&pen);
     pen.round_start = pen.round_end = 1;
-    lv_draw_mask_fade_param_t mask;
-    int16_t mask_id = SlideMask(&mask, &box);
-    int marks = lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1) ? 60 : 0;
+    int marks = !shown_focus && lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1) ? 60 : 0;
     for (int tick = 0; tick < marks; ++tick) {
         bool major = tick % 5 == 0;
         bool active = tick == shown_second;
@@ -108,16 +281,20 @@ static void DrawDial(lv_event_t *event)
         lv_point_t to = DialPoint(center, tick, RIM);
         pen.width = active ? 5 : major ? 4 : 2;
         pen.color = Ui_ThemeTone(active ? UI_TONE_ACCENT : tick < shown_second ? UI_TONE_TEXT : UI_TONE_LINE);
+        if (morph && slide_opacity != LV_OPA_COVER)
+            pen.color = lv_color_mix(pen.color, Ui_ThemeTone(UI_TONE_SCREEN), slide_opacity);
         lv_draw_line(ctx, &pen, &from, &to);
     }
-    if (shown_minute >= 0 && !shown_text_font) {
+    if (morph)
+        DrawMorph(ctx, &box);
+    else if (shown_focus)
+        DrawTime(ctx, &box, 1000, slide_shift);
+    else if (shown_minute >= 0 && !shown_text_font) {
         int scale = shown_compact ? COMPACT_DIGIT_SCALE : 100;
         int top = shown_compact ? box.y1 + (shown_weather ? COMPACT_TIME_WEATHER_Y : COMPACT_TIME_Y) - 46 :
             center.y - (shown_weather ? 60 : 43);
         Ui_DigitalTimeScaled(ctx, center.x, top + slide_shift, shown_minute / 60, shown_minute % 60, scale);
     }
-    if (mask_id >= 0)
-        lv_draw_mask_remove_id(mask_id);
 }
 
 static void DrawWeatherIcon(lv_event_t *event)
@@ -128,27 +305,31 @@ static void DrawWeatherIcon(lv_event_t *event)
     lv_obj_get_coords(lv_event_get_target(event), &box);
     int center_y = shown_focus ? 51 : (shown_compact ? COMPACT_ICON_HEIGHT : WEATHER_ICON_HEIGHT) / 2;
     lv_point_t center = {(box.x1 + box.x2 + 1) / 2, box.y1 + center_y};
-    lv_draw_mask_fade_param_t mask;
-    int16_t mask_id = SlideMask(&mask, &box);
     WeatherScreen_DrawIcon(lv_event_get_draw_ctx(event), center, (unsigned)shown_weather_code,
         shown_focus ? FOCUS_ICON_SCALE : shown_compact ? COMPACT_ICON_SCALE : WEATHER_ICON_SCALE);
-    if (mask_id >= 0)
-        lv_draw_mask_remove_id(mask_id);
 }
 
 static void UpdateWeather(const WeatherStatus_t *status, bool focus, bool compact, bool slide_changed)
 {
     if (!status->available) {
-        if (shown_weather) {
-            lv_obj_add_flag(weather_temperature.object, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(weather_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(weather_icon, LV_OBJ_FLAG_HIDDEN);
+        if (focus && (shown_weather || !shown_focus || shown_animation == CLOCK_ANIMATION_MORPH || slide_changed)) {
+            Ui_Text(&weather_temperature, "Нет прогноза");
+            lv_obj_set_style_text_font(weather_temperature.object, &petbox_font, 0);
+            lv_obj_set_width(weather_temperature.object, FOCUS_TEMP_WIDTH);
+            lv_obj_set_x(weather_temperature.object, CENTER - FOCUS_TEMP_WIDTH / 2);
+            lv_obj_set_y(weather_temperature.object, FOCUS_TEMP_Y - slide_shift);
+            lv_obj_clear_flag(weather_temperature.object, LV_OBJ_FLAG_HIDDEN);
         }
+        else if (!focus)
+            lv_obj_add_flag(weather_temperature.object, LV_OBJ_FLAG_HIDDEN);
         return;
     }
 
     int tenths = status->forecast.current_deci_c;
     int displayed = focus ? tenths : (tenths + (tenths < 0 ? -5 : 5)) / 10;
-    bool layout_changed = !shown_weather || shown_focus != focus || shown_compact != compact;
+    bool layout_changed = !shown_weather || shown_focus != focus || shown_compact != compact ||
+        shown_animation == CLOCK_ANIMATION_MORPH;
     int width = compact ? COMPACT_ICON_WIDTH : WEATHER_ICON_WIDTH;
     int height = compact ? COMPACT_ICON_HEIGHT : WEATHER_ICON_HEIGHT;
     int center_y = compact ? COMPACT_WEATHER_Y : WEATHER_Y;
@@ -159,7 +340,6 @@ static void UpdateWeather(const WeatherStatus_t *status, bool focus, bool compac
     if (layout_changed || slide_changed) {
         lv_obj_set_y(weather_icon, (focus ? FOCUS_ICON_Y : center_y - height / 2) - slide_shift);
         lv_obj_set_y(weather_temperature.object, (focus ? FOCUS_TEMP_Y : center_y - 13) - slide_shift);
-        lv_obj_set_style_text_opa(weather_temperature.object, slide_opacity, 0);
     }
 
     if (layout_changed || displayed != shown_temperature) {
@@ -186,7 +366,7 @@ static void UpdateWeather(const WeatherStatus_t *status, bool focus, bool compac
         shown_weather_code = status->forecast.code;
         lv_obj_invalidate(weather_icon);
     }
-    if (!shown_weather) {
+    if (layout_changed) {
         lv_obj_clear_flag(weather_icon, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(weather_temperature.object, LV_OBJ_FLAG_HIDDEN);
     }
@@ -214,10 +394,18 @@ void ClockFace_Build(lv_obj_t *screen)
     lv_obj_clear_flag(weather_icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(weather_icon, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(weather_icon, DrawWeatherIcon, LV_EVENT_DRAW_MAIN_END, NULL);
+
+    /* Соседние кнопки и подписи экрана создаются над затуханием циферблата. */
+    lv_obj_t *slide_fade = lv_obj_create(screen);
+    lv_obj_remove_style_all(slide_fade);
+    lv_obj_set_size(slide_fade, lv_pct(100), lv_pct(100));
+    lv_obj_center(slide_fade);
+    lv_obj_clear_flag(slide_fade, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(slide_fade, DrawSlideFade, LV_EVENT_DRAW_MAIN_END, NULL);
 }
 
 bool ClockFace_Update(lv_obj_t *screen, const struct tm *date, bool valid, bool text_font, bool show_weather,
-    bool weather_focus, int64_t now_ms)
+    bool weather_focus, bool force_weather, ClockAnimation_t animation, int64_t now_ms)
 {
     int minute = valid ? date->tm_hour * 60 + date->tm_min : -1;
     bool compact = !lv_obj_has_state(screen, LV_STATE_USER_1);
@@ -227,29 +415,39 @@ bool ClockFace_Update(lv_obj_t *screen, const struct tm *date, bool valid, bool 
     bool weather = status.available;
     lv_opa_t previous_opacity = slide_opacity;
     int previous_shift = slide_shift;
-    bool focus = SlideStep(valid && weather, weather_focus, now_ms);
+    int previous_slide = slide_ms;
+    bool focus = SlideStep((valid && weather) || force_weather, weather_focus, animation, now_ms);
     bool slide_changed = previous_opacity != slide_opacity || previous_shift != slide_shift;
-    UpdateWeather(&status, focus, compact, slide_changed);
+    bool morph = animation == CLOCK_ANIMATION_MORPH;
+    bool weather_changed = shown_weather_code != (int)status.forecast.code || morph_tenths != status.forecast.current_deci_c;
+    if (morph) {
+        lv_obj_add_flag(weather_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(weather_temperature.object, LV_OBJ_FLAG_HIDDEN);
+        shown_weather_code = status.forecast.code;
+        morph_tenths = status.forecast.current_deci_c;
+        slide_changed |= previous_slide != slide_ms || (weather && weather_changed);
+    }
+    else
+        UpdateWeather(&status, focus, compact, slide_changed);
     int second = valid && !focus && !compact ? date->tm_sec : -1;
     bool arrangement_changed = shown_text_font != text_font || shown_weather != weather || shown_focus != focus ||
-        shown_compact != compact;
+        shown_compact != compact || shown_animation != animation;
     if (!arrangement_changed && !slide_changed && shown_minute == minute && shown_second == second)
         return focus;
 
-    bool text_was_visible = (shown_text_font || shown_focus) && shown_minute >= 0;
-    if ((text_font || focus) && valid) {
+    bool text_was_visible = shown_animation != CLOCK_ANIMATION_MORPH && !shown_focus && shown_text_font && shown_minute >= 0;
+    if (!morph && !focus && text_font && valid) {
         if (shown_minute != minute || !text_was_visible)
             Ui_Text(&text_time, "%02d:%02d", date->tm_hour, date->tm_min);
         if (arrangement_changed || !text_was_visible) {
-            const lv_font_t *font = focus ? &petbox_font : compact ? &clock_large_font : &lv_font_montserrat_48;
+            const lv_font_t *font = compact ? &clock_large_font : &lv_font_montserrat_48;
             lv_obj_set_style_text_font(text_time.object, font, 0);
         }
         if (arrangement_changed || !text_was_visible || slide_changed) {
             const lv_font_t *font = lv_obj_get_style_text_font(text_time.object, 0);
-            int center_y = focus ? FOCUS_TIME_Y : compact ? (weather ? COMPACT_TIME_WEATHER_Y : COMPACT_TIME_Y) :
+            int center_y = compact ? (weather ? COMPACT_TIME_WEATHER_Y : COMPACT_TIME_Y) :
                 CENTER - (weather ? 17 : 0);
             lv_obj_set_y(text_time.object, center_y - font->line_height / 2 + slide_shift);
-            lv_obj_set_style_text_opa(text_time.object, slide_opacity, 0);
         }
         if (!text_was_visible)
             lv_obj_clear_flag(text_time.object, LV_OBJ_FLAG_HIDDEN);
@@ -276,5 +474,6 @@ bool ClockFace_Update(lv_obj_t *screen, const struct tm *date, bool valid, bool 
     shown_weather = weather;
     shown_focus = focus;
     shown_compact = compact;
+    shown_animation = animation;
     return focus;
 }
