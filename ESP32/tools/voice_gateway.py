@@ -480,8 +480,8 @@ def generate_answer(endpoint, model, text, history=(), trace=None, facts=None, c
     instructions = (
         "Ты дружелюбный голосовой питомец PetBox. Говори по-русски живо и просто. "
         "О себе говори от первого лица, в женском роде. Назови себя только если спросили твоё имя. "
-        "Например, на «Давай поговорим» скажи «Я с удовольствием поболтаю». "
-        "На бытовую реплику отвечай прямо, без повторения вопроса и без лишних оговорок. "
+        "На бытовую реплику отвечай прямо. Если разговор уже идёт, продолжай его с учётом предыдущих реплик. "
+        "Не повторяй свои недавние формулировки и не предлагай помощь в конце каждого ответа. "
         "На непонятный запрос задай короткое уточнение. Одна-две законченные фразы, до 45 слов, без разметки. "
         "На приветствие или «как дела» ответь по смыслу беседы. "
         "Если нужных для ответа данных нет, скажи об этом без догадок."
@@ -521,7 +521,7 @@ def generate_answer(endpoint, model, text, history=(), trace=None, facts=None, c
         "model": model,
         "messages": messages,
         "max_tokens": 128,
-        "temperature": 0.45,
+        "temperature": 0.6,
         "stream": False,
         "chat_template_kwargs": {"enable_thinking": False},
     }
@@ -1050,8 +1050,12 @@ class SpeechHandler(BaseHTTPRequestHandler):
                     self.trace_update(route="command", answer=command, output="command")
                     self.reply(command.encode("ascii"), "text/plain; charset=utf-8", kind)
                     return
-                answer = answer.answer if answer.action == "ANSWER" else (
-                    "Я не смогла сопоставить просьбу с доступными треками или режимами. Уточни, пожалуйста.")
+                if answer.action == "ANSWER":
+                    answer = answer.answer
+                elif answer.action == "SELECT":
+                    answer = "Какой трек включить? Назови его или скажи номер в списке."
+                else:
+                    answer = "Ты хочешь сменить режим воспроизведения или узнать, какой сейчас включён?"
         else:
             self.trace_update(route="local")
         self.trace_update(answer=answer)
