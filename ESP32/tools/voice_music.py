@@ -39,7 +39,10 @@ class MusicDecision(NamedTuple):
 def unpack_context(body, size):
     if not 0 < size < len(body) or size > CONTEXT_BYTES:
         raise ValueError("music_context_size")
-    wav, context = body[:-size], body[-size:]
+    return body[:-size], parse_context(body[-size:])
+
+
+def parse_context(context):
     state, separator, names = context.partition(b"\n")
     if not separator or not re.fullmatch(rb"[1-9][0-9]{0,9};[0-9]{1,2};[0-3];[01]", state):
         raise ValueError("music_context_state")
@@ -48,8 +51,8 @@ def unpack_context(body, size):
     if (names.pop() != b"" or not 1 <= len(names) <= 33 or selected >= len(names) or
             generation > 0xffffffff or any(not 0 < len(title) < 96 for title in names)):
         raise ValueError("music_context_tracks")
-    return wav, {"generation": generation, "selected": selected, "order": ORDERS[order],
-                 "playing": bool(playing), "tracks": [name.decode("utf-8") for name in names]}
+    return {"generation": generation, "selected": selected, "order": ORDERS[order],
+            "playing": bool(playing), "tracks": [name.decode("utf-8") for name in names]}
 
 
 def is_music_request(text, background):

@@ -27,12 +27,20 @@ from message_server import (
 from voice_cloud import CloudVoice, ResponseSocket
 from voice_monitor import VoiceMonitor, start_monitor
 from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, allows_action, command_from_model, direct_command,
-                         is_music_request, model_format, model_instructions, model_result, unpack_context)
+                         is_music_request, model_format, model_instructions, model_result, parse_context, unpack_context)
 from voice_research import lookup_reference, research_intent
 
 
 CAPTURE_MAX_FRAMES = WAV_RATE * 21  # 20 с речи, предыстория и запас для WAV
 CAPTURE_MAX_BYTES = CAPTURE_MAX_FRAMES * 2 + 1024
+STREAM_MEDIA = "application/vnd.petbox.pcm"
+STREAM_CAPABILITY_HEADER = "X-PetBox-Voice-Stream"
+STREAM_MAX_CHUNK_BYTES = 8192
+STREAM_MAX_SECONDS = 180
+STREAM_MAX_CHUNKS = STREAM_MAX_SECONDS * 200
+STREAM_RECORD_BYTES = WAV_RATE * 20 * 2
+STREAM_TEXT_CHARS = 24000
+STREAM_IDLE_SECONDS = 3
 REPLY_MAX_FRAMES = WAV_RATE * 20
 ANSWER_MAX_BYTES = 96
 MODEL_RESPONSE_MAX_BYTES = 8192
@@ -316,6 +324,14 @@ def recognize(model, recognizer_factory, wav):
     return " ".join(part for part in parts if part)
 
 
+def pcm_wav(pcm):
+    output = io.BytesIO()
+    with wave.open(output, "wb") as sound:
+        sound.setparams((1, 2, WAV_RATE, 0, "NONE", "not compressed"))
+        sound.writeframes(pcm)
+    return output.getvalue()
+
+
 def model_endpoint(url):
     address = urlsplit(url)
     if (address.scheme != "http" or address.hostname != "127.0.0.1" or address.username is not None
@@ -531,7 +547,97 @@ class SpeechHandler(BaseHTTPRequestHandler):
 
     def setup(self):
         super().setup()
-        self.request.settimeout(3)
+        self.request.settimeout(STREAM_IDLE_SECONDS)
+
+    def read_stream_bytes(self, size, deadline):
+        data = bytearray()
+        while len(data) < size:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                fail(408, "speech_stream_timeout")
+            self.connection.settimeout(min(STREAM_IDLE_SECONDS, remaining))
+            try:
+                chunk = self.rfile.read1(size - len(data))
+            except TimeoutError:
+                fail(408, "speech_stream_timeout")
+            if not chunk:
+                fail(400, "incomplete_body")
+            data.extend(chunk)
+        return data
+
+    def pcm_chunks(self, context_size):
+        deadline = time.monotonic() + STREAM_MAX_SECONDS + 5
+        size_total = 0
+        for index in range(STREAM_MAX_CHUNKS + 1):
+            line = bytearray()
+            while len(line) < 6 and not line.endswith(b"\n"):
+                line.extend(self.read_stream_bytes(1, deadline))
+            if not re.fullmatch(rb"[0-9A-Fa-f]{1,4}\r\n", line):
+                fail(400, "invalid_speech_chunk")
+            size = int(line[:-2], 16)
+            context = index == 0 and context_size
+            if (context and size != context_size) or size > STREAM_MAX_CHUNK_BYTES or (not context and size % 2):
+                fail(400, "invalid_speech_chunk")
+            if size and (index == STREAM_MAX_CHUNKS or size_total + size > WAV_RATE * 2 * STREAM_MAX_SECONDS):
+                fail(413, "speech_stream_too_long")
+            packet = self.read_stream_bytes(size + 2, deadline)
+            if packet[-2:] != b"\r\n":
+                fail(400, "invalid_speech_chunk")
+            if not size:
+                if not size_total:
+                    fail(400, "empty_body")
+                self.connection.settimeout(STREAM_IDLE_SECONDS)
+                return
+            if not context:
+                size_total += size
+            yield bytes(packet[:-2])
+
+    def recognize_stream(self, monitor, chunks):
+        started = time.monotonic()
+        recognition_time = 0
+        part_chars = 0
+        parts = []
+        byte_count = 0
+        recording = bytearray() if monitor is not None and monitor.record_audio else None
+
+        def append(result):
+            nonlocal part_chars
+            part = json.loads(result)["text"]
+            if not isinstance(part, str):
+                raise TypeError("invalid_recognition_text")
+            if part:
+                part_chars += len(part) + bool(parts)
+                if part_chars > STREAM_TEXT_CHARS:
+                    fail(413, "speech_stream_too_long")
+                parts.append(part)
+
+        try:
+            turn = time.monotonic()
+            recognizer = self.server.recognizer_factory(self.server.vosk_model, WAV_RATE)
+            recognition_time += time.monotonic() - turn
+            for pcm in chunks:
+                byte_count += len(pcm)
+                if recording is not None and len(recording) < STREAM_RECORD_BYTES:
+                    recording.extend(pcm[:STREAM_RECORD_BYTES - len(recording)])
+                turn = time.monotonic()
+                if recognizer.AcceptWaveform(pcm):
+                    append(recognizer.Result())
+                recognition_time += time.monotonic() - turn
+            turn = time.monotonic()
+            append(recognizer.FinalResult())
+            recognition_time += time.monotonic() - turn
+        except (RuntimeError, ValueError, TypeError, KeyError):
+            fail(503, "stt_failed")
+        finally:
+            if self.trace is not None:
+                self.trace["timings"]["upload_ms"] = round((time.monotonic() - started - recognition_time) * 1000)
+                self.trace["timings"]["recognition_ms"] = round(recognition_time * 1000)
+            self.trace_update(request_bytes=byte_count)
+        if recording:
+            monitor.capture(self.trace, pcm_wav(recording))
+            if len(recording) < byte_count:
+                self.trace_update(recording_truncated=True)
+        return " ".join(parts)
 
     def write_response(self, status, payload, media, headers):
         self.send_response(status)
@@ -551,6 +657,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
 
     def reply(self, payload, media, kind, caption=None, conversation=None):
         headers = [("X-PetBox-Voice-Type", kind)]
+        if getattr(self.server, "cloud", None) is None:
+            headers.append((STREAM_CAPABILITY_HEADER, "pcm16"))
         if caption:
             headers.append(("X-PetBox-Answer", base64.b64encode(caption).decode("ascii")))
         if self.state_conversation is not None:
@@ -586,35 +694,54 @@ class SpeechHandler(BaseHTTPRequestHandler):
                          int(contexts[0]) > CONTEXT_BYTES):
             fail(400, "invalid_music_context")
         context_size = int(contexts[0]) if contexts else 0
-        wav = self.timed("upload", self.body, CAPTURE_MAX_BYTES + context_size, "audio/wav")
-        self.trace_update(request_bytes=len(wav))
+        stream = self.headers.get_content_type() == STREAM_MEDIA
+        cloud = getattr(self.server, "cloud", None)
+        monitor = getattr(self.server, "monitor", None)
         catalog = None
-        if context_size:
-            try:
-                wav, catalog = unpack_context(wav, context_size)
-            except ValueError:
-                fail(400, "invalid_music_context")
-        if wav_duration(wav) > CAPTURE_MAX_FRAMES * 1000 // WAV_RATE:
-            fail(413, "phrase_too_long")
+        if stream:
+            if cloud is not None:
+                fail(415, "speech_stream_unsupported")
+            transfer = self.headers.get_all("Transfer-Encoding", [])
+            if (len(transfer) != 1 or transfer[0].strip().lower() != "chunked" or
+                    "Content-Length" in self.headers or music):
+                fail(400, "invalid_speech_stream")
+            self.trace_update(pcm_stream=True)
+            chunks = self.pcm_chunks(context_size)
+            if context_size:
+                try:
+                    catalog = parse_context(next(chunks))
+                except (StopIteration, ValueError):
+                    fail(400, "invalid_music_context")
+        else:
+            wav = self.timed("upload", self.body, CAPTURE_MAX_BYTES + context_size, "audio/wav")
+            self.trace_update(request_bytes=len(wav))
+            if context_size:
+                try:
+                    wav, catalog = unpack_context(wav, context_size)
+                except ValueError:
+                    fail(400, "invalid_music_context")
+            if wav_duration(wav) > CAPTURE_MAX_FRAMES * 1000 // WAV_RATE:
+                fail(413, "phrase_too_long")
         fact_headers = self.headers
         if state_modes[0] is not None:
             if state_modes[0] == "same" and (contexts or any(name in self.headers for name in SNAPSHOT_HEADERS)):
                 fail(400, "invalid_voice_state")
             self.state_conversation, fact_headers, catalog = self.server.conversations.synchronize(
                 requested[0], state_modes[0], self.headers, catalog)
-        monitor = getattr(self.server, "monitor", None)
-        if monitor is not None:
-            monitor.capture(self.trace, wav)
-        cloud = getattr(self.server, "cloud", None)
         model_options = {"name": device_name(fact_headers), "cloud": cloud}
-        try:
-            if cloud is None:
-                transcript = self.timed("recognition", recognize,
-                                        self.server.vosk_model, self.server.recognizer_factory, wav)
-            else:
-                transcript = self.timed("recognition", cloud.recognize, wav)
-        except (OSError, RuntimeError, TypeError, ValueError, KeyError):
-            fail(503, "stt_failed")
+        if stream:
+            transcript = self.recognize_stream(monitor, chunks)
+        else:
+            if monitor is not None:
+                monitor.capture(self.trace, wav)
+            try:
+                if cloud is None:
+                    transcript = self.timed("recognition", recognize,
+                                            self.server.vosk_model, self.server.recognizer_factory, wav)
+                else:
+                    transcript = self.timed("recognition", cloud.recognize, wav)
+            except (OSError, RuntimeError, TypeError, ValueError, KeyError):
+                fail(503, "stt_failed")
         self.trace_update(transcript=transcript)
         command = direct_command(transcript, catalog) if catalog is not None else None
         if command:
@@ -724,7 +851,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
                 self.speech()
             except RequestError as error:
                 self.trace_update(error=str(error))
-                if str(error) == "incomplete_body":
+                if str(error) in ("incomplete_body", "speech_stream_timeout"):
                     self.trace_update(interrupted=True, interrupted_phase="upload")
                 payload = encode(error.body if error.body is not None else {"error": str(error)})
                 self.send_payload(error.status, payload, "application/json; charset=utf-8")

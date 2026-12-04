@@ -83,6 +83,7 @@ typedef struct {
     unsigned speech_output_level; // Пик отправленного речевого PCM с громкостью, 0-100
     bool speech_gateway;       // На карте задан адрес голосового шлюза
     uint32_t speech_request;    // Последняя обработанная команда отправки
+    uint32_t speech_stream_request; // Номер захвата, отправляемого параллельно записи
     bool speech_sent;          // Буфер последней отправки принят работником
     unsigned archive_number;  // Выбранный номер файла, 0 для записи в RAM
     unsigned archive_ms;      // Длительность выбранной записи, мс
@@ -116,6 +117,8 @@ bool Audio_Init(Board_t *board, int volume, int sensitivity);
 bool Audio_Command(AudioCommand_t command, int value);
 /* Передает номер фразы и выбор типа одним сообщением очереди. */
 bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind);
+/* Голосовой разговор заранее выделяет номер для потоковой отправки. */
+bool Audio_WakeSpeech(bool announce, uint32_t request);
 /* Забирает одно локальное срабатывание слова активации. */
 bool Audio_TakeWake(void);
 /* Запускает сохраненное вложение или останавливает указанную попытку. */

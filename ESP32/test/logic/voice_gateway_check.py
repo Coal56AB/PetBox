@@ -1,8 +1,10 @@
 import io
+import http.client
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
+import socket
 import sys
 import threading
 from types import SimpleNamespace
@@ -15,6 +17,135 @@ import wave
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import voice_gateway as gateway
 from voice_music import MusicDecision
+
+
+class SpeechStreamTest(unittest.TestCase):
+    def setUp(self):
+        self.started_recognition = threading.Event()
+        self.chunks = []
+        self.server = HTTPServer(("127.0.0.1", 0), gateway.SpeechHandler)
+        self.server.vosk_model = object()
+        self.server.conversations = gateway.Conversations()
+        self.server.monitor = gateway.VoiceMonitor(self.server.server_address, "petbox", "vosk", None,
+                                                   record_audio=True)
+        recognizer = Mock()
+        recognizer.AcceptWaveform.side_effect = self.accept
+        recognizer.FinalResult.return_value = '{"text":"запусти таймер"}'
+        self.server.recognizer_factory = Mock(return_value=recognizer)
+        self.worker = threading.Thread(target=self.server.serve_forever)
+        self.worker.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.worker.join)
+        self.addCleanup(self.server.shutdown)
+
+    def accept(self, pcm):
+        self.chunks.append(pcm)
+        self.started_recognition.set()
+        return False
+
+    def request(self, extra=b""):
+        link = socket.create_connection(self.server.server_address, timeout=4)
+        self.addCleanup(link.close)
+        link.sendall(b"POST /speech HTTP/1.1\r\nHost: localhost\r\n"
+                     b"Content-Type: application/vnd.petbox.pcm\r\nTransfer-Encoding: chunked\r\n"
+                     + extra + b"\r\n")
+        return link
+
+    def response(self, link):
+        response = http.client.HTTPResponse(link)
+        self.addCleanup(response.close)
+        response.begin()
+        return response, response.read()
+
+    def test_recognition_starts_before_end_and_reply_keeps_command(self):
+        link = self.request()
+        link.sendall(b"4\r\n\x01\x00\x02\x00\r\n")
+        self.assertTrue(self.started_recognition.wait(2))
+        link.sendall(b"0\r\n\r\n")
+        response, payload = self.response(link)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader(gateway.STREAM_CAPABILITY_HEADER), "pcm16")
+        self.assertEqual(payload.decode(), "запусти таймер")
+        self.assertEqual(self.chunks, [b"\x01\x00\x02\x00"])
+
+    def test_stream_catalog_selects_track_and_reuses_snapshot(self):
+        recognizer = self.server.recognizer_factory.return_value
+        recognizer.FinalResult.return_value = '{"text":"включи последний трек"}'
+        catalog = b"23;0;0;0\nFirst\x00Second\x00"
+        header = b"X-PetBox-Voice-State: full\r\nX-PetBox-Conversation: new\r\n"
+        header += f"X-PetBox-Music-Context: {len(catalog)}\r\n".encode()
+        link = self.request(header)
+        audio = b"4\r\n\x01\x00\x02\x00\r\n0\r\n\r\n"
+        link.sendall(f"{len(catalog):x}\r\n".encode() + catalog + b"\r\n" + audio)
+        response, payload = self.response(link)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(payload, b"MUSIC SELECT 23 1")
+        self.assertEqual(response.getheader(gateway.VOICE_STATE_HEADER), "ok")
+        token = response.getheader(gateway.CONVERSATION_HEADER)
+        link = self.request(f"X-PetBox-Voice-State: same\r\nX-PetBox-Conversation: {token}\r\n".encode())
+        link.sendall(audio)
+        response, payload = self.response(link)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(payload, b"MUSIC SELECT 23 1")
+        self.assertEqual(self.chunks, [b"\x01\x00\x02\x00"] * 2)
+
+    def test_stream_keeps_only_prefix_for_monitor(self):
+        link = self.request()
+        with patch.object(gateway, "STREAM_RECORD_BYTES", 4):
+            link.sendall(b"4\r\n\x01\x00\x02\x00\r\n4\r\n\x03\x00\x04\x00\r\n0\r\n\r\n")
+            self.assertEqual(self.response(link)[0].status, 200)
+        self.server.shutdown()
+        self.worker.join()
+        with wave.open(io.BytesIO(self.server.monitor.recording(1)), "rb") as sound:
+            self.assertEqual(sound.readframes(8), b"\x01\x00\x02\x00")
+        event = self.server.monitor.snapshot()["events"][0]
+        self.assertTrue(event["recording_truncated"])
+        self.assertEqual(event["request_bytes"], 8)
+
+    def test_stream_accepts_more_than_wav_limit(self):
+        link = self.request()
+        pcm = b"\x00\x00" * gateway.WAV_RATE
+        for _ in range(22):
+            for offset in range(0, len(pcm), 8000):
+                chunk = pcm[offset:offset + 8000]
+                link.sendall(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+        link.sendall(b"0\r\n\r\n")
+        self.assertEqual(self.response(link)[0].status, 200)
+        self.server.shutdown()
+        self.worker.join()
+        self.assertEqual(sum(map(len, self.chunks)), 22 * len(pcm))
+        with wave.open(io.BytesIO(self.server.monitor.recording(1)), "rb") as sound:
+            self.assertEqual(sound.getnframes(), 20 * gateway.WAV_RATE)
+
+    def test_stream_incomplete_body_does_not_finalize(self):
+        link = self.request()
+        link.sendall(b"4\r\n\x01\x00\x02\x00\r\n")
+        self.assertTrue(self.started_recognition.wait(2))
+        link.shutdown(socket.SHUT_WR)
+        response, payload = self.response(link)
+        self.assertEqual(response.status, 400)
+        self.assertEqual(json.loads(payload)["error"], "incomplete_body")
+        self.server.recognizer_factory.return_value.FinalResult.assert_not_called()
+
+    def test_bad_framing_never_feeds_recognizer(self):
+        for body in (b"3\r\nabc\r\n0\r\n\r\n", b"4\r\nabcdxx", b"4;x\r\nabcd\r\n", b"0\r\nx\r\n"):
+            with self.subTest(body=body):
+                link = self.request()
+                link.sendall(body)
+                response, payload = self.response(link)
+                self.assertEqual(response.status, 400)
+                self.assertEqual(json.loads(payload)["error"], "invalid_speech_chunk")
+        self.assertEqual(self.chunks, [])
+
+    def test_conflicting_length_and_cloud_have_early_errors(self):
+        response, payload = self.response(self.request(b"Content-Length: 1\r\n"))
+        self.assertEqual(response.status, 400)
+        self.assertEqual(json.loads(payload)["error"], "invalid_speech_stream")
+        self.server.cloud = object()
+        response, payload = self.response(self.request())
+        self.assertEqual(response.status, 415)
+        self.assertEqual(json.loads(payload)["error"], "speech_stream_unsupported")
+        self.server.recognizer_factory.assert_not_called()
 
 
 class VoiceGatewayTest(unittest.TestCase):

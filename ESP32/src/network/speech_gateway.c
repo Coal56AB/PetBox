@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/queue.h"
+#include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "mbedtls/base64.h"
 #include "network.h"
@@ -25,6 +26,7 @@ typedef struct {
     unsigned samples;   // Число отсчетов фразы на 16 кГц
     SpeechMessageKind_t kind; // Выбранный перед отправкой тип
     bool music_only;    // Только команда плеера или NO_COMMAND от шлюза
+    bool streaming;     // PCM поступает параллельно записи от аудиозадачи
     unsigned conversation_epoch; // Номер открытого диалога при передаче
     char url[SPEECH_GATEWAY_URL_BYTES]; // UTF-8 адрес до 255 байт
     const char *ca_pem; // Постоянный PEM с карты или NULL для встроенных корней
@@ -36,6 +38,11 @@ static QueueHandle_t replies;                 // Проверенный WAV дл
 static _Atomic(QueueHandle_t) responses;      // Снимок ответа для прикладной задачи
 static _Atomic uint32_t active;               // Номер запроса, старший бит отмечает отмену
 static atomic_uint conversation_epoch;       // Смена диалога после выхода или отмены
+static StreamBufferHandle_t stream_pcm;      // Кольцо PCM16 в PSRAM, один писатель и читатель
+static int16_t *stream_chunk;               // Читаемая сетевая порция в PSRAM
+static atomic_bool stream_supported;        // Возможность подтверждена обслуживающим шлюзом
+static atomic_bool stream_finished;         // Писатель больше не добавляет отсчёты
+enum { STREAM_RING_BYTES = 64000, STREAM_CHUNK_BYTES = 2048 }; // Байты PCM16
 static portMUX_TYPE name_guard = portMUX_INITIALIZER_UNLOCKED;
 static char voice_name[25] = "esp"; // Имя колонки с завершающим нулём, байты UTF-8
 
@@ -135,6 +142,19 @@ static bool Canceled(void *context)
 {
     const SpeechJob_t *job = context;
     return atomic_load_explicit(&active, memory_order_acquire) != job->request;
+}
+
+/* Небольшие порции собираются до отправки, конец выпускает остаток кольца. */
+static NetworkHttpsStream_t ReadStream(void *context, const void **data, size_t *size)
+{
+    if (Canceled(context))
+        return NETWORK_HTTPS_STREAM_ERROR;
+    bool last = atomic_load_explicit(&stream_finished, memory_order_acquire);
+    if (!last && xStreamBufferBytesAvailable(stream_pcm) < STREAM_CHUNK_BYTES / 2)
+        return NETWORK_HTTPS_STREAM_WAIT;
+    *size = xStreamBufferReceive(stream_pcm, stream_chunk, STREAM_CHUNK_BYTES, 0);
+    *data = stream_chunk;
+    return *size ? NETWORK_HTTPS_STREAM_DATA : last ? NETWORK_HTTPS_STREAM_END : NETWORK_HTTPS_STREAM_WAIT;
 }
 
 /* Подпись использует тот же текстовый формат, что отдельный ответ шлюза. */
@@ -240,11 +260,12 @@ static void SpeechTask(void *context)
         if (unchanged)
             voice = (NetworkHttpsVoiceHeaders_t){ .request = full.request, .conversation = conversation, .state = "same" };
         NetworkHttpsPayload_t payload = {
-            .content_type = "audio/wav",
+            .content_type = job.streaming ? "application/vnd.petbox.pcm" : "audio/wav",
             .prefix = header,
-            .prefix_size = sizeof(header),
-            .data = job.allocation + job.offset,
-            .data_size = job.samples * sizeof(*job.allocation),
+            .prefix_size = job.streaming ? 0 : sizeof(header),
+            .data = job.streaming ? NULL : job.allocation + job.offset,
+            .data_size = job.streaming ? 0 : job.samples * sizeof(*job.allocation),
+            .stream = job.streaming ? ReadStream : NULL,
             .suffix = catalog_wire,
             .suffix_size = unchanged ? 0 : catalog_size,
             .canceled = Canceled,
@@ -266,11 +287,11 @@ static void SpeechTask(void *context)
         size_t received = 0;
         if (!body)
             result.result = NETWORK_HTTPS_TRANSPORT_ERROR;
-        else if (Wav_MakeHeader(header, job.samples)) {
+        else if (job.streaming || Wav_MakeHeader(header, job.samples)) {
             Network_SpeechActive(true);
             result.result = NetworkHttps_Post(job.url, &payload, body, body_capacity, &received, &status);
             // После перезапуска шлюз просит снимок заново для этой же записи.
-            if (unchanged && result.result == NETWORK_HTTPS_HTTP_ERROR && status == 409 && !Canceled(&job)) {
+            if (!job.streaming && unchanged && result.result == NETWORK_HTTPS_HTTP_ERROR && status == 409 && !Canceled(&job)) {
                 unchanged = false;
                 voice = full;
                 voice.conversation = "new";
@@ -280,6 +301,10 @@ static void SpeechTask(void *context)
             Network_SpeechActive(false);
         }
         if (!job.music_only) {
+            if (result.result == NETWORK_HTTPS_OK)
+                atomic_store_explicit(&stream_supported, !strcmp(voice.response_stream, "pcm16"), memory_order_release);
+            else if (job.streaming && status >= 400 && status < 500)
+                atomic_store_explicit(&stream_supported, false, memory_order_release);
             synchronized = result.result == NETWORK_HTTPS_OK && !strcmp(voice.response_state, "ok") &&
                 NetworkHttps_VoiceToken(voice.response_conversation);
             if (synchronized && !unchanged) {
@@ -329,7 +354,7 @@ static void SpeechTask(void *context)
         else if (result.result != NETWORK_HTTPS_OK) {
             result.text[0] = 0;
             SpeechGatewayClip_t clip = { .request = job.request, .allocation = job.allocation };
-            if (!job.music_only && !Canceled(&job) && xQueueSend(returned, &clip, 0) == pdTRUE)
+            if (!job.music_only && !job.streaming && !Canceled(&job) && xQueueSend(returned, &clip, 0) == pdTRUE)
                 job.allocation = NULL;
         }
         heap_caps_free(job.allocation);
@@ -367,9 +392,9 @@ static bool InitGateway(void)
 }
 
 static bool Submit(const char *url, const char *ca_pem, uint32_t request, int16_t *allocation,
-    unsigned offset, unsigned samples, SpeechMessageKind_t kind, bool music_only)
+    unsigned offset, unsigned samples, SpeechMessageKind_t kind, bool music_only, bool streaming)
 {
-    if (!url || !request || request > INT32_MAX || !allocation || !samples || samples > (UINT32_MAX - 36) / 2 ||
+    if (!url || !request || request > INT32_MAX || (!streaming && (!allocation || !samples || samples > (UINT32_MAX - 36) / 2)) ||
         (unsigned)kind > SPEECH_MESSAGE_WISH)
         return false;
     size_t length = strnlen(url, SPEECH_GATEWAY_URL_BYTES);
@@ -380,9 +405,20 @@ static bool Submit(const char *url, const char *ca_pem, uint32_t request, int16_
         memory_order_acq_rel, memory_order_acquire))
         return false;
     if (jobs || InitGateway()) {
+        if (streaming) {
+            if (!stream_pcm)
+                stream_pcm = xStreamBufferCreateWithCaps(STREAM_RING_BYTES, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!stream_chunk)
+                stream_chunk = heap_caps_malloc(STREAM_CHUNK_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!stream_pcm || !stream_chunk || xStreamBufferReset(stream_pcm) != pdPASS) {
+                atomic_store_explicit(&active, 0, memory_order_release);
+                return false;
+            }
+            atomic_store_explicit(&stream_finished, false, memory_order_release);
+        }
         SpeechJob_t job = {
             .request = request, .allocation = allocation, .offset = offset, .samples = samples,
-            .kind = kind, .music_only = music_only,
+            .kind = kind, .music_only = music_only, .streaming = streaming,
             .conversation_epoch = atomic_load_explicit(&conversation_epoch, memory_order_acquire),
             .ca_pem = ca_pem
         };
@@ -397,13 +433,34 @@ static bool Submit(const char *url, const char *ca_pem, uint32_t request, int16_
 bool SpeechGateway_Start(const char *url, const char *ca_pem, uint32_t request, int16_t *allocation,
     unsigned offset, unsigned samples, SpeechMessageKind_t kind)
 {
-    return Submit(url, ca_pem, request, allocation, offset, samples, kind, false);
+    return Submit(url, ca_pem, request, allocation, offset, samples, kind, false, false);
+}
+
+bool SpeechGateway_BeginStream(const char *url, const char *ca_pem, uint32_t request)
+{
+    return atomic_load_explicit(&stream_supported, memory_order_acquire) &&
+        Submit(url, ca_pem, request, NULL, 0, 0, SPEECH_MESSAGE_AUTO, false, true);
+}
+
+bool SpeechGateway_FeedStream(uint32_t request, const int16_t *pcm, unsigned samples)
+{
+    size_t bytes = samples * sizeof(*pcm);
+    if (!request || atomic_load_explicit(&active, memory_order_acquire) != request ||
+        xStreamBufferSpacesAvailable(stream_pcm) < bytes)
+        return false;
+    return xStreamBufferSend(stream_pcm, pcm, bytes, 0) == bytes;
+}
+
+void SpeechGateway_EndStream(uint32_t request)
+{
+    if (atomic_load_explicit(&active, memory_order_acquire) == request)
+        atomic_store_explicit(&stream_finished, true, memory_order_release);
 }
 
 bool SpeechGateway_Music(const char *url, const char *ca_pem, uint32_t request,
     int16_t *allocation, unsigned samples)
 {
-    return Submit(url, ca_pem, request, allocation, 0, samples, SPEECH_MESSAGE_MESSAGE, true);
+    return Submit(url, ca_pem, request, allocation, 0, samples, SPEECH_MESSAGE_MESSAGE, true, false);
 }
 
 void SpeechGateway_Cancel(uint32_t request)

@@ -8,10 +8,13 @@
 #include "esp_http_client.h"
 #include "esp_timer.h"
 #include "esp_tls_errors.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "network.h"
 #include "network_clock.h"
 
 enum { IO_TIMEOUT_MS = 2000, GET_TIMEOUT_MS = 10000, POST_TIMEOUT_MS = 20000,
+    STREAM_TIMEOUT_MS = 180000, STREAM_IDLE_MS = 5000, STREAM_POLL_MS = 10,
     READ_BYTES = 512, WRITE_BYTES = 1024, TYPE_BYTES = 128 };
 
 static const char voice_type_header[] = "X-PetBox-Voice-Type"; // Имя заголовка HTTP в ASCII
@@ -20,6 +23,7 @@ static const char voice_answer_header[] = "X-PetBox-Answer"; // Имя заго�
 static const char voice_conversation_header[] = "X-PetBox-Conversation"; // Имя заголовка диалога
 static const char voice_local_header[] = "X-PetBox-Local-Info"; // Время RTC и текущие условия погоды
 static const char voice_state_header[] = "X-PetBox-Voice-State"; // Снимок голосового контекста
+static const char voice_stream_header[] = "X-PetBox-Voice-Stream"; // Поддержка потока PCM
 
 typedef struct {
     NetworkHttpsVoiceHeaders_t *voice; // Владелец буфера ответа остается в стеке запроса
@@ -27,6 +31,7 @@ typedef struct {
     bool answer_seen; // Заголовок подписи уже встретился до тела
     bool conversation_seen; // Заголовок диалога уже встретился до тела
     bool state_seen;  // Подтверждение снимка уже встретилось до тела
+    bool stream_seen; // Поддержка потока уже встретилась до тела
     bool closed;      // Началось чтение тела, хвостовые поля не учитываются
 } VoiceHeaderReader_t;
 
@@ -69,6 +74,9 @@ static esp_err_t ReadVoiceHeader(esp_http_client_event_t *event)
     if (!strcasecmp(event->header_key, voice_state_header))
         StoreVoiceHeader(reader->voice->response_state, sizeof(reader->voice->response_state),
             &reader->state_seen, event->header_value);
+    if (!strcasecmp(event->header_key, voice_stream_header))
+        StoreVoiceHeader(reader->voice->response_stream, sizeof(reader->voice->response_stream),
+            &reader->stream_seen, event->header_value);
     return ESP_OK;
 }
 
@@ -106,6 +114,11 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
         (payload->suffix_size && (!payload->suffix || !payload->voice)) ||
         payload->prefix_size > INT_MAX || payload->data_size > INT_MAX - payload->prefix_size ||
         payload->suffix_size > INT_MAX - payload->prefix_size - payload->data_size)
+        return false;
+    if (payload->stream && (payload->prefix_size || payload->data_size ||
+            payload->suffix_size > NETWORK_HTTPS_STREAM_CHUNK_BYTES ||
+            !payload->voice || payload->voice->music_only ||
+            strcmp(payload->content_type, "application/vnd.petbox.pcm")))
         return false;
     size_t length = strnlen(payload->content_type, TYPE_BYTES);
     if (length == TYPE_BYTES)
@@ -239,10 +252,58 @@ static NetworkHttpsResult_t WritePart(esp_http_client_handle_t client, const voi
     return NETWORK_HTTPS_OK;
 }
 
-/* Открытие объявляет Content-Length для обоих участков тела одним запросом. */
-static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const NetworkHttpsPayload_t *payload,
-    char *body, size_t capacity, size_t *received, int *http_status, int64_t deadline)
+/* Разметка одинаково обрамляет снимок каталога и участки PCM. */
+static NetworkHttpsResult_t WriteChunk(esp_http_client_handle_t client, const void *data, size_t size,
+    int64_t deadline, const NetworkHttpsPayload_t *payload)
 {
+    char header[sizeof("2000\r\n")]; // Размер участка в шестнадцатеричной записи, байты ASCII
+    int length = snprintf(header, sizeof(header), "%x\r\n", (unsigned)size);
+    NetworkHttpsResult_t result = WritePart(client, header, (size_t)length, deadline, payload);
+    if (result == NETWORK_HTTPS_OK)
+        result = WritePart(client, data, size, deadline, payload);
+    if (result == NETWORK_HTTPS_OK)
+        result = WritePart(client, "\r\n", sizeof("\r\n") - 1, deadline, payload);
+    return result;
+}
+
+/* SDK объявляет chunked при открытии, а участки PCM передаются с собственной разметкой HTTP. */
+static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, int64_t deadline,
+    const NetworkHttpsPayload_t *payload)
+{
+    int64_t idle = Now() + STREAM_IDLE_MS;
+    for (;;) {
+        int64_t window = idle < deadline ? idle : deadline;
+        NetworkHttpsResult_t result = CheckWindow(window, NULL, payload);
+        if (result != NETWORK_HTTPS_OK)
+            return result;
+
+        const void *data = NULL;
+        size_t size = 0;
+        NetworkHttpsStream_t next = payload->stream(payload->context, &data, &size);
+        if (next == NETWORK_HTTPS_STREAM_WAIT) {
+            TickType_t pause = pdMS_TO_TICKS(STREAM_POLL_MS);
+            vTaskDelay(pause ? pause : 1);
+            continue;
+        }
+        if (next == NETWORK_HTTPS_STREAM_END)
+            return WritePart(client, "0\r\n\r\n", sizeof("0\r\n\r\n") - 1, window, payload);
+        if (next != NETWORK_HTTPS_STREAM_DATA)
+            return Canceled(payload) ? NETWORK_HTTPS_CANCELED : NETWORK_HTTPS_TRANSPORT_ERROR;
+        if (!data || !size || size > NETWORK_HTTPS_STREAM_CHUNK_BYTES || size % 2)
+            return NETWORK_HTTPS_INVALID_ARGUMENT;
+
+        result = WriteChunk(client, data, size, window, payload);
+        if (result != NETWORK_HTTPS_OK)
+            return result;
+        idle = Now() + STREAM_IDLE_MS;
+    }
+}
+
+/* Обмен получает собственный срок ответа после завершающего участка потока. */
+static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const NetworkHttpsPayload_t *payload,
+    char *body, size_t capacity, size_t *received, int *http_status, int64_t *deadline_at)
+{
+    int64_t deadline = *deadline_at;
     NetworkHttpsResult_t result = PrepareIo(client, deadline, payload);
     if (result != NETWORK_HTTPS_OK)
         return result;
@@ -279,7 +340,9 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         if (header != ESP_OK)
             return NETWORK_HTTPS_TRANSPORT_ERROR;
     }
-    int request_size = payload ? (int)(payload->prefix_size + payload->data_size + payload->suffix_size) : 0;
+    int request_size = 0;
+    if (payload)
+        request_size = payload->stream ? -1 : (int)(payload->prefix_size + payload->data_size + payload->suffix_size);
     esp_err_t opened = esp_http_client_open(client, request_size);
     result = PrepareIo(client, deadline, payload);
     if (result != NETWORK_HTTPS_OK)
@@ -289,7 +352,17 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         return opened == ESP_ERR_TIMEOUT || cause == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT ?
             NETWORK_HTTPS_TIMEOUT : NETWORK_HTTPS_TRANSPORT_ERROR;
     }
-    if (payload) {
+    if (payload && payload->stream) {
+        if (payload->suffix_size) {
+            result = WriteChunk(client, payload->suffix, payload->suffix_size, deadline, payload);
+            if (result != NETWORK_HTTPS_OK)
+                return result;
+        }
+        result = WriteStream(client, deadline, payload);
+        if (result != NETWORK_HTTPS_OK)
+            return result;
+        deadline = *deadline_at = Now() + POST_TIMEOUT_MS;
+    } else if (payload) {
         result = WritePart(client, payload->prefix, payload->prefix_size, deadline, payload);
         if (result == NETWORK_HTTPS_OK)
             result = WritePart(client, payload->data, payload->data_size, deadline, payload);
@@ -340,6 +413,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         reader.voice->response_answer[0] = 0;
         reader.voice->response_conversation[0] = 0;
         reader.voice->response_state[0] = 0;
+        reader.voice->response_stream[0] = 0;
     }
     if (received)
         *received = 0;
@@ -350,6 +424,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     body[0] = '\0';
     if (!received || !http_status || !ValidUrl(url) ||
         (method != HTTP_METHOD_GET && !ValidPayload(payload)) ||
+        (payload && payload->stream && (method != HTTP_METHOD_POST || auth)) ||
         (auth && (!auth->username || !auth->username[0] || strchr(auth->username, ':') ||
             !auth->password || !auth->password[0])))
         return NETWORK_HTTPS_INVALID_ARGUMENT;
@@ -362,7 +437,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     if (!NetworkClock_Now(&utc, &serial))
         return NETWORK_HTTPS_CLOCK_UNAVAILABLE;
 
-    int64_t deadline = Now() + (payload ? POST_TIMEOUT_MS : GET_TIMEOUT_MS);
+    int64_t deadline = Now() + (payload && payload->stream ? STREAM_TIMEOUT_MS : payload ? POST_TIMEOUT_MS : GET_TIMEOUT_MS);
     const char *ca_pem = payload ? payload->ca_pem : NULL;
     if (auth && auth->ca_pem)
         ca_pem = auth->ca_pem;
@@ -387,7 +462,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     if (!client)
         return Canceled(payload) ? NETWORK_HTTPS_CANCELED : NETWORK_HTTPS_TRANSPORT_ERROR;
 
-    NetworkHttpsResult_t result = Exchange(client, payload, body, capacity, received, http_status, deadline);
+    NetworkHttpsResult_t result = Exchange(client, payload, body, capacity, received, http_status, &deadline);
     /* Очистка клиента закрывает транспорт и освобождает его при любом результате */
     esp_http_client_cleanup(client);
     if (Canceled(payload))
@@ -401,6 +476,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
             reader.voice->response_answer[0] = 0;
             reader.voice->response_conversation[0] = 0;
             reader.voice->response_state[0] = 0;
+            reader.voice->response_stream[0] = 0;
         }
     }
     body[*received] = '\0';

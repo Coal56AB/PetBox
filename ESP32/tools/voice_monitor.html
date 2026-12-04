@@ -252,7 +252,8 @@
         player.controls = true;
         player.preload = 'none';
         player.src = '/audio/' + event.id;
-        recording.append(element('summary', '', 'Что услышал микрофон'), player);
+        const label = event.recording_truncated ? 'Что услышал микрофон (первые 20 с)' : 'Что услышал микрофон';
+        recording.append(element('summary', '', label), player);
         row.append(recording);
       }
       if (answer) bubble(row, route === 'command' ? 'Команда' : 'Ответ', answer);

@@ -64,6 +64,7 @@ typedef struct {
     int64_t queued_us;      // Монотонное время команды, мкс
     SpeechMessageKind_t speech_kind; // Тип голосового сообщения для отправки
     uint32_t track_generation; // Поколение списка для голосового выбора композиции
+    uint32_t wake_request;    // Номер потенциальной потоковой отправки
     uint32_t message_attempt; // Номер попытки проигрывания вложения
     char message_audio[MESSAGE_ID_BYTES]; // ID вложения по позиции байта
     char message_id[MESSAGE_ID_BYTES]; // ID сообщения по позиции байта
@@ -107,6 +108,8 @@ static const int16_t *replay_samples; // Текущий источник вос�
 static int16_t *speech_pcm; // Блоки ручной сессии, моно PCM16 в PSRAM
 static SpeechSegment_t speech;
 static bool speech_from_wake; // После слова активации применяется более мягкий порог
+static uint32_t wake_stream_candidate; // Номер текущего вопроса после пробуждения
+static uint32_t streaming_speech; // Аудиозадача ещё передаёт отсчёты этого вопроса
 #ifdef MUSIC_VOICE_ENABLED
 enum { MUSIC_VOICE_BLOCKS = 200, MUSIC_VOICE_TAIL_BLOCKS = 35 }; // Захват команды и хвост тишины, блоки по 10 мс
 static bool music_listener; // Состояние опорного канала во время музыки
@@ -317,6 +320,10 @@ static void ReleaseMusicSource(MusicSource_t *source)
 /* Закрывает поток и публикует только целый файл с верным заголовком */
 static void Stop(void)
 {
+    if (streaming_speech) {
+        SpeechGateway_Cancel(streaming_speech);
+        streaming_speech = 0;
+    }
     if (state.message_status == AUDIO_MESSAGE_PLAYING)
         state.message_status = AUDIO_MESSAGE_INTERRUPTED;
     ReleaseMusicSource(&music);
@@ -842,6 +849,8 @@ static void StartSpeech(bool wake, bool announce)
         return;
     }
     SpeechSegment_Reset(&speech, wake);
+    wake_stream_candidate = 0;
+    state.speech_stream_request = 0;
     speech_from_wake = wake;
     speech_background = acoustics.background;
     speech_after_us = Now() + (wake ? 0 : 120000);
@@ -1396,6 +1405,8 @@ static void Command(Request_t request)
     case AUDIO_SPEECH_START:
     case AUDIO_SPEECH_WAKE:
         StartSpeech(request.command == AUDIO_SPEECH_WAKE, request.command == AUDIO_SPEECH_WAKE && request.value);
+        if (request.command == AUDIO_SPEECH_WAKE && state.mode == AUDIO_SPEECH)
+            wake_stream_candidate = request.wake_request;
         return;
     case AUDIO_DIALOGUE_PURR:
         if (Now() - request.queued_us <= PET_EVENT_MAX_US && DialoguePurrAllowed())
@@ -1676,7 +1687,7 @@ static void LevelReplay(unsigned count)
 static void CaptureSpeech(AcousticBlock_t block)
 {
     bool gap = codec.rx_overruns != speech_overruns;
-    if ((gap && !speech_from_wake) || speech.blocks >= SPEECH_SESSION_BLOCKS) {
+    if ((gap && !speech_from_wake) || (!streaming_speech && speech.blocks >= SPEECH_SESSION_BLOCKS)) {
         state.speech_status = SPEECH_STATUS_ERROR;
         Stop();
         return;
@@ -1690,14 +1701,19 @@ static void CaptureSpeech(AcousticBlock_t block)
             SPEECH_PREROLL_BLOCKS * sizeof(mono));
         speech.blocks = SPEECH_PREROLL_BLOCKS;
     }
-    int16_t *destination = speech_pcm + speech.blocks * BLOCK;
+    int16_t *destination = streaming_speech ? mono : speech_pcm + speech.blocks * BLOCK;
     // Потерянный блок голосового вопроса остаётся паузой, соседние слоги не склеиваются.
     if (gap) {
         speech_overruns = codec.rx_overruns;
         memset(destination, 0, sizeof(mono));
     }
-    else
+    else if (!streaming_speech)
         memcpy(destination, mono, sizeof(mono));
+    if (streaming_speech && !SpeechGateway_FeedStream(streaming_speech, destination, BLOCK)) {
+        Stop();
+        state.speech_status = SPEECH_STATUS_ERROR;
+        return;
+    }
     // Громкое приветствие не удерживает высокий порог после перехода к вопросу.
     if (speech_from_wake && speech.state == SPEECH_WAIT && !gap && block.mean < speech_background)
         speech_background += ((float)block.mean - speech_background) * 0.06f;
@@ -1710,11 +1726,37 @@ static void CaptureSpeech(AcousticBlock_t block)
     case SPEECH_ACTIVE:
         state.speech_status = SPEECH_STATUS_ACTIVE;
         state.speech_ms = (speech.blocks - speech.speech_begin) * BLOCK / (RATE / 1000);
+        if (wake_stream_candidate) {
+            uint32_t request = wake_stream_candidate;
+            wake_stream_candidate = 0;
+            if (SpeechGateway_BeginStream(speech_url, speech_ca, request)) {
+                streaming_speech = request;
+                state.speech_request = state.speech_stream_request = request;
+                state.speech_sent = true;
+                if (!SpeechGateway_FeedStream(request, speech_pcm + speech.begin * BLOCK,
+                        (speech.blocks - speech.begin) * BLOCK)) {
+                    Stop();
+                    state.speech_status = SPEECH_STATUS_ERROR;
+                    return;
+                }
+                speech.active_limit = 17500; // 175 секунд полезной речи с запасом до лимита транспорта
+                heap_caps_free(speech_pcm);
+                speech_pcm = NULL;
+            }
+        }
         break;
     case SPEECH_READY:
-        state.speech_status = SPEECH_STATUS_READY;
+        if (streaming_speech) {
+            uint32_t request = streaming_speech;
+            streaming_speech = 0;
+            Stop();
+            state.speech_status = SPEECH_STATUS_SENDING;
+            SpeechGateway_EndStream(request);
+        } else {
+            state.speech_status = SPEECH_STATUS_READY;
+            Stop();
+        }
         state.speech_ms = (speech.end - speech.begin) * BLOCK / (RATE / 1000);
-        Stop();
         break;
     case SPEECH_NO_SPEECH:
         state.speech_status = SPEECH_STATUS_EMPTY;
@@ -2173,7 +2215,6 @@ static void AudioTask(void *context)
         vTaskDelete(NULL);
         return;
     }
-
     if (state.card)
         LoadHostedMusicConfig();
 
@@ -2396,6 +2437,12 @@ bool Audio_Command(AudioCommand_t command, int value)
 bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind)
 {
     Request_t job = { .command = AUDIO_SPEECH_SEND, .value = (int)request, .speech_kind = kind };
+    return requests && xQueueSend(requests, &job, 0) == pdTRUE;
+}
+
+bool Audio_WakeSpeech(bool announce, uint32_t request)
+{
+    Request_t job = { .command = AUDIO_SPEECH_WAKE, .value = announce, .wake_request = request, .queued_us = Now() };
     return requests && xQueueSend(requests, &job, 0) == pdTRUE;
 }
 

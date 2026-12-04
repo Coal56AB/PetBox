@@ -33,6 +33,7 @@ typedef struct {
     unsigned begin;             // Индекс первого блока отрезка, включая предысторию
     unsigned end;               // Индекс за последним блоком отрезка, действителен в SPEECH_READY
     unsigned speech_begin;      // Индекс первого блока подтвержденной серии
+    unsigned active_limit;      // Максимальная речь после подтверждения, блоки по 10 мс
     unsigned run;               // Серия громких блоков при ручном запуске или тихих в ACTIVE
 } SpeechSegment_t;
 

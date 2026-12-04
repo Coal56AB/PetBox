@@ -17,7 +17,8 @@ enum {
     NETWORK_HTTPS_VOICE_PLACE_BYTES = 205, // До 64 байт имени и кода страны после процентного кодирования
     NETWORK_HTTPS_VOICE_DATE_BYTES = 11,   // Дата ГГГГ-ММ-ДД с завершающим нулём
     NETWORK_HTTPS_VOICE_WEATHER_AT_BYTES = 13, // Секунды UTC с завершающим нулём
-    NETWORK_HTTPS_VOICE_NAME_BYTES = 73 // До 24 байт имени в процентной записи и завершающий нуль
+    NETWORK_HTTPS_VOICE_NAME_BYTES = 73, // До 24 байт имени в процентной записи и завершающий нуль
+    NETWORK_HTTPS_STREAM_CHUNK_BYTES = 8192 // Максимум одного участка PCM, байты
 };
 
 typedef struct {
@@ -33,11 +34,16 @@ typedef struct {
     const char *name; // Имя колонки в процентном кодировании либо NULL
     const char *state; // Режим передачи снимка full, same либо NULL
     char response_state[3]; // Подтверждение снимка ok либо пустая строка
+    char response_stream[6]; // Поддержка pcm16 либо пустая строка
     bool music_only; // POST запрашивает только точную команду управления плеером
 } NetworkHttpsVoiceHeaders_t;
 
 /* Токен диалога состоит из 32 строчных шестнадцатеричных цифр. */
 bool NetworkHttps_VoiceToken(const char *token);
+
+typedef enum {
+    NETWORK_HTTPS_STREAM_WAIT, NETWORK_HTTPS_STREAM_DATA, NETWORK_HTTPS_STREAM_END, NETWORK_HTTPS_STREAM_ERROR
+} NetworkHttpsStream_t;
 
 typedef struct {
     const char *content_type; // Content-Type запроса, строка ASCII
@@ -53,6 +59,7 @@ typedef struct {
     const char *pair_revision; // Значение ревизии пары в десятичной записи либо NULL
     unsigned response_wait_ms; // Предельное ожидание заголовков, мс, или один вызов SDK при нуле
     const char *ca_pem; // Необязательный доверенный PEM для запроса без учетных данных
+    NetworkHttpsStream_t (*stream)(void *context, const void **data, size_t *size); // Неблокирующий источник PCM либо NULL
 } NetworkHttpsPayload_t;
 
 typedef struct {
@@ -66,6 +73,7 @@ NetworkHttpsResult_t NetworkHttps_Get(const char *url, char *body, size_t capaci
     size_t *received, int *http_status);
 
 /* Фоновый владелец отправляет участки тела одним HTTPS POST. Емкость ответа учитывает завершающий нуль */
+/* Источник потока возвращает DATA с четным размером в байтах и памятью до следующего вызова. */
 NetworkHttpsResult_t NetworkHttps_Post(const char *url, const NetworkHttpsPayload_t *payload,
     char *response, size_t capacity, size_t *received, int *http_status);
 
