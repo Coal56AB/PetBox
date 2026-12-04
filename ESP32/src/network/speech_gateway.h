@@ -39,7 +39,9 @@ typedef struct {
 /* Работник принимает буфер PCM16. Необязательные PEM и ключ доступны до выключения. */
 bool SpeechGateway_Start(const char *url, const char *ca_pem, const char *key, uint32_t request, int16_t *allocation,
     unsigned offset, unsigned samples, SpeechMessageKind_t kind);
-/* Поток доступен после подтверждения шлюзом в предыдущем ответе. */
+/* Фоновая проба отправляется один раз при готовой сети и не занимает номер запроса. */
+bool SpeechGateway_Probe(const char *url, const char *ca_pem, const char *key);
+/* Поток доступен после подтверждения шлюзом. */
 bool SpeechGateway_BeginStream(const char *url, const char *ca_pem, const char *key, uint32_t request);
 bool SpeechGateway_FeedStream(uint32_t request, const int16_t *pcm, unsigned samples);
 void SpeechGateway_EndStream(uint32_t request);

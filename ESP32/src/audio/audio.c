@@ -22,6 +22,7 @@
 #include "message_storage.h"
 #include "message_outbox.h"
 #include "network/message_service.h"
+#include "network/network.h"
 #include "network/network_clock.h"
 #include "network/remote_settings.h"
 
@@ -2243,6 +2244,8 @@ static void AudioTask(void *context)
     unsigned ring_frame = 0;
     bool wake_ready = state.speech_gateway && WakeWord_Init(); // Модель нужна только с настроенным шлюзом
     bool wake_listening = false; // Предыдущий блок доступен детектору непрерывно
+    bool voice_probe_pending = state.speech_gateway; // Однократная проба после готовности сети
+    int64_t voice_probe_after = 0; // Следующая проверка готовности сети, мкс
     for (;;) {
 #ifdef PETBOX_AUDIO_DIAG
         if (atomic_load_explicit(&probe_state, memory_order_acquire) == PROBE_PENDING)
@@ -2261,6 +2264,16 @@ static void AudioTask(void *context)
         Request_t request;
         while (xQueueReceive(requests, &request, 0))
             Command(request);
+        if (voice_probe_pending && Now() >= voice_probe_after) {
+            voice_probe_after = Now() + 1000000;
+            NetworkStatus_t network;
+            Network_Status(&network);
+            time_t utc;
+            uint32_t serial;
+            if (network.phase == NETWORK_ONLINE && NetworkClock_Now(&utc, &serial) &&
+                SpeechGateway_Probe(speech_url, speech_ca, speech_key))
+                voice_probe_pending = false;
+        }
         if (!PlaybackBlocked())
             PollHostedMusic();
         bool stop_personal = atomic_exchange_explicit(&personal_stop, false, memory_order_acquire);

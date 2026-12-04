@@ -158,6 +158,29 @@ class SpeechStreamTest(unittest.TestCase):
             followup.sendall(b"4\r\n\x01\x00\x02\x00\r\n0\r\n\r\n")
             self.assertEqual(self.response(followup)[1], b"MUSIC SELECT 23 1")
 
+    def test_capability_probe_is_authenticated_and_keeps_journal_empty(self):
+        auth = "Basic cGV0Ym94OmZpeHR1cmU="
+        self.server.device_auth = auth.encode("ascii")
+
+        def probe(headers, data=b""):
+            client = http.client.HTTPConnection(*self.server.server_address, timeout=3)
+            try:
+                client.request("POST", "/speech", data, {"Content-Type": gateway.STREAM_PROBE_MEDIA, **headers})
+                response = client.getresponse()
+                return response.status, response.read()
+            finally:
+                client.close()
+
+        self.assertEqual(probe({})[0], 401)
+        self.assertEqual(probe({"Authorization": auth}, b"x")[0], 400)
+        self.assertEqual(probe({"Authorization": auth}), (200, b"pcm16"))
+        self.server.recognizer_factory = None
+        self.assertEqual(probe({"Authorization": auth}), (200, b"wav"))
+        self.server.gigaam = Mock()
+        self.assertEqual(probe({"Authorization": auth}), (200, b"pcm16"))
+        self.assertEqual(self.server.monitor.snapshot()["events"], [])
+        self.assertFalse(self.started_recognition.is_set())
+
     def test_protected_gateway_rejects_before_reading_and_accepts_board(self):
         headers = b"Authorization: Basic cGV0Ym94OmZpeHR1cmU=\r\n"
         self.server.device_auth = b"Basic cGV0Ym94OmZpeHR1cmU="

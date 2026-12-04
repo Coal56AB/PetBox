@@ -35,6 +35,7 @@ from voice_research import lookup_reference, research_intent
 CAPTURE_MAX_FRAMES = WAV_RATE * 21  # 20 с речи, предыстория и запас для WAV
 CAPTURE_MAX_BYTES = CAPTURE_MAX_FRAMES * 2 + 1024
 STREAM_MEDIA = "application/vnd.petbox.pcm"
+STREAM_PROBE_MEDIA = "application/vnd.petbox.voice-probe"
 STREAM_CAPABILITY_HEADER = "X-PetBox-Voice-Stream"
 STREAM_MAX_CHUNK_BYTES = 8192
 STREAM_MAX_SECONDS = 180
@@ -665,9 +666,12 @@ class SpeechHandler(BaseHTTPRequestHandler):
         self.timed("download", self.write_response, status, payload, media, headers)
         self.trace_update(response_bytes=len(payload))
 
+    def supports_pcm(self):
+        return self.server.recognizer_factory is not None or getattr(self.server, "gigaam", None) is not None
+
     def reply(self, payload, media, kind, caption=None, conversation=None):
         headers = [("X-PetBox-Voice-Type", kind)]
-        if self.server.recognizer_factory is not None or getattr(self.server, "gigaam", None) is not None:
+        if self.supports_pcm():
             headers.append((STREAM_CAPABILITY_HEADER, "pcm16"))
         if caption:
             headers.append(("X-PetBox-Answer", base64.b64encode(caption).decode("ascii")))
@@ -713,7 +717,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
         monitor = getattr(self.server, "monitor", None)
         catalog = None
         if stream:
-            if self.server.recognizer_factory is None and gigaam is None:
+            if not self.supports_pcm():
                 fail(415, "speech_stream_unsupported")
             transfer = self.headers.get_all("Transfer-Encoding", [])
             if (len(transfer) != 1 or transfer[0].strip().lower() != "chunked" or
@@ -877,6 +881,17 @@ class SpeechHandler(BaseHTTPRequestHandler):
             try:
                 self.send_payload(401, b'{"error":"device_auth_required"}', "application/json",
                                   (("WWW-Authenticate", 'Basic realm="PetBox Voice"'),))
+            except OSError:
+                pass
+            return
+        if self.path == "/speech" and self.headers.get_content_type() == STREAM_PROBE_MEDIA:
+            self.close_connection = True
+            try:
+                lengths = self.headers.get_all("Content-Length", ["0"])
+                if lengths != ["0"] or "Transfer-Encoding" in self.headers:
+                    self.send_payload(400, b'{"error":"invalid_voice_probe"}', "application/json")
+                else:
+                    self.send_payload(200, b"pcm16" if self.supports_pcm() else b"wav", "text/plain")
             except OSError:
                 pass
             return
