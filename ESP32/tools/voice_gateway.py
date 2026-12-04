@@ -22,7 +22,7 @@ from urllib.request import Request, urlopen
 import wave
 
 from message_server import (
-    Handler, RequestError, TlsServer, WAV_RATE, audio_command, automatic_type,
+    Handler, RequestError, TlsServer, WAV_FRAMES, WAV_RATE, audio_command, automatic_type,
     encode, fail, synthesize, unique_object, wav_duration,
 )
 from voice_cloud import CloudVoice, ResponseSocket
@@ -45,6 +45,7 @@ REQUEST_IDLE_SECONDS = 3
 STREAM_IDLE_SECONDS = 6
 REPLY_MAX_FRAMES = WAV_RATE * 20
 REPLY_HEADER = "X-PetBox-Reply"
+REPLY_LIMIT_HEADER = "X-PetBox-Reply-Limit"
 REPLY_PCM_MEDIA = "application/x-petbox-pcm16"
 REPLY_SEND_CHUNK_BYTES = 16_384
 ANSWER_MAX_BYTES = 96
@@ -888,16 +889,20 @@ class SpeechHandler(BaseHTTPRequestHandler):
         self.trace_update(caption=screen_text)
         response_headers = {"conversation": token} if token is not None else {}
         media = "audio/wav"
+        pcm_reply = self.headers.get_all(REPLY_HEADER) == ["pcm16"]
+        long_reply = pcm_reply and self.headers.get_all(REPLY_LIMIT_HEADER) == ["60"]
+        max_frames = WAV_FRAMES if long_reply else REPLY_MAX_FRAMES
         try:
             if cloud is None:
                 audio, _ = self.timed("synthesis", synthesize, self.server.tts_command, spoken)
             else:
-                audio, _ = self.timed("synthesis", cloud.synthesize, spoken)
+                options = {"max_seconds": max_frames // WAV_RATE} if long_reply else {}
+                audio, _ = self.timed("synthesis", cloud.synthesize, spoken, **options)
             with wave.open(io.BytesIO(audio), "rb") as sound:
                 frames = sound.getnframes()
-                if frames > REPLY_MAX_FRAMES:
+                if frames > max_frames:
                     fail(503, "answer_audio_too_long")
-                if self.headers.get_all(REPLY_HEADER) == ["pcm16"]:
+                if pcm_reply:
                     audio_format = sound.getnchannels(), sound.getsampwidth(), sound.getframerate()
                     if frames <= 0 or audio_format != (1, 2, WAV_RATE):
                         fail(503, "tts_failed")

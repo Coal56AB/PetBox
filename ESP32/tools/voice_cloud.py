@@ -12,14 +12,13 @@ import time
 import wave
 from urllib.parse import urlsplit
 
-from message_server import RequestError, WAV_RATE
+from message_server import RequestError, WAV_FRAMES, WAV_RATE
 
 
 HOST = "api.openai.com"
 PCM_RATE = 24000
 MAX_AUDIO_SECONDS = 20
 MAX_TEXT_BYTES = 16_384
-MAX_AUDIO_BYTES = PCM_RATE * MAX_AUDIO_SECONDS * 2
 TIMEOUT_SECONDS = 3
 SEARCH_TIMEOUT_SECONDS = 7
 SEARCH_RESPONSE_BYTES = 48_000
@@ -45,11 +44,11 @@ class CloudConnection(ResponseSocket, http.client.HTTPSConnection):
     pass
 
 
-def resample_pcm(pcm):
+def resample_pcm(pcm, limit):
     """Два выходных отсчёта соответствуют площади трёх входных на 24 кГц."""
     if not pcm or len(pcm) % 2:
         raise ValueError("invalid PCM")
-    if len(pcm) > MAX_AUDIO_BYTES:
+    if len(pcm) > limit:
         raise RequestError(503, "answer_audio_too_long")
     samples = array("h")
     samples.frombytes(pcm)
@@ -193,12 +192,15 @@ class CloudVoice:
         except (AttributeError, KeyError, TypeError, ValueError):
             raise RequestError(502, "web_search_failed") from None
 
-    def synthesize(self, text):
+    def synthesize(self, text, *, max_seconds=MAX_AUDIO_SECONDS):
+        if type(max_seconds) is not int or not 0 < max_seconds <= WAV_FRAMES // WAV_RATE:
+            raise ValueError("invalid PCM duration limit")
+        limit = PCM_RATE * max_seconds * 2
         payload = json.dumps({
             "model": self.tts_model, "voice": self.voice, "input": text, "response_format": "pcm",
         }).encode()
-        pcm = self.post("/v1/audio/speech", payload, "application/json", MAX_AUDIO_BYTES, "tts_failed")
+        pcm = self.post("/v1/audio/speech", payload, "application/json", limit, "tts_failed")
         try:
-            return resample_pcm(pcm)
+            return resample_pcm(pcm, limit)
         except ValueError:
             raise RequestError(502, "tts_failed") from None

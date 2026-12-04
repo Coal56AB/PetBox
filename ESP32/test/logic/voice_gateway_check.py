@@ -124,6 +124,36 @@ class SpeechStreamTest(unittest.TestCase):
         self.assertRegex(response.getheader("X-PetBox-Conversation"), r"^[0-9a-f]{32}$")
         self.assertEqual(payload, pcm)
 
+    def test_long_pcm_reply_requires_both_exact_headers_and_stays_bounded(self):
+        pcm = b"\x00\x80" * (60 * 16000)
+        wav = gateway.pcm_wav(pcm)
+        oversize = gateway.pcm_wav(pcm + b"\x01\x00")
+        self.server.llama_endpoint = None
+        self.server.llama_model = "test"
+        self.server.tts_command = ["test"]
+        self.server.recognizer_factory.return_value.FinalResult.return_value = (
+            '{"text":"расскажи длинную сказку"}'
+        )
+        pcm_header = b"X-PetBox-Reply: pcm16\r\n"
+        limit_header = b"X-PetBox-Reply-Limit: 60\r\n"
+        for headers, audio, expected in (
+                (b"", wav, False),
+                (limit_header, wav, False),
+                (pcm_header, wav, False),
+                (pcm_header + limit_header * 2, wav, False),
+                (pcm_header + b"X-PetBox-Reply-Limit: 61\r\n", wav, False),
+                (pcm_header + limit_header, wav, True),
+                (pcm_header + limit_header, oversize, False)):
+            with self.subTest(headers=headers, audio_bytes=len(audio)):
+                link = self.request(headers)
+                with patch.object(gateway, "generate_answer", return_value="Жил кот."), \
+                        patch.object(gateway, "synthesize", return_value=(audio, 60_000)):
+                    link.sendall(b"4\r\n\x01\x00\x02\x00\r\n0\r\n\r\n")
+                    response, payload = self.response(link)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("X-PetBox-Reply"), "pcm16" if expected else None)
+                self.assertEqual(payload, pcm if expected else "ANSWER Жил кот.".encode())
+
     def test_stream_catalog_selects_track_and_reuses_snapshot(self):
         recognizer = self.server.recognizer_factory.return_value
         recognizer.FinalResult.return_value = '{"text":"включи последний трек"}'

@@ -16,7 +16,8 @@
 
 enum { IO_TIMEOUT_MS = 2000, GET_TIMEOUT_MS = 10000, POST_TIMEOUT_MS = 20000,
     STREAM_TIMEOUT_MS = 180000, STREAM_IDLE_MS = 5000, STREAM_POLL_MS = 10,
-    READ_BYTES = 512, WRITE_BYTES = 1024, TYPE_BYTES = 128, VOICE_HEADER_BYTES = 1024 };
+    READ_BYTES = 512, WRITE_BYTES = 1024, TYPE_BYTES = 128, VOICE_HEADER_BYTES = 1024,
+    VOICE_PCM_BYTES_PER_MS = 32 }; // PCM16 моно, 16 кГц
 
 static const char voice_type_header[] = "X-PetBox-Voice-Type"; // Имя заголовка HTTP в ASCII
 static const char voice_mode_header[] = "X-PetBox-Voice-Mode"; // Необязательный режим голосового POST
@@ -138,6 +139,8 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
             strcmp(payload->content_type, "application/vnd.petbox.pcm")))
         return false;
     if (payload->receive_pcm && (!payload->voice || payload->voice->music_only))
+        return false;
+    if (payload->reply_limit_seconds && !payload->receive_pcm)
         return false;
     size_t length = strnlen(payload->content_type, TYPE_BYTES);
     if (length == TYPE_BYTES)
@@ -352,6 +355,11 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             header = esp_http_client_set_header(client, voice_mode_header, "music");
         if (header == ESP_OK && payload->receive_pcm)
             header = esp_http_client_set_header(client, voice_reply_header, "pcm16");
+        if (header == ESP_OK && payload->reply_limit_seconds) {
+            char seconds[12]; // Предел длительности ответа, ASCII
+            snprintf(seconds, sizeof(seconds), "%u", payload->reply_limit_seconds);
+            header = esp_http_client_set_header(client, "X-PetBox-Reply-Limit", seconds);
+        }
         if (header == ESP_OK && payload->voice && payload->voice->conversation)
             header = esp_http_client_set_header(client, voice_conversation_header, payload->voice->conversation);
         if (header == ESP_OK && payload->voice && payload->voice->local_info)
@@ -435,21 +443,23 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         return NETWORK_HTTPS_TRANSPORT_ERROR;
     if (*http_status < 200 || *http_status >= 300)
         return NETWORK_HTTPS_HTTP_ERROR;
-    if ((uint64_t)length >= capacity)
-        return NETWORK_HTTPS_BODY_TOO_LARGE;
     if (payload && payload->receive_pcm && (payload->voice->response_pcm_type || payload->voice->response_reply[0])) {
         if (!payload->voice->response_pcm_type || strcmp(payload->voice->response_reply, "pcm16") ||
             length <= 0 || length % 2 || esp_http_client_is_chunked_response(client))
             return NETWORK_HTTPS_INVALID_ARGUMENT;
+        if ((uint64_t)length > SIZE_MAX)
+            return NETWORK_HTTPS_BODY_TOO_LARGE;
         result = payload->receive_pcm(payload->context, NULL, 0, (size_t)length);
         if (result != NETWORK_HTTPS_OK)
             return result;
         // Заполненное кольцо тормозит чтение, поэтому срок включает время воспроизведения.
-        deadline = *deadline_at = Now() + POST_TIMEOUT_MS + length / 32;
+        deadline = *deadline_at = Now() + POST_TIMEOUT_MS + length / VOICE_PCM_BYTES_PER_MS;
         char chunk[READ_BYTES]; // Порция ответа до передачи владельцу, байты
         size_t pcm_received = 0;
         return ReadBody(client, chunk, sizeof(chunk), (size_t)length, &pcm_received, deadline, payload, true);
     }
+    if ((uint64_t)length >= capacity)
+        return NETWORK_HTTPS_BODY_TOO_LARGE;
     return ReadBody(client, body, capacity, (size_t)length, received, deadline, payload, false);
 }
 

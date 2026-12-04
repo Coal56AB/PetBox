@@ -110,6 +110,16 @@ class CloudVoiceTest(unittest.TestCase):
         self.assertEqual(path, "/v1/audio/speech")
         self.assertEqual(json.loads(body)["response_format"], "pcm")
 
+    def test_synthesis_extends_pcm_limit_only_when_requested(self):
+        self.server.response = (200, struct.pack("<hhh", 300, 600, 900) * (21 * 8000))
+        with self.assertRaisesRegex(RequestError, "^tts_failed$"):
+            self.cloud.synthesize("Длинный ответ")
+        audio, duration = self.cloud.synthesize("Длинный ответ", max_seconds=60)
+        self.assertEqual(duration, 21)
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            self.assertEqual(wav.getnframes(), 21 * 16000)
+            self.assertEqual(struct.unpack("<hh", wav.readframes(2)), (400, 800))
+
     def test_upstream_errors_are_bounded_and_do_not_disclose_body(self):
         self.server.response = (401, b"provider diagnostic")
         with self.assertRaisesRegex(RequestError, "^stt_cloud_failed$"):

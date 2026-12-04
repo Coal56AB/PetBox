@@ -63,6 +63,7 @@ typedef struct {
     const char *ca_pem; // Необязательный доверенный PEM для запроса без учетных данных
     NetworkHttpsStream_t (*stream)(void *context, const void **data, size_t *size); // Неблокирующий источник PCM либо NULL
     NetworkHttpsResult_t (*receive_pcm)(void *context, const void *data, size_t size, size_t total); // Данные ответа в байтах; NULL открывает поток
+    unsigned reply_limit_seconds; // Предел потокового звука, секунд, либо 0 для базового режима
 } NetworkHttpsPayload_t;
 
 typedef struct {

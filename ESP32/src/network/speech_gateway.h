@@ -11,8 +11,9 @@ enum {
     SPEECH_GATEWAY_TEXT_BYTES = 97,
     SPEECH_GATEWAY_CA_BYTES = 8192, // Максимальный размер доверенного PEM на карте, байты
     SPEECH_GATEWAY_RESPONSE_WAIT_MS = 12000, // Срок ожидания заголовков после отправки WAV, мс
-    SPEECH_GATEWAY_REPLY_MAX_SAMPLES = 16000 * 20, // Отсчеты PCM16 за 20 секунд
-    SPEECH_GATEWAY_REPLY_MAX_BYTES = SPEECH_GATEWAY_REPLY_MAX_SAMPLES * sizeof(int16_t) + 1024 // Байты PCM и секций WAV
+    SPEECH_GATEWAY_REPLY_MAX_SAMPLES = 16000 * 20, // Отсчеты WAV за 20 секунд
+    SPEECH_GATEWAY_REPLY_MAX_BYTES = SPEECH_GATEWAY_REPLY_MAX_SAMPLES * sizeof(int16_t) + 1024, // Байты WAV
+    SPEECH_GATEWAY_PCM_MAX_SECONDS = 60 // Предел озвучки при чтении из кольца, секунд
 };
 
 typedef struct {

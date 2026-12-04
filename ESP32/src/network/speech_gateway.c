@@ -280,7 +280,7 @@ static NetworkHttpsResult_t ReceivePcm(void *context, const void *data, size_t s
     SpeechJob_t *job = context;
     SpeechGatewayPcm_t *pcm = job->reply_pcm;
     if (!data) {
-        if (total > SPEECH_GATEWAY_REPLY_MAX_SAMPLES * sizeof(int16_t))
+        if (total > SPEECH_GATEWAY_PCM_MAX_SECONDS * 16000 * sizeof(int16_t))
             return NETWORK_HTTPS_BODY_TOO_LARGE;
         pcm = heap_caps_calloc(1, sizeof(*pcm), MALLOC_CAP_8BIT);
         if (!pcm)
@@ -448,6 +448,7 @@ static void SpeechTask(void *context)
             .response_wait_ms = SPEECH_GATEWAY_RESPONSE_WAIT_MS,
             .ca_pem = job.ca_pem,
             .receive_pcm = job.music_only ? NULL : ReceivePcm,
+            .reply_limit_seconds = job.music_only ? 0 : SPEECH_GATEWAY_PCM_MAX_SECONDS,
         };
         SpeechGatewayResponse_t result = {
             .request = job.request,
