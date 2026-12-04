@@ -1927,6 +1927,31 @@ void Ui_Update(void)
         wake_reconnect_until_ms = 0;
         next_frame = 0;
     }
+    if (app->voice_view != VOICE_VIEW_NONE) {
+        static const Page_t voice_pages[] = { // Штатный экран по значению VoiceView_t
+            [VOICE_VIEW_CLOCK] = CLOCK,
+            [VOICE_VIEW_TIMER] = TIMER,
+            [VOICE_VIEW_ALARMS] = ALARMS,
+            [VOICE_VIEW_RECORDER] = RECORDER,
+            [VOICE_VIEW_PLAYER] = PLAYER,
+            [VOICE_VIEW_MESSAGES] = MESSAGE_HISTORY,
+            [VOICE_VIEW_SETTINGS] = SETTINGS,
+            [VOICE_VIEW_GAMES] = GAME_LIST,
+            [VOICE_VIEW_WEATHER] = WEATHER_PAGE
+        };
+        if (target == SPEECH_PAGE && !app->message_composing) {
+            target = voice_pages[app->voice_view];
+            wake_finished = true;
+        }
+        app->voice_view = VOICE_VIEW_NONE;
+    }
+    if (wake_speech && app->message_composing) {
+        // Ручное подтверждение сообщения заменяет автоматическое продолжение диалога.
+        wake_speech = false;
+        wake_next_ms = 0;
+        wake_reconnect_until_ms = 0;
+        wake_music_until_ms = 0;
+    }
     if (wake_speech && page == SPEECH_PAGE && target == SPEECH_PAGE) {
         SpeechStatus_t status = App_SpeechStatus(app);
         bool busy = app->speech_auto_send || status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE ||

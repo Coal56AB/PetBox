@@ -16,6 +16,7 @@
 #include "mbedtls/base64.h"
 #include "network.h"
 #include "network_https.h"
+#include "app/settings_browser.h"
 #include "network_clock.h"
 #include "sensors/services.h"
 #include "weather_service.h"
@@ -76,6 +77,7 @@ typedef struct {
     char place[NETWORK_HTTPS_VOICE_PLACE_BYTES]; // Байт места после процентного кодирования
     char date[NETWORK_HTTPS_VOICE_DATE_BYTES]; // Байт местной даты в ISO
     char weather_at[NETWORK_HTTPS_VOICE_WEATHER_AT_BYTES]; // Байт отметки свежих условий UTC
+    char schedules[NETWORK_HTTPS_VOICE_SCHEDULE_BYTES]; // Будильники и напоминания по номеру позиции
     char name[NETWORK_HTTPS_VOICE_NAME_BYTES]; // Байт имени после процентного кодирования
 } LocalVoice_t;
 
@@ -122,6 +124,30 @@ void SpeechGateway_SetName(const char *name)
     portEXIT_CRITICAL(&name_guard);
 }
 
+/* Снимок отличает отсутствие активных расписаний от недоступных настроек. */
+static void EncodeSchedules(char output[NETWORK_HTTPS_VOICE_SCHEDULE_BYTES])
+{
+    Settings_t settings;
+    if (!SettingsBrowser_Snapshot(&settings))
+        return;
+    size_t written = 0;
+    for (unsigned index = 0; index < 2 * ALARM_COUNT; ++index) {
+        unsigned slot = index % ALARM_COUNT;
+        bool reminder = index >= ALARM_COUNT;
+        const AlarmConfig_t *config = &(reminder ? settings.reminders : settings.alarms)[slot];
+        uint32_t date = (reminder ? settings.reminder_dates : settings.alarm_dates)[slot];
+        if (index)
+            output[written++] = ',';
+        if (config->enabled)
+            written += snprintf(output + written, NETWORK_HTTPS_VOICE_SCHEDULE_BYTES - written,
+                "%02u%02u:%u:%" PRIu32, (unsigned)config->hour, (unsigned)config->minute,
+                (unsigned)config->days, date);
+        else
+            output[written++] = '-';
+    }
+    output[written] = 0;
+}
+
 /* Голосовой ответ получает часы и текущие условия из тех же снимков, что экран. */
 static void ReadLocalInfo(LocalVoice_t *local)
 {
@@ -131,6 +157,8 @@ static void ReadLocalInfo(LocalVoice_t *local)
     time_t utc;
     uint32_t sync;
     Services_Read(&sensors);
+    if (!sensors.storage_error)
+        EncodeSchedules(local->schedules);
     Weather_Status(&weather);
     EncodePlace(local->place, &weather);
     char name[sizeof(voice_name)]; // Снимок имени UTF-8 для одного запроса
@@ -427,6 +455,7 @@ static void SpeechTask(void *context)
             .place = local.place[0] ? local.place : NULL,
             .date = local.date[0] ? local.date : NULL,
             .weather_at = local.weather_at[0] ? local.weather_at : NULL,
+            .schedules = local.schedules[0] ? local.schedules : NULL,
             .name = local.name[0] ? local.name : NULL,
             .state = job.music_only ? NULL : "full",
             .music_only = job.music_only,

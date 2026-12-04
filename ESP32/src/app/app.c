@@ -330,21 +330,39 @@ void App_PomodoroToggle(App_t *app)
         PomodoroNotice(app, now);
 }
 
-bool App_ScheduleSave(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t *write_serial)
+/* Изменение расписания заменяет и его календарную привязку. */
+static bool SaveSchedule(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t date,
+    uint32_t *write_serial)
 {
-    if (slot >= ALARM_COUNT || !Alarm_Valid(config))
+    if (slot >= ALARM_COUNT || !Alarm_Valid(config) ||
+        (date && (!config.enabled || config.days || !Alarm_DateValid(date))))
         return false;
     AlarmConfig_t *slots = reminder ? app->settings.reminders : app->settings.alarms;
+    uint32_t *dates = reminder ? app->settings.reminder_dates : app->settings.alarm_dates;
     AlarmState_t *state = reminder ? &app->reminders : &app->alarms;
     uint32_t written = 0;
-    if (memcmp(&slots[slot], &config, sizeof(config)) != 0) {
+    if (memcmp(&slots[slot], &config, sizeof(config)) != 0 || dates[slot] != date) {
+        if (slots[slot].hour != config.hour || slots[slot].minute != config.minute || dates[slot] != date)
+            state->last_day[slot] = 0;
         slots[slot] = config;
+        dates[slot] = date;
         state->snooze_ms[slot] = 0;
         written = Services_Save(&app->settings);
     }
     if (write_serial)
         *write_serial = written;
     return true;
+}
+
+bool App_ScheduleSave(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t *write_serial)
+{
+    if (slot >= ALARM_COUNT)
+        return false;
+    const AlarmConfig_t *previous = &(reminder ? app->settings.reminders : app->settings.alarms)[slot];
+    const uint32_t *dates = reminder ? app->settings.reminder_dates : app->settings.alarm_dates;
+    uint32_t date = config.enabled && !config.days && config.hour == previous->hour &&
+        config.minute == previous->minute ? dates[slot] : 0;
+    return SaveSchedule(app, reminder, slot, config, date, write_serial);
 }
 
 void App_AlarmAcknowledge(App_t *app, bool snooze)
@@ -364,12 +382,15 @@ static unsigned ScheduleVolume(const AlarmConfig_t slots[ALARM_COUNT], uint8_t m
 }
 
 /* Пустая маска дней означает один сигнал с последующим отключением */
-static bool DisableOnce(AlarmConfig_t slots[ALARM_COUNT], uint8_t due)
+static bool DisableOnce(AlarmConfig_t slots[ALARM_COUNT], uint32_t dates[ALARM_COUNT],
+    const struct tm *now, uint8_t due)
 {
     bool changed = false;
     for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
-        if ((due & (1u << slot)) && slots[slot].enabled && !slots[slot].days) {
+        if (slots[slot].enabled && !slots[slot].days &&
+            ((due & (1u << slot)) || Alarm_Expired(slots[slot], dates[slot], now))) {
             slots[slot].enabled = 0;
+            dates[slot] = 0;
             changed = true;
         }
     }
@@ -380,10 +401,10 @@ static bool DisableOnce(AlarmConfig_t slots[ALARM_COUNT], uint8_t due)
 static void UpdateAlarms(App_t *app, int64_t now)
 {
     const struct tm *date = app->sensors.clock_valid ? &app->sensors.date : NULL;
-    uint8_t due = Alarm_Update(&app->alarms, app->settings.alarms, date, now);
-    uint8_t reminders = Alarm_Update(&app->reminders, app->settings.reminders, date, now);
-    bool changed = DisableOnce(app->settings.alarms, due);
-    changed |= DisableOnce(app->settings.reminders, reminders);
+    uint8_t due = Alarm_Update(&app->alarms, app->settings.alarms, app->settings.alarm_dates, date, now);
+    uint8_t reminders = Alarm_Update(&app->reminders, app->settings.reminders, app->settings.reminder_dates, date, now);
+    bool changed = DisableOnce(app->settings.alarms, app->settings.alarm_dates, date, due);
+    changed |= DisableOnce(app->settings.reminders, app->settings.reminder_dates, date, reminders);
     if (changed)
         Services_Save(&app->settings);
     if (due) {
@@ -435,6 +456,7 @@ static void ClearSpeech(App_t *app, bool end_conversation, bool cue)
     if (app->speech_pending)
         SpeechGateway_Cancel(app->speech_serial);
     app->speech_pending = false;
+    app->voice_schedule_write = 0;
     app->speech_auto_send = false;
     app->speech_report = SPEECH_STATUS_IDLE;
     app->speech_answer[0] = 0;
@@ -507,6 +529,8 @@ bool App_CanSendSpeech(const App_t *app)
 /* Готовая автоматическая реплика ждёт подтверждения UTC только при действующем Wi-Fi. */
 static bool AutoSpeechReady(App_t *app)
 {
+    if (app->message_composing)
+        return false;
     enum { WAIT_FOR_CLOCK_MS = 16000 }; // Срок ожидания UTC после окончания записи, мс
     time_t utc;
     uint32_t serial;
@@ -602,13 +626,17 @@ bool App_MessageCanCompose(const App_t *app, bool reply)
 bool App_MessageCompose(App_t *app, bool reply)
 {
     if (!App_MessageCanCompose(app, reply) || app->speech_pending || Messages_Current(&app->messages) ||
-        app->audio.mode != AUDIO_QUIET)
+        app->audio.mode != AUDIO_QUIET || app->audio.speech_reply || app->audio.speech_playing ||
+        !Audio_Command(AUDIO_SPEECH_START, 0))
         return false;
     app->message_composing = true;
     app->message_reply_to[0] = 0;
     if (reply)
         strlcpy(app->message_reply_to, Messages_Last(&app->messages)->id, sizeof(app->message_reply_to));
-    App_ToggleSpeech(app);
+    app->speech_auto_send = false;
+    app->speech_report = SPEECH_STATUS_IDLE;
+    app->speech_answer[0] = 0;
+    app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
     return true;
 }
 
@@ -656,10 +684,93 @@ static void UpdateMessages(App_t *app)
     }
 }
 
+/* Последняя запись содержит и предыдущие изменения расписаний из того же плана. */
+static SpeechStatus_t SaveVoiceSchedule(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t date)
+{
+    uint32_t serial;
+    if (!SaveSchedule(app, reminder, slot, config, date, &serial))
+        return SPEECH_STATUS_ERROR;
+    if (serial)
+        app->voice_schedule_write = serial;
+    return serial || !app->sensors.storage_error ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_ERROR;
+}
+
+/* Голосовое расписание занимает свободную позицию и сохраняет локальную дату. */
+static SpeechStatus_t VoiceSchedule(App_t *app, VoiceCommand_t command, int value)
+{
+    bool reminder = command >= VOICE_COMMAND_REMINDER_TODAY;
+    const AlarmConfig_t *slots = reminder ? app->settings.reminders : app->settings.alarms;
+    const uint32_t *dates = reminder ? app->settings.reminder_dates : app->settings.alarm_dates;
+    AlarmState_t *state = reminder ? &app->reminders : &app->alarms;
+    if (command == VOICE_COMMAND_ALARM_OFF || command == VOICE_COMMAND_REMINDER_OFF) {
+        unsigned slot = value - 1;
+        AlarmConfig_t config = slots[slot];
+        config.enabled = 0;
+        state->snooze_ms[slot] = 0;
+        state->ringing &= ~(1u << slot);
+        return SaveVoiceSchedule(app, reminder, slot, config, 0);
+    }
+
+    if (!app->sensors.clock_valid)
+        return SPEECH_STATUS_SYNC_TIME;
+    const struct tm *now = &app->sensors.date;
+    bool passed = value <= now->tm_hour * 60 + now->tm_min;
+    bool next = command == VOICE_COMMAND_ALARM_NEXT || command == VOICE_COMMAND_REMINDER_NEXT;
+    bool tomorrow = command == VOICE_COMMAND_ALARM_TOMORROW || command == VOICE_COMMAND_REMINDER_TOMORROW ||
+        (next && passed);
+    uint32_t date = Alarm_Date(now, tomorrow);
+    if (!date || (passed && !tomorrow))
+        return SPEECH_STATUS_BUSY;
+
+    unsigned free_slot = ALARM_COUNT;
+    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
+        const AlarmConfig_t *config = &slots[slot];
+        if (config->enabled && dates[slot] == date && config->hour * 60 + config->minute == value)
+            return SPEECH_STATUS_APPLIED;
+        if (!config->enabled && !state->snooze_ms[slot] && !(state->ringing & (1u << slot)) &&
+            free_slot == ALARM_COUNT)
+            free_slot = slot;
+    }
+    if (free_slot == ALARM_COUNT)
+        return SPEECH_STATUS_BUSY;
+
+    AlarmConfig_t config = {
+        .hour = value / 60,
+        .minute = value % 60,
+        .volume = slots[free_slot].volume,
+        .enabled = 1
+    };
+    return SaveVoiceSchedule(app, reminder, free_slot, config, date);
+}
+
+/* Диктофон принимает команды только при доступном аудиотракте. */
+static SpeechStatus_t VoiceRecorder(App_t *app, VoiceCommand_t command)
+{
+    bool stop = command == VOICE_COMMAND_REC_STOP;
+    bool play = command == VOICE_COMMAND_REC_PLAY;
+    if (!app->audio.ready || app->alarms.ringing || (play && !app->audio.saved))
+        return SPEECH_STATUS_BUSY;
+    if (stop) {
+        if (app->audio.mode != AUDIO_RECORD &&
+            (app->audio.mode != AUDIO_REPLAY || Messages_Current(&app->messages)))
+            return SPEECH_STATUS_BUSY;
+    }
+    else if (app->audio.mode != AUDIO_QUIET)
+        return SPEECH_STATUS_BUSY;
+    if (!Audio_Command(stop ? AUDIO_STOP : play ? AUDIO_LAST : AUDIO_CAPTURE, 0))
+        return SPEECH_STATUS_BUSY;
+    if (!stop)
+        app->voice_view = VOICE_VIEW_RECORDER;
+    return SPEECH_STATUS_APPLIED;
+}
+
 /* Подтвержденный текст выбирает действие через обычные прикладные команды. */
-static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command, unsigned value)
+static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command, int value)
 {
     switch (command) {
+    case VOICE_COMMAND_OPEN:
+        app->voice_view = value;
+        return SPEECH_STATUS_APPLIED;
     case VOICE_COMMAND_VOLUME_UP:
     case VOICE_COMMAND_VOLUME_DOWN:
         App_Adjust(app, SET_VOLUME, command == VOICE_COMMAND_VOLUME_UP ? 5 : -5);
@@ -676,6 +787,9 @@ static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command, unsi
         return SPEECH_STATUS_APPLIED;
     case VOICE_COMMAND_MUSIC_STOP:
         return app->audio.ready && Audio_Command(AUDIO_MUSIC_STOP, 0) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
+    case VOICE_COMMAND_MUSIC_SEEK:
+        return app->audio.music_seekable && Audio_Command(AUDIO_MUSIC_SEEK, value) ?
+            SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
     case VOICE_COMMAND_MUSIC_NEXT:
     case VOICE_COMMAND_MUSIC_PREVIOUS:
         if (!app->audio.ready || app->alarms.ringing || app->audio.mode == AUDIO_RECORD ||
@@ -704,6 +818,55 @@ static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command, unsi
             return SPEECH_STATUS_BUSY;
         App_Duration(app, value);
         return SPEECH_STATUS_APPLIED;
+    case VOICE_COMMAND_STOPWATCH_START:
+    case VOICE_COMMAND_STOPWATCH_PAUSE:
+        if (app->stopwatch.running != (command == VOICE_COMMAND_STOPWATCH_START))
+            Stopwatch_Toggle(&app->stopwatch, App_Now());
+        return SPEECH_STATUS_APPLIED;
+    case VOICE_COMMAND_STOPWATCH_RESET:
+        Stopwatch_Reset(&app->stopwatch);
+        return SPEECH_STATUS_APPLIED;
+    case VOICE_COMMAND_POMODORO_START:
+    case VOICE_COMMAND_POMODORO_PAUSE:
+        if ((app->pomodoro.state == POMODORO_RUNNING) != (command == VOICE_COMMAND_POMODORO_START))
+            App_PomodoroToggle(app);
+        return SPEECH_STATUS_APPLIED;
+    case VOICE_COMMAND_POMODORO_RESET:
+        Pomodoro_Reset(&app->pomodoro);
+        return SPEECH_STATUS_APPLIED;
+    case VOICE_COMMAND_ALARM_TODAY:
+    case VOICE_COMMAND_ALARM_TOMORROW:
+    case VOICE_COMMAND_ALARM_NEXT:
+    case VOICE_COMMAND_ALARM_OFF:
+    case VOICE_COMMAND_REMINDER_TODAY:
+    case VOICE_COMMAND_REMINDER_TOMORROW:
+    case VOICE_COMMAND_REMINDER_NEXT:
+    case VOICE_COMMAND_REMINDER_OFF:
+        return VoiceSchedule(app, command, value);
+    case VOICE_COMMAND_ALARM_STOP:
+    case VOICE_COMMAND_ALARM_SNOOZE:
+        if (!app->alarms.ringing)
+            return SPEECH_STATUS_BUSY;
+        App_AlarmAcknowledge(app, command == VOICE_COMMAND_ALARM_SNOOZE);
+        return SPEECH_STATUS_APPLIED;
+    case VOICE_COMMAND_REC_START:
+    case VOICE_COMMAND_REC_STOP:
+    case VOICE_COMMAND_REC_PLAY:
+        return VoiceRecorder(app, command);
+    case VOICE_COMMAND_MESSAGE_PLAY:
+    case VOICE_COMMAND_MESSAGE_REPEAT: {
+        bool repeat = command == VOICE_COMMAND_MESSAGE_REPEAT;
+        const Message_t *entry = repeat ? Messages_Last(&app->messages) : Messages_Next(&app->messages);
+        if (!entry || !App_MessagePlay(app, repeat))
+            return SPEECH_STATUS_BUSY;
+        return entry->audio_id[0] ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_ANSWER;
+    }
+    case VOICE_COMMAND_MESSAGE_STOP:
+        return App_MessageStop(app) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
+    case VOICE_COMMAND_MESSAGE_NEW:
+    case VOICE_COMMAND_MESSAGE_REPLY:
+        return App_MessageCompose(app, command == VOICE_COMMAND_MESSAGE_REPLY) ?
+            SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
     default:
         return SPEECH_STATUS_UNKNOWN;
     }
@@ -747,6 +910,14 @@ static SpeechStatus_t ApplyVoicePlan(App_t *app, const char *text, bool music_on
 
 static void UpdateSpeech(App_t *app)
 {
+    /* Снимок службы включает завершение и более поздней объединённой записи. */
+    if (app->voice_schedule_write && app->sensors.settings_write &&
+        (int32_t)(app->sensors.settings_write - app->voice_schedule_write) >= 0) {
+        app->voice_schedule_write = 0;
+        app->speech_report = app->sensors.storage_error ? SPEECH_STATUS_ERROR : SPEECH_STATUS_APPLIED;
+        if (PetSounds(app))
+            Audio_Command(AUDIO_SPEECH_REPLY, app->speech_report);
+    }
     SpeechGatewayResponse_t response;
     bool received = SpeechGateway_Response(&response);
     if (received && response.music_only && response.result == NETWORK_HTTPS_OK &&
@@ -805,7 +976,16 @@ static void UpdateSpeech(App_t *app)
                     ApplyVoiceCommand(app, VoiceCommand_Parse(response.text), 0);
             }
         }
-        if (app->speech_report != SPEECH_STATUS_ANSWER && PetSounds(app)) {
+        if (app->voice_schedule_write && app->speech_report == SPEECH_STATUS_APPLIED &&
+            !app->message_composing && app->voice_view == VOICE_VIEW_NONE) {
+            app->speech_report = SPEECH_STATUS_SENDING;
+            return;
+        }
+        app->voice_schedule_write = 0;
+        if (app->message_composing)
+            app->speech_report = SPEECH_STATUS_IDLE;
+        if (!app->message_composing && app->voice_view == VOICE_VIEW_NONE && app->speech_report != SPEECH_STATUS_ANSWER &&
+            PetSounds(app)) {
             SpeechStatus_t reply = response.result == NETWORK_HTTPS_OK ? app->speech_report : SPEECH_STATUS_GATEWAY_ERROR;
             Audio_Command(AUDIO_SPEECH_REPLY, reply);
         }

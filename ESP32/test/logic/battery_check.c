@@ -70,7 +70,7 @@ static void Storage(void)
     assert(settings.values[SET_EMPTY_MV] == EMPTY_MV && settings.values[SET_FULL_MV] == FULL_MV);
     const uint16_t legacy_v2[] = {2, 70, 25, 1, 60, 9, 3190, 4090};
     Settings_Decode(&settings, legacy_v2, sizeof(legacy_v2));
-    assert(settings.version == 14 && settings.values[SET_VOLUME] == 25);
+    assert(settings.version == 15 && settings.values[SET_VOLUME] == 25);
     assert(settings.values[SET_EMPTY_MV] == 3190 && settings.values[SET_FULL_MV] == 4090);
     assert(settings.colors[COLOR_EYES] == 0xf3f2db && settings.colors[COLOR_CHEEKS] == 0xe7a49b);
     assert(settings.colors[COLOR_EXPRESSION] == 0x9fe5cd);
@@ -79,7 +79,7 @@ static void Storage(void)
         uint32_t colors[3];  // Цвет по индексу детали
     } legacy_v3 = {{3, 70, 25, 1, 60, 9, 3190, 4090}, {0x123456, 0x345678, 0x781234}};
     Settings_Decode(&settings, &legacy_v3, sizeof(legacy_v3));
-    assert(settings.version == 14 && !settings.values[SET_MIC_FLIP] && settings.values[SET_SENSE] == 60);
+    assert(settings.version == 15 && !settings.values[SET_MIC_FLIP] && settings.values[SET_SENSE] == 60);
     assert(settings.colors[COLOR_CHEEKS] == 0x781234 && settings.values[SET_FULL_MV] == 4090);
     Settings_t old_layout = settings;
     old_layout.version = 4;
@@ -120,7 +120,7 @@ static void Storage(void)
     memcpy(legacy_v7, &settings, sizeof(legacy_v7));
     legacy_v7[55] = 0xff;
     Settings_Decode(&restored, legacy_v7, sizeof(legacy_v7));
-    assert(restored.version == 14 && restored.values[SET_DETAIL] == 1 && restored.pace[PACE_STROKE] == 591);
+    assert(restored.version == 15 && restored.values[SET_DETAIL] == 1 && restored.pace[PACE_STROKE] == 591);
     assert(memcmp(&restored.alarms[0], &settings.alarms[0], sizeof(AlarmConfig_t)) == 0);
     for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
         assert(!restored.reminders[slot].enabled && !restored.reminders[slot].days);
@@ -165,15 +165,15 @@ static void ClockStorage(void)
 {
     Settings_t settings, restored;
     Settings_Decode(&settings, NULL, 0);
-    assert(settings.version == 14 && SETTINGS_NVS_BYTES == 104);
+    assert(settings.version == 15 && SETTINGS_NVS_BYTES == 128);
     assert(!Setting_ClockZone(&settings) && Setting_ClockAuto(&settings));
     assert(Setting_ClockZoneByCity(&settings));
     settings.version = 13;
     settings.clock_zone = CLOCK_ZONE_ZERO + 12;
     settings.night_end = 450;
     settings.utility_flags = UTILITY_CLOCK_MANUAL_ZONE;
-    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
-    assert(restored.version == 14 && restored.night_end == 450);
+    Settings_Decode(&restored, &settings, offsetof(Settings_t, alarm_dates));
+    assert(restored.version == 15 && restored.night_end == 450);
     assert(Setting_ClockAuto(&restored) && Setting_ClockZone(&restored) == 12);
     assert(Setting_ClockZoneByCity(&restored));
     settings = restored;
@@ -212,7 +212,7 @@ static void UtilityStorage(void)
     }
 
     settings.version = 13;
-    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
+    Settings_Decode(&restored, &settings, offsetof(Settings_t, alarm_dates));
     assert(!restored.utility_flags);
 }
 
@@ -308,7 +308,7 @@ static void NightStorage(void)
     uint16_t version = 12;
     memcpy(legacy, &version, sizeof(version));
     Settings_Decode(&restored, legacy, sizeof(legacy));
-    assert(restored.version == 14 && restored.dnd == 1 && restored.alarms[0].hour == 12);
+    assert(restored.version == 15 && restored.dnd == 1 && restored.alarms[0].hour == 12);
     assert(strcmp(restored.pet_name, "Лютик") == 0);
     assert(restored.night_start == NIGHT_DEFAULT_START && restored.night_end == NIGHT_DEFAULT_END);
 
@@ -327,7 +327,7 @@ static void NightStorage(void)
     assert(restored.night_start == 0 && restored.night_end == 0);
 }
 
-/* Основной блок версии 14 сохраняет прежние цвета, дополнение восстанавливает фон и брови. */
+/* Основной блок сохраняет прежние цвета, дополнение восстанавливает фон и брови. */
 static void PaletteStorage(void)
 {
     Settings_t settings, restored;

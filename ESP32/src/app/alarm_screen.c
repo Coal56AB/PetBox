@@ -34,7 +34,14 @@ static void Refresh(void)
     Ui_Text(&time_label, "%02u:%02u", (unsigned)alarm->hour, (unsigned)alarm->minute);
     Ui_Text(&field_label, "%s", fields[field]);
     Ui_Text(&volume_label, "Звук %u%%", (unsigned)alarm->volume);
-    Ui_Text(&repeat_label, "%s", alarm->days ? "Дни повтора" : "Один раз");
+    const uint32_t *dates = bank == SCHEDULE_ALARMS ? device->settings.alarm_dates : device->settings.reminder_dates;
+    const AlarmConfig_t *saved = &original[bank][slot];
+    uint32_t date = dates[slot];
+    if (date && alarm->enabled && !alarm->days && alarm->hour == saved->hour && alarm->minute == saved->minute)
+        Ui_Text(&repeat_label, "%02u.%02u.%04u", (unsigned)(date % 100), (unsigned)(date / 100 % 100),
+            (unsigned)(date / 10000));
+    else
+        Ui_Text(&repeat_label, "%s", alarm->days ? "Дни повтора" : "Один раз");
     for (unsigned day = 0; day < ALARM_DAYS; ++day) {
         if (alarm->days & (1u << day))
             lv_obj_add_state(day_buttons[day], LV_STATE_CHECKED);
@@ -127,6 +134,7 @@ void AlarmScreen_Build(lv_obj_t *screen, App_t *app, void (*close)(void))
         day_buttons[day] = lv_obj_get_parent(label);
     }
     repeat_label.object = Ui_Label(screen, 262, 200, "");
+    Ui_ThemeStyle(repeat_label.object, UI_TONE_MUTED, LV_PART_MAIN);
     enabled_label.object = EditorButton(screen, 125, 304, 100, "", ALARM_ENABLE);
     lv_obj_t *done = EditorButton(screen, 235, 304, 100, "Готово", ALARM_SAVE);
     Ui_ThemeStyle(lv_obj_get_parent(done), UI_TONE_ACCENT, LV_PART_MAIN);

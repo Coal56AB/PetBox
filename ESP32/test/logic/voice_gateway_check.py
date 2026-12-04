@@ -262,7 +262,8 @@ class SpeechStreamTest(unittest.TestCase):
             self.assertFalse(model.called)
             self.assertFalse(synth.called)
             resume_headers = (f"X-PetBox-Music-Context: {len(catalog_wire)}\r\n" +
-                              "X-PetBox-Name: %D0%A0%D1%8B%D0%B6%D0%B8%D0%BA\r\n").encode("ascii")
+                              "X-PetBox-Name: %D0%A0%D1%8B%D0%B6%D0%B8%D0%BA\r\n" +
+                              "X-PetBox-Schedules: 0900:0:20261205,-,-,-,-,-\r\n").encode("ascii")
             resumed, result = self.response(self.recovery_request(recovery_token, catalog_wire, resume_headers))
             self.assertEqual(resumed.status, 200)
             self.assertEqual(resumed.getheader("Content-Type"), gateway.REPLY_PCM_MEDIA)
@@ -273,8 +274,9 @@ class SpeechStreamTest(unittest.TestCase):
             self.assertEqual(self.chunks, [b"\x01\x00\x02\x00"])
             model.assert_called_once()
             synth.assert_called_once_with(["test"], "Жил кот.")
-            self.assertEqual(self.server.conversations.snapshots[
-                resumed.getheader(gateway.CONVERSATION_HEADER)][2], gateway.parse_context(catalog_wire))
+            _, snapshot, catalog = self.server.conversations.snapshots[resumed.getheader(gateway.CONVERSATION_HEADER)]
+            self.assertEqual(catalog, gateway.parse_context(catalog_wire))
+            self.assertEqual(gateway.local_facts(snapshot)["будильники"][0]["время"], "09:00")
             deadline = time.monotonic() + 2
             while len(self.server.monitor.snapshot()["events"]) < 2 and time.monotonic() < deadline:
                 time.sleep(0.01)
@@ -839,6 +841,64 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertIsNone(command_from_model(decision, None, "сделай тише и запусти таймер", background=True))
         self.assertIsNone(command_from_model(decision, None, "сделай тише, но не запускай таймер"))
 
+    def test_device_actions_run_without_catalog_or_language_model(self):
+        for phrase, command in (
+                ("поставь будильник на девять утра завтра", "ALARM TOMORROW 540"),
+                ("поставь будильник на девять утразавтра", "ALARM TOMORROW 540"),
+                ("Разбуди меня завтра в 09:00.", "ALARM TOMORROW 540"),
+                ("поставь будильник сегодня на девять тридцать вечера", "ALARM TODAY 1290"),
+                ("завтра разбуди меня в девять часов ноль пять минут", "ALARM TOMORROW 545"),
+                ("поставь будильник на двадцать три", "ALARM NEXT 1380"),
+                ("напомни завтра в двенадцать ночи", "REMINDER TOMORROW 0"),
+                ("выключи третий будильник", "ALARM OFF 3"),
+                ("отключи напоминание номер два", "REMINDER OFF 2"),
+                ("отложи будильник", "ALARM SNOOZE"),
+                ("начни запись на диктофон", "REC START"),
+                ("останови запись", "REC STOP"),
+                ("прослушай последнюю запись", "REC PLAY"),
+                ("прослушай новое сообщение", "MESSAGE PLAY"),
+                ("запиши сообщение", "MESSAGE NEW"),
+                ("ответь на сообщение", "MESSAGE REPLY"),
+                ("запусти секундомер", "STOPWATCH START"),
+                ("сбрось помодоро", "POMODORO RESET"),
+                ("открой будильники", "OPEN ALARMS"),
+                ("открой часы", "OPEN CLOCK"),
+                ("открой диктофон", "OPEN RECORDER"),
+                ("открой сообщения", "OPEN MESSAGES"),
+                ("перемотай назад на десять секунд", "MUSIC SEEK -10"),
+                ("перемотай песню вперёд на две минуты", "MUSIC SEEK 120"),
+                ("задай таймер на пять минут и запусти его", "TIMER MINUTES 5;TIMER START"),
+                ("установи таймер на пять минут", "TIMER MINUTES 5")):
+            with self.subTest(phrase=phrase):
+                _, history, reply = self.request(phrase)
+                self.assertIsNone(history)
+                self.assertEqual(reply[0], f"PLAN {command}".encode("ascii"))
+
+    def test_model_cannot_change_alarm_date_time_or_replace_alarm_with_timer(self):
+        for phrase in ("не поставь будильник на девять утра завтра", "поставь будильник на 09:00 послезавтра",
+                       "поставь будильник завтра", "поставь будильник завтра в 09:70",
+                       "поставь будильник завтра в двадцать пять",
+                       "поставь будильник завтра в 09:00 или в 10:00"):
+            with self.subTest(phrase=phrase):
+                self.assertIsNone(gateway.direct_device_command(phrase, False))
+                alarm = VoiceDecision((VoiceStep("ALARM_TOMORROW", 540),), "")
+                self.assertIsNone(command_from_model(alarm, None, phrase))
+        phrase = "поставь будильник на девять утра завтра и сделай тише"
+        for action, index in (("ALARM_TODAY", 540), ("ALARM_TOMORROW", 90), ("TIMER_MINUTES", 90)):
+            decision = VoiceDecision((VoiceStep(action, index),), "")
+            self.assertIsNone(command_from_model(decision, None, phrase))
+        decision = VoiceDecision((VoiceStep("ALARM_TOMORROW", 540), VoiceStep("VOLUME_DOWN", 0)), "")
+        self.assertEqual(command_from_model(decision, None, phrase), "PLAN ALARM TOMORROW 540;VOLUME DOWN")
+
+    def test_foreground_actions_do_not_run_in_background_mode(self):
+        self.handler.headers[gateway.VOICE_MODE_HEADER] = "music"
+        for phrase in ("поставь будильник на девять утра завтра", "начни запись", "прослушай новое сообщение"):
+            with self.subTest(phrase=phrase):
+                _, _, reply = self.request(phrase)
+                self.assertEqual(reply[0], b"NO_COMMAND")
+        _, _, reply = self.request("перемотай назад на десять секунд")
+        self.assertEqual(reply[0], b"PLAN MUSIC SEEK -10")
+
     def test_invalid_steps_and_wire_length_reject_whole_plan(self):
         with self.assertRaises(ValueError):
             model_result({"steps": [{"action": "TIMER_START", "index": 1}], "answer": ""})
@@ -1304,6 +1364,65 @@ class VoiceGatewayTest(unittest.TestCase):
             with self.assertRaisesRegex(gateway.RequestError, "voice_state_missing") as missing:
                 self.handler.speech()
             self.assertEqual(missing.exception.status, 409)
+
+    def test_schedule_followup_uses_refreshed_device_snapshot(self):
+        headers = self.handler.headers
+        headers[gateway.CONVERSATION_HEADER] = "new"
+        headers[gateway.VOICE_STATE_HEADER] = "full"
+        headers[gateway.LOCAL_DATE_HEADER] = "2026-12-04"
+        headers[gateway.LOCAL_INFO_HEADER] = "21:44;-;-"
+        headers[gateway.SCHEDULES_HEADER] = "-,-,-,-,-,-"
+        with patch.object(gateway, "recognize", return_value="поставь будильник на девять утра завтра"):
+            self.handler.speech()
+        token = self.handler.state_conversation
+        self.assertRegex(token, gateway.CONVERSATION_TOKEN)
+        self.assertEqual(self.handler.reply.call_args.args[0], b"PLAN ALARM TOMORROW 540")
+        headers.replace_header(gateway.CONVERSATION_HEADER, token)
+        headers.replace_header(gateway.SCHEDULES_HEADER, "0900:0:20261205,-,-,-,-,-")
+        with patch.object(gateway, "recognize", return_value="на сколько поставил на завтра будильник"), \
+                patch.object(gateway, "synthesize", return_value=(self.wav, 10)), \
+                patch.object(gateway, "generate_answer") as model:
+            self.handler.speech()
+            self.assertEqual(self.handler.reply.call_args.args[3].decode(), "ANSWER Завтра будильник в 09:00.")
+            headers.replace_header(gateway.VOICE_STATE_HEADER, "same")
+            for name in (gateway.LOCAL_DATE_HEADER, gateway.LOCAL_INFO_HEADER, gateway.SCHEDULES_HEADER):
+                del headers[name]
+            self.handler.speech()
+            self.assertEqual(self.handler.reply.call_args.args[3].decode(), "ANSWER Завтра будильник в 09:00.")
+            model.assert_not_called()
+
+    def test_schedule_answers_use_slots_weekdays_and_device_calendar(self):
+        headers = Message()
+        headers[gateway.LOCAL_DATE_HEADER] = "2026-12-04"
+        headers[gateway.LOCAL_INFO_HEADER] = "21:44;-;-"
+        headers[gateway.SCHEDULES_HEADER] = "0900:0:20261205,0815:64:0,0715:0:0,-,2200:32:0,-"
+        facts = gateway.local_facts(headers)
+        for phrase, answer in (
+                ("во сколько завтра будильники", "Завтра будильники в 07:15, 08:15, 09:00."),
+                ("когда ближайший будильник", "Завтра будильник в 07:15."),
+                ("подскажи, во сколько первый будильник", "Будильник поставлен завтра в 09:00."),
+                ("на сколько напоминание сегодня", "Сегодня напоминание в 22:00."),
+                ("напоминания на завтра", "Завтра напоминаний по расписанию нет."),
+                ("включено ли первое напоминание", "Напоминание 1 выключено.")):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(gateway.local_answer(phrase, facts), answer)
+        self.assertIsNone(gateway.local_answer("поставь будильник завтра в девять", facts))
+
+    def test_schedule_snapshot_distinguishes_empty_missing_and_invalid(self):
+        headers = Message()
+        self.assertEqual(gateway.local_answer("какие будильники включены", gateway.local_facts(headers)),
+                         "Состояние будильников сейчас недоступно.")
+        headers[gateway.SCHEDULES_HEADER] = "-,-,-,-,-,-"
+        self.assertEqual(gateway.local_answer("какие будильники включены", gateway.local_facts(headers)),
+                         "Включённых будильников нет.")
+        for value in ("-,-,-", "-,-,-,-,-,-,-", "2600:0:0,-,-,-,-,-", "0800:128:0,-,-,-,-,-",
+                      "0800:1:20261205,-,-,-,-,-", "0800:0:20260230,-,-,-,-,-"):
+            headers.replace_header(gateway.SCHEDULES_HEADER, value)
+            with self.subTest(value=value):
+                self.assertNotIn("будильники", gateway.local_facts(headers))
+        headers.replace_header(gateway.SCHEDULES_HEADER, "-,-,-,-,-,-")
+        headers[gateway.SCHEDULES_HEADER] = "-,-,-,-,-,-"
+        self.assertNotIn("будильники", gateway.local_facts(headers))
 
     def test_monitor_separates_body_phases_and_sizes(self):
         wire, monitor = self.monitor_wire()

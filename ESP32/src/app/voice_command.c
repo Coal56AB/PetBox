@@ -136,7 +136,23 @@ static VoicePlanStep_t PlanStep(const char *text, bool music_only)
         [VOICE_COMMAND_TIMER_PAUSE] = "TIMER PAUSE",
         [VOICE_COMMAND_TIMER_RESET] = "TIMER RESET",
         [VOICE_COMMAND_DND_ON] = "DND ON",
-        [VOICE_COMMAND_DND_OFF] = "DND OFF"
+        [VOICE_COMMAND_DND_OFF] = "DND OFF",
+        [VOICE_COMMAND_ALARM_STOP] = "ALARM STOP",
+        [VOICE_COMMAND_ALARM_SNOOZE] = "ALARM SNOOZE",
+        [VOICE_COMMAND_REC_START] = "REC START",
+        [VOICE_COMMAND_REC_STOP] = "REC STOP",
+        [VOICE_COMMAND_REC_PLAY] = "REC PLAY",
+        [VOICE_COMMAND_MESSAGE_PLAY] = "MESSAGE PLAY",
+        [VOICE_COMMAND_MESSAGE_REPEAT] = "MESSAGE REPEAT",
+        [VOICE_COMMAND_MESSAGE_STOP] = "MESSAGE STOP",
+        [VOICE_COMMAND_MESSAGE_NEW] = "MESSAGE NEW",
+        [VOICE_COMMAND_MESSAGE_REPLY] = "MESSAGE REPLY",
+        [VOICE_COMMAND_STOPWATCH_START] = "STOPWATCH START",
+        [VOICE_COMMAND_STOPWATCH_PAUSE] = "STOPWATCH PAUSE",
+        [VOICE_COMMAND_STOPWATCH_RESET] = "STOPWATCH RESET",
+        [VOICE_COMMAND_POMODORO_START] = "POMODORO START",
+        [VOICE_COMMAND_POMODORO_PAUSE] = "POMODORO PAUSE",
+        [VOICE_COMMAND_POMODORO_RESET] = "POMODORO RESET"
     };
     for (unsigned action = 1; action < sizeof(names) / sizeof(*names); ++action) {
         if (names[action] && !strcmp(text, names[action])) {
@@ -148,11 +164,20 @@ static VoicePlanStep_t PlanStep(const char *text, bool music_only)
     static const struct {
         const char *prefix; // Префикс перед числовым аргументом
         VoiceCommand_t command; // Действие с аргументом
-        unsigned minimum, maximum; // Минуты или проценты
+        unsigned minimum, maximum; // Границы модуля аргумента в единицах команды
     } numbers[] = {
         {"VOLUME SET ", VOICE_COMMAND_VOLUME_SET, 0, 100},
         {"BRIGHTNESS SET ", VOICE_COMMAND_BRIGHTNESS_SET, 0, 100},
-        {"TIMER MINUTES ", VOICE_COMMAND_TIMER_MINUTES, 1, 180}
+        {"TIMER MINUTES ", VOICE_COMMAND_TIMER_MINUTES, 1, 180},
+        {"MUSIC SEEK ", VOICE_COMMAND_MUSIC_SEEK, 1, 300},
+        {"ALARM TODAY ", VOICE_COMMAND_ALARM_TODAY, 0, 1439},
+        {"ALARM TOMORROW ", VOICE_COMMAND_ALARM_TOMORROW, 0, 1439},
+        {"ALARM NEXT ", VOICE_COMMAND_ALARM_NEXT, 0, 1439},
+        {"ALARM OFF ", VOICE_COMMAND_ALARM_OFF, 1, 3},
+        {"REMINDER TODAY ", VOICE_COMMAND_REMINDER_TODAY, 0, 1439},
+        {"REMINDER TOMORROW ", VOICE_COMMAND_REMINDER_TOMORROW, 0, 1439},
+        {"REMINDER NEXT ", VOICE_COMMAND_REMINDER_NEXT, 0, 1439},
+        {"REMINDER OFF ", VOICE_COMMAND_REMINDER_OFF, 1, 3}
     };
     for (unsigned index = 0; index < sizeof(numbers) / sizeof(*numbers); ++index) {
         size_t length = strlen(numbers[index].prefix);
@@ -160,11 +185,31 @@ static VoicePlanStep_t PlanStep(const char *text, bool music_only)
             continue;
         const char *argument = text + length;
         uint32_t value;
-        if ((music_only && numbers[index].command != VOICE_COMMAND_VOLUME_SET) ||
+        bool seek = numbers[index].command == VOICE_COMMAND_MUSIC_SEEK;
+        bool backwards = seek && *argument == '-';
+        if (backwards)
+            ++argument;
+        if ((music_only && !seek && numbers[index].command != VOICE_COMMAND_VOLUME_SET) ||
             !VoiceUnsigned(&argument, &value) || *argument ||
             value < numbers[index].minimum || value > numbers[index].maximum)
             return (VoicePlanStep_t){0};
-        return (VoicePlanStep_t){ .command = numbers[index].command, .value = value };
+        return (VoicePlanStep_t){ .command = numbers[index].command, .value = backwards ? -(int)value : (int)value };
+    }
+    static const char *const views[] = { // Название экрана по значению VoiceView_t
+        [VOICE_VIEW_CLOCK] = "OPEN CLOCK",
+        [VOICE_VIEW_TIMER] = "OPEN TIMER",
+        [VOICE_VIEW_ALARMS] = "OPEN ALARMS",
+        [VOICE_VIEW_RECORDER] = "OPEN RECORDER",
+        [VOICE_VIEW_PLAYER] = "OPEN PLAYER",
+        [VOICE_VIEW_MESSAGES] = "OPEN MESSAGES",
+        [VOICE_VIEW_SETTINGS] = "OPEN SETTINGS",
+        [VOICE_VIEW_GAMES] = "OPEN GAMES",
+        [VOICE_VIEW_WEATHER] = "OPEN WEATHER"
+    };
+    if (!music_only) {
+        for (unsigned view = 1; view < sizeof(views) / sizeof(*views); ++view)
+            if (!strcmp(text, views[view]))
+                return (VoicePlanStep_t){ .command = VOICE_COMMAND_OPEN, .value = view };
     }
     return (VoicePlanStep_t){ .music = VoiceCommand_Music(text) };
 }

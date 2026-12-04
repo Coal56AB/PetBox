@@ -8,6 +8,7 @@
 #include "pomodoro.h"
 #include "settings_backup_io.h"
 #include "messages.h"
+#include "voice_command.h"
 
 typedef struct {
     Settings_t settings;       // Текущие параметры
@@ -21,6 +22,8 @@ typedef struct {
     SpeechMessageKind_t speech_reply_kind; // Тип принятого ответа
     bool speech_pending;       // Ответ еще может исполнить команду
     bool speech_auto_send;     // Слово активации разрешило отправку одного вопроса
+    VoiceView_t voice_view;    // Экран, запрошенный голосовой командой
+    uint32_t voice_schedule_write; // Запись расписания, ожидающая результата NVS
     int64_t speech_clock_until_ms; // Монотонный предел ожидания сетевых часов перед автоотправкой, мс
     Messages_t messages;       // Текущие метаданные личных сообщений
     SpeechMessageKind_t message_notice; // Самая свежая ожидающая реакция

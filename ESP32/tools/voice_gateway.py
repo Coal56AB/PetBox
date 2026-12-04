@@ -2,7 +2,7 @@
 
 import base64
 from collections import OrderedDict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.message import Message
 from functools import lru_cache
 import http.client
@@ -29,8 +29,9 @@ from voice_cloud import CloudVoice, GroqTranscription, ResponseSocket
 from voice_llm import LlmPool
 from voice_monitor import VoiceMonitor, start_monitor
 from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, FALLBACK_HINTS, command_from_model,
-                         corroborates_command, direct_command, fallback_words, is_action_request, is_music_request, model_format,
-                         model_instructions, model_result, parse_context, track_number, unpack_context)
+                         corroborates_command, direct_command, direct_device_command, fallback_words, is_action_request,
+                         is_music_request, model_format, model_instructions, model_result, normalize_device_text,
+                         parse_context, track_number, unpack_context)
 from voice_research import TavilySearch, lookup_reference, research_intent
 
 
@@ -72,9 +73,23 @@ LOCAL_PLACE_HEADER = "X-PetBox-Place"
 LOCAL_DATE_HEADER = "X-PetBox-Date"
 WEATHER_AT_HEADER = "X-PetBox-Weather-At"
 NAME_HEADER = "X-PetBox-Name"
-SNAPSHOT_HEADERS = (LOCAL_INFO_HEADER, LOCAL_PLACE_HEADER, LOCAL_DATE_HEADER, WEATHER_AT_HEADER, NAME_HEADER)
+SCHEDULES_HEADER = "X-PetBox-Schedules"
+SNAPSHOT_HEADERS = (LOCAL_INFO_HEADER, LOCAL_PLACE_HEADER, LOCAL_DATE_HEADER, WEATHER_AT_HEADER, NAME_HEADER,
+                    SCHEDULES_HEADER)
 LOCAL_CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 LOCAL_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+SCHEDULE_ENTRY = re.compile(r"([01][0-9]|2[0-3])([0-5][0-9]):(0|[1-9][0-9]?):(0|20[0-9]{6})")
+ALARM_TOPIC = re.compile(r"\bбудильник\w*\b")
+REMINDER_TOPIC = re.compile(r"\bнапоминани\w*\b")
+SCHEDULE_QUESTION = re.compile(
+    r"^(?:(?:подскажи|скажи|проверь|покажи),? )?(?:во сколько|на ?сколько|на какое время|в какое время|"
+    r"когда|сколько|каки[ей]|какое|какая|ближайш\w*|следующ\w*|есть ли|что с|стоит ли|поставлен[оы]? ли|включен[оы]? ли|"
+    r"установлен[оы]? ли|(?:будильник\w*|напоминани\w*)(?: (?:на|во сколько|когда|стоит|включен\w*))?)\b"
+)
+SCHEDULE_RELATIVE_DAY = {"сегодня": 0, "завтра": 1, "послезавтра": 2}
+SCHEDULE_NEAREST = re.compile(r"\b(?:ближайш\w*|следующ\w*|сработа\w*|прозвени\w*)\b")
+SCHEDULE_SLOT = re.compile(r"\b(перв|втор|трет)\w* (?=будильник\w*\b|напоминани\w*\b)|"
+                           r"\b(?:будильник\w*|напоминани\w*) (?:номер )?([1-3]|один|одно|два|три)\b")
 LOCAL_TEMPERATURE = re.compile(r"-?[0-9]{1,4}")
 LOCAL_WEATHER_CODE = re.compile(r"[0-9]{1,2}")
 LOCAL_PLACE = re.compile(r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2}){1,68}")
@@ -221,6 +236,32 @@ def reverse_weather_place(latitude, longitude, cache_window):
         return None
 
 
+def local_schedules(headers):
+    entries = single_header(headers, SCHEDULES_HEADER).split(",", 6)
+    if len(entries) != 6:
+        return None
+    schedules = []
+    for entry in entries:
+        if entry == "-":
+            schedules.append(None)
+            continue
+        match = SCHEDULE_ENTRY.fullmatch(entry)
+        if match is None:
+            return None
+        hours, minutes, days, day = match.groups()
+        mask = int(days)
+        if mask > 127 or (mask and day != "0"):
+            return None
+        scheduled = None
+        if day != "0":
+            try:
+                scheduled = date(int(day[:4]), int(day[4:6]), int(day[6:])).isoformat()
+            except ValueError:
+                return None
+        schedules.append({"время": f"{hours}:{minutes}", "дни": mask, "дата": scheduled})
+    return schedules
+
+
 def local_facts(headers, resolve_place=False):
     facts = {}
     parts = single_header(headers, LOCAL_INFO_HEADER).split(";")
@@ -233,6 +274,9 @@ def local_facts(headers, resolve_place=False):
             facts["местная дата устройства"] = date.fromisoformat(day).isoformat()
         except ValueError:
             pass
+    schedules = local_schedules(headers)
+    if schedules is not None:
+        facts["будильники"], facts["напоминания"] = schedules[:3], schedules[3:]
     place = local_place(headers)
     if place is not None:
         coordinates = re.fullmatch(r"(-?[0-9]{1,2}\.[0-9]{2}), (-?[0-9]{1,3}\.[0-9]{2})", place)
@@ -280,7 +324,117 @@ def weather_answer(forecast):
     return f"Сейчас {sign}{degrees}{weather}."
 
 
+def schedule_weekday(day):
+    return 1 << ((day.weekday() + 1) % 7)
+
+
+def next_schedule_day(entry, today, clock):
+    if entry["дата"] is not None:
+        return date.fromisoformat(entry["дата"])
+    first = today + timedelta(days=entry["время"] < clock)
+    mask = entry["дни"]
+    if mask == 0:
+        return first
+    for offset in range(7):
+        candidate = first + timedelta(days=offset)
+        if mask & schedule_weekday(candidate):
+            return candidate
+
+
+def schedule_date_label(day, today):
+    if today is not None:
+        offset = (day - today).days
+        if 0 <= offset < len(SCHEDULE_RELATIVE_DAY):
+            return tuple(SCHEDULE_RELATIVE_DAY)[offset]
+    return f"{day.day} {MONTHS[day.month - 1]}"
+
+
+def schedule_summary(entry, today):
+    clock = entry["время"]
+    if entry["дата"] is not None:
+        day = date.fromisoformat(entry["дата"])
+        return f"{schedule_date_label(day, today)} в {clock}"
+    mask = entry["дни"]
+    if mask == 127:
+        return f"каждый день в {clock}"
+    if mask:
+        days = ", ".join(day for index, day in enumerate(WEEKDAYS) if mask & (1 << ((index + 1) % 7)))
+        return f"в {clock}, дни: {days}"
+    return f"один раз в {clock}"
+
+
+def schedule_answer(transcript, facts):
+    text = normalize_device_text(transcript)
+    alarms = bool(ALARM_TOPIC.search(text))
+    reminders = bool(REMINDER_TOPIC.search(text))
+    if not (alarms or reminders) or not SCHEDULE_QUESTION.match(text):
+        return None
+    if alarms and reminders:
+        return "Спроси отдельно про будильники или напоминания."
+
+    singular, plural, genitive = (("будильник", "будильники", "будильников") if alarms else
+                                  ("напоминание", "напоминания", "напоминаний"))
+    entries = facts.get(plural)
+    if entries is None:
+        return f"Состояние {genitive} сейчас недоступно."
+    selected = SCHEDULE_SLOT.search(text)
+    if selected:
+        order, number = selected.groups()
+        slot = ("перв", "втор", "трет").index(order) if order else next(
+            index for index, names in enumerate((("1", "один", "одно"), ("2", "два"), ("3", "три")))
+            if number in names)
+        if entries[slot] is None:
+            return f"{singular.capitalize()} {slot + 1} выключен{'о' if reminders else ''}."
+        entries = [entries[slot]]
+    active = [entry for entry in entries if entry is not None]
+    if not active:
+        return f"Включённых {genitive} нет."
+
+    day = facts.get("местная дата устройства", "")
+    today = date.fromisoformat(day) if day.startswith("20") else None
+    clock = facts.get("местное время устройства")
+    when = next((name for name in SCHEDULE_RELATIVE_DAY if re.search(rf"\b{name}\b", text)), None)
+    if when is not None:
+        if today is None or (clock is None and any(not entry["дни"] and not entry["дата"] for entry in active)):
+            return f"Не знаю местное время для проверки {genitive}."
+        target = today + timedelta(days=SCHEDULE_RELATIVE_DAY[when])
+        times = []
+        for entry in active:
+            if entry["дни"] and not entry["дата"]:
+                included = bool(entry["дни"] & schedule_weekday(target))
+            else:
+                included = next_schedule_day(entry, today, clock) == target
+            if included:
+                times.append(entry["время"])
+        if not times:
+            return f"{when.capitalize()} {genitive} по расписанию нет."
+        if len(times) == 1:
+            return f"{when.capitalize()} {singular} в {times[0]}."
+        return f"{when.capitalize()} {plural} в {', '.join(sorted(times))}."
+
+    if SCHEDULE_NEAREST.search(text):
+        if today is None or clock is None:
+            return f"Не знаю местное время для проверки {genitive}."
+        future = [(next_schedule_day(entry, today, clock), entry["время"]) for entry in active]
+        future = [(day, time) for day, time in future if (day, time) >= (today, clock)]
+        if not future:
+            return f"Предстоящих {genitive} нет."
+        day, time = min(future)
+        label = schedule_date_label(day, today)
+        return f"{label.capitalize()} {singular} в {time}."
+
+    if re.match(r"сколько (?:включено )?(?:будильников|напоминаний)\b", text):
+        counted = singular if len(active) == 1 else "будильника" if alarms else plural
+        return f"Включено {len(active)} {counted}."
+    if len(active) == 1:
+        return f"{singular.capitalize()} {'поставлено' if reminders else 'поставлен'} {schedule_summary(active[0], today)}."
+    return f"Включены {plural}: {', '.join(schedule_summary(entry, today) for entry in active)}."
+
+
 def local_answer(transcript, facts):
+    schedules = schedule_answer(transcript, facts)
+    if schedules is not None:
+        return schedules
     if transcript in TIME_QUESTIONS:
         clock = facts.get("местное время устройства")
         return f"Сейчас {clock}." if clock is not None else "Не знаю текущее время"
@@ -323,8 +477,12 @@ def facts_for_model(text, facts):
     keys = ()
     if about_forecast(text):
         keys += ("сохранённое место для прогноза", "координаты прогноза", "свежий прогноз")
-    if CLOCK_TOPIC.search(text):
+    if CLOCK_TOPIC.search(text) or ALARM_TOPIC.search(text) or REMINDER_TOPIC.search(text):
         keys += ("местное время устройства", "местная дата устройства")
+    if ALARM_TOPIC.search(text):
+        keys += ("будильники",)
+    if REMINDER_TOPIC.search(text):
+        keys += ("напоминания",)
     return {key: facts[key] for key in keys if key in facts}
 
 
@@ -933,7 +1091,9 @@ class SpeechHandler(BaseHTTPRequestHandler):
             except (OSError, RuntimeError, TypeError, ValueError, KeyError):
                 fail(503, "stt_failed")
             self.trace_update(transcript=transcript)
-        command = direct_command(transcript, catalog) if catalog is not None else None
+        command = direct_device_command(transcript, music)
+        if command is None and catalog is not None:
+            command = direct_command(transcript, catalog)
         if command:
             self.trace_update(route="command", answer=command, output="command")
             self.reply(command.encode("ascii"), "text/plain; charset=utf-8", "message" if kind == "auto" else kind)

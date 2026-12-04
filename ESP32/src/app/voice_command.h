@@ -19,8 +19,40 @@ typedef enum {
     VOICE_COMMAND_VOLUME_SET,
     VOICE_COMMAND_BRIGHTNESS_SET,
     VOICE_COMMAND_DND_ON,
-    VOICE_COMMAND_DND_OFF
+    VOICE_COMMAND_DND_OFF,
+    VOICE_COMMAND_MUSIC_SEEK,
+    VOICE_COMMAND_ALARM_TODAY,
+    VOICE_COMMAND_ALARM_TOMORROW,
+    VOICE_COMMAND_ALARM_NEXT,
+    VOICE_COMMAND_ALARM_OFF,
+    VOICE_COMMAND_ALARM_STOP,
+    VOICE_COMMAND_ALARM_SNOOZE,
+    VOICE_COMMAND_REMINDER_TODAY,
+    VOICE_COMMAND_REMINDER_TOMORROW,
+    VOICE_COMMAND_REMINDER_NEXT,
+    VOICE_COMMAND_REMINDER_OFF,
+    VOICE_COMMAND_REC_START,
+    VOICE_COMMAND_REC_STOP,
+    VOICE_COMMAND_REC_PLAY,
+    VOICE_COMMAND_MESSAGE_PLAY,
+    VOICE_COMMAND_MESSAGE_REPEAT,
+    VOICE_COMMAND_MESSAGE_STOP,
+    VOICE_COMMAND_MESSAGE_NEW,
+    VOICE_COMMAND_MESSAGE_REPLY,
+    VOICE_COMMAND_STOPWATCH_START,
+    VOICE_COMMAND_STOPWATCH_PAUSE,
+    VOICE_COMMAND_STOPWATCH_RESET,
+    VOICE_COMMAND_POMODORO_START,
+    VOICE_COMMAND_POMODORO_PAUSE,
+    VOICE_COMMAND_POMODORO_RESET,
+    VOICE_COMMAND_OPEN
 } VoiceCommand_t;
+
+typedef enum {
+    VOICE_VIEW_NONE, VOICE_VIEW_CLOCK, VOICE_VIEW_TIMER, VOICE_VIEW_ALARMS,
+    VOICE_VIEW_RECORDER, VOICE_VIEW_PLAYER, VOICE_VIEW_MESSAGES, VOICE_VIEW_SETTINGS,
+    VOICE_VIEW_GAMES, VOICE_VIEW_WEATHER
+} VoiceView_t;
 
 /* Сопоставляет целую строку UTF-8 длиной до 96 байт с одной известной командой. */
 VoiceCommand_t VoiceCommand_Parse(const char *text);
@@ -40,7 +72,7 @@ enum { VOICE_PLAN_STEPS = 4 }; // Максимальное число дейст
 typedef struct {
     VoiceCommand_t command; // Обычное действие или отсутствие команды
     VoiceMusicAction_t music; // Действие с каталогом или режимом плеера
-    unsigned value; // Минуты или проценты для команд с аргументом
+    int value; // Минуты, секунды, проценты, номер расписания или экран по типу команды
 } VoicePlanStep_t;
 
 typedef struct {

@@ -9,7 +9,7 @@ typedef enum { SET_LIGHT, SET_VOLUME, SET_SOUNDS, SET_SENSE, SET_SLEEP,
 typedef enum { TEMPERAMENT_CALM, TEMPERAMENT_NORMAL, TEMPERAMENT_LIVELY, TEMPERAMENT_COUNT } Temperament_t;
 typedef enum { PACE_FOLLOW, PACE_STROKE, PACE_TICKLE, PACE_COUNT } PaceSample_t;
 typedef enum { COLOR_EYES, COLOR_EXPRESSION, COLOR_CHEEKS, COLOR_BACKGROUND, COLOR_BROWS, PET_COLOR_COUNT } PetColor_t;
-enum { SETTINGS_NVS_BYTES = 104, SETTINGS_EXTRA_COLOR_BYTES = 6 };
+enum { SETTINGS_NVS_BYTES = 128, SETTINGS_EXTRA_COLOR_BYTES = 6 };
 enum { CLOCK_ZONE_ZERO = 48, CLOCK_ZONE_MAX = 104, CLOCK_ZONE_AUTO = 128, CLOCK_ZONE_STEP_MIN = 15 };
 enum { PET_NAME_BYTES = 25, PET_NAME_CHARS = 12 };
 enum { NIGHT_DAY_MINUTES = 24 * 60, NIGHT_DEFAULT_START = 22 * 60, NIGHT_DEFAULT_END = 7 * 60 };
@@ -49,13 +49,15 @@ typedef struct {
     char pet_name[PET_NAME_BYTES]; // Имя питомца UTF-8 по индексу байта
     uint16_t night_start;        // Начало ночи, минуты от полуночи
     uint16_t night_end;          // Конец ночи, минуты от полуночи
+    uint32_t alarm_dates[ALARM_COUNT]; // Дата ГГГГММДД по номеру будильника, 0 без даты
+    uint32_t reminder_dates[ALARM_COUNT]; // Дата ГГГГММДД по номеру напоминания, 0 без даты
     uint32_t background;         // Фон лица RGB888, дополнение NVS
     uint32_t brows;              // Цвет бровей RGB888, дополнение NVS
 } Settings_t;
 
-/* Восстанавливает действующие поля версий 1-14 поверх начальных настроек */
+/* Восстанавливает действующие поля версий 1-15 поверх начальных настроек */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size);
-/* Записывает основной снимок версии 14 для обеих версий прошивки. */
+/* Записывает основной снимок версии 15 для обеих сборок прошивки. */
 void Settings_EncodeNvs(const Settings_t *settings, uint8_t bytes[SETTINGS_NVS_BYTES]);
 /* Общий порядок дополнительных цветов RGB888 в NVS и файле копии. */
 void Settings_EncodeExtraColors(const Settings_t *settings, uint8_t bytes[SETTINGS_EXTRA_COLOR_BYTES]);

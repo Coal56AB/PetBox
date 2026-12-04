@@ -137,10 +137,21 @@ uint16_t Settings_UtilityFlags(uint16_t flags)
     return flags & UTILITY_MASK;
 }
 
+/* Поврежденная дата отключает разовый сигнал до явной перенастройки. */
+static void ReadScheduleDate(AlarmConfig_t *config, uint32_t *date, uint32_t stored)
+{
+    if (!stored || !config->enabled)
+        return;
+    if (config->days || !Alarm_DateValid(stored))
+        config->enabled = 0;
+    else
+        *date = stored;
+}
+
 /* Версия 1 содержала байт версии и пять однобайтных параметров */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
 {
-    *settings = (Settings_t){ .version = 14, .clock_zone = CLOCK_ZONE_ZERO | CLOCK_ZONE_AUTO, .pet_name = "esp",
+    *settings = (Settings_t){ .version = 15, .clock_zone = CLOCK_ZONE_ZERO | CLOCK_ZONE_AUTO, .pet_name = "esp",
         .night_start = NIGHT_DEFAULT_START, .night_end = NIGHT_DEFAULT_END,
         .temperament = TEMPERAMENT_NORMAL, .values = {
         [SET_LIGHT] = 65, [SET_VOLUME] = 45, [SET_SOUNDS] = 1, [SET_SENSE] = 50,
@@ -151,21 +162,25 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
         settings->reminders[slot] = (AlarmConfig_t){ .hour = 12, .volume = 35 };
     }
     /* В версиях 4 и 5 два байта перед палитрой служили выравниванию, в версии 6 там хранится вид утилит */
-    enum { LEGACY_V7_SIZE = 56, LEGACY_V8_TO_V10_SIZE = 72, LEGACY_V11_SIZE = 76, LEGACY_V12_SIZE = 100 };
+    enum { LEGACY_V7_SIZE = 56, LEGACY_V8_TO_V10_SIZE = 72, LEGACY_V11_SIZE = 76, LEGACY_V12_SIZE = 100,
+        LEGACY_V14_SIZE = 104 };
     _Static_assert(offsetof(Settings_t, colors) == 20 && offsetof(Settings_t, pace) == 32 &&
         offsetof(Settings_t, utility_flags) == 38 &&
         offsetof(Settings_t, alarms) == 40 && offsetof(Settings_t, reminders) == 55 && offsetof(Settings_t, dnd) == 70 &&
         offsetof(Settings_t, clock_zone) == 71 && offsetof(Settings_t, temperament) == LEGACY_V8_TO_V10_SIZE &&
         offsetof(Settings_t, pet_name) == 73 && offsetof(Settings_t, night_start) == 98 &&
         offsetof(Settings_t, night_end) == 100 && sizeof(AlarmConfig_t) == 5 &&
+        offsetof(Settings_t, alarm_dates) == LEGACY_V14_SIZE &&
+        offsetof(Settings_t, reminder_dates) == LEGACY_V14_SIZE + ALARM_COUNT * sizeof(uint32_t) &&
         offsetof(Settings_t, background) == SETTINGS_NVS_BYTES, "NVS layout");
     Settings_t stored = {0};
     unsigned fields = 0;
-    if (blob && (size == SETTINGS_NVS_BYTES || size == LEGACY_V12_SIZE || size == LEGACY_V11_SIZE ||
+    if (blob && (size == SETTINGS_NVS_BYTES || size == LEGACY_V14_SIZE || size == LEGACY_V12_SIZE || size == LEGACY_V11_SIZE ||
         size == LEGACY_V8_TO_V10_SIZE || size == LEGACY_V7_SIZE)) {
         memcpy(&stored, blob, size);
         bool current = size == SETTINGS_NVS_BYTES && stored.version == settings->version;
-        bool has_night = current || (size == SETTINGS_NVS_BYTES && stored.version == 13);
+        bool has_utility = current || (size == LEGACY_V14_SIZE && stored.version == 14);
+        bool has_night = has_utility || (size == LEGACY_V14_SIZE && stored.version == 13);
         bool has_pet_name = has_night || (size == LEGACY_V12_SIZE && stored.version == 12);
         bool has_temperament = has_pet_name || (size == LEGACY_V11_SIZE && stored.version == 11);
         bool legacy = size == LEGACY_V8_TO_V10_SIZE;
@@ -175,7 +190,7 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
         if (has_reminders || (size == LEGACY_V7_SIZE && stored.version == 7)) {
             fields = SET_DND;
             memcpy(settings->pace, stored.pace, sizeof(settings->pace));
-            if (current)
+            if (has_utility)
                 settings->utility_flags = Settings_UtilityFlags(stored.utility_flags);
             /* Хвост выравнивания версии 8 не задает режим тишины */
             if (has_dnd && stored.dnd <= Setting_Max(SET_DND))
@@ -183,7 +198,7 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
             /* Версии 10-13 сохраняют смещение, при обновлении автовремя включено. */
             if (has_clock_zone && (stored.clock_zone & (CLOCK_ZONE_AUTO - 1)) <= CLOCK_ZONE_MAX)
                 settings->clock_zone = stored.clock_zone |
-                    (stored.version < settings->version ? CLOCK_ZONE_AUTO : 0);
+                    (stored.version < 14 ? CLOCK_ZONE_AUTO : 0);
             if (has_temperament && stored.temperament <= Setting_Max(SET_TEMPERAMENT))
                 settings->temperament = stored.temperament;
             if (has_pet_name && Settings_PetNameValid(stored.pet_name)) {
@@ -201,6 +216,10 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
                 /* Хвост выравнивания версии 7 не содержит полей напоминания */
                 if (has_reminders && Alarm_Valid(stored.reminders[slot]))
                     settings->reminders[slot] = stored.reminders[slot];
+                if (current) {
+                    ReadScheduleDate(&settings->alarms[slot], &settings->alarm_dates[slot], stored.alarm_dates[slot]);
+                    ReadScheduleDate(&settings->reminders[slot], &settings->reminder_dates[slot], stored.reminder_dates[slot]);
+                }
             }
         }
     }
@@ -251,12 +270,15 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
     settings->brows = settings->colors[COLOR_EXPRESSION];
 }
 
-/* Выравнивание версии 14 заполняют нули, новые цвета остаются за пределами блока. */
+/* Блок версии 15 дополняет прежние настройки датами, цвета хранятся отдельно. */
 void Settings_EncodeNvs(const Settings_t *settings, uint8_t bytes[SETTINGS_NVS_BYTES])
 {
     const size_t fields_end = offsetof(Settings_t, night_end) + sizeof(settings->night_end);
     memcpy(bytes, settings, fields_end);
-    memset(bytes + fields_end, 0, SETTINGS_NVS_BYTES - fields_end);
+    const size_t dates_start = offsetof(Settings_t, alarm_dates);
+    memset(bytes + fields_end, 0, dates_start - fields_end);
+    memcpy(bytes + dates_start, settings->alarm_dates, sizeof(settings->alarm_dates));
+    memcpy(bytes + offsetof(Settings_t, reminder_dates), settings->reminder_dates, sizeof(settings->reminder_dates));
 }
 
 /* Каждый цвет занимает три байта от младшего к старшему, фон предшествует бровям. */

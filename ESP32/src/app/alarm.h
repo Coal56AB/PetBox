@@ -24,7 +24,14 @@ typedef struct {
 
 /* Проверяет границы полей перед исполнением сохраненного расписания */
 bool Alarm_Valid(AlarmConfig_t config);
+/* Возвращает дату по часам устройства в виде ГГГГММДД либо 0 вне диапазона RTC. */
+uint32_t Alarm_Date(const struct tm *date, bool tomorrow);
+/* Проверяет календарную дату разового расписания. */
+bool Alarm_DateValid(uint32_t date);
+/* Проверяет, прошла ли назначенная минута календарного сигнала. */
+bool Alarm_Expired(AlarmConfig_t config, uint32_t scheduled, const struct tm *date);
 /* Возвращает биты новых сигналов по номеру будильника */
-uint8_t Alarm_Update(AlarmState_t *state, const AlarmConfig_t config[ALARM_COUNT], const struct tm *date, int64_t now);
+uint8_t Alarm_Update(AlarmState_t *state, const AlarmConfig_t config[ALARM_COUNT],
+    const uint32_t dates[ALARM_COUNT], const struct tm *date, int64_t now);
 /* Закрывает сигнал с возможностью повторить его через пять минут */
 void Alarm_Acknowledge(AlarmState_t *state, int64_t now, bool snooze);

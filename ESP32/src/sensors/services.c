@@ -123,7 +123,7 @@ static void PollTouch(Board_t *board)
     }
 }
 
-/* Очередь передает один снимок. Основной ключ сохраняет формат предыдущей прошивки. */
+/* Очередь передает один снимок. Время и дата расписания записываются одним блоком. */
 static bool StoreSettings(const Settings_t *settings)
 {
     if (!storage_ready || settings->background > 0xffffffu || settings->brows > 0xffffffu)

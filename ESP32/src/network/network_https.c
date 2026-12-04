@@ -160,6 +160,7 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
         const char *conversation = payload->voice->conversation;
         if (payload->voice->music_only && (conversation || payload->voice->local_info ||
             payload->voice->place || payload->voice->date || payload->voice->weather_at || payload->voice->name ||
+            payload->voice->schedules ||
             payload->voice->state || payload->voice->recovery))
             return false;
         if (payload->voice->state && strcmp(payload->voice->state, "full") && strcmp(payload->voice->state, "same"))
@@ -174,6 +175,7 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~%") ||
             !VoiceHeaderValid(payload->voice->date, NETWORK_HTTPS_VOICE_DATE_BYTES, "0123456789-") ||
             !VoiceHeaderValid(payload->voice->weather_at, NETWORK_HTTPS_VOICE_WEATHER_AT_BYTES, "0123456789") ||
+            !VoiceHeaderValid(payload->voice->schedules, NETWORK_HTTPS_VOICE_SCHEDULE_BYTES, "0123456789:,-") ||
             !VoiceHeaderValid(payload->voice->name, NETWORK_HTTPS_VOICE_NAME_BYTES,
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~%"))
             return false;
@@ -373,6 +375,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             header = esp_http_client_set_header(client, "X-PetBox-Date", payload->voice->date);
         if (header == ESP_OK && payload->voice && payload->voice->weather_at)
             header = esp_http_client_set_header(client, "X-PetBox-Weather-At", payload->voice->weather_at);
+        if (header == ESP_OK && payload->voice && payload->voice->schedules)
+            header = esp_http_client_set_header(client, "X-PetBox-Schedules", payload->voice->schedules);
         if (header == ESP_OK && payload->voice && payload->voice->name)
             header = esp_http_client_set_header(client, "X-PetBox-Name", payload->voice->name);
         if (header == ESP_OK && payload->voice && payload->voice->state)

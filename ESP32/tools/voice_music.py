@@ -51,14 +51,24 @@ INTENT = re.compile(
 )
 VOLUME_INTENT = re.compile(r"\b(?:громкост\w*|громче|погромче|тише|потише|звук)\b")
 TIMER_INTENT = re.compile(r"\bтаймер\w*\b")
+ALARM_INTENT = re.compile(r"\b(?:будильник\w*|разбуди)\b")
+REMINDER_INTENT = re.compile(r"\b(?:напоминани\w*|напомни)\b")
+REC_INTENT = re.compile(r"\b(?:диктофон\w*|запис[ьи]|записыва\w*)\b")
+MESSAGE_INTENT = re.compile(r"\bсообщени\w*\b")
+STOPWATCH_INTENT = re.compile(r"\bсекундомер\w*\b")
+POMODORO_INTENT = re.compile(r"\bпомодоро\b")
+SEEK_INTENT = re.compile(r"\b(?:перемота\w*|промота\w*)\b")
 BRIGHTNESS_INTENT = re.compile(r"\b(?:яркост\w*|ярче|поярче|тускл\w*|экран\w*|подсветк\w*)\b")
 DND_INTENT = re.compile(r"\b(?:не беспокоить|режим тишины)\b")
 REQUEST = re.compile(r"^(?:да )?(?:пожалуйста |можешь |не могла бы )?(?:включи(?:ть)?|поставь|поставить|"
                      r"проиграй|запусти|сыграй|выбери|перемешай|повторяй|выключи|сними|"
                      r"останови|приостанови|продолжи|переключи|возобнови|сделай|прибавь|убавь|уменьши|"
-                     r"увеличь|повысь|понизь|установи|выставь|сбрось|переведи|"
+                     r"увеличь|повысь|понизь|установи|выставь|сбрось|переведи|отключи|заведи|создай|добавь|"
+                     r"напомни|разбуди|отложи|перемотай|промотай|начни|закончи|заверши|прослушай|прочитай|открой|запиши|ответь|повтори|"
+                     r"отложи|отключи|запиши|закончи|прослушай|воспроизведи|прочитай|открой|ответь|повтори|"
+                     r"перемотай|промотай|напомни|прерви|начни|"
                      r"давай послушаем|хочу послушать)\b")
-UNSAFE_ACTION = re.compile(r'\b(?:не|нет|ни|нельзя|если|когда|пока|допустим|представь|цитирую)\b|[«»"“”]')
+UNSAFE_ACTION = re.compile(r'\b(?:не|нет|ни|нельзя|если|когда|пока|вместо|допустим|представь|цитирую)\b|[«»"“”]')
 PLAYER_STEPS = {
     "MUSIC_PLAY": "MUSIC PLAY", "MUSIC_PAUSE": "MUSIC PAUSE", "MUSIC_STOP": "MUSIC STOP",
     "MUSIC_NEXT": "MUSIC NEXT", "MUSIC_PREVIOUS": "MUSIC PREVIOUS",
@@ -66,12 +76,67 @@ PLAYER_STEPS = {
 VOLUME_STEPS = {"VOLUME_UP": "VOLUME UP", "VOLUME_DOWN": "VOLUME DOWN"}
 TIMER_STEPS = {"TIMER_START": "TIMER START", "TIMER_PAUSE": "TIMER PAUSE", "TIMER_RESET": "TIMER RESET"}
 DND_STEPS = {"DND_ON": "DND ON", "DND_OFF": "DND OFF"}
+DEVICE_GROUPS = {
+    "ALARM": (ALARM_INTENT, ("STOP", "SNOOZE")),
+    "REMINDER": (REMINDER_INTENT, ()),
+    "REC": (REC_INTENT, ("START", "STOP", "PLAY")),
+    "MESSAGE": (MESSAGE_INTENT, ("PLAY", "REPEAT", "STOP", "NEW", "REPLY")),
+    "STOPWATCH": (STOPWATCH_INTENT, ("START", "PAUSE", "RESET")),
+    "POMODORO": (POMODORO_INTENT, ("START", "PAUSE", "RESET")),
+}
+DEVICE_STEPS = {f"{group}_{name}": (f"{group} {name}", intent)
+                for group, (intent, names) in DEVICE_GROUPS.items() for name in names}
+CALENDAR_STEPS = {f"{group}_{day}": (f"{group} {day}", DEVICE_GROUPS[group][0])
+                  for group in ("ALARM", "REMINDER") for day in ("TODAY", "TOMORROW", "NEXT", "OFF")}
+SEEK_STEPS = {"SEEK_FORWARD": 1, "SEEK_BACKWARD": -1}
 STEP_ARGUMENTS = {"SELECT": (0, 32), "VOLUME_SET": (0, 100), "BRIGHTNESS_SET": (0, 100),
-                  "TIMER_MINUTES": (1, 180)}
-FOREGROUND_STEPS = {*TIMER_STEPS, *DND_STEPS, "TIMER_MINUTES", "BRIGHTNESS_SET"}
-PLAN_ACTIONS = (*PLAYER_STEPS, *VOLUME_STEPS, *TIMER_STEPS, *DND_STEPS, *STEP_ARGUMENTS, *ORDERS)
+                  "TIMER_MINUTES": (1, 180), **dict.fromkeys(SEEK_STEPS, (1, 300)),
+                  **{action: (1, 3) if action.endswith("_OFF") else (0, 1439) for action in CALENDAR_STEPS}}
+FOREGROUND_STEPS = {*TIMER_STEPS, *DND_STEPS, *DEVICE_STEPS, *CALENDAR_STEPS, "TIMER_MINUTES", "BRIGHTNESS_SET"}
+PLAN_ACTIONS = (*PLAYER_STEPS, *VOLUME_STEPS, *TIMER_STEPS, *DND_STEPS, *DEVICE_STEPS, *STEP_ARGUMENTS, *ORDERS)
 PLAN_MAX_STEPS = 4
 PLAN_MAX_BYTES = 96
+CALENDAR_DAY = re.compile(r"\b(?:сегодня|завтра)\b")
+CALENDAR_UNSUPPORTED_DAY = re.compile(
+    r"\b(?:послезавтра|ежедневно|кажд\w*|будням|выходным|понедельник\w*|вторник\w*|"
+    r"сред[ауые]|четверг\w*|пятниц\w*|суббот\w*|воскресень\w*|через|"
+    r"январ\w*|феврал\w*|март\w*|апрел\w*|мая|июн\w*|июл\w*|август\w*|"
+    r"сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)\b|\d{1,2}[./-]\d{1,2}"
+)
+CALENDAR_REQUEST = re.compile(
+    r"(?:пожалуйста )?(?:(?:сегодня|завтра) )?(?:(?:поставь|постав|установи|выставь|заведи|создай|добавь) "
+    r"(?:(?:сегодня|завтра) )?(?P<kind>будильник|напоминание)|(?P<wake>разбуди)(?: меня)?|напомни) "
+    r"(?:(?:на )?(?:сегодня|завтра) )?(?:на |в )?(?P<time>[а-яё0-9 :]+?)"
+    r"(?: (?:на )?(?:сегодня|завтра))?(?: пожалуйста)?"
+)
+TIME_OF_DAY = {"утра": "am", "дня": "pm", "вечера": "pm", "ночи": "night"}
+NUMBER_TENS = {"двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50}
+HOUR_WORDS = ("час", "часа", "часов")
+MINUTE_WORDS = ("минута", "минут", "минуту", "минуты")
+DEVICE_PHRASES = {
+    "останови будильник": "ALARM STOP", "выключи звонок будильника": "ALARM STOP",
+    "отложи будильник": "ALARM SNOOZE", "отложи будильник на пять минут": "ALARM SNOOZE",
+    "включи диктофон": "REC START", "начни запись": "REC START", "начни запись на диктофон": "REC START",
+    "останови запись": "REC STOP", "закончи запись": "REC STOP", "выключи диктофон": "REC STOP",
+    "включи последнюю запись": "REC PLAY", "прослушай последнюю запись": "REC PLAY",
+    "прослушай новое сообщение": "MESSAGE PLAY", "включи новое сообщение": "MESSAGE PLAY",
+    "прочитай сообщения": "MESSAGE PLAY", "включи сообщения": "MESSAGE PLAY",
+    "повтори сообщение": "MESSAGE REPEAT", "останови сообщение": "MESSAGE STOP",
+    "запиши голосовое сообщение": "MESSAGE NEW", "запиши сообщение": "MESSAGE NEW",
+    "ответь на сообщение": "MESSAGE REPLY", "запиши ответ на сообщение": "MESSAGE REPLY",
+    "сбрось таймер": "TIMER RESET",
+}
+OPEN_SCREENS = {"часы": "CLOCK", "таймер": "TIMER", "будильники": "ALARMS", "диктофон": "RECORDER",
+                "плеер": "PLAYER", "сообщения": "MESSAGES", "настройки": "SETTINGS", "игры": "GAMES",
+                "погоду": "WEATHER"}
+CALENDAR_OFF = re.compile(r"(?:отключи|выключи) (?:(?P<ordinal>первый|второй|третий|первое|второе|третье) )?"
+                          r"(?P<kind>будильник|напоминание)(?: (?:номер )?(?P<number>[123]|один|одно|два|три))?")
+COUNTDOWN_REQUEST = re.compile(r"(?P<verb>поставь|постав|установи|выставь|задай|запусти|включи) таймер на "
+                               r"(?P<minutes>[а-яё0-9 ]+?) минут(?:у|ы)?(?P<start> и запусти(?: его)?)?")
+SEEK_REQUEST = re.compile(r"(?:перемотай|промотай)(?: (?:музыку|трек|песню))? "
+                          r"(?:(?P<before>вперед|назад) )?на (?P<amount>[а-яё0-9 ]+?) "
+                          r"(?P<unit>секунд|минут)(?:у|ы)?"
+                          r"(?: (?P<after>вперед|назад))?")
 FALLBACK_WORDS = re.compile(r"[а-яёa-z0-9]+")
 FALLBACK_NEGATION = {"не", "нет", "ни", "нельзя", "непрерывно"}
 FALLBACK_HINTS = {
@@ -124,9 +189,10 @@ def allows_action(text):
 
 
 def is_action_request(text, background):
-    return allows_action(text) and (INTENT.search(text) or VOLUME_INTENT.search(text) or
+    return allows_action(text) and (INTENT.search(text) or VOLUME_INTENT.search(text) or SEEK_INTENT.search(text) or
                                     (not background and (TIMER_INTENT.search(text) or BRIGHTNESS_INTENT.search(text) or
-                                                         DND_INTENT.search(text))))
+                                                         DND_INTENT.search(text) or any(intent.search(text)
+                                                         for intent, _ in DEVICE_GROUPS.values()))))
 
 
 def model_instructions(background):
@@ -134,6 +200,21 @@ def model_instructions(background):
         " TIMER_START запускает таймер, TIMER_PAUSE ставит на паузу, TIMER_RESET сбрасывает. "
         "TIMER_MINUTES задаёт index от 1 до 180 минут. BRIGHTNESS_SET задаёт яркость в index от 0 до 100 процентов. "
         "DND_ON и DND_OFF включают и выключают режим «Не беспокоить»."
+        " Для разового будильника используй ALARM_TODAY, ALARM_TOMORROW или ALARM_NEXT. "
+        "Для разового напоминания используй REMINDER_TODAY, REMINDER_TOMORROW или REMINDER_NEXT. "
+        "TODAY означает сегодня, TOMORROW завтра, NEXT ближайшее наступление времени, если день не назван. "
+        "index равен часам в 24-часовом формате, умноженным на 60, плюс минуты. Например, завтра в девять утра "
+        "означает ALARM_TOMORROW с index 540. Для других дат, повтора или незаданного времени оставь steps пустым. "
+        "Напоминание хранит время сигнала; текст дела сохранить нельзя. "
+        "ALARM_OFF и REMINDER_OFF выключают указанное расписание, index от 1 до 3. "
+        "ALARM_STOP останавливает звонок, ALARM_SNOOZE откладывает на пять минут. "
+        "Будильник и напоминание нельзя заменять таймером. Не обещай действия в поле answer. "
+        "REC_START начинает запись диктофона, REC_STOP заканчивает её, REC_PLAY включает последнюю запись. "
+        "MESSAGE_PLAY включает непрослушанное сообщение, MESSAGE_REPEAT повторяет открытое, MESSAGE_STOP останавливает. "
+        "MESSAGE_NEW начинает запись нового личного сообщения, MESSAGE_REPLY начинает запись ответа. "
+        "Отправку отдельно подтверждает владелец, шагов отправки нет. "
+        "STOPWATCH_START, STOPWATCH_PAUSE и STOPWATCH_RESET управляют секундомером. "
+        "POMODORO_START, POMODORO_PAUSE и POMODORO_RESET управляют Помодоро."
     )
     return (
         " Верни JSON с полями steps и answer. Для ясной просьбы составь от одного до четырёх шагов "
@@ -144,6 +225,7 @@ def model_instructions(background):
         "Для SELECT скопируй индекс из показанной пары [индекс, название]. "
         "VOLUME_SET задаёт громкость в index от 0 до 100 процентов. "
         "VOLUME_UP и VOLUME_DOWN меняют громкость на один шаг."
+        " SEEK_FORWARD перематывает музыку вперёд и SEEK_BACKWARD назад, index от 1 до 300 секунд."
         f"{foreground} Во всех шагах без заданного аргумента index равен 0. "
         "Для запуска музыки на повторе сначала задай режим REPEAT, затем MUSIC_PLAY. "
         "На вопрос о состоянии ответь по снимку. При отрицании, условии, цитате или неоднозначности "
@@ -158,7 +240,8 @@ def model_format(background):
         "type": "object", "additionalProperties": False, "required": ["steps", "answer"],
         "properties": {"steps": {"type": "array", "maxItems": PLAN_MAX_STEPS, "items": {
             "type": "object", "additionalProperties": False, "required": ["action", "index"],
-            "properties": {"action": {"enum": actions}, "index": {"type": "integer", "minimum": 0, "maximum": 180}},
+            "properties": {"action": {"enum": actions}, "index": {"type": "integer", "minimum": 0,
+                                                                      "maximum": 300 if background else 1439}},
         }}, "answer": {"type": "string"}},
     }}}
 
@@ -189,6 +272,7 @@ def command_from_model(result, catalog, transcript, background=False):
         return None
     music = INTENT.search(transcript)
     order = ORDER_INTENT.search(transcript)
+    clauses = [clause.strip() for clause in re.split(r"[,;]|\bи\b", normalize_device_text(transcript))]
     actions = []
     for action, index in result.steps:
         if action in PLAYER_STEPS and music:
@@ -205,6 +289,18 @@ def command_from_model(result, catalog, transcript, background=False):
             actions.append(f"BRIGHTNESS SET {index}")
         elif action in DND_STEPS and not background and DND_INTENT.search(transcript):
             actions.append(DND_STEPS[action])
+        elif action in SEEK_STEPS:
+            command = f"MUSIC SEEK {SEEK_STEPS[action] * index}"
+            if not any(seek_command(clause) == command for clause in clauses):
+                return None
+            actions.append(command)
+        elif action in DEVICE_STEPS and not background and DEVICE_STEPS[action][1].search(transcript):
+            actions.append(DEVICE_STEPS[action][0])
+        elif action in CALENDAR_STEPS and not background and CALENDAR_STEPS[action][1].search(transcript):
+            command = f"{CALENDAR_STEPS[action][0]} {index}"
+            if not any(calendar_command(clause) == command for clause in clauses):
+                return None
+            actions.append(command)
         elif action == "SELECT" and music and catalog is not None and index < len(catalog["tracks"]):
             if order and not any(step.action in ORDERS for step in result.steps):
                 return None
@@ -219,6 +315,135 @@ def command_from_model(result, catalog, transcript, background=False):
 def pack_plan(actions):
     wire = "PLAN " + ";".join(actions)
     return wire if 0 < len(actions) <= PLAN_MAX_STEPS and len(wire.encode("ascii")) <= PLAN_MAX_BYTES else None
+
+
+def small_number(text):
+    if re.fullmatch(r"[0-9]{1,3}", text):
+        return int(text)
+    if text in ("ноль", "нуль"):
+        return 0
+    if text in ("одна", "одно"):
+        return 1
+    if text == "две":
+        return 2
+    if text in CARDINALS:
+        return CARDINALS.index(text) + 1
+    head, space, tail = text.partition(" ")
+    if head in NUMBER_TENS and (not space or tail in (*CARDINALS[:9], "одна", "две")):
+        return NUMBER_TENS[head] + (small_number(tail) if space else 0)
+    return None
+
+
+def clock_minutes(text):
+    words = text.split()
+    if not words:
+        return None
+    part = TIME_OF_DAY.get(words[-1])
+    if part is not None:
+        words.pop()
+    if words and words[-1] in HOUR_WORDS:
+        words.pop()
+    if not words:
+        return None
+    clock = re.fullmatch(r"(\d{1,2}):(\d{2})", " ".join(words))
+    if clock:
+        hour, minute = map(int, clock.groups())
+    else:
+        hour = small_number(" ".join(words))
+        minute = 0
+        if hour is None:
+            if words[-1] in MINUTE_WORDS:
+                words.pop()
+            for split in range(len(words) - 1, 0, -1):
+                hour_end = split - 1 if words[split - 1] in HOUR_WORDS else split
+                hour = small_number(" ".join(words[:hour_end]))
+                minute_words = words[split:]
+                if len(minute_words) == 2 and minute_words[0] in ("ноль", "нуль", "0"):
+                    minute_words = minute_words[1:]
+                minute = small_number(" ".join(minute_words))
+                if hour is not None and hour < 24 and minute is not None:
+                    break
+    if hour is None or minute is None or hour >= 24 or minute >= 60:
+        return None
+    if part is not None and not 1 <= hour <= 12:
+        return None
+    if part == "pm" and hour < 12:
+        hour += 12
+    if part == "night" and hour == 12:
+        hour = 0
+    return 60 * hour + minute
+
+
+def calendar_day(text):
+    days = set(CALENDAR_DAY.findall(text))
+    if len(days) > 1 or CALENDAR_UNSUPPORTED_DAY.search(text):
+        return None
+    return "TODAY" if "сегодня" in days else "TOMORROW" if "завтра" in days else "NEXT"
+
+
+def seek_command(text):
+    request = SEEK_REQUEST.fullmatch(text)
+    if request and not (request["before"] and request["after"]):
+        amount = small_number(request["amount"])
+        if amount is not None:
+            seconds = amount * (60 if request["unit"] == "минут" else 1)
+            direction = -1 if "назад" in (request["before"], request["after"]) else 1
+            if 1 <= seconds <= 300:
+                return f"MUSIC SEEK {direction * seconds}"
+    return None
+
+
+def normalize_device_text(text):
+    text = " ".join(text.casefold().replace("ё", "е").strip(".!? ").split())
+    # GigaAM иногда склеивает часть суток и следующий за ней день.
+    return re.sub(r"\b(утра|дня|вечера|ночи)(сегодня|завтра)\b", r"\1 \2", text)
+
+
+def calendar_command(text):
+    request = CALENDAR_REQUEST.fullmatch(text)
+    if request:
+        day = calendar_day(text)
+        minutes = clock_minutes(request["time"])
+        if day is not None and minutes is not None:
+            group = "ALARM" if request["kind"] == "будильник" or request["wake"] else "REMINDER"
+            return f"{group} {day} {minutes}"
+    request = CALENDAR_OFF.fullmatch(text)
+    if request and bool(request["ordinal"]) != bool(request["number"]):
+        slot = (small_number(request["number"]) if request["number"] else
+                ("перв", "втор", "трет").index(request["ordinal"][:4]) + 1)
+        group = "ALARM" if request["kind"] == "будильник" else "REMINDER"
+        return f"{group} OFF {slot}"
+    return None
+
+
+def direct_device_command(text, background):
+    text = normalize_device_text(text)
+    seek = seek_command(text)
+    if seek:
+        return pack_plan((seek,))
+    if background:
+        return None
+    opener, _, target = text.partition(" ")
+    if opener == "открой" and target in OPEN_SCREENS:
+        return pack_plan((f"OPEN {OPEN_SCREENS[target]}",))
+    command = DEVICE_PHRASES.get(text) or calendar_command(text)
+    if command:
+        return pack_plan((command,))
+    for label, group in (("секундомер", "STOPWATCH"), ("помодоро", "POMODORO")):
+        if target == label:
+            action = {"запусти": "START", "продолжи": "START", "останови": "PAUSE",
+                      "приостанови": "PAUSE", "сбрось": "RESET"}.get(opener)
+            if action:
+                return pack_plan((f"{group} {action}",))
+    request = COUNTDOWN_REQUEST.fullmatch(text)
+    if request:
+        minutes = small_number(request["minutes"])
+        if minutes is not None and 1 <= minutes <= 180:
+            actions = [f"TIMER MINUTES {minutes}"]
+            if request["start"] or request["verb"] in ("поставь", "постав", "запусти", "включи"):
+                actions.append("TIMER START")
+            return pack_plan(actions)
+    return None
 
 
 def normalized_title(title):

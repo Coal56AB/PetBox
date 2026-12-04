@@ -17,6 +17,7 @@ enum {
     NETWORK_HTTPS_VOICE_PLACE_BYTES = 205, // До 64 байт имени и кода страны после процентного кодирования
     NETWORK_HTTPS_VOICE_DATE_BYTES = 11,   // Дата ГГГГ-ММ-ДД с завершающим нулём
     NETWORK_HTTPS_VOICE_WEATHER_AT_BYTES = 13, // Секунды UTC с завершающим нулём
+    NETWORK_HTTPS_VOICE_SCHEDULE_BYTES = 108, // Шесть расписаний по 17 байт, разделители и нуль
     NETWORK_HTTPS_VOICE_NAME_BYTES = 73, // До 24 байт имени в процентной записи и завершающий нуль
     NETWORK_HTTPS_STREAM_CHUNK_BYTES = 8192 // Максимум одного участка PCM, байты
 };
@@ -31,6 +32,7 @@ typedef struct {
     const char *place; // Сохранённое место прогноза в процентном кодировании либо NULL
     const char *date; // Местная дата либо NULL
     const char *weather_at; // Метка свежих условий в секундах UTC либо NULL
+    const char *schedules; // Снимок будильников и напоминаний в ASCII либо NULL
     const char *name; // Имя колонки в процентном кодировании либо NULL
     const char *state; // Режим передачи снимка full, same либо NULL
     const char *recovery; // Готовность восстановить снимок, токен отложенной реплики либо NULL
