@@ -125,7 +125,7 @@ static atomic_uint personal_open_day = UINT32_MAX; // ГГГГММДД, 0 без
 static atomic_uint personal_clock_day; // ГГГГММДД по достоверному RTC, 0 при отсутствии даты
 static char personal_note[PERSONAL_NOTE_BYTES + 1]; // Байты UTF-8 по позиции в записке
 static const char personal_audio_path[] = "/sd/PETBOX/NOTE.WAV";
-static char speech_url[RADIO_URL_BYTES]; // Адрес из VOICE.URL, байты UTF-8
+static char speech_url[SPEECH_GATEWAY_URL_BYTES]; // Адрес из VOICE.URL, байты UTF-8
 static const char *speech_ca; // Доверенный PEM из VOICE.CRT живет до выключения
 static bool last_in_ram;
 static unsigned last_recorded_ms;
@@ -632,7 +632,7 @@ static void TogglePersonalAudio(void)
 }
 
 /* Читает первый действительный адрес из ограниченного начала файла. */
-static bool ReadMediaUrl(FILE *file, char url[RADIO_URL_BYTES])
+static bool ReadMediaUrl(FILE *file, char *url, size_t capacity)
 {
     char line[RADIO_URL_BYTES + 4];
     unsigned length = 0;
@@ -653,7 +653,7 @@ static bool ReadMediaUrl(FILE *file, char url[RADIO_URL_BYTES])
                 line[length - 1] == '\t' || line[length - 1] == '\r'))
                 --length;
             line[length] = 0;
-            if (!ferror(file) && length - start < RADIO_URL_BYTES && RadioStream_ValidUrl(line + start)) {
+            if (!ferror(file) && length - start < capacity && RadioStream_ValidUrl(line + start)) {
                 memcpy(url, line + start, length - start + 1);
                 return true;
             }
@@ -668,7 +668,7 @@ static bool ReadMediaUrl(FILE *file, char url[RADIO_URL_BYTES])
 static void StartStation(FILE *playlist)
 {
     char url[RADIO_URL_BYTES];
-    bool valid = ReadMediaUrl(playlist, url);
+    bool valid = ReadMediaUrl(playlist, url, sizeof(url));
     fclose(playlist);
     stream = NULL;
     music.radio = valid && RadioPlayback_Start(&station, url);
@@ -2096,7 +2096,7 @@ static void LoadSpeechConfig(void)
     FILE *config = fopen("/sd/VOICE.URL", "rb");
     if (!config)
         return;
-    bool valid = ReadMediaUrl(config, speech_url) && !strncmp(speech_url, "https://", 8);
+    bool valid = ReadMediaUrl(config, speech_url, sizeof(speech_url)) && !strncmp(speech_url, "https://", 8);
     fclose(config);
     if (!valid)
         return;

@@ -7,6 +7,7 @@
 #include "esp_http_client.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "network.h"
 #include "network_clock.h"
@@ -293,6 +294,7 @@ static RadioState_t Run(const char *url, uint32_t generation)
         .disable_auto_redirect = true,
         .max_authorization_retries = -1,
         .buffer_size = READ_BYTES,
+        .buffer_size_tx = RADIO_URL_BYTES + sizeof("GET  HTTP/1.1\r\n"),
         .event_handler = OnHttp,
         .user_data = &headers,
     };
@@ -359,7 +361,9 @@ bool RadioStream_Start(const char *url)
         ring = heap_caps_malloc(RING_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!ring)
             return false;
-        if (xTaskCreate(RadioTask, "radio", 6144, NULL, 4, &worker) != pdPASS) {
+        // Стек не занимает внутренний непрерывный блок, нужный аппаратному AES TLS.
+        if (xTaskCreateWithCaps(RadioTask, "radio", 6144, NULL, 4, &worker,
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
             heap_caps_free(ring);
             ring = NULL;
             return false;

@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { RADIO_URL_BYTES = 256 };
+enum { RADIO_URL_BYTES = 512 }; // Адрес MP3-потока с параметрами CDN и завершающим нулём, байты
 
 /* Проверяет адрес прямого HTTP или HTTPS потока без учетных данных. */
 bool RadioStream_ValidUrl(const char *url);
