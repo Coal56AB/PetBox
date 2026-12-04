@@ -81,8 +81,8 @@ static const unsigned clock_period_seconds[] = {5, 10, 15, 20, 30, 45, 60, 120};
 static int64_t clock_slide_started_ms; // Вход на экран часов, мс
 static bool clock_weather_focus; // Действующий вид прогноза
 static Page_t speech_return = RECORDER; // Экран, с которого открыли запись
-static bool wake_speech; // Режим одного вопроса с главного экрана
-static int64_t wake_return_ms; // Момент возврата после показа ответа, мс
+static bool wake_speech; // Открытый голосовой разговор с главного экрана
+static int64_t wake_next_ms; // Момент повторного захвата или возврата, мс
 
 bool Ui_FaceVisible(void)
 {
@@ -981,7 +981,7 @@ static void Build(Page_t id)
     else if (id == CONNECTIONS) {
         NetworkScreen_StyleLink(Button(view, 180, 113, 244, "Подключение", GO_NETWORK_SETUP), CONNECTION_SETUP);
         NetworkScreen_StyleLink(Button(view, 180, 189, 244, "Wi-Fi", GO_NETWORK), CONNECTION_WIFI);
-        Button(view, 180, 265, 206, "Сообщения", GO_HISTORY);
+        NetworkScreen_StyleLink(Button(view, 180, 265, 244, "Сообщения", GO_HISTORY), CONNECTION_MESSAGES);
     }
     else if (id == DIAGNOSTICS) {
         UtilityArt_Attach(view->root, ART_DEVICE);
@@ -1280,6 +1280,8 @@ static void TouchExpression(PetMood_t mood, Sound_t sound, bool down)
 /* Владельцем всего контакта остается экран первого касания */
 void Ui_Touch(bool down, int x, int y)
 {
+    if (down)
+        App_Activity(app, App_Now());
     if (face_control_touch) {
         face_control_touch = down;
         return;
@@ -1774,20 +1776,26 @@ void Ui_Update(void)
         speech_return = FACE;
         target = SPEECH_PAGE;
         wake_speech = true;
-        wake_return_ms = 0;
+        wake_next_ms = 0;
         next_frame = 0;
     }
     if (wake_speech && page == SPEECH_PAGE && target == SPEECH_PAGE) {
         SpeechStatus_t status = App_SpeechStatus(app);
-        bool busy = status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE ||
+        bool busy = app->speech_auto_send || status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE ||
             app->speech_pending || app->audio.speech_reply || app->audio.speech_playing;
+        bool followup = status == SPEECH_STATUS_ANSWER && app->audio.mode == AUDIO_QUIET;
         if (busy)
-            wake_return_ms = 0;
-        else if (!wake_return_ms)
-            wake_return_ms = now + 1600;
-        else if (now >= wake_return_ms) {
-            wake_finished = status == SPEECH_STATUS_ANSWER || status == SPEECH_STATUS_APPLIED;
-            target = FACE;
+            wake_next_ms = 0;
+        else if (!wake_next_ms)
+            wake_next_ms = now + (followup ? 450 : 1600);
+        else if (now >= wake_next_ms) {
+            if (followup && App_BeginWakeSpeech(app))
+                wake_next_ms = 0;
+            else {
+                wake_finished = status == SPEECH_STATUS_ANSWER || status == SPEECH_STATUS_APPLIED ||
+                    status == SPEECH_STATUS_EMPTY;
+                target = FACE;
+            }
         }
     }
     if (target == PERSONAL_PAGE && !PersonalAvailable()) {
@@ -1955,7 +1963,8 @@ void Ui_Update(void)
             kind == SPEECH_MESSAGE_WISH, app->audio.speech_output_level);
         Face_Draw();
         SpeechScreen_Show(App_SpeechStatus(app), app->audio.speech_ms, app->audio.speech_playing,
-            App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer, app->speech_kind);
+            App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer, app->speech_kind, wake_speech,
+            app->audio.voice_level, app->audio.speech_output_level);
     }
     else
         Refresh(&pages[page], now);

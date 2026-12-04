@@ -477,8 +477,9 @@ bool App_BeginWakeSpeech(App_t *app)
     if (!app->audio.speech_gateway || app->audio.mode != AUDIO_QUIET ||
         app->audio.speech_status == SPEECH_STATUS_READY || app->speech_pending ||
         app->message_composing || app->alarms.ringing || !PetSounds(app) ||
-        !Audio_Command(AUDIO_SPEECH_START, 0))
+        !Audio_Command(AUDIO_SPEECH_WAKE, 0))
         return false;
+    Pet_React(&app->pet, PET_WAKE, App_Now(), true);
     app->speech_kind = SPEECH_MESSAGE_AUTO;
     app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
     app->speech_answer[0] = 0;
@@ -809,6 +810,11 @@ static void LookAtSound(App_t *app, SoundBearing_t bearing, int64_t now, bool st
     app->pet.glance_ms = now + 1900;
 }
 
+void App_Activity(App_t *app, int64_t now_ms)
+{
+    app->pet.contact_ms = now_ms;
+}
+
 /* Обслуживает все события без ожидания периферии */
 void App_Update(App_t *app, bool face_visible)
 {
@@ -823,9 +829,15 @@ void App_Update(App_t *app, bool face_visible)
     bool sleep_requested = false;
     Audio_Status(&app->audio);
     UpdateSpeech(app);
-    if (app->speech_auto_send && App_CanSendSpeech(app)) {
-        app->speech_auto_send = false;
-        App_SendSpeech(app);
+    if (app->speech_auto_send) {
+        SpeechStatus_t status = App_SpeechStatus(app);
+        if (App_CanSendSpeech(app)) {
+            app->speech_auto_send = false;
+            App_SendSpeech(app);
+        }
+        else if (status == SPEECH_STATUS_EMPTY || status == SPEECH_STATUS_BUSY ||
+            status == SPEECH_STATUS_ERROR || status == SPEECH_STATUS_INTERRUPTED)
+            app->speech_auto_send = false;
     }
     Services_Read(&app->sensors);
     Audio_PersonalDate(app->sensors.clock_valid ? &app->sensors.date : NULL);
@@ -838,6 +850,7 @@ void App_Update(App_t *app, bool face_visible)
     /* Физическая кнопка управляет приложением с любого экрана */
     ButtonEvent_t event;
     while ((event = Services_Button()) != BUTTON_NONE) {
+        App_Activity(app, now);
         if (event == BUTTON_SHORT && app->alarms.ringing)
             App_AlarmAcknowledge(app, false);
         else if (event == BUTTON_SHORT)
@@ -891,6 +904,11 @@ void App_Update(App_t *app, bool face_visible)
         battery_low = false;
     static const unsigned activity[TEMPERAMENT_COUNT] = {70, 100, 160}; // Темп по характеру, проценты
     Pet_SetActivity(&app->pet, activity[app->settings.temperament], now);
+    bool occupied = app->speech_auto_send || app->speech_pending || app->audio.speech_playing ||
+        app->audio.speech_reply || app->audio.mode == AUDIO_SPEECH || app->audio.mode == AUDIO_RECORD ||
+        app->audio.mode == AUDIO_REPLAY || app->audio.mode == AUDIO_MUSIC || app->alarms.ringing;
+    if (occupied && !sleep_requested)
+        App_Activity(app, now);
     UpdateLaughRelease(app, now);
     if (!app->laugh_releasing && !TapLaughActive(app, now))
         Pet_Update(&app->pet, now, app->settings.values[SET_SLEEP], Night(app),

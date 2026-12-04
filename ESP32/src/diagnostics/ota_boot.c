@@ -132,8 +132,9 @@ void OtaBoot_Begin(void)
         StoreReport(true);
     if (found != ESP_OK)
         return;
-    if (resets)
-        ESP_LOGW(tag, "Early crashes: %u/%u", resets, RESET_LIMIT);
+    if (resets || previous_rejected)
+        ESP_LOGW(tag, "Early crashes: %u/%u, reason=%d, slot=0x%x, rollback=%d",
+            resets, RESET_LIMIT, (int)esp_reset_reason(), (unsigned)running->address, previous_rejected);
     if (state == ESP_OTA_IMG_VALID && resets >= RESET_LIMIT) {
         esp_err_t result = esp_ota_mark_app_invalid_rollback();
         if (result == ESP_OK) {

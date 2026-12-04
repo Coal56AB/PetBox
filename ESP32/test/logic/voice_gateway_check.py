@@ -22,7 +22,8 @@ class VoiceGatewayTest(unittest.TestCase):
             wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
             wav.writeframes(b"\x01\x00" * 160)
         self.wav = body.getvalue()
-        self.handler = SimpleNamespace(
+        self.handler = gateway.SpeechHandler.__new__(gateway.SpeechHandler)
+        self.handler.__dict__.update(
             path="/speech",
             headers=Message(),
             body=Mock(return_value=self.wav),
@@ -31,6 +32,22 @@ class VoiceGatewayTest(unittest.TestCase):
                                    llama_endpoint=(1234, "/v1/chat/completions"), llama_model="petbox",
                                    tts_command=["synthesizer"], conversations=gateway.Conversations()),
         )
+
+    def test_trace_records_final_answer_and_bounded_caption(self):
+        long_answer = "Поговорим об этом чуть подробнее. " * 3
+        self.handler.trace = {"timings": {}}
+        with patch.object(gateway, "recognize", return_value="как дела"), \
+                patch.object(gateway, "generate_answer", return_value=long_answer), \
+                patch.object(gateway, "synthesize", return_value=(self.wav, 10)) as synth:
+            self.handler.speech()
+        synth.assert_called_once_with(["synthesizer"], long_answer)
+        self.assertEqual(self.handler.trace["transcript"], "как дела")
+        self.assertEqual(self.handler.trace["route"], "model")
+        self.assertEqual(self.handler.trace["output"], "wav")
+        self.assertEqual(self.handler.trace["answer"], long_answer)
+        caption = self.handler.reply.call_args[0][3]
+        self.assertLessEqual(len(caption), gateway.ANSWER_MAX_BYTES)
+        self.assertTrue(caption.decode().endswith("..."))
 
     def request(self, text, conversation=None, audio=True, answer="Ответ"):
         if gateway.CONVERSATION_HEADER in self.handler.headers:

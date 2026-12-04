@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Голосовой журнал · PetBox</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 16px/1.55 system-ui, sans-serif;
+      background: #17141b;
+      color: #f5edf4;
+      --panel: #211c26;
+      --line: #473b4b;
+      --text: #f5edf4;
+      --muted: #c4b5c6;
+      --accent: #f2bbd4;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    h1, p { margin: 0; }
+
+    main {
+      width: min(100% - 2rem, 46rem);
+      margin: 0 auto;
+      padding: clamp(1.75rem, 7vw, 4rem) 0 3rem;
+    }
+
+    header {
+      padding-bottom: 1.15rem;
+      border-bottom: 1px solid var(--line);
+    }
+
+    h1 { font-size: clamp(1.65rem, 6vw, 2.45rem); line-height: 1.15; }
+    #model, #status, .meta { color: var(--muted); font-size: .88rem; }
+    #model { margin-top: .55rem; overflow-wrap: anywhere; }
+    #status { margin-top: .35rem; }
+    #status[data-error] { color: #ffc0b7; }
+    .gateway {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: .75rem 1rem;
+      margin: .95rem 0 0;
+      padding: .8rem 1rem;
+      border: 1px solid var(--line);
+      border-radius: .75rem;
+      background: var(--panel);
+      overflow-wrap: anywhere;
+    }
+
+    .gateway dt { color: var(--muted); font-size: .79rem; }
+    .gateway dd { margin: 0; font-size: .88rem; }
+    #empty { margin-top: 2rem; color: var(--muted); }
+    #events { list-style: none; padding: 0; margin: 0; }
+
+    .turn {
+      display: grid;
+      justify-items: start;
+      gap: .55rem;
+      padding: 1.35rem 0;
+      border-bottom: 1px solid var(--line);
+    }
+
+    time { justify-self: end; }
+
+    .bubble {
+      width: fit-content;
+      max-width: 90%;
+      padding: .6rem .9rem .75rem;
+      border: 1px solid var(--line);
+      border-radius: 1rem 1rem 1rem .25rem;
+      background: var(--panel);
+      overflow-wrap: anywhere;
+    }
+
+    .question {
+      justify-self: end;
+      border-radius: 1rem 1rem .25rem 1rem;
+      border-color: #664a60;
+      background: #362634;
+    }
+
+    .problem { border-color: #78514f; background: #322323; }
+    .label { font-size: .79rem; color: var(--accent); margin-bottom: .12rem; }
+    .problem .label { color: #ffc0b7; }
+    .content { white-space: pre-wrap; }
+    .meta { overflow-wrap: anywhere; }
+    details { width: 100%; color: var(--muted); }
+    summary { width: fit-content; cursor: pointer; font-size: .88rem; }
+    summary:hover { color: var(--text); }
+    summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
+
+    .detail-content {
+      margin: .35rem 0 .45rem;
+      padding: .55rem .85rem;
+      border-left: 2px solid var(--line);
+      overflow-wrap: anywhere;
+    }
+
+    .detail-content p + p { margin-top: .55rem; }
+    .detail-content strong { display: block; font-size: .79rem; color: var(--accent); }
+    @media (max-width: 34rem) {
+      .gateway { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    [hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Голосовой журнал PetBox</h1>
+      <p id="model" hidden></p>
+      <p id="status" role="status">Подключение к шлюзу…</p>
+      <dl id="gateway" class="gateway" aria-label="Состояние шлюза" hidden></dl>
+    </header>
+    <p id="empty" hidden>Здесь появятся вопросы и ответы Подарочной версии.</p>
+    <ol id="events" aria-label="Голосовые запросы"></ol>
+  </main>
+  <script>
+    'use strict';
+
+    const list = document.querySelector('#events');
+    const model = document.querySelector('#model');
+    const status = document.querySelector('#status');
+    const gateway = document.querySelector('#gateway');
+    const empty = document.querySelector('#empty');
+    const rows = new Map();
+    const roles = {system: 'Инструкция', user: 'Пользователь', assistant: 'Модель', tool: 'Инструмент'};
+    const routes = {
+      model: 'Ответ модели', llm: 'Ответ модели', command: 'Команда',
+      local: 'Данные PetBox', time: 'Время', weather: 'Погода', message: 'Голосовое сообщение'
+    };
+    const outputs = {wav: 'WAV', text: 'текст', command: 'команда', 'audio/wav': 'WAV', 'text/plain': 'текст'};
+    const formatter = new Intl.DateTimeFormat('ru', {dateStyle: 'short', timeStyle: 'medium'});
+    const numbers = new Intl.NumberFormat('ru', {maximumFractionDigits: 1});
+    const timings = {recognition_ms: 'Распознавание', model_ms: 'Модель', synthesis_ms: 'Озвучка', total_ms: 'Всего'};
+    let gatewayState = '';
+
+    function element(tag, className = '', value = '') {
+      const node = document.createElement(tag);
+      node.className = className;
+      node.textContent = value;
+      return node;
+    }
+
+    function asText(value) {
+      if (value == null) return '';
+      return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+    }
+
+    function dateOf(value) {
+      if (value == null || value === '') return null;
+      const date = new Date(typeof value === 'number' && value < 1e12 ? value * 1000 : value);
+      return Number.isFinite(date.getTime()) ? date : null;
+    }
+
+    function duration(value) {
+      if (!Number.isFinite(value)) return '';
+      const seconds = Math.max(0, Math.floor(value));
+      const days = Math.floor(seconds / 86400);
+      const hours = Math.floor(seconds / 3600) % 24;
+      const minutes = Math.floor(seconds / 60) % 60;
+      return [
+        days && `${days} д`,
+        hours && `${hours} ч`,
+        minutes && `${minutes} мин`,
+        !days && !hours && seconds % 60 && `${seconds % 60} с`
+      ].filter(Boolean).join(' ') || '0 с';
+    }
+
+    function updateGateway(state) {
+      const nextState = JSON.stringify(state ?? null);
+      if (gatewayState === nextState) return;
+      gatewayState = nextState;
+      gateway.hidden = !state;
+      if (!state) return;
+
+      const started = dateOf(state.started_at);
+      const last = dateOf(state.last_seen);
+      const fields = [
+        ['Адрес шлюза', asText(state.listen)],
+        ['Распознавание', asText(state.asr_model)],
+        ['Голосовая модель', state.model_ready === true ? 'Готова' : state.model_ready === false ? 'Недоступна' : ''],
+        ['Запущен', started ? formatter.format(started) : ''],
+        ['Время работы', duration(state.uptime_seconds)],
+        ['Последний запрос', last ? formatter.format(last) : 'Запросов ещё нет'],
+        ['IP последнего запроса', asText(state.last_peer)],
+        ['Запросы', Number.isFinite(state.requests) ? numbers.format(state.requests) : ''],
+        ['Ошибки', Number.isFinite(state.errors) ? numbers.format(state.errors) : '']
+      ];
+      gateway.replaceChildren(...fields.filter(([, value]) => value).map(([label, value]) => {
+        const field = element('div');
+        field.append(element('dt', '', label), element('dd', '', value));
+        return field;
+      }));
+    }
+
+    function bubble(row, title, value, kind = '') {
+      const block = element('div', `bubble ${kind}`);
+      block.append(element('p', 'label', title), element('p', 'content', value));
+      row.append(block);
+    }
+
+    function disclosure(row, key, title, value) {
+      const details = element('details');
+      details.dataset.key = key;
+      const content = element('div', 'detail-content');
+      const messages = Array.isArray(value) ? value : value?.messages;
+      if (key === 'prompt' && Array.isArray(messages)) {
+        for (const message of messages) {
+          const entry = element('p');
+          const role = asText(message?.role);
+          if (role) entry.append(element('strong', '', roles[role] ?? role));
+          entry.append(element('span', 'content', asText(message?.content ?? message)));
+          content.append(entry);
+        }
+      } else {
+        content.append(element('p', 'content', asText(value)));
+      }
+      details.append(element('summary', '', title), content);
+      row.append(details);
+    }
+
+    function render(event, open) {
+      const row = element('li', 'turn');
+      const date = dateOf(event.time);
+      if (date) {
+        const stamp = element('time', 'meta', formatter.format(date));
+        stamp.dateTime = date.toISOString();
+        row.append(stamp);
+      }
+
+      const transcript = asText(event.transcript);
+      const answer = asText(event.answer);
+      const caption = asText(event.caption);
+      const error = asText(event.error);
+      const raw = asText(event.model_raw);
+      const route = asText(event.route);
+      const output = asText(event.output);
+      if (transcript) bubble(row, 'Распознано', transcript, 'question');
+      if (answer) bubble(row, route === 'command' ? 'Команда' : 'Ответ Подарочной версии', answer);
+      if (caption && caption !== answer) disclosure(row, 'caption', 'На экране Подарочной версии', caption);
+      if (error) bubble(row, 'Ошибка', error, 'problem');
+      if (!transcript && !answer && !error) row.append(element('p', 'meta', 'Запись без текста'));
+      const meta = [
+        routes[route] ?? route,
+        output ? `Выход: ${outputs[output] ?? output}` : '',
+        event.response_status ? `HTTP ${event.response_status}` : '',
+        Number.isFinite(event.request_bytes) ? `${numbers.format(event.request_bytes)} Б` : ''
+      ].filter(Boolean);
+      if (meta.length) row.append(element('p', 'meta', meta.join(' · ')));
+      const measurements = Object.entries(timings)
+        .filter(([key]) => Number.isFinite(event.timings?.[key]))
+        .map(([key, label]) => `${label}: ${numbers.format(event.timings[key])} мс`);
+      if (measurements.length) row.append(element('p', 'meta', measurements.join(' · ')));
+      if (asText(event.prompt) && (!Array.isArray(event.prompt) || event.prompt.length))
+        disclosure(row, 'prompt', 'Что отправлено модели', event.prompt);
+      if (raw && raw !== answer)
+        disclosure(row, 'raw', 'Исходный ответ модели', event.model_raw);
+      for (const details of row.querySelectorAll('details')) {
+        details.open = open.has(details.dataset.key);
+      }
+      return row;
+    }
+
+    function update(events) {
+      const nearEnd = document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 120;
+      let changed = false;
+      const remaining = new Set(rows.keys());
+      let before = list.firstElementChild;
+      for (const event of events) {
+        const key = String(event.id);
+        const signature = JSON.stringify(event);
+        const previous = rows.get(key);
+        let row = previous?.row;
+        if (!previous || previous.signature !== signature) {
+          changed = true;
+          const open = new Set(Array.from(row?.querySelectorAll('details[open]') ?? [], details => details.dataset.key));
+          const replacement = render(event, open);
+          if (row === before && row) before = row.nextElementSibling;
+          if (row) row.remove();
+          row = replacement;
+          rows.set(key, {signature, row});
+        }
+        if (row !== before) list.insertBefore(row, before);
+        before = row.nextElementSibling;
+        remaining.delete(key);
+      }
+      for (const key of remaining) {
+        changed = true;
+        rows.get(key).row.remove();
+        rows.delete(key);
+      }
+      empty.hidden = events.length > 0;
+      if (changed && nearEnd) window.scrollTo(0, document.documentElement.scrollHeight);
+    }
+
+    function connection(message, failed) {
+      if (status.textContent !== message) status.textContent = message;
+      status.toggleAttribute('data-error', failed);
+    }
+
+    async function refresh() {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4500);
+      try {
+        const response = await fetch('/events', {cache: 'no-store', signal: controller.signal});
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const data = await response.json();
+        if (!Array.isArray(data.events)) throw new Error('events');
+        model.hidden = !data.model;
+        model.textContent = data.model ? `Модель · ${data.model}` : '';
+        updateGateway(data.status);
+        update(data.events);
+        const active = data.status?.active;
+        connection(Number.isInteger(active) ? `Обрабатывается запрос № ${active}` : 'Шлюз подключён', false);
+      } catch {
+        connection('Нет связи со шлюзом. Повторяем подключение…', true);
+      } finally {
+        clearTimeout(timeout);
+        setTimeout(refresh, 2000);
+      }
+    }
+
+    refresh();
+  </script>
+</body>
+</html>

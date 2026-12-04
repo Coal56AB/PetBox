@@ -4,9 +4,12 @@
 #include "ui/widgets.h"
 
 enum { PRIMARY_WIDTH = 116, PRIMARY_Y = 315, READY_Y = 307,
-    ANSWER_Y = 259, ANSWER_HEIGHT = 77, ANSWER_ACTION_Y = 54 };
+    ANSWER_Y = 259, ANSWER_HEIGHT = 77, ANSWER_ACTION_Y = 54,
+    LISTEN_RING_DIAMETER = 352, LISTEN_RING_WIDTH = 3, LISTEN_RING_UPDATE_MS = 90 };
 static Label_t caption, capture_label, send_label, answer_label, kind_label;
-static lv_obj_t *overlay, *send_button, *answer_panel;
+static lv_obj_t *overlay, *send_button, *answer_panel, *listen_ring;
+static uint32_t listen_ring_tick; // Последнее обновление яркости, мс
+static unsigned listen_ring_level; // Сглаженный уровень, 0-100
 static TransportButton_t replay;
 static void (*capture_action)(void);
 static void (*replay_action)(void);
@@ -56,6 +59,15 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     lv_obj_clear_flag(overlay, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(overlay, LV_OBJ_FLAG_HIDDEN);
 
+    listen_ring = lv_obj_create(overlay);
+    lv_obj_remove_style_all(listen_ring);
+    lv_obj_set_size(listen_ring, LISTEN_RING_DIAMETER, LISTEN_RING_DIAMETER);
+    lv_obj_center(listen_ring);
+    lv_obj_set_style_radius(listen_ring, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(listen_ring, LISTEN_RING_WIDTH, 0);
+    lv_obj_clear_flag(listen_ring, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(listen_ring, LV_OBJ_FLAG_HIDDEN);
+
     answer_panel = lv_obj_create(overlay);
     lv_obj_remove_style_all(answer_panel);
     lv_obj_set_size(answer_panel, 206, ANSWER_HEIGHT);
@@ -104,6 +116,8 @@ bool SpeechScreen_AnswerAt(int x, int y)
 
 static void Visible(lv_obj_t *object, bool visible)
 {
+    if (lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN) != visible)
+        return;
     if (visible)
         lv_obj_clear_flag(object, LV_OBJ_FLAG_HIDDEN);
     else
@@ -111,25 +125,22 @@ static void Visible(lv_obj_t *object, bool visible)
 }
 
 void SpeechScreen_Show(SpeechStatus_t status, unsigned milliseconds, bool playing, bool can_send,
-    bool replying, const char *answer, SpeechMessageKind_t kind)
+    bool replying, const char *answer, SpeechMessageKind_t kind, bool conversation,
+    unsigned microphone_level, unsigned playback_level)
 {
     static const char *const labels[] = { // Подпись по состоянию сессии
         [SPEECH_STATUS_IDLE] = "",
-        [SPEECH_STATUS_WAITING] = "Говорите",
-        [SPEECH_STATUS_ACTIVE] = "Слушаю",
         [SPEECH_STATUS_READY] = "Фраза",
         [SPEECH_STATUS_EMPTY] = "Тишина",
         [SPEECH_STATUS_BUSY] = "Занято",
         [SPEECH_STATUS_INTERRUPTED] = "Прервано",
         [SPEECH_STATUS_ERROR] = "Ошибка",
-        [SPEECH_STATUS_SENDING] = "Отправляю",
         [SPEECH_STATUS_APPLIED] = "Принято",
         [SPEECH_STATUS_UNKNOWN] = "Не распознано",
         [SPEECH_STATUS_GATEWAY_ERROR] = "Ошибка шлюза",
         [SPEECH_STATUS_OFFLINE] = "Нет Wi-Fi",
         [SPEECH_STATUS_SYNC_TIME] = "Сверка времени",
         [SPEECH_STATUS_TIMEOUT] = "Нет ответа",
-        [SPEECH_STATUS_ANSWER] = "Голосовой ответ",
         [SPEECH_STATUS_DRAFT_SAVED] = "В очереди",
         [SPEECH_STATUS_DRAFT_SENT] = "Отправлено",
         [SPEECH_STATUS_DRAFT_DELIVERED] = "Доставлено"
@@ -146,9 +157,27 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned milliseconds, bool playin
     } else if (!answering)
         Ui_Text(&answer_label, "");
 
-    Visible(caption.object, !answering);
+    bool ring_visible = conversation || listening;
+    bool ring_opening = ring_visible && lv_obj_has_flag(listen_ring, LV_OBJ_FLAG_HIDDEN);
+    Visible(listen_ring, ring_visible);
+    if (ring_visible && (ring_opening || lv_tick_elaps(listen_ring_tick) >= LISTEN_RING_UPDATE_MS)) {
+        unsigned input = listening ? microphone_level * 5 : replying ? playback_level * 2 : 0;
+        input = LV_MIN(input, 100u);
+        listen_ring_level = ring_opening || input > listen_ring_level ? input :
+            (2 * listen_ring_level + input) / 3;
+        listen_ring_tick = lv_tick_get();
+        lv_color_t color = Ui_ThemeTone(UI_TONE_ACCENT);
+        unsigned steps = listen_ring_level / 10;
+        lv_opa_t opacity = LV_OPA_40 + (LV_OPA_COVER - LV_OPA_40) * steps / 10;
+        if (lv_obj_get_style_border_color(listen_ring, 0).full != color.full)
+            lv_obj_set_style_border_color(listen_ring, color, 0);
+        if (lv_obj_get_style_border_opa(listen_ring, 0) != opacity)
+            lv_obj_set_style_border_opa(listen_ring, opacity, 0);
+    }
     unsigned index = (unsigned)status;
-    const char *title = index < sizeof(labels) / sizeof(*labels) ? labels[index] : "";
+    const char *title = index < sizeof(labels) / sizeof(*labels) && labels[index] ? labels[index] : "";
+    bool routine = conversation && (status == SPEECH_STATUS_EMPTY || status == SPEECH_STATUS_APPLIED || ready);
+    Visible(caption.object, !answering && !listening && !routine && *title);
     if (ready)
         Ui_Text(&caption, "%s  %u,%u с", title, milliseconds / 1000, milliseconds / 100 % 10);
     else

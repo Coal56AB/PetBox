@@ -143,10 +143,10 @@ static void DrawLink(lv_event_t *event)
     line.width = 2;
     line.round_start = true;
     line.round_end = true;
+    line.color = Ui_ThemeTone(UI_TONE_ACCENT);
     ConnectionLink_t link = (ConnectionLink_t)(uintptr_t)lv_event_get_user_data(event);
     if (link == CONNECTION_SETUP) {
         static const int handles[] = {-5, 6, -2}; // Смещение переключателя по ряду, пиксели
-        line.color = Ui_ThemeTone(UI_TONE_ACCENT);
         lv_draw_rect_dsc_t handle;
         lv_draw_rect_dsc_init(&handle);
         handle.bg_color = line.color;
@@ -160,12 +160,26 @@ static void DrawLink(lv_event_t *event)
             lv_draw_rect(context, &handle, &bounds);
         }
     }
+    else if (link == CONNECTION_MESSAGES) {
+        lv_draw_rect_dsc_t envelope;
+        lv_draw_rect_dsc_init(&envelope);
+        envelope.bg_opa = LV_OPA_TRANSP;
+        envelope.border_color = line.color;
+        envelope.border_width = 2;
+        envelope.radius = 4;
+        lv_area_t bounds = {center.x - 13, center.y - 9, center.x + 13, center.y + 9};
+        lv_draw_rect(context, &envelope, &bounds);
+        lv_point_t left = {center.x - 10, center.y - 5};
+        lv_point_t fold = {center.x, center.y + 2};
+        lv_point_t right = {center.x + 10, center.y - 5};
+        lv_draw_line(context, &line, &left, &fold);
+        lv_draw_line(context, &line, &fold, &right);
+    }
     else {
         center.y += 8;
         WifiSymbol(context, center, 20, UI_TONE_ACCENT);
     }
 
-    line.color = Ui_ThemeTone(UI_TONE_ACCENT);
     int y = box.y1 + 28;
     lv_point_t upper = {box.x2 - 25, y - 5};
     lv_point_t tip = {box.x2 - 20, y};

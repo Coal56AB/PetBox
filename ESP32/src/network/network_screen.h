@@ -2,7 +2,7 @@
 
 #include "lvgl.h"
 
-typedef enum { CONNECTION_WIFI, CONNECTION_SETUP } ConnectionLink_t;
+typedef enum { CONNECTION_WIFI, CONNECTION_SETUP, CONNECTION_MESSAGES } ConnectionLink_t;
 
 /* Переключатель подсветки на время подключения. */
 void NetworkScreen_AnimationEnabled(bool enabled);

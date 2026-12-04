@@ -20,12 +20,14 @@ from message_server import (
     Handler, RequestError, TlsServer, WAV_RATE, audio_command, automatic_type,
     fail, synthesize, unique_object, wav_duration,
 )
+from voice_monitor import VoiceMonitor, start_monitor
 
 
 CAPTURE_MAX_BYTES = WAV_RATE * 2 * 9 + 1024  # 8 с речи, до 200 мс предыстории и заголовки
 CAPTURE_MAX_FRAMES = WAV_RATE * 9
 REPLY_MAX_FRAMES = WAV_RATE * 10
 ANSWER_MAX_BYTES = 96
+SPOKEN_MAX_BYTES = 200
 MODEL_RESPONSE_MAX_BYTES = 8192
 CONVERSATION_HEADER = "X-PetBox-Conversation"
 CONVERSATION_TTL_SECONDS = 120
@@ -174,10 +176,20 @@ class Conversations:
             self.active.popitem(last=False)
 
 
-def generate_answer(endpoint, model, text, history=()):
+def fit_answer(answer, maximum):
+    encoded = answer.encode("utf-8")
+    if len(encoded) <= maximum:
+        return answer
+    prefix = encoded[:maximum - 3].decode("utf-8", errors="ignore")
+    if not answer[len(prefix)].isspace() and " " in prefix:
+        prefix = prefix.rsplit(" ", 1)[0]
+    return prefix.rstrip() + "..."
+
+
+def generate_answer(endpoint, model, text, history=(), trace=None):
     port, path = endpoint
     messages = [
-        {"role": "system", "content": "Ты голосовой питомец. Ответь по-русски одной короткой фразой до 40 символов. Без разметки."},
+        {"role": "system", "content": "Ты Подарочная версия, дружелюбный голосовой питомец. Говори по-русски живо и просто. На бытовую реплику отвечай прямо, без повторения вопроса и без лишних оговорок. На непонятный запрос задай короткое уточнение. Одна-две фразы, без разметки."},
     ]
     for previous_text, previous_answer in history:
         messages.extend((
@@ -185,10 +197,13 @@ def generate_answer(endpoint, model, text, history=()):
             {"role": "assistant", "content": previous_answer},
         ))
     messages.append({"role": "user", "content": text})
+    if trace is not None:
+        trace["prompt"] = messages
     prompt = {
         "model": model,
         "messages": messages,
-        "max_tokens": 48,
+        "max_tokens": 72,
+        "temperature": 0.45,
         "stream": False,
         "chat_template_kwargs": {"enable_thinking": False},
     }
@@ -225,23 +240,33 @@ def generate_answer(endpoint, model, text, history=()):
 
     if not isinstance(answer, str):
         fail(502, "invalid_model_answer")
+    if trace is not None:
+        trace["model_raw"] = answer
     answer = re.sub(r"[^\x20-\x7e\u0400-\u045f]", " ", answer)
     answer = " ".join(answer.split())
-    available = ANSWER_MAX_BYTES - len(b"ANSWER ")
-    if len(answer.encode("utf-8")) > available:
-        prefix = answer.encode("utf-8")[:available].decode("utf-8", errors="ignore")
-        if not answer[len(prefix)].isspace() and " " in prefix:
-            prefix = prefix.rsplit(" ", 1)[0]
-        answer = prefix.rstrip()
     if not answer:
         fail(502, "invalid_model_answer")
-    return answer
+    return fit_answer(answer, SPOKEN_MAX_BYTES)
 
 
 class SpeechHandler(BaseHTTPRequestHandler):
     body = Handler.body
     json = Handler.json
     log_message = Handler.log_message
+    trace = None
+
+    def trace_update(self, **fields):
+        if self.trace is not None:
+            self.trace.update(fields)
+
+    def timed(self, phase, call, *args, **kwargs):
+        if self.trace is None:
+            return call(*args, **kwargs)
+        started = time.monotonic()
+        try:
+            return call(*args, **kwargs)
+        finally:
+            self.trace["timings"][phase + "_ms"] = round((time.monotonic() - started) * 1000)
 
     def setup(self):
         super().setup()
@@ -272,11 +297,14 @@ class SpeechHandler(BaseHTTPRequestHandler):
                                   not CONVERSATION_TOKEN.fullmatch(requested[0])):
             fail(400, "invalid_conversation")
         wav = self.body(CAPTURE_MAX_BYTES, "audio/wav")
+        self.trace_update(request_bytes=len(wav))
         wav_duration(wav)
         try:
-            transcript = recognize(self.server.vosk_model, self.server.recognizer_factory, wav)
+            transcript = self.timed("recognition", recognize,
+                                    self.server.vosk_model, self.server.recognizer_factory, wav)
         except (OSError, RuntimeError, TypeError, ValueError, KeyError):
             fail(503, "stt_failed")
+        self.trace_update(transcript=transcript)
         if not transcript:
             fail(422, "speech_not_recognized")
         if kind == "auto":
@@ -285,36 +313,56 @@ class SpeechHandler(BaseHTTPRequestHandler):
         # Команда приходит только из точного результата распознавания, до обращения к модели.
         command = COMMANDS.get(transcript)
         if command is not None:
+            self.trace_update(route="command", answer=command, output="command", response_status=200)
             self.reply(command.encode("utf-8"), "text/plain; charset=utf-8", kind)
             return
         token, history = None, ()
         answer = local_answer(transcript, self.headers)
         if answer is None:
+            self.trace_update(route="model")
             token, history = self.server.conversations.resume(requested[0])
-            answer = generate_answer(self.server.llama_endpoint, self.server.llama_model, transcript, history)
-        caption = ("ANSWER " + answer).encode("utf-8")
+            audit = {"trace": self.trace} if self.trace is not None else {}
+            answer = self.timed("model", generate_answer, self.server.llama_endpoint,
+                                self.server.llama_model, transcript, history, **audit)
+        else:
+            self.trace_update(route="local")
+        self.trace_update(answer=answer)
+        screen_text = fit_answer(answer, ANSWER_MAX_BYTES - len(b"ANSWER "))
+        caption = ("ANSWER " + screen_text).encode("utf-8")
+        self.trace_update(caption=screen_text)
         response_headers = {"conversation": token} if token is not None else {}
         try:
-            audio, _ = synthesize(self.server.tts_command, answer)
+            audio, _ = self.timed("synthesis", synthesize, self.server.tts_command, answer)
             with wave.open(io.BytesIO(audio), "rb") as sound:
                 if sound.getnframes() > REPLY_MAX_FRAMES:
                     fail(503, "answer_audio_too_long")
-        except RequestError:
+        except RequestError as error:
+            self.trace_update(output="text", response_status=200, error=str(error))
             self.reply(caption, "text/plain; charset=utf-8", kind, **response_headers)
         else:
+            self.trace_update(output="wav", response_status=200)
             self.reply(audio, "audio/wav", kind, caption, **response_headers)
         if token is not None:
             self.server.conversations.remember(token, history, transcript, answer)
 
     def do_POST(self):
+        monitor = getattr(self.server, "monitor", None)
+        if monitor is not None:
+            started = time.monotonic()
+            self.trace = monitor.begin(self.client_address[0])
         try:
             try:
                 self.speech()
             except RequestError as error:
+                self.trace_update(response_status=error.status, error=str(error))
                 self.json(error.status, error.body if error.body is not None else {"error": str(error)})
         except OSError:
             # Колонка могла закрыть соединение при отмене запроса.
-            pass
+            self.trace_update(error="connection_closed")
+        finally:
+            if monitor is not None:
+                self.trace["timings"]["total_ms"] = round((time.monotonic() - started) * 1000)
+                monitor.finish(self.trace)
 
 
 class VoiceServer(TlsServer):
@@ -357,11 +405,27 @@ def main(path):
         server.llama_endpoint = endpoint
         server.llama_model = model
         server.tts_command = tts_command
+        monitor_port = config.get("monitor_port")
+        monitor_server = None
+        if monitor_port is not None:
+            if type(monitor_port) is not int or not 1 <= monitor_port <= 65535:
+                raise ValueError("monitor_port должен быть целым номером порта")
+            label = config.get("model_label", model)
+            if not isinstance(label, str) or not label.strip():
+                raise ValueError("model_label должна содержать имя модели")
+            server.monitor = VoiceMonitor(server.server_address, label, Path(config["vosk_model"]).name, endpoint)
+            monitor_server = start_monitor(monitor_port, server.monitor)
         print(f"Голосовой шлюз слушает https://{host}:{server.server_port}/speech", flush=True)
+        if monitor_server:
+            print(f"Отладчик http://127.0.0.1:{monitor_server.server_port}/", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            if monitor_server:
+                monitor_server.shutdown()
+                monitor_server.server_close()
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ import wave
 
 
 RATE = 16000
-ANSWER_BYTES = 89
+ANSWER_BYTES = 200
 SAPI = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech

@@ -13,4 +13,5 @@ void SpeechScreen_Visible(bool visible);
 bool SpeechScreen_AnswerAt(int x, int y);
 /* Показывает состояние сессии и длительность фразы в мс. */
 void SpeechScreen_Show(SpeechStatus_t status, unsigned milliseconds, bool playing, bool can_send,
-    bool replying, const char *answer, SpeechMessageKind_t kind);
+    bool replying, const char *answer, SpeechMessageKind_t kind, bool conversation,
+    unsigned microphone_level, unsigned playback_level);

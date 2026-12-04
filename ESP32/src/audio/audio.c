@@ -91,6 +91,8 @@ static int16_t *memory;
 static const int16_t *replay_samples; // Текущий источник воспроизведения из RAM
 static int16_t *speech_pcm; // Блоки ручной сессии, моно PCM16 в PSRAM
 static SpeechSegment_t speech;
+static bool speech_from_wake; // После слова активации применяется более мягкий порог
+static float speech_background; // Оценка фона вопроса, единицы PCM16
 static int64_t speech_after_us; // Начало приема после касания и остаточного звука, мкс
 static uint32_t speech_overruns; // Счетчик потерь DMA на момент начала сессии
 static atomic_bool speech_cancel; // Отмена сессии обходит заполненную очередь
@@ -783,7 +785,7 @@ static void RequestPet(Sound_t effect, int64_t queued_us)
 }
 
 /* Касание открывает одну ограниченную сессию в тихом тракте. */
-static void StartSpeech(void)
+static void StartSpeech(bool wake)
 {
     if (state.speech_playing || state.speech_reply)
         Stop();
@@ -800,8 +802,10 @@ static void StartSpeech(void)
         state.speech_status = SPEECH_STATUS_ERROR;
         return;
     }
-    SpeechSegment_Reset(&speech);
-    speech_after_us = Now() + 120000;
+    SpeechSegment_Reset(&speech, wake);
+    speech_from_wake = wake;
+    speech_background = acoustics.background;
+    speech_after_us = Now() + (wake ? 0 : 120000);
     if (speech_after_us < quiet_until)
         speech_after_us = quiet_until;
     speech_overruns = codec.rx_overruns;
@@ -1264,7 +1268,8 @@ static void Command(Request_t request)
         SeekMusic(request.value);
         return;
     case AUDIO_SPEECH_START:
-        StartSpeech();
+    case AUDIO_SPEECH_WAKE:
+        StartSpeech(request.command == AUDIO_SPEECH_WAKE);
         return;
     case AUDIO_SPEECH_REPLAY:
         ReplaySpeech();
@@ -1516,16 +1521,35 @@ static void LevelReplay(unsigned count)
 /* Кадры фразы остаются в RAM только до выхода со страницы или новой сессии. */
 static void CaptureSpeech(AcousticBlock_t block)
 {
-    if (codec.rx_overruns != speech_overruns || speech.blocks >= SPEECH_SESSION_BLOCKS) {
+    bool gap = codec.rx_overruns != speech_overruns;
+    if ((gap && !speech_from_wake) || speech.blocks >= SPEECH_SESSION_BLOCKS) {
         state.speech_status = SPEECH_STATUS_ERROR;
         Stop();
         return;
     }
     if (Now() < speech_after_us)
         return;
-    memcpy(speech_pcm + speech.blocks * BLOCK, mono, sizeof(mono));
-    float gate = Acoustics_VoiceGate(acoustics.background, sensitivity);
-    bool above = block.mean > gate && block.crossings && block.crossings < BLOCK / 2;
+    state.voice_level = gap ? 0 : LevelTenths(block.mean);
+    // Минутное ожидание сохраняет только предысторию речи, память остаётся ограниченной.
+    if (speech.state == SPEECH_WAIT && speech.blocks == SPEECH_WAIT_BLOCKS) {
+        memmove(speech_pcm, speech_pcm + (speech.blocks - SPEECH_PREROLL_BLOCKS) * BLOCK,
+            SPEECH_PREROLL_BLOCKS * sizeof(mono));
+        speech.blocks = SPEECH_PREROLL_BLOCKS;
+    }
+    int16_t *destination = speech_pcm + speech.blocks * BLOCK;
+    // Потерянный блок голосового вопроса остаётся паузой, соседние слоги не склеиваются.
+    if (gap) {
+        speech_overruns = codec.rx_overruns;
+        memset(destination, 0, sizeof(mono));
+    }
+    else
+        memcpy(destination, mono, sizeof(mono));
+    // Громкое приветствие не удерживает высокий порог после перехода к вопросу.
+    if (speech_from_wake && speech.state == SPEECH_WAIT && !gap && block.mean < speech_background)
+        speech_background += ((float)block.mean - speech_background) * 0.06f;
+    float gate = speech_from_wake ? fmaxf(60, speech_background * 1.65f + 25) :
+        Acoustics_VoiceGate(acoustics.background, sensitivity);
+    bool above = !gap && block.mean > gate && block.crossings && block.crossings < BLOCK / 2;
     switch (SpeechSegment_Push(&speech, above)) {
     case SPEECH_WAIT:
         break;

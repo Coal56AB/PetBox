@@ -60,6 +60,8 @@ void App_Init(App_t *app);
 int App_SoundProjection(const App_t *app);
 /* Принимает события BOOT, звука, времени и питания. Мимика от звука доступна на лице. */
 void App_Update(App_t *app, bool face_visible);
+/* Действие пользователя начинает отсчёт бездействия заново. */
+void App_Activity(App_t *app, int64_t now_ms);
 /* Открывает экран копии, сохраняя уже запущенную операцию. */
 void App_BackupOpen(App_t *app);
 /* Передает владельцу карты запись или чтение. */

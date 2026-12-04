@@ -1,8 +1,11 @@
 #include "speech_segment.h"
 
-void SpeechSegment_Reset(SpeechSegment_t *segment)
+void SpeechSegment_Reset(SpeechSegment_t *segment, bool wake)
 {
-    *segment = (SpeechSegment_t){.state = SPEECH_WAIT};
+    *segment = (SpeechSegment_t){
+        .state = SPEECH_WAIT,
+        .wait_blocks = wake ? SPEECH_WAKE_WAIT_BLOCKS : SPEECH_WAIT_BLOCKS,
+    };
 }
 
 SpeechSegmentState_t SpeechSegment_Push(SpeechSegment_t *segment, bool above_gate)
@@ -12,7 +15,15 @@ SpeechSegmentState_t SpeechSegment_Push(SpeechSegment_t *segment, bool above_gat
 
     ++segment->blocks;
     if (segment->state == SPEECH_WAIT) {
-        segment->run = above_gate ? segment->run + 1 : 0;
+        ++segment->waited;
+        if (segment->wait_blocks == SPEECH_WAKE_WAIT_BLOCKS) {
+            // Короткие провалы между слогами не стирают уже услышанное.
+            unsigned mask = (1u << SPEECH_WAKE_START_WINDOW) - 1;
+            segment->wake_window = (uint16_t)(((segment->wake_window << 1) | above_gate) & mask);
+            segment->run = (unsigned)__builtin_popcount(segment->wake_window);
+        }
+        else
+            segment->run = above_gate ? segment->run + 1 : 0;
         /* Последний блок ожидания еще может подтвердить начало речи. */
         if (segment->run == SPEECH_START_BLOCKS) {
             unsigned first = segment->blocks - SPEECH_START_BLOCKS;
@@ -21,7 +32,7 @@ SpeechSegmentState_t SpeechSegment_Push(SpeechSegment_t *segment, bool above_gat
             segment->run = 0;
             segment->state = SPEECH_ACTIVE;
         }
-        else if (segment->blocks == SPEECH_WAIT_BLOCKS)
+        else if (segment->waited == segment->wait_blocks)
             segment->state = SPEECH_NO_SPEECH;
         return segment->state;
     }
