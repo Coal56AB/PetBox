@@ -47,6 +47,7 @@ enum { PRESS_LOOKAHEAD_BLOCKS = 3 };
 enum { REPLAY_UNITY = 256, REPLAY_LIMIT = 8, REPLAY_TARGET = 15000 };
 enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3, CUE_FRAMES = RATE / 10 };
 enum { WAKE_CUE_FRAMES = RATE * 12 / 100, WAKE_CUE_TAIL_US = 60000 };
+enum { DIALOGUE_PURR_OFFSET = RATE * 18 / 100, DIALOGUE_PURR_FRAMES = RATE * 12 / 100, DIALOGUE_PURR_GAIN = 65 };
 enum { PERSONAL_NOTE_BYTES = 360, PERSONAL_AUDIO_FRAMES = RATE * 60 };
 typedef struct {
     AudioCommand_t command; // Операция рабочего потока
@@ -110,6 +111,9 @@ static bool last_in_ram;
 static unsigned last_recorded_ms;
 static unsigned alarm_left;
 static unsigned cue_left;
+static PetVoice_t dialogue_purr;       // Огибающая мурчания
+static bool dialogue_purr_requested;    // Жест ждет блока входа
+static bool dialogue_purr_output;       // DMA еще выводит мурчание
 static unsigned wake_cue_left; // Отсчёты оставшейся ноты активации
 static int cue_volume;
 static atomic_uint ring_volume;
@@ -342,6 +346,8 @@ static void Stop(void)
         quiet_until = Now() + 350000;
     alarm_left = 0;
     wake_cue_left = 0;
+    dialogue_purr_requested = false;
+    dialogue_purr = (PetVoice_t){0};
     voice = (PetVoice_t){0};
     pending_wink = false;
     replay_peak = 0;
@@ -1227,6 +1233,16 @@ static void ArchiveDelete(unsigned number)
 }
 
 /* Выбирает источник и допускает прерывание пользователем */
+static bool DialoguePurrAllowed(void)
+{
+    return state.mode == AUDIO_SPEECH && state.speech_status == SPEECH_STATUS_WAITING &&
+        speech_from_wake && !speech.wake_window && !state.speech_reply && !state.speech_playing &&
+        volume && !wake_cue_left && !cue_left && !alarm_left && !dialogue_purr_output &&
+        !atomic_load_explicit(&ring_volume, memory_order_relaxed) &&
+        atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED &&
+        Now() >= speech_after_us;
+}
+
 static void Command(Request_t request)
 {
     switch (request.command) {
@@ -1274,6 +1290,10 @@ static void Command(Request_t request)
     case AUDIO_SPEECH_START:
     case AUDIO_SPEECH_WAKE:
         StartSpeech(request.command == AUDIO_SPEECH_WAKE, request.command == AUDIO_SPEECH_WAKE && request.value);
+        return;
+    case AUDIO_DIALOGUE_PURR:
+        if (Now() - request.queued_us <= PET_EVENT_MAX_US && DialoguePurrAllowed())
+            dialogue_purr_requested = true;
         return;
     case AUDIO_SPEECH_REPLAY:
         ReplaySpeech();
@@ -1406,7 +1426,23 @@ static bool WritePlayback(const int16_t *samples, bool track_output)
     return track_output ? Codec_WriteMarked(&codec, output) : Codec_Write(&codec, output);
 }
 
-/* Порог и замер микрофона используют одну шкалу амплитуды PCM16. */
+static void PlayDialoguePurr(void)
+{
+    if (!volume || atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED) {
+        dialogue_purr = (PetVoice_t){0};
+        return;
+    }
+    if (dialogue_purr.position >= DIALOGUE_PURR_OFFSET + DIALOGUE_PURR_FRAMES)
+        PetVoice_End(&dialogue_purr, true);
+    unsigned count = PetVoice_Read(&dialogue_purr, mono, BLOCK);
+    memset(mono + count, 0, (BLOCK - count) * sizeof(*mono));
+    dialogue_purr_output = true;
+    state.error = !WritePlayback(mono, true);
+    if (state.error)
+        dialogue_purr = (PetVoice_t){0};
+}
+
+/* Шкала амплитуды PCM16. */
 static unsigned LevelTenths(float amplitude)
 {
     float level = amplitude * (1000.0f / 32768);
@@ -1712,7 +1748,7 @@ static void RunProbe(void)
 static void PublishAudio(void)
 {
     state.giggle_sustained = volume && ((voice.pcm && voice.loop && !voice.ending && sound == SOUND_GIGGLE) ||
-        Codec_OutputPending(&codec));
+        (!dialogue_purr_output && Codec_OutputPending(&codec)));
     const MusicSource_t *source = state.music_paused ? &paused_music.source : &music;
     state.music_seekable = (state.music_paused || state.mode == AUDIO_MUSIC) &&
         !source->radio && (!source->mp3 || Mp3Source_CanSeek(source->mp3));
@@ -1931,6 +1967,16 @@ static void AudioTask(void *context)
         if (atomic_load_explicit(&probe_state, memory_order_acquire) == PROBE_PENDING)
             RunProbe();
 #endif
+        // Шлейф отсчитывается после выхода блока DMA.
+        if (dialogue_purr_output) {
+            if (!dialogue_purr.pcm && !Codec_OutputPending(&codec))
+                dialogue_purr_output = false;
+            int64_t after = Now() + WAKE_CUE_TAIL_US;
+            if (speech_after_us < after)
+                speech_after_us = after;
+            if (quiet_until < after)
+                quiet_until = after;
+        }
         Request_t request;
         while (xQueueReceive(requests, &request, 0))
             Command(request);
@@ -2000,8 +2046,19 @@ static void AudioTask(void *context)
                 state.error = !WritePlayback(NULL, false);
                 speech_after_us = Now() + WAKE_CUE_TAIL_US;
             }
-            else if (state.mode == AUDIO_SPEECH)
+            else if (dialogue_purr.pcm)
+                PlayDialoguePurr();
+            else if (state.mode == AUDIO_SPEECH) {
                 CaptureSpeech(block);
+                if (dialogue_purr_requested) {
+                    dialogue_purr_requested = false;
+                    // Речь отменяет мурчание.
+                    if (DialoguePurrAllowed() && PetVoice_Start(&dialogue_purr, SOUND_PURR, false, DIALOGUE_PURR_GAIN)) {
+                        dialogue_purr.position = DIALOGUE_PURR_OFFSET;
+                        PlayDialoguePurr();
+                    }
+                }
+            }
             if (cue) {
                 state.error = !WritePlayback(NULL, false);
                 quiet_until = Now() + 350000;

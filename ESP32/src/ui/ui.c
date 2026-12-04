@@ -1464,8 +1464,11 @@ void Ui_Touch(bool down, int x, int y)
     case TOUCH_CIRCLE: TouchExpression(PET_DIZZY, down ? SOUND_NONE : SOUND_DIZZY, down); break;
     case TOUCH_SCRATCH: TouchExpression(PET_GIGGLE, down ? SOUND_NONE : SOUND_GIGGLE, down); break;
     case TOUCH_STROKE:
-        if (!wake_face || (!app->audio.speech_reply && !app->audio.speech_playing))
+        if (!wake_face || (!app->audio.speech_reply && !app->audio.speech_playing)) {
             TouchExpression(PET_LOVE, down ? SOUND_NONE : SOUND_PURR, down);
+            if (wake_face && Setting_Value(&app->settings, SET_SOUNDS) && !app->settings.dnd)
+                App_Audio(app, AUDIO_DIALOGUE_PURR);
+        }
         break;
     case TOUCH_HOLD: TouchExpression(PET_SHY, SOUND_SHY, down); break;
     case TOUCH_DOUBLE: TouchExpression(PET_SURPRISED, SOUND_SURPRISE, false); break;
