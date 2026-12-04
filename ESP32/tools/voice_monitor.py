@@ -6,6 +6,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 from threading import Lock, Thread
 import time
 
@@ -15,14 +16,16 @@ def timestamp():
 
 
 class VoiceMonitor:
-    def __init__(self, address, model, asr_model, llama_endpoint):
+    def __init__(self, address, model, asr_model, llama_endpoint, record_audio=False):
         self.started = time.monotonic()
         self.started_at = timestamp()
         self.listen = f"https://{address[0]}:{address[1]}/speech"
         self.model = model
         self.asr_model = asr_model
-        self.model_port = llama_endpoint[0]
+        self.model_port = llama_endpoint[0] if llama_endpoint is not None else None
         self.events = deque(maxlen=50)
+        self.record_audio = record_audio
+        self.recordings = deque(maxlen=8)
         self.lock = Lock()
         self.requests = self.errors = 0
         self.active = None
@@ -42,7 +45,22 @@ class VoiceMonitor:
             if event.get("error"):
                 self.errors += 1
 
+    def capture(self, event, wav):
+        if self.record_audio and event is not None:
+            with self.lock:
+                self.recordings.append((event["id"], wav))
+
+    def recording(self, event_id):
+        with self.lock:
+            return next((wav for request, wav in self.recordings if request == event_id), None)
+
     def model_ready(self):
+        if self.model_port is None:
+            with self.lock:
+                for event in reversed(self.events):
+                    if "model_ms" in event["timings"]:
+                        return "model_raw" in event
+            return None
         connection = http.client.HTTPConnection("127.0.0.1", self.model_port, timeout=0.4)
         try:
             connection.request("GET", "/health")
@@ -54,7 +72,8 @@ class VoiceMonitor:
 
     def snapshot(self):
         with self.lock:
-            events = list(self.events)
+            available = {request for request, _ in self.recordings}
+            events = [dict(event, recording=True) if event["id"] in available else event for event in self.events]
             status = {
                 "started_at": self.started_at,
                 "uptime_seconds": int(time.monotonic() - self.started),
@@ -90,8 +109,12 @@ class MonitorHandler(BaseHTTPRequestHandler):
             content = json.dumps(self.server.monitor.snapshot(), ensure_ascii=False).encode("utf-8")
             media = "application/json; charset=utf-8"
         else:
-            self.send_error(404)
-            return
+            recording = re.fullmatch(r"/audio/([1-9][0-9]{0,15})", self.path)
+            content = self.server.monitor.recording(int(recording[1])) if recording else None
+            if content is None:
+                self.send_error(404)
+                return
+            media = "audio/wav"
         self.send_response(200)
         self.send_header("Content-Type", media)
         self.send_header("Content-Length", str(len(content)))

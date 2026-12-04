@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Музыка на PetBox</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #15191e; color: #eef1f4; }
+  body { margin: 0; }
+  main { max-width: 42rem; padding: 1.5rem; margin: auto; }
+  h1 { margin: 0 0 1.25rem; font-size: 1.65rem; }
+  button, select, input { font: inherit; padding: .6rem .8rem; color: inherit; background: #29323b;
+                   border: 1px solid #576774; border-radius: .45rem; }
+  button { cursor: pointer; }
+  button:disabled { cursor: wait; }
+  a { color: #b6d9fc; }
+  #status { min-height: 1.5em; color: #c9d4df; }
+  #code { font: bold 1.2rem ui-monospace, monospace; letter-spacing: .12em; }
+  ul { list-style: none; padding: 0; }
+  li { border-bottom: 1px solid #3b4650; padding: .65rem 0;
+       display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .75rem; }
+  small { display: block; color: #c1cbd4; }
+  #disconnect { margin-top: 1rem; }
+  details { margin-top: 1.25rem; }
+  form { margin-top: .6rem; }
+  input { max-width: 90%; }
+</style>
+<main>
+  <h1>Яндекс Музыка</h1>
+  <p id="status" role="status">Проверяю подключение…</p>
+  <button id="login" hidden>Подключить аккаунт</button>
+  <p id="verification" hidden><a id="verify" target="_blank" rel="noopener noreferrer">Открыть Яндекс</a>
+     и ввести код <strong id="code"></strong></p>
+  <section id="library" hidden>
+    <label for="playlist">Медиатека</label>
+    <select id="playlist"></select>
+    <ul id="tracks"></ul>
+    <button id="more" hidden>Показать ещё</button>
+  </section>
+  <button id="disconnect" hidden>Отключить аккаунт</button>
+  <details>
+    <summary>Подключить своим токеном Яндекс Музыки</summary>
+    <form id="import" autocomplete="off">
+      <label for="token">Токен доступа</label>
+      <input id="token" type="password" required minlength="20" maxlength="800" autocomplete="off"
+             autocapitalize="off" spellcheck="false">
+      <button id="save-token">Подключить</button>
+    </form>
+  </details>
+</main>
+<script>
+  const element = id => document.getElementById(id);
+  const status = element('status');
+  const playlist = element('playlist');
+  const tracks = element('tracks');
+  const more = element('more');
+  let next = null;
+  let loading = false;
+  let timer;
+
+  const errors = {
+    yandex_oauth_not_configured: 'Вход Яндекса ещё не настроен на сервере.',
+    yandex_login_failed: 'Яндекс не выдал код подключения.',
+    music_access_denied: 'Яндекс не предоставил доступ к медиатеке.',
+    yandex_connection_failed: 'Не удалось подключиться к Яндексу.',
+    full_mp3_not_available: 'Яндекс не выдал полный MP3 для этой композиции.',
+    yandex_library_failed: 'Не удалось загрузить медиатеку.',
+    yandex_stream_failed: 'Не удалось открыть композицию.',
+    invalid_yandex_token: 'Проверьте токен доступа.'
+  };
+
+  async function api(endpoint, body) {
+    const options = body === undefined ? {} : {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+    };
+    const response = await fetch('/api/yandex/' + endpoint, options);
+    if (response.status === 204) return null;
+    const result = await response.json();
+    if (!response.ok) throw new Error(errors[result.error] || 'Запрос не выполнен.');
+    return result;
+  }
+
+  function showError(error) {
+    status.textContent = error.message || 'Связь с сервером потеряна.';
+  }
+
+  async function state() {
+    clearTimeout(timer);
+    try {
+      const info = await api('status');
+      element('login').hidden = info.state !== 'disconnected';
+      element('verification').hidden = info.state !== 'pending';
+      element('library').hidden = info.state !== 'connected';
+      element('disconnect').hidden = info.state === 'disconnected';
+      element('disconnect').textContent = info.state === 'pending' ? 'Отменить подключение' : 'Отключить аккаунт';
+      if (info.state === 'pending') {
+        element('verify').href = info.verification_url;
+        element('code').textContent = info.user_code;
+        status.textContent = 'Подтвердите вход в Яндекс.';
+        timer = setTimeout(state, 3000);
+      } else if (info.state === 'connected') {
+        status.textContent = 'Подключён аккаунт ' + info.account;
+        await library(0);
+      } else {
+        status.textContent = 'Войдите, чтобы открыть любимые треки и плейлисты.';
+      }
+    } catch (error) {
+      showError(error);
+      element('login').hidden = false;
+      element('disconnect').hidden = false;
+    }
+  }
+
+  async function library(offset) {
+    if (loading) return;
+    loading = true;
+    playlist.disabled = more.disabled = true;
+    try {
+      const query = new URLSearchParams({offset});
+      if (playlist.value) query.set('playlist', playlist.value);
+      const page = await api('library?' + query);
+      if (!playlist.options.length) {
+        playlist.add(new Option('Любимые треки', ''));
+        for (const list of page.playlists) playlist.add(new Option(list.title, list.id));
+      }
+      if (!offset) tracks.replaceChildren();
+      for (const track of page.tracks) {
+        const row = document.createElement('li');
+        const label = document.createElement('span');
+        const artist = document.createElement('small');
+        const play = document.createElement('button');
+        label.textContent = track.title;
+        artist.textContent = track.artist;
+        label.append(artist);
+        play.textContent = 'На PetBox';
+        play.setAttribute('aria-label', 'Включить ' + track.title + ' на PetBox');
+        play.onclick = async () => {
+          play.disabled = true;
+          try {
+            const result = await api('play', {id: track.id});
+            status.textContent = 'В очереди PetBox — ' + result.title;
+          } catch (error) { showError(error); }
+          finally { play.disabled = false; }
+        };
+        row.append(label, play);
+        tracks.append(row);
+      }
+      next = page.next;
+      more.hidden = next === null;
+      if (!tracks.childElementCount) status.textContent = 'В этом списке пока нет композиций.';
+    } catch (error) { showError(error); }
+    finally { loading = false; playlist.disabled = more.disabled = false; }
+  }
+
+  element('login').onclick = async () => {
+    element('login').disabled = true;
+    try { await api('login', {}); await state(); }
+    catch (error) { showError(error); }
+    finally { element('login').disabled = false; }
+  };
+  element('disconnect').onclick = async () => {
+    try {
+      await api('disconnect', {});
+      tracks.replaceChildren();
+      playlist.replaceChildren();
+      await state();
+    } catch (error) { showError(error); }
+  };
+  element('import').onsubmit = async event => {
+    event.preventDefault();
+    const field = element('token');
+    const save = element('save-token');
+    const token = field.value;
+    field.value = '';
+    save.disabled = true;
+    try {
+      await api('import', {token});
+      tracks.replaceChildren();
+      playlist.replaceChildren();
+      await state();
+    } catch (error) { showError(error); }
+    finally { save.disabled = false; }
+  };
+  playlist.onchange = () => library(0);
+  more.onclick = () => { if (next !== null) library(next); };
+  state();
+</script>
+</html>

@@ -1,0 +1,98 @@
+import http.client
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import io
+import json
+from pathlib import Path
+import struct
+import sys
+import threading
+import unittest
+from unittest.mock import patch
+import wave
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+import voice_cloud
+from message_server import RequestError
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.requests.append((self.path, self.headers, body))
+        status, response = self.server.response
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+
+
+class FixtureConnection(voice_cloud.ResponseSocket, http.client.HTTPConnection):
+    pass
+
+
+class CloudVoiceTest(unittest.TestCase):
+    def setUp(self):
+        self.server = HTTPServer(("127.0.0.1", 0), Fixture)
+        self.server.requests = []
+        self.server.response = (200, b"")
+        worker = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
+        worker.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(self.server.shutdown)
+        endpoint = patch.object(voice_cloud, "CloudConnection", side_effect=lambda *args, **kwargs:
+                                FixtureConnection(*self.server.server_address, **kwargs))
+        self.connection = endpoint.start()
+        self.addCleanup(endpoint.stop)
+        with patch.dict(voice_cloud.os.environ, {"PETBOX_TEST_KEY": "fixture"}):
+            self.cloud = voice_cloud.CloudVoice({"key_env": "PETBOX_TEST_KEY"})
+
+    def test_speech_multipart_and_normalization(self):
+        self.server.response = (200, json.dumps({"text": "Включи «Ёлочку»!"}).encode())
+        self.assertEqual(self.cloud.recognize(b"RIFF fixture"), "включи ёлочку")
+        path, headers, body = self.server.requests[-1]
+        self.assertEqual(path, "/v1/audio/transcriptions")
+        self.assertEqual(headers["Authorization"], "Bearer fixture")
+        self.assertEqual(headers.get_content_type(), "multipart/form-data")
+        self.assertIn(b'name="language"\r\n\r\nru', body)
+        self.assertIn(b"name=\"file\"; filename=\"speech.wav\"", body)
+        self.assertIn(b"RIFF fixture", body)
+
+    def test_chat_translates_local_prompt_to_remote_schema(self):
+        self.server.response = (200, b'{"choices": []}')
+        result = self.cloud.chat({"model": "local", "max_tokens": 128, "chat_template_kwargs": {}, "messages": []})
+        self.assertEqual(json.loads(result), {"choices": []})
+        path, _, body = self.server.requests[-1]
+        payload = json.loads(body)
+        self.assertEqual(path, "/v1/chat/completions")
+        self.assertEqual(payload, {"model": "gpt-4o-mini", "max_completion_tokens": 128, "messages": []})
+
+    def test_synthesis_converts_pcm_for_board(self):
+        self.server.response = (200, struct.pack("<hhh", 300, 600, 900) * 5)
+        audio, duration = self.cloud.synthesize("Привет")
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            self.assertEqual((wav.getframerate(), wav.getnchannels(), wav.getsampwidth()), (16000, 1, 2))
+            self.assertEqual(wav.getnframes(), 10)
+            self.assertEqual(struct.unpack("<hh", wav.readframes(2)), (400, 800))
+        self.assertEqual(duration, 10 / 16000)
+        path, _, body = self.server.requests[-1]
+        self.assertEqual(path, "/v1/audio/speech")
+        self.assertEqual(json.loads(body)["response_format"], "pcm")
+
+    def test_upstream_errors_are_bounded_and_do_not_disclose_body(self):
+        self.server.response = (401, b"provider diagnostic")
+        with self.assertRaisesRegex(RequestError, "^stt_cloud_failed$"):
+            self.cloud.recognize(b"fixture")
+        self.server.response = (200, b"x" * (voice_cloud.MAX_TEXT_BYTES + 1))
+        with self.assertRaisesRegex(RequestError, "^model_cloud_failed$"):
+            self.cloud.chat({"max_tokens": 128})
+        self.server.response = (200, b"x")
+        with self.assertRaisesRegex(RequestError, "^tts_failed$"):
+            self.cloud.synthesize("Привет")
+
+
+if __name__ == "__main__":
+    unittest.main()

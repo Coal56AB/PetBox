@@ -5,6 +5,7 @@
 #include "diagnostics/ota_boot.h"
 #include "network/network.h"
 #include "network/weather_service.h"
+#include "network/speech_gateway.h"
 #include "ui/ui.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -87,6 +88,7 @@ void app_main(void)
         ESP_LOGW("board", "Peripheral reset unavailable");
     App_Init(&app);
     bool settings_ready = Services_LoadSettings(&app.settings);
+    SpeechGateway_SetName(app.settings.pet_name);
     bool audio_started = Audio_Init(&board, app.settings.values[SET_VOLUME], app.settings.values[SET_SENSE]);
     if (!audio_started)
         ESP_LOGE("audio", "Audio task unavailable");

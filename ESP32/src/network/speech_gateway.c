@@ -36,6 +36,8 @@ static QueueHandle_t replies;                 // Проверенный WAV дл
 static _Atomic(QueueHandle_t) responses;      // Снимок ответа для прикладной задачи
 static _Atomic uint32_t active;               // Номер запроса, старший бит отмечает отмену
 static atomic_uint conversation_epoch;       // Смена диалога после выхода или отмены
+static portMUX_TYPE name_guard = portMUX_INITIALIZER_UNLOCKED;
+static char voice_name[25] = "esp"; // Имя колонки с завершающим нулём, байты UTF-8
 
 static const char *const voice_types[] = { // Значения заголовка по типу отправки
     [SPEECH_MESSAGE_AUTO] = "auto",
@@ -48,25 +50,15 @@ typedef struct {
     char place[NETWORK_HTTPS_VOICE_PLACE_BYTES]; // Байт места после процентного кодирования
     char date[NETWORK_HTTPS_VOICE_DATE_BYTES]; // Байт местной даты в ISO
     char weather_at[NETWORK_HTTPS_VOICE_WEATHER_AT_BYTES]; // Байт отметки свежих условий UTC
+    char name[NETWORK_HTTPS_VOICE_NAME_BYTES]; // Байт имени после процентного кодирования
 } LocalVoice_t;
 
-/* Город не переносит управляющие символы UTF-8 напрямую в заголовок. */
-static void EncodePlace(char output[NETWORK_HTTPS_VOICE_PLACE_BYTES], const WeatherStatus_t *weather)
+/* Поля UTF-8 не попадают в заголовок напрямую. */
+static void EncodeHeader(char *output, const char *value)
 {
-    if (!weather->configured)
-        return;
-    char place[WEATHER_PLACE_BYTES + WEATHER_COUNTRY_BYTES + 2];
-    if (weather->place[0])
-        snprintf(place, sizeof(place), "%s%s%s", weather->place, weather->country[0] ? ", " : "", weather->country);
-    else {
-        int lat = weather->latitude_cdeg, lon = weather->longitude_cdeg;
-        unsigned latitude = lat < 0 ? -lat : lat, longitude = lon < 0 ? -lon : lon;
-        snprintf(place, sizeof(place), "%s%u.%02u, %s%u.%02u", lat < 0 ? "-" : "", latitude / 100, latitude % 100,
-            lon < 0 ? "-" : "", longitude / 100, longitude % 100);
-    }
     static const char hex[] = "0123456789ABCDEF"; // Символ по значению полубайта
     size_t length = 0;
-    for (const unsigned char *p = (const unsigned char *)place; *p; ++p) {
+    for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
         unsigned ch = *p;
         bool plain = (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
             ch == '-' || ch == '.' || ch == '_' || ch == '~';
@@ -81,6 +73,29 @@ static void EncodePlace(char output[NETWORK_HTTPS_VOICE_PLACE_BYTES], const Weat
     output[length] = 0;
 }
 
+static void EncodePlace(char output[NETWORK_HTTPS_VOICE_PLACE_BYTES], const WeatherStatus_t *weather)
+{
+    if (!weather->configured)
+        return;
+    char place[WEATHER_PLACE_BYTES + WEATHER_COUNTRY_BYTES + 2];
+    if (weather->place[0])
+        snprintf(place, sizeof(place), "%s%s%s", weather->place, weather->country[0] ? ", " : "", weather->country);
+    else {
+        int lat = weather->latitude_cdeg, lon = weather->longitude_cdeg;
+        unsigned latitude = lat < 0 ? -lat : lat, longitude = lon < 0 ? -lon : lon;
+        snprintf(place, sizeof(place), "%s%u.%02u, %s%u.%02u", lat < 0 ? "-" : "", latitude / 100, latitude % 100,
+            lon < 0 ? "-" : "", longitude / 100, longitude % 100);
+    }
+    EncodeHeader(output, place);
+}
+
+void SpeechGateway_SetName(const char *name)
+{
+    portENTER_CRITICAL(&name_guard);
+    strlcpy(voice_name, name, sizeof(voice_name));
+    portEXIT_CRITICAL(&name_guard);
+}
+
 /* Голосовой ответ получает часы и текущие условия из тех же снимков, что экран. */
 static void ReadLocalInfo(LocalVoice_t *local)
 {
@@ -92,6 +107,11 @@ static void ReadLocalInfo(LocalVoice_t *local)
     Services_Read(&sensors);
     Weather_Status(&weather);
     EncodePlace(local->place, &weather);
+    char name[sizeof(voice_name)]; // Снимок имени UTF-8 для одного запроса
+    portENTER_CRITICAL(&name_guard);
+    memcpy(name, voice_name, sizeof(name));
+    portEXIT_CRITICAL(&name_guard);
+    EncodeHeader(local->name, name);
     if (sensors.clock_valid)
         strftime(local->date, sizeof(local->date), "%Y-%m-%d", &sensors.date);
     size_t written = sensors.clock_valid ? snprintf(local->info, sizeof(local->info),
@@ -173,16 +193,20 @@ static size_t PackCatalog(AudioMusicCatalog_t *catalog, char *wire, size_t capac
 /* Сетевой поток собирает WAV и необязательный снимок плеера. */
 static void SpeechTask(void *context)
 {
+    enum { CATALOG_BYTES = 32 + AUDIO_TRACK_LIMIT * AUDIO_TRACK_TITLE_BYTES };
     QueueHandle_t inbox = context;
     char conversation[NETWORK_HTTPS_VOICE_CONVERSATION_BYTES] = {0}; // Токен текущего диалога в RAM
     char conversation_url[SPEECH_GATEWAY_URL_BYTES] = {0}; // Адрес выдавшего токен шлюза
     unsigned epoch = 0; // Диалог, которому принадлежит токен
+    LocalVoice_t acknowledged = {0}; // Последние подтверждённые поля этого диалога
+    char *acknowledged_catalog = NULL; // Подтверждённое приложение к WAV в PSRAM
+    size_t acknowledged_size = 0; // Размер сохранённого каталога, байты
+    bool synchronized = false;
     for (;;) {
         SpeechJob_t job;
         if (xQueueReceive(inbox, &job, portMAX_DELAY) != pdTRUE)
             continue;
         uint8_t header[WAV_HEADER_BYTES];
-        enum { CATALOG_BYTES = 32 + AUDIO_TRACK_LIMIT * AUDIO_TRACK_TITLE_BYTES };
         char *catalog_buffer = heap_caps_malloc(sizeof(AudioMusicCatalog_t) + CATALOG_BYTES, MALLOC_CAP_SPIRAM);
         char *catalog_wire = catalog_buffer ? catalog_buffer + sizeof(AudioMusicCatalog_t) : NULL;
         size_t catalog_size = catalog_wire ? PackCatalog((AudioMusicCatalog_t *)catalog_buffer,
@@ -193,19 +217,28 @@ static void SpeechTask(void *context)
             ReadLocalInfo(&local);
             if (epoch != job.conversation_epoch || strcmp(conversation_url, job.url)) {
                 conversation[0] = 0;
+                synchronized = false;
                 epoch = job.conversation_epoch;
                 strlcpy(conversation_url, job.url, sizeof(conversation_url));
             }
         }
-        NetworkHttpsVoiceHeaders_t voice = {
+        bool unchanged = !job.music_only && synchronized && conversation[0] &&
+            !memcmp(&local, &acknowledged, sizeof(local)) && catalog_size == acknowledged_size &&
+            (!catalog_size || !memcmp(catalog_wire, acknowledged_catalog, catalog_size));
+        const NetworkHttpsVoiceHeaders_t full = {
             .request = voice_types[job.kind],
             .conversation = job.music_only ? NULL : conversation[0] ? conversation : "new",
             .local_info = job.music_only ? NULL : local.info,
             .place = local.place[0] ? local.place : NULL,
             .date = local.date[0] ? local.date : NULL,
             .weather_at = local.weather_at[0] ? local.weather_at : NULL,
+            .name = local.name[0] ? local.name : NULL,
+            .state = job.music_only ? NULL : "full",
             .music_only = job.music_only,
         };
+        NetworkHttpsVoiceHeaders_t voice = full;
+        if (unchanged)
+            voice = (NetworkHttpsVoiceHeaders_t){ .request = full.request, .conversation = conversation, .state = "same" };
         NetworkHttpsPayload_t payload = {
             .content_type = "audio/wav",
             .prefix = header,
@@ -213,7 +246,7 @@ static void SpeechTask(void *context)
             .data = job.allocation + job.offset,
             .data_size = job.samples * sizeof(*job.allocation),
             .suffix = catalog_wire,
-            .suffix_size = catalog_size,
+            .suffix_size = unchanged ? 0 : catalog_size,
             .canceled = Canceled,
             .context = &job,
             .voice = &voice,
@@ -236,7 +269,30 @@ static void SpeechTask(void *context)
         else if (Wav_MakeHeader(header, job.samples)) {
             Network_SpeechActive(true);
             result.result = NetworkHttps_Post(job.url, &payload, body, body_capacity, &received, &status);
+            // После перезапуска шлюз просит снимок заново для этой же записи.
+            if (unchanged && result.result == NETWORK_HTTPS_HTTP_ERROR && status == 409 && !Canceled(&job)) {
+                unchanged = false;
+                voice = full;
+                voice.conversation = "new";
+                payload.suffix_size = catalog_size;
+                result.result = NetworkHttps_Post(job.url, &payload, body, body_capacity, &received, &status);
+            }
             Network_SpeechActive(false);
+        }
+        if (!job.music_only) {
+            synchronized = result.result == NETWORK_HTTPS_OK && !strcmp(voice.response_state, "ok") &&
+                NetworkHttps_VoiceToken(voice.response_conversation);
+            if (synchronized && !unchanged) {
+                if (catalog_size && !acknowledged_catalog)
+                    acknowledged_catalog = heap_caps_malloc(CATALOG_BYTES, MALLOC_CAP_SPIRAM);
+                synchronized = !catalog_size || acknowledged_catalog;
+                if (synchronized) {
+                    acknowledged = local;
+                    acknowledged_size = catalog_size;
+                    if (catalog_size)
+                        memcpy(acknowledged_catalog, catalog_wire, catalog_size);
+                }
+            }
         }
         heap_caps_free(catalog_buffer);
 

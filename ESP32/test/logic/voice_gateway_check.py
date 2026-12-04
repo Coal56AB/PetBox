@@ -51,6 +51,42 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertLessEqual(len(caption), gateway.ANSWER_MAX_BYTES)
         self.assertTrue(caption.decode().endswith("..."))
 
+    def test_cloud_request_uses_provisioned_name_and_all_three_remote_stages(self):
+        cloud = Mock()
+        cloud.recognize.return_value = "расскажи короткую сказку"
+        cloud.chat.return_value = json.dumps({
+            "choices": [{"message": {"content": "Жил маленький кот."}}],
+        }).encode()
+        cloud.synthesize.return_value = self.wav, 0.01
+        self.handler.server.cloud = cloud
+        self.handler.server.llama_endpoint = None
+        self.handler.headers["X-PetBox-Name"] = quote("Рыжик")
+        with patch.object(gateway, "recognize") as local_recognition, patch.object(gateway, "synthesize") as local_tts:
+            self.handler.speech()
+        local_recognition.assert_not_called()
+        local_tts.assert_not_called()
+        cloud.recognize.assert_called_once_with(self.wav)
+        prompt = cloud.chat.call_args.args[0]["messages"][0]["content"]
+        self.assertIn('"assistant_name": "Рыжик"', prompt)
+        self.assertNotIn("Луна", prompt)
+        cloud.synthesize.assert_called_once_with("Жил маленький кот.")
+        self.handler.reply.assert_called_once_with(
+            self.wav, "audio/wav", "message", "ANSWER Жил маленький кот.".encode(),
+        )
+
+    def test_device_name_validates_size_utf8_and_duplicate_header(self):
+        self.assertEqual(gateway.device_name(self.handler.headers), "esp")
+        for encoded, expected in (("esp", "esp"), (quote("Рыжий кот"), "Рыжий кот"),
+                                  ("%FF", "esp"), ("%0Aesp", "esp"), (quote("я" * 13), "esp"),
+                                  (quote("два  пробела"), "esp"), ("a%2", "esp")):
+            with self.subTest(encoded=encoded):
+                if "X-PetBox-Name" in self.handler.headers:
+                    del self.handler.headers["X-PetBox-Name"]
+                self.handler.headers["X-PetBox-Name"] = encoded
+                self.assertEqual(gateway.device_name(self.handler.headers), expected)
+        self.handler.headers["X-PetBox-Name"] = "Valid"
+        self.assertEqual(gateway.device_name(self.handler.headers), "esp")
+
     def request(self, text, conversation=None, audio=True, answer="Ответ"):
         if gateway.CONVERSATION_HEADER in self.handler.headers:
             del self.handler.headers[gateway.CONVERSATION_HEADER]
@@ -283,7 +319,21 @@ class VoiceGatewayTest(unittest.TestCase):
                     patch.object(gateway, "generate_answer", return_value="Возьми зонт.") as model, \
                     patch.object(gateway, "synthesize", return_value=(self.wav, 10)):
                 self.handler.speech()
-            self.assertEqual(model.call_args[1]["facts"], facts)
+            self.assertEqual(model.call_args[1]["facts"], {})
+
+    def test_release_date_followup_uses_dialogue_but_never_device_forecast(self):
+        self.handler.headers[gateway.LOCAL_PLACE_HEADER] = "59.96%2C%2030.16"
+        self.handler.headers[gateway.LOCAL_INFO_HEADER] = "09:28;25;2"
+        token, _, _ = self.request("найди дата выхода когда шесть", "new", answer="Уточни название игры.")
+        self.handler.headers.replace_header(gateway.CONVERSATION_HEADER, token)
+        with patch.object(gateway, "recognize", return_value="я имею в виду года шесть"), \
+                patch.object(gateway, "generate_answer", return_value="Уточни название игры.") as model, \
+                patch.object(gateway, "synthesize", return_value=(self.wav, 10)), \
+                patch.object(gateway, "reverse_weather_place") as geocode:
+            self.handler.speech()
+        self.assertIn(("найди дата выхода когда шесть", "Уточни название игры."), model.call_args.args[3])
+        self.assertEqual(model.call_args.kwargs["facts"], {})
+        geocode.assert_not_called()
 
     def test_optional_headers_reject_invalid_values_independently(self):
         headers = Message()
@@ -293,7 +343,7 @@ class VoiceGatewayTest(unittest.TestCase):
                 self.assertNotIn("сохранённое место для прогноза", gateway.local_facts(headers))
                 del headers[gateway.LOCAL_PLACE_HEADER]
         headers[gateway.LOCAL_PLACE_HEADER] = quote("59.93, 30.31", safe="")
-        self.assertEqual(gateway.local_facts(headers)["сохранённое место для прогноза"], "59.93, 30.31")
+        self.assertEqual(gateway.local_facts(headers)["координаты прогноза"], "59.93, 30.31")
         headers[gateway.LOCAL_PLACE_HEADER] = "Paris"
         headers[gateway.LOCAL_DATE_HEADER] = "2026-02-29"
         headers[gateway.LOCAL_INFO_HEADER] = "09:05;210;3"
@@ -444,6 +494,27 @@ class VoiceGatewayTest(unittest.TestCase):
         wire.server.monitor = monitor
         return wire, monitor
 
+    def test_monitor_audio_serves_received_wav_only_when_enabled(self):
+        wire, monitor = self.monitor_wire()
+        with patch.object(gateway, "recognize", return_value="запусти таймер"):
+            wire.do_POST()
+            self.assertIsNone(monitor.recording(1))
+            monitor.record_audio = True
+            wire.do_POST()
+        self.assertEqual(monitor.recording(2), self.wav)
+        self.assertTrue(monitor.snapshot()["events"][-1]["recording"])
+        server = gateway.start_monitor(0, monitor)
+        try:
+            client = gateway.http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+            client.request("GET", "/audio/2")
+            response = client.getresponse()
+            self.assertEqual((response.status, response.getheader("Content-Type"), response.read()),
+                             (200, "audio/wav", self.wav))
+            client.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_forecast_coordinates_get_city_when_requested(self):
         headers = Message()
         headers[gateway.LOCAL_PLACE_HEADER] = "59.96%2C%2030.16"
@@ -452,7 +523,42 @@ class VoiceGatewayTest(unittest.TestCase):
             self.assertEqual(facts["сохранённое место для прогноза"], "Санкт-Петербург, Россия")
             self.assertEqual(lookup.call_args.args[:2], ("59.96", "30.16"))
             lookup.return_value = None
-            self.assertEqual(gateway.local_facts(headers, True)["сохранённое место для прогноза"], "59.96, 30.16")
+            facts = gateway.local_facts(headers, True)
+            self.assertNotIn("сохранённое место для прогноза", facts)
+            self.assertEqual(facts["координаты прогноза"], "59.96, 30.16")
+            self.assertIn("не удалось определить", gateway.local_answer("почему москва", facts))
+
+    def test_weather_from_named_place_bypasses_model_for_reported_phrasing(self):
+        self.handler.headers[gateway.LOCAL_PLACE_HEADER] = "59.96%2C%2030.16"
+        self.handler.headers[gateway.LOCAL_INFO_HEADER] = "09:28;25;2"
+        with patch.object(gateway, "reverse_weather_place", return_value="Санкт-Петербург, Россия"):
+            _, history, response = self.request("подскажешь погоду", audio=False)
+        self.assertIsNone(history)
+        self.assertTrue(response[0].decode().startswith("ANSWER Место прогноза — Санкт-Петербург"))
+
+    def test_device_synchronizes_and_reuses_snapshot_across_local_answers(self):
+        h = self.handler.headers
+        h[gateway.CONVERSATION_HEADER] = "new"
+        h[gateway.VOICE_STATE_HEADER] = "full"
+        h[gateway.LOCAL_PLACE_HEADER] = "%D0%A2%D0%BE%D0%BC%D1%81%D0%BA"
+        with patch.object(gateway, "recognize", return_value="в каком городе ты находишься"), \
+                patch.object(gateway, "synthesize", return_value=(self.wav, 10)), \
+                patch.object(gateway, "generate_answer") as model:
+            self.handler.speech()
+            token = self.handler.state_conversation
+            self.assertRegex(token, gateway.CONVERSATION_TOKEN)
+            h.replace_header(gateway.CONVERSATION_HEADER, token)
+            h.replace_header(gateway.VOICE_STATE_HEADER, "same")
+            del h[gateway.LOCAL_PLACE_HEADER]
+            self.handler.speech()
+            self.assertEqual(self.handler.state_conversation, token)
+            caption = self.handler.reply.call_args.args[3].decode()
+            self.assertIn("Томск", caption)
+            model.assert_not_called()
+            self.handler.server.conversations.snapshots.clear()
+            with self.assertRaisesRegex(gateway.RequestError, "voice_state_missing") as missing:
+                self.handler.speech()
+            self.assertEqual(missing.exception.status, 409)
 
     def test_monitor_separates_body_phases_and_sizes(self):
         wire, monitor = self.monitor_wire()
@@ -554,9 +660,7 @@ class VoiceGatewayTest(unittest.TestCase):
                 trace = {}
                 self.assertEqual(gateway.generate_answer(endpoint, "petbox", text, history, trace, facts), complete_answer)
                 system = requests[0]["messages"][0]["content"]
-                self.assertIn("сама не измеряешь", system)
-                self.assertIn("Open-Meteo", system)
-                self.assertIn("только если о них спросили или они нужны для ответа", system)
+                self.assertNotIn("Open-Meteo", system)
                 self.assertIn("«как дела» ответь по смыслу беседы", system)
                 self.assertIn("Санкт-Петербург, RU", system)
                 self.assertIn("09:05", system)

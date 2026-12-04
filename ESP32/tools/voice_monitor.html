@@ -63,6 +63,7 @@
     }
 
     time { justify-self: end; }
+    audio { display: block; width: min(100%, 22rem); margin-block: .4rem; }
 
     .bubble {
       width: fit-content;
@@ -115,7 +116,7 @@
       <p id="status" role="status">Подключение к шлюзу…</p>
       <dl id="gateway" class="gateway" aria-label="Состояние шлюза" hidden></dl>
     </header>
-    <p id="empty" hidden>Здесь появятся вопросы и ответы Подарочной версии.</p>
+    <p id="empty" hidden>Здесь появятся вопросы и ответы колонки.</p>
     <ol id="events" aria-label="Голосовые запросы"></ol>
   </main>
   <script>
@@ -244,9 +245,19 @@
       const route = asText(event.route);
       const output = asText(event.output);
       if (transcript) bubble(row, 'Распознано', transcript, 'question');
-      if (answer) bubble(row, route === 'command' ? 'Команда' : 'Ответ Подарочной версии', answer);
+      if (event.recording && Number.isSafeInteger(event.id)) {
+        const recording = element('details');
+        recording.dataset.key = 'recording';
+        const player = element('audio');
+        player.controls = true;
+        player.preload = 'none';
+        player.src = '/audio/' + event.id;
+        recording.append(element('summary', '', 'Что услышал микрофон'), player);
+        row.append(recording);
+      }
+      if (answer) bubble(row, route === 'command' ? 'Команда' : 'Ответ', answer);
       if ((output === 'text' || output === 'text/plain') && caption && caption !== answer)
-        disclosure(row, 'caption', 'На экране Подарочной версии', caption);
+        disclosure(row, 'caption', 'На экране колонки', caption);
       if (event.interrupted) {
         const phase = {
           upload: 'Соединение прервалось при приёме записи.',
@@ -285,6 +296,8 @@
         disclosure(row, 'prompt', 'Что отправлено модели', event.prompt);
       if (raw && raw !== answer)
         disclosure(row, 'raw', 'Исходный ответ модели', event.model_raw);
+      if (event.device_facts)
+        disclosure(row, 'device-facts', 'Данные устройства и прогноза', JSON.stringify(event.device_facts, null, 2));
       for (const details of row.querySelectorAll('details')) {
         details.open = open.has(details.dataset.key);
       }

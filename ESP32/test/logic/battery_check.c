@@ -251,7 +251,7 @@ static void PetNameStorage(void)
 {
     Settings_t settings, restored;
     Settings_Decode(&settings, NULL, 0);
-    assert(strcmp(settings.pet_name, "Петбокс") == 0);
+    assert(strcmp(settings.pet_name, "esp") == 0);
     assert(Settings_PetNameValid("А"));
     assert(Settings_PetNameValid("x"));
     assert(Settings_PetNameValid("Ёж Max 9"));
@@ -275,18 +275,18 @@ static void PetNameStorage(void)
 
     settings.version = 11;
     Settings_Decode(&restored, &settings, 76);
-    assert(strcmp(restored.pet_name, "Петбокс") == 0);
+    assert(strcmp(restored.pet_name, "esp") == 0);
     assert(restored.temperament == TEMPERAMENT_LIVELY && restored.dnd == 1 && restored.alarms[0].hour == 12);
     Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(restored.temperament == TEMPERAMENT_NORMAL && !restored.dnd && restored.alarms[0].hour == 7);
 
     settings.version = 12;
     Settings_Decode(&restored, &settings, 76);
-    assert(strcmp(restored.pet_name, "Петбокс") == 0 && !restored.dnd);
+    assert(strcmp(restored.pet_name, "esp") == 0 && !restored.dnd);
     memset(settings.pet_name, 'A', sizeof(settings.pet_name));
     assert(!Settings_PetNameValid(settings.pet_name));
     Settings_Decode(&restored, &settings, 100);
-    assert(strcmp(restored.pet_name, "Петбокс") == 0);
+    assert(strcmp(restored.pet_name, "esp") == 0);
     assert(restored.temperament == TEMPERAMENT_LIVELY && restored.dnd == 1 && restored.alarms[0].hour == 12);
     assert(restored.values[SET_SLEEP] == 9);
 }

@@ -1,0 +1,17 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "audio/track_page.h"
+#include "radio_stream.h"
+
+typedef struct {
+    char url[RADIO_URL_BYTES]; // HTTPS-адрес MP3 по позиции байта
+    char title[AUDIO_TRACK_TITLE_BYTES]; // Название по позиции байта UTF-8
+    int64_t received_us; // Момент получения адреса, мкс
+} HostedMusicSelection_t;
+
+/* Параметры передаются после монтирования карты. CA остаётся доступен до перезапуска. */
+bool HostedMusic_Start(const char *url, const char *key, const char *ca);
+/* Аудиозадача забирает последнюю команду без ожидания. */
+bool HostedMusic_Take(HostedMusicSelection_t *selection);

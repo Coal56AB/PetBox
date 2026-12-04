@@ -140,7 +140,7 @@ uint16_t Settings_UtilityFlags(uint16_t flags)
 /* Версия 1 содержала байт версии и пять однобайтных параметров */
 void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
 {
-    *settings = (Settings_t){ .version = 14, .clock_zone = CLOCK_ZONE_ZERO | CLOCK_ZONE_AUTO, .pet_name = "Петбокс",
+    *settings = (Settings_t){ .version = 14, .clock_zone = CLOCK_ZONE_ZERO | CLOCK_ZONE_AUTO, .pet_name = "esp",
         .night_start = NIGHT_DEFAULT_START, .night_end = NIGHT_DEFAULT_END,
         .temperament = TEMPERAMENT_NORMAL, .values = {
         [SET_LIGHT] = 65, [SET_VOLUME] = 45, [SET_SOUNDS] = 1, [SET_SENSE] = 50,

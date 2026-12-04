@@ -10,8 +10,10 @@ enum {
     SPEECH_WAKE_WAIT_BLOCKS = 6000, // Минута ожидания вопроса, блоки
     SPEECH_PREROLL_BLOCKS = 20,   // Предыстория перед речью, блоки
     SPEECH_SILENCE_BLOCKS = 55,   // Тихие блоки для подтверждения окончания
+    SPEECH_LONG_AFTER_BLOCKS = 400, // Длительность реплики для более длинной паузы, блоки
+    SPEECH_LONG_SILENCE_BLOCKS = 95, // Пауза для завершения длинной реплики, блоки
     SPEECH_TAIL_BLOCKS = 10,      // Тихие блоки в сохраненном хвосте
-    SPEECH_ACTIVE_BLOCKS = 800,   // Предел от первого речевого блока, блоки
+    SPEECH_ACTIVE_BLOCKS = 2000,  // Предел от первого речевого блока, 20 секунд
     SPEECH_SESSION_BLOCKS = SPEECH_WAIT_BLOCKS - SPEECH_START_BLOCKS + SPEECH_ACTIVE_BLOCKS
 };
 

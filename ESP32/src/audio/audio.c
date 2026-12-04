@@ -4,6 +4,7 @@
 #include "id3.h"
 #include "mp3_source.h"
 #include "radio_playback.h"
+#include "network/hosted_music.h"
 #include "speech_segment.h"
 #if defined(PETBOX_FACE_GIFT) && defined(PETBOX_MUSIC_VOICE)
 #include "speech_interrupt.h"
@@ -1133,6 +1134,23 @@ static void SeekMusic(int seconds)
         }
     } else if (source->mp3) {
         if (Mp3Source_CanSeek(source->mp3))
+/* Сетевой выбор ждёт освобождения тракта и использует штатный MP3-плеер. */
+static void PollHostedMusic(void)
+{
+    HostedMusicSelection_t command;
+    if ((!AudioIdle() && state.mode != AUDIO_MUSIC) || !HostedMusic_Take(&command) ||
+        Now() - command.received_us > INT64_C(120000000))
+        return;
+    StopMusic();
+    pending_held = SOUND_NONE;
+    state.error = !RadioPlayback_Start(&station, command.url);
+    if (state.error)
+        return;
+    music.radio = true;
+    state.mode = AUDIO_MUSIC;
+    strlcpy(state.title, command.title, sizeof(state.title));
+}
+
             state.error = !Mp3Source_Seek(source->mp3, seconds);
     } else {
         uint32_t *frame = paused ? &paused_music.position : &position;
@@ -2172,6 +2190,29 @@ static void AudioTask(void *context)
         if (BackupIo_Poll(state.card, AudioIdle() && !cue_left && !alarm_left))
             quiet_until = Now() + 350000;
         ApplyPetState();
+/* Одноразово читает адрес и отдельный секрет устройства с карты. */
+static void LoadHostedMusicConfig(void)
+{
+    FILE *file = fopen("/sd/MUSIC.URL", "rb");
+    if (!file)
+        return;
+    char url[256]; // Адрес управляющего ресурса UTF-8 по позиции байта
+    bool valid = ReadMediaUrl(file, url, sizeof(url));
+    fclose(file);
+    if (!valid)
+        return;
+    char *key = ReadServiceConfig("/sd/MUSIC.KEY", 130);
+    if (!key)
+        return;
+    size_t length = strlen(key);
+    while (length && (key[length - 1] == '\r' || key[length - 1] == '\n'))
+        key[--length] = 0;
+    char *ca = ReadServiceConfig("/sd/MUSIC.CRT", SPEECH_GATEWAY_CA_BYTES);
+    if (!HostedMusic_Start(url, key, ca))
+        heap_caps_free(ca);
+    heap_caps_free(key);
+}
+
         unsigned ring_level = atomic_load_explicit(&ring_volume, memory_order_relaxed);
         bool timer_signal = alarm_left || (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER);
         bool ringing = ring_level && !timer_signal;
@@ -2198,6 +2239,8 @@ static void AudioTask(void *context)
             if (wake_listening)
                 WakeWord_Reset();
             wake_listening = false;
+    if (state.card)
+        LoadHostedMusicConfig();
             state.error = true;
             state.locating = false;
             state.signal_ms = 0;
@@ -2220,6 +2263,8 @@ static void AudioTask(void *context)
             atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
         if (wake_listening && !listen_wake)
             WakeWord_Reset();
+        if (!PlaybackBlocked())
+            PollHostedMusic();
         wake_listening = listen_wake;
         if (state.mode == AUDIO_QUIET || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH) {
             for (unsigned index = 0; index < BLOCK; ++index)

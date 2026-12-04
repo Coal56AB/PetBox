@@ -22,7 +22,7 @@ idf_component_register(
          "network/setup_captive_dns.c"
          "network/usb_setup.c" "network/usb_setup_descriptors.c"
          "network/weather_data.c" "network/weather_service.c" "network/weather_screen.c" "network/weather_places.c"
-         "network/radio_stream.c" "network/speech_gateway.c"
+         "network/radio_stream.c" "network/hosted_music.c" "network/speech_gateway.c"
          "network/message_transport.c" "network/message_wire.c" "network/message_service.c"
          "network/remote_settings.c"
          "network/ota_https.c" "network/ota_image.c" "network/ota_update.c"

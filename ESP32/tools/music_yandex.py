@@ -1,0 +1,225 @@
+"""Авторизация Яндекса, медиатека и разрешение полного MP3 для плеера."""
+
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+
+class MusicError(Exception):
+    def __init__(self, status, code):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
+def open_provider():
+    from yandex_music import Client
+    from yandex_music.exceptions import YandexMusicError
+
+    return Client, (YandexMusicError, OSError)
+
+
+def refresh_token(refresh, client_id, client_secret):
+    fields = {"grant_type": "refresh_token", "refresh_token": refresh,
+              "client_id": client_id, "client_secret": client_secret}
+    request = Request("https://oauth.yandex.ru/token", urlencode(fields).encode("ascii"))
+    with urlopen(request, timeout=8) as response:
+        return json.load(response)
+
+
+def write_session(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
+        name = file.name
+        try:
+            json.dump(data, file)
+            file.close()
+            os.replace(name, path)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+
+
+def track_metadata(track):
+    artist = ", ".join(str(item.name) for item in track.artists)
+    title = track.title or "Без названия"
+    return {"id": str(track.track_id), "title": title, "artist": artist}
+
+
+def https_url(url, limit):
+    try:
+        parts = urlsplit(url)
+        return (0 < len(url) <= limit and parts.scheme == "https" and bool(parts.hostname) and
+                not parts.username and not parts.password and not parts.fragment and
+                all(32 < ord(char) < 127 and char != "\\" for char in url))
+    except (ValueError, TypeError):
+        return False
+
+
+class YandexMusic:
+    def __init__(self, path, client_id, client_secret, client_factory=None, errors=(), refresher=refresh_token):
+        self.path = path
+        self.client_id = client_id
+        self.client_secret = client_secret
+        if client_factory is None:
+            client_factory, errors = open_provider()
+        self.client_factory = client_factory
+        self.errors = (*errors, OSError, ValueError)
+        self.refresher = refresher
+        self.lock = threading.Lock()
+        self.code = None
+        self.client = None
+        self.account = None
+        self.next_poll = 0
+        self.deadline = 0
+        try:
+            self.session = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            self.session = None
+
+    def _client(self):
+        if self.session is None:
+            raise MusicError(401, "yandex_login_required")
+        expiry = self.session["expires_at"]
+        if expiry is not None and expiry <= time.time() + 30:
+            fresh = self.refresher(self.session["refresh_token"], self.client_id, self.client_secret)
+            self._save(fresh["access_token"], fresh["refresh_token"], fresh["expires_in"])
+        if self.client is None:
+            client = self._music_client(self.session["access_token"])
+            self.client = client
+            self.account = client.me.account.login
+        return self.client
+
+    def _music_client(self, access):
+        client = self.client_factory(access).init(timeout=8)
+        if client.me is None or client.me.account is None or not client.me.account.login:
+            raise MusicError(401, "music_access_denied")
+        return client
+
+    def _accept(self, session, client):
+        write_session(self.path, session)
+        self.session = session
+        self.client = client
+        self.account = client.me.account.login
+        self.code = None
+
+    def _save(self, access, refresh, expires):
+        if not access or not refresh or expires <= 0:
+            raise MusicError(502, "invalid_yandex_token")
+        client = self._music_client(access)
+        if client.users_likes_tracks(timeout=8) is None:
+            raise MusicError(401, "music_access_denied")
+        self._accept({"access_token": access, "refresh_token": refresh, "expires_at": time.time() + expires}, client)
+
+    def import_token(self, access):
+        if not isinstance(access, str) or not re.fullmatch(r"[!-~]{20,800}", access):
+            raise MusicError(400, "invalid_yandex_token")
+        with self.lock:
+            try:
+                client = self._music_client(access)
+                if client.users_likes_tracks(timeout=8) is None:
+                    raise MusicError(401, "music_access_denied")
+                self._accept({"access_token": access, "refresh_token": None, "expires_at": None}, client)
+                return {"state": "connected", "account": self.account}
+            except self.errors:
+                raise MusicError(401, "music_access_denied") from None
+
+    def begin_login(self):
+        with self.lock:
+            if self.session is not None:
+                raise MusicError(409, "already_connected")
+            if not self.client_id or not self.client_secret:
+                raise MusicError(503, "yandex_oauth_not_configured")
+            if self.code is None or self.deadline <= time.monotonic():
+                try:
+                    code = self.client_factory().request_device_code(device_name="PetBox", client_id=self.client_id)
+                except self.errors:
+                    raise MusicError(502, "yandex_login_failed") from None
+                if not https_url(code.verification_url, 512):
+                    raise MusicError(502, "invalid_verification_url")
+                self.code = code
+                self.next_poll = time.monotonic() + max(1, code.interval)
+                self.deadline = time.monotonic() + code.expires_in
+            return self._pending()
+
+    def _pending(self):
+        return {"state": "pending", "verification_url": self.code.verification_url,
+                "user_code": self.code.user_code, "expires_in": max(0, int(self.deadline - time.monotonic()))}
+
+    def status(self):
+        with self.lock:
+            try:
+                if self.code is not None and time.monotonic() >= self.deadline:
+                    self.code = None
+                if self.code is not None and time.monotonic() >= self.next_poll:
+                    code = self.code
+                    self.next_poll = time.monotonic() + max(1, code.interval)
+                    token = self.client_factory().poll_device_token(code.device_code, self.client_id, self.client_secret)
+                    if token is not None:
+                        self.code = None
+                        self._save(token.access_token, token.refresh_token, token.expires_in)
+                if self.code is not None:
+                    return self._pending()
+                if self.session is None:
+                    return {"state": "disconnected"}
+                self._client()
+                return {"state": "connected", "account": self.account}
+            except self.errors:
+                self.code = None
+                raise MusicError(502, "yandex_connection_failed") from None
+
+    def disconnect(self):
+        with self.lock:
+            self.path.unlink(missing_ok=True)
+            self.code = self.session = self.client = self.account = None
+
+    def library(self, playlist=None, offset=0, limit=50):
+        if (playlist is not None and not playlist.isascii()) or not 0 <= offset <= 100000 or not 1 <= limit <= 100:
+            raise MusicError(400, "invalid_library_query")
+        with self.lock:
+            try:
+                client = self._client()
+                playlists = client.users_playlists_list(timeout=8)
+                if playlist is None:
+                    listing = client.users_likes_tracks(timeout=8)
+                elif any(str(item.kind) == playlist for item in playlists):
+                    listing = client.users_playlists(playlist, timeout=8)
+                else:
+                    raise MusicError(404, "playlist_not_found")
+                entries = listing.tracks if listing is not None else []
+                page = list(entries[offset:offset + limit])
+                missing = [item.track_id for item in page if item.track is None]
+                details = {str(item.track_id): item for item in client.tracks(missing, timeout=8)} if missing else {}
+                tracks = [item.track or details.get(str(item.track_id)) for item in page]
+                return {"playlists": [{"id": str(item.kind), "title": item.title} for item in playlists],
+                        "tracks": [track_metadata(item) for item in tracks if item is not None],
+                        "next": offset + limit if offset + limit < len(entries) else None}
+            except self.errors:
+                raise MusicError(502, "yandex_library_failed") from None
+
+    def stream(self, track_id):
+        if not isinstance(track_id, str) or not re.fullmatch(r"[0-9]{1,14}(?::[0-9]{1,14})?", track_id):
+            raise MusicError(400, "invalid_track_id")
+        with self.lock:
+            try:
+                client = self._client()
+                tracks = client.tracks([track_id], timeout=8)
+                if not tracks:
+                    raise MusicError(404, "track_not_found")
+                track = tracks[0]
+                variants = sorted((item for item in track.get_download_info(timeout=8)
+                                   if item.codec == "mp3" and item.preview is False),
+                                  key=lambda item: abs(item.bitrate_in_kbps - 192))
+                for variant in variants:
+                    url = variant.get_direct_link(timeout=8)
+                    if https_url(url, 511):
+                        metadata = track_metadata(track)
+                        title = " — ".join(filter(None, (metadata["artist"], metadata["title"])))
+                        return {"url": url, "title": title}
+                raise MusicError(409, "full_mp3_not_available")
+            except self.errors:
+                raise MusicError(502, "yandex_stream_failed") from None

@@ -62,13 +62,14 @@ static int64_t startup_profile_until_ms;
 #ifdef PETBOX_FACE_GIFT
 enum { WELCOME_DURATION_MS = 3200 };
 static int64_t welcome_until_ms; // Момент завершения знакомства, мс
+static bool first_name_setup; // Первое знакомство ещё ждёт сохранения имени
+static uint32_t first_name_write; // Запись имени в NVS перед завершением знакомства
 
-/* Пропуск, таймер и важное событие завершают одно знакомство. */
+/* После приветствия имя подтверждается на отдельном экране. */
 static void FinishWelcome(void)
 {
     welcome_until_ms = 0;
     Face_Welcome(false);
-    Services_FinishWelcome();
 }
 #endif
 static Page_t page, target;
@@ -623,8 +624,15 @@ static bool NameInputAllowed(void)
 
 static bool SavePetName(const char *name)
 {
-    if (!NameInputAllowed() || !App_SetPetName(app, name, NULL))
+    uint32_t written;
+    if (!NameInputAllowed() || !App_SetPetName(app, name, &written))
         return false;
+#ifdef PETBOX_FACE_GIFT
+    if (first_name_setup) {
+        first_name_write = written ? written : Services_Save(&app->settings);
+        return first_name_write != 0;
+    }
+#endif
     target = SETTINGS;
     return true;
 }
@@ -1283,6 +1291,7 @@ void Ui_Init(App_t *device)
     AlarmScreen_BuildReminder(lv_layer_top());
 #ifdef PETBOX_FACE_GIFT
     if (Services_WelcomePending()) {
+        first_name_setup = true;
         Face_Welcome(true);
         welcome_until_ms = App_Now() + WELCOME_DURATION_MS;
     }
@@ -1807,6 +1816,17 @@ void Ui_Update(void)
 #ifdef PETBOX_FACE_GIFT
     if (welcome_until_ms && (now >= welcome_until_ms || ringing || target != FACE))
         FinishWelcome();
+    if (first_name_write && app->sensors.settings_write == first_name_write) {
+        first_name_write = 0;
+        if (!app->sensors.storage_error) {
+            first_name_setup = false;
+            Services_FinishWelcome();
+            if (target == PET_NAME_PAGE)
+                target = FACE;
+        }
+    }
+    if (first_name_setup && !welcome_until_ms && !ringing && Ui_FaceVisible())
+        target = PET_NAME_PAGE;
 #endif
     if (ringing != was_ringing) {
         if (ringing)

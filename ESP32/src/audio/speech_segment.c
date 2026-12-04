@@ -38,8 +38,10 @@ SpeechSegmentState_t SpeechSegment_Push(SpeechSegment_t *segment, bool above_gat
     }
 
     segment->run = above_gate ? 0 : segment->run + 1;
-    if (segment->run == SPEECH_SILENCE_BLOCKS ||
-        segment->blocks - segment->speech_begin == SPEECH_ACTIVE_BLOCKS) {
+    unsigned active = segment->blocks - segment->speech_begin;
+    unsigned silence = active - segment->run >= SPEECH_LONG_AFTER_BLOCKS ?
+        SPEECH_LONG_SILENCE_BLOCKS : SPEECH_SILENCE_BLOCKS;
+    if (segment->run >= silence || active == SPEECH_ACTIVE_BLOCKS) {
         /* В отрезок входит только начало завершающей тишины. */
         unsigned discard = segment->run > SPEECH_TAIL_BLOCKS ? segment->run - SPEECH_TAIL_BLOCKS : 0;
         segment->end = segment->blocks - discard;

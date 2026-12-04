@@ -16,7 +16,8 @@ enum {
     NETWORK_HTTPS_VOICE_LOCAL_BYTES = 16,
     NETWORK_HTTPS_VOICE_PLACE_BYTES = 205, // До 64 байт имени и кода страны после процентного кодирования
     NETWORK_HTTPS_VOICE_DATE_BYTES = 11,   // Дата ГГГГ-ММ-ДД с завершающим нулём
-    NETWORK_HTTPS_VOICE_WEATHER_AT_BYTES = 13 // Секунды UTC с завершающим нулём
+    NETWORK_HTTPS_VOICE_WEATHER_AT_BYTES = 13, // Секунды UTC с завершающим нулём
+    NETWORK_HTTPS_VOICE_NAME_BYTES = 73 // До 24 байт имени в процентной записи и завершающий нуль
 };
 
 typedef struct {
@@ -29,6 +30,9 @@ typedef struct {
     const char *place; // Сохранённое место прогноза в процентном кодировании либо NULL
     const char *date; // Местная дата либо NULL
     const char *weather_at; // Метка свежих условий в секундах UTC либо NULL
+    const char *name; // Имя колонки в процентном кодировании либо NULL
+    const char *state; // Режим передачи снимка full, same либо NULL
+    char response_state[3]; // Подтверждение снимка ok либо пустая строка
     bool music_only; // POST запрашивает только точную команду управления плеером
 } NetworkHttpsVoiceHeaders_t;
 

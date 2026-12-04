@@ -42,10 +42,41 @@ static void ManualWithoutSpeech(void)
             (block + 1 == SPEECH_WAIT_BLOCKS ? SPEECH_NO_SPEECH : SPEECH_WAIT));
 }
 
+/* Длинная реплика достигает полного нового предела без ранней остановки. */
+static void LongSpeech(void)
+{
+    SpeechSegment_t speech;
+    SpeechSegment_Reset(&speech, true);
+    for (unsigned block = 0; block < SPEECH_ACTIVE_BLOCKS; ++block) {
+        SpeechSegmentState_t state = SpeechSegment_Push(&speech, true);
+        if (block + 1 >= SPEECH_START_BLOCKS && block + 1 < SPEECH_ACTIVE_BLOCKS)
+            assert(state == SPEECH_ACTIVE);
+    }
+    assert(speech.state == SPEECH_READY);
+    assert(speech.end - speech.begin == 2000);
+}
+
+/* Длинная реплика переживает паузу, после которой короткая уже закончилась бы. */
+static void LongPause(void)
+{
+    SpeechSegment_t speech;
+    SpeechSegment_Reset(&speech, true);
+    for (unsigned block = 0; block < SPEECH_LONG_AFTER_BLOCKS; ++block)
+        SpeechSegment_Push(&speech, true);
+    for (unsigned block = 0; block < 70; ++block)
+        assert(SpeechSegment_Push(&speech, false) == SPEECH_ACTIVE);
+    assert(SpeechSegment_Push(&speech, true) == SPEECH_ACTIVE);
+    for (unsigned block = 1; block < SPEECH_LONG_SILENCE_BLOCKS; ++block)
+        assert(SpeechSegment_Push(&speech, false) == SPEECH_ACTIVE);
+    assert(SpeechSegment_Push(&speech, false) == SPEECH_READY);
+}
+
 int main(void)
 {
     WakeWithGaps();
     WakeWithoutSpeech();
     ManualWithoutSpeech();
+    LongSpeech();
+    LongPause();
     puts("speech segment: OK");
 }

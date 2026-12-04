@@ -46,6 +46,8 @@ bool SpeechGateway_Music(const char *url, const char *ca_pem, uint32_t request,
 void SpeechGateway_Cancel(uint32_t request);
 /* Следующая отправка начинает диалог без контекста прежнего экрана. */
 void SpeechGateway_EndConversation(void);
+/* Имя из настроек публикуется для следующих запросов диалога. */
+void SpeechGateway_SetName(const char *name);
 /* Читает завершенный ответ без ожидания. */
 bool SpeechGateway_Response(SpeechGatewayResponse_t *response);
 /* Передает аудиозадаче буфер после неуспешной отправки. */

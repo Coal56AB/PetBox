@@ -1,0 +1,155 @@
+"""Подключение облачного распознавания, модели и синтеза к голосовому шлюзу."""
+
+from array import array
+import http.client
+import io
+import json
+import os
+import re
+import secrets
+import sys
+import time
+import wave
+
+from message_server import RequestError, WAV_RATE
+
+
+HOST = "api.openai.com"
+PCM_RATE = 24000
+MAX_AUDIO_SECONDS = 20
+MAX_TEXT_BYTES = 16_384
+MAX_AUDIO_BYTES = PCM_RATE * MAX_AUDIO_SECONDS * 2
+TIMEOUT_SECONDS = 3
+
+
+class ResponseSocket:
+    reading_headers = False
+
+    def getresponse(self):
+        self.reading_headers = True
+        try:
+            return super().getresponse()
+        finally:
+            self.reading_headers = False
+
+    def close(self):
+        # getresponse может закрыть сокет при Connection: close до чтения тела.
+        if not self.reading_headers:
+            super().close()
+
+
+class CloudConnection(ResponseSocket, http.client.HTTPSConnection):
+    pass
+
+
+def resample_pcm(pcm):
+    """Два выходных отсчёта соответствуют площади трёх входных на 24 кГц."""
+    if not pcm or len(pcm) % 2:
+        raise ValueError("invalid PCM")
+    if len(pcm) > MAX_AUDIO_BYTES:
+        raise RequestError(503, "answer_audio_too_long")
+    samples = array("h")
+    samples.frombytes(pcm)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    filtered = array("h")
+    for i in range(0, len(samples) - 2, 3):
+        a, b, c = samples[i:i + 3]
+        filtered.extend(((2 * a + b) // 3, (b + 2 * c) // 3))
+    if len(samples) % 3 == 2:
+        filtered.append((2 * samples[-2] + samples[-1]) // 3)
+    if not filtered:
+        raise ValueError("empty PCM")
+    if sys.byteorder != "little":
+        filtered.byteswap()
+    payload = io.BytesIO()
+    with wave.open(payload, "wb") as wav:
+        wav.setparams((1, 2, WAV_RATE, 0, "NONE", "not compressed"))
+        wav.writeframes(filtered.tobytes())
+    return payload.getvalue(), len(filtered) / WAV_RATE
+
+
+class CloudVoice:
+    def __init__(self, config):
+        key_env = config.get("key_env", "OPENAI_API_KEY")
+        if not isinstance(key_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_env):
+            raise ValueError("cloud.key_env должен содержать имя переменной окружения")
+        self.key = os.getenv(key_env, "")
+        if not re.fullmatch(r"[!-~]{1,512}", self.key):
+            raise ValueError(f"В окружении отсутствует допустимый ключ {key_env}")
+        values = {
+            "stt_model": "gpt-4o-mini-transcribe", "chat_model": "gpt-4o-mini",
+            "tts_model": "gpt-4o-mini-tts", "voice": "coral",
+        }
+        for field, default in values.items():
+            value = config.get(field, default)
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", value):
+                raise ValueError(f"Недопустимое значение cloud.{field}")
+            setattr(self, field, value)
+
+    def post(self, endpoint, payload, content_type, limit, error):
+        deadline = time.monotonic() + TIMEOUT_SECONDS
+        connection = CloudConnection(HOST, timeout=TIMEOUT_SECONDS)
+        try:
+            connection.request("POST", endpoint, payload, {
+                "Authorization": "Bearer " + self.key, "Content-Type": content_type,
+            })
+            sock = connection.sock
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            sock.settimeout(remaining)
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    raise RequestError(502, error)
+                data = bytearray()
+                while len(data) <= limit:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    sock.settimeout(remaining)
+                    chunk = response.read1(min(4096, limit + 1 - len(data)))
+                    if not chunk:
+                        return bytes(data)
+                    data.extend(chunk)
+                raise RequestError(502, error)
+        except TimeoutError:
+            raise RequestError(504, error) from None
+        except (OSError, http.client.HTTPException):
+            raise RequestError(502, error) from None
+        finally:
+            connection.close()
+
+    def recognize(self, wav):
+        boundary = secrets.token_hex(16)
+        payload = bytearray()
+        for name, value in (("model", self.stt_model), ("language", "ru"), ("response_format", "json")):
+            payload.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+        payload.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\n'
+                       'Content-Type: audio/wav\r\n\r\n'.encode())
+        payload.extend(wav)
+        payload.extend(f"\r\n--{boundary}--\r\n".encode())
+        raw = self.post("/v1/audio/transcriptions", bytes(payload), "multipart/form-data; boundary=" + boundary,
+                        MAX_TEXT_BYTES, "stt_cloud_failed")
+        try:
+            transcript = json.loads(raw)["text"]
+            return " ".join(re.findall(r"[а-яёa-z0-9]+", transcript.casefold()))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise RequestError(502, "stt_cloud_failed") from None
+
+    def chat(self, prompt):
+        prompt = dict(prompt, model=self.chat_model)
+        prompt.pop("chat_template_kwargs", None)
+        prompt["max_completion_tokens"] = prompt.pop("max_tokens")
+        return self.post("/v1/chat/completions", json.dumps(prompt).encode(), "application/json",
+                         MAX_TEXT_BYTES, "model_cloud_failed")
+
+    def synthesize(self, text):
+        payload = json.dumps({
+            "model": self.tts_model, "voice": self.voice, "input": text, "response_format": "pcm",
+        }).encode()
+        pcm = self.post("/v1/audio/speech", payload, "application/json", MAX_AUDIO_BYTES, "tts_failed")
+        try:
+            return resample_pcm(pcm)
+        except ValueError:
+            raise RequestError(502, "tts_failed") from None

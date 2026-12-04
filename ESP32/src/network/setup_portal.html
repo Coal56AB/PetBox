@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#101c21">
-    <title>PetBox - Настройки</title>
+    <title>esp — Настройки</title>
     <style>
         :root {
             color-scheme: dark;
@@ -237,7 +237,7 @@
 <main>
     <header class="hero">
         <div class="model">
-            <span class="brand">PetBox</span>
+            <span class="brand" id="device-brand">esp</span>
             <h1>Настройки</h1>
             <span class="badge" id="status" role="status">Проверка связи</span>
         </div>
@@ -688,6 +688,11 @@
 
     function showState(state) {
         latest = state;
+        const name = typeof state.petName === 'string' && state.petName ? state.petName : 'esp';
+        if (element('device-brand').textContent !== name) {
+            element('device-brand').textContent = name;
+            document.title = name + ' — Настройки';
+        }
         PetBoxTheme.apply(state.face_background);
         const badge = element('status');
         const mode = state.online ? 'online' : state.connecting || connecting ? 'connecting' : state.failed ? 'failed' : 'offline';

@@ -19,12 +19,14 @@ static const char voice_mode_header[] = "X-PetBox-Voice-Mode"; // Необяза
 static const char voice_answer_header[] = "X-PetBox-Answer"; // Имя заголовка с подписью WAV
 static const char voice_conversation_header[] = "X-PetBox-Conversation"; // Имя заголовка диалога
 static const char voice_local_header[] = "X-PetBox-Local-Info"; // Время RTC и текущие условия погоды
+static const char voice_state_header[] = "X-PetBox-Voice-State"; // Снимок голосового контекста
 
 typedef struct {
     NetworkHttpsVoiceHeaders_t *voice; // Владелец буфера ответа остается в стеке запроса
     bool type_seen;   // Заголовок типа уже встретился до тела
     bool answer_seen; // Заголовок подписи уже встретился до тела
     bool conversation_seen; // Заголовок диалога уже встретился до тела
+    bool state_seen;  // Подтверждение снимка уже встретилось до тела
     bool closed;      // Началось чтение тела, хвостовые поля не учитываются
 } VoiceHeaderReader_t;
 
@@ -64,6 +66,9 @@ static esp_err_t ReadVoiceHeader(esp_http_client_event_t *event)
     if (!strcasecmp(event->header_key, voice_conversation_header))
         StoreVoiceHeader(reader->voice->response_conversation, sizeof(reader->voice->response_conversation),
             &reader->conversation_seen, event->header_value);
+    if (!strcasecmp(event->header_key, voice_state_header))
+        StoreVoiceHeader(reader->voice->response_state, sizeof(reader->voice->response_state),
+            &reader->state_seen, event->header_value);
     return ESP_OK;
 }
 
@@ -119,7 +124,10 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
             return false;
         const char *conversation = payload->voice->conversation;
         if (payload->voice->music_only && (conversation || payload->voice->local_info ||
-            payload->voice->place || payload->voice->date || payload->voice->weather_at))
+            payload->voice->place || payload->voice->date || payload->voice->weather_at || payload->voice->name ||
+            payload->voice->state))
+            return false;
+        if (payload->voice->state && strcmp(payload->voice->state, "full") && strcmp(payload->voice->state, "same"))
             return false;
         if (conversation && strcmp(conversation, "new") && !NetworkHttps_VoiceToken(conversation))
             return false;
@@ -127,7 +135,9 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
             !VoiceHeaderValid(payload->voice->place, NETWORK_HTTPS_VOICE_PLACE_BYTES,
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~%") ||
             !VoiceHeaderValid(payload->voice->date, NETWORK_HTTPS_VOICE_DATE_BYTES, "0123456789-") ||
-            !VoiceHeaderValid(payload->voice->weather_at, NETWORK_HTTPS_VOICE_WEATHER_AT_BYTES, "0123456789"))
+            !VoiceHeaderValid(payload->voice->weather_at, NETWORK_HTTPS_VOICE_WEATHER_AT_BYTES, "0123456789") ||
+            !VoiceHeaderValid(payload->voice->name, NETWORK_HTTPS_VOICE_NAME_BYTES,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~%"))
             return false;
     }
     return true;
@@ -252,6 +262,10 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             header = esp_http_client_set_header(client, "X-PetBox-Date", payload->voice->date);
         if (header == ESP_OK && payload->voice && payload->voice->weather_at)
             header = esp_http_client_set_header(client, "X-PetBox-Weather-At", payload->voice->weather_at);
+        if (header == ESP_OK && payload->voice && payload->voice->name)
+            header = esp_http_client_set_header(client, "X-PetBox-Name", payload->voice->name);
+        if (header == ESP_OK && payload->voice && payload->voice->state)
+            header = esp_http_client_set_header(client, voice_state_header, payload->voice->state);
         if (header == ESP_OK && payload->pair_revision)
             header = esp_http_client_set_header(client, "X-PetBox-Pair-Revision", payload->pair_revision);
         if (header == ESP_OK && payload->suffix_size) {
@@ -325,6 +339,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         reader.voice->response_type[0] = 0;
         reader.voice->response_answer[0] = 0;
         reader.voice->response_conversation[0] = 0;
+        reader.voice->response_state[0] = 0;
     }
     if (received)
         *received = 0;
@@ -385,6 +400,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
             reader.voice->response_type[0] = 0;
             reader.voice->response_answer[0] = 0;
             reader.voice->response_conversation[0] = 0;
+            reader.voice->response_state[0] = 0;
         }
     }
     body[*received] = '\0';

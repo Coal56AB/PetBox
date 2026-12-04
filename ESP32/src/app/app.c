@@ -186,6 +186,7 @@ bool App_SetPetName(App_t *app, const char *name, uint32_t *write_serial)
         memset(app->settings.pet_name, 0, sizeof(app->settings.pet_name));
         memcpy(app->settings.pet_name, name, strlen(name) + 1);
         written = Services_Save(&app->settings);
+        SpeechGateway_SetName(name);
     }
     if (write_serial)
         *write_serial = written;
