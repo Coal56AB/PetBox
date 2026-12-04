@@ -82,6 +82,15 @@ bool NetworkHttps_VoiceToken(const char *token)
         strspn(token, "0123456789abcdef") == NETWORK_HTTPS_VOICE_CONVERSATION_BYTES - 1;
 }
 
+/* Необязательное значение целиком входит в ограниченный ASCII-заголовок. */
+static bool VoiceHeaderValid(const char *value, size_t capacity, const char *alphabet)
+{
+    if (!value)
+        return true;
+    size_t length = strnlen(value, capacity);
+    return length && length < capacity && strspn(value, alphabet) == length;
+}
+
 /* SDK принимает суммарную длину как int, а тип тела попадает в один заголовок. */
 static bool ValidPayload(const NetworkHttpsPayload_t *payload)
 {
@@ -107,9 +116,11 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
         const char *conversation = payload->voice->conversation;
         if (conversation && strcmp(conversation, "new") && !NetworkHttps_VoiceToken(conversation))
             return false;
-        const char *local_info = payload->voice->local_info;
-        if (local_info && (strnlen(local_info, NETWORK_HTTPS_VOICE_LOCAL_BYTES) == NETWORK_HTTPS_VOICE_LOCAL_BYTES ||
-            strspn(local_info, "0123456789:;-") != strlen(local_info)))
+        if (!VoiceHeaderValid(payload->voice->local_info, NETWORK_HTTPS_VOICE_LOCAL_BYTES, "0123456789:;-") ||
+            !VoiceHeaderValid(payload->voice->place, NETWORK_HTTPS_VOICE_PLACE_BYTES,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~%") ||
+            !VoiceHeaderValid(payload->voice->date, NETWORK_HTTPS_VOICE_DATE_BYTES, "0123456789-") ||
+            !VoiceHeaderValid(payload->voice->weather_at, NETWORK_HTTPS_VOICE_WEATHER_AT_BYTES, "0123456789"))
             return false;
     }
     return true;
@@ -226,6 +237,12 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             header = esp_http_client_set_header(client, voice_conversation_header, payload->voice->conversation);
         if (header == ESP_OK && payload->voice && payload->voice->local_info)
             header = esp_http_client_set_header(client, voice_local_header, payload->voice->local_info);
+        if (header == ESP_OK && payload->voice && payload->voice->place)
+            header = esp_http_client_set_header(client, "X-PetBox-Place", payload->voice->place);
+        if (header == ESP_OK && payload->voice && payload->voice->date)
+            header = esp_http_client_set_header(client, "X-PetBox-Date", payload->voice->date);
+        if (header == ESP_OK && payload->voice && payload->voice->weather_at)
+            header = esp_http_client_set_header(client, "X-PetBox-Weather-At", payload->voice->weather_at);
         if (header == ESP_OK && payload->pair_revision)
             header = esp_http_client_set_header(client, "X-PetBox-Pair-Revision", payload->pair_revision);
         result = PrepareIo(client, deadline, payload);

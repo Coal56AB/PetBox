@@ -9,7 +9,7 @@ import wave
 
 
 RATE = 16000
-ANSWER_BYTES = 200
+ANSWER_BYTES = 1024
 SAPI = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech
@@ -46,7 +46,7 @@ def main():
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
     pcm = synth.stdout
-    if not pcm or len(pcm) % 2 or len(pcm) > RATE * 2 * 10 or not any(pcm):
+    if not pcm or len(pcm) % 2 or len(pcm) > RATE * 2 * 60 or not any(pcm):
         raise SystemExit("Синтез вернул недопустимый PCM")
     output = io.BytesIO()
     with wave.open(output, "wb") as wav:

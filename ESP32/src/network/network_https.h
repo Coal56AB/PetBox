@@ -13,7 +13,10 @@ enum {
     NETWORK_HTTPS_VOICE_TYPE_BYTES = 8,
     NETWORK_HTTPS_VOICE_ANSWER_BYTES = 129,
     NETWORK_HTTPS_VOICE_CONVERSATION_BYTES = 33,
-    NETWORK_HTTPS_VOICE_LOCAL_BYTES = 16
+    NETWORK_HTTPS_VOICE_LOCAL_BYTES = 16,
+    NETWORK_HTTPS_VOICE_PLACE_BYTES = 205, // До 64 байт имени и кода страны после процентного кодирования
+    NETWORK_HTTPS_VOICE_DATE_BYTES = 11,   // Дата ГГГГ-ММ-ДД с завершающим нулём
+    NETWORK_HTTPS_VOICE_WEATHER_AT_BYTES = 13 // Секунды UTC с завершающим нулём
 };
 
 typedef struct {
@@ -23,6 +26,9 @@ typedef struct {
     const char *conversation; // Токен голосового диалога, new или NULL
     char response_conversation[NETWORK_HTTPS_VOICE_CONVERSATION_BYTES]; // Токен ответа ASCII либо пустая строка
     const char *local_info; // ASCII время и текущие условия погоды либо NULL
+    const char *place; // Сохранённое место прогноза в процентном кодировании либо NULL
+    const char *date; // Местная дата либо NULL
+    const char *weather_at; // Метка свежих условий в секундах UTC либо NULL
 } NetworkHttpsVoiceHeaders_t;
 
 /* Токен диалога состоит из 32 строчных шестнадцатеричных цифр. */

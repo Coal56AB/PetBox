@@ -1,5 +1,6 @@
 #include "speech_gateway.h"
 
+#include <inttypes.h>
 #include <stdatomic.h>
 #include <string.h>
 
@@ -39,8 +40,46 @@ static const char *const voice_types[] = { // Значения заголовк�
     [SPEECH_MESSAGE_WISH] = "wish"
 };
 
-/* Голосовой ответ получает те же часы и текущие условия, что экран. */
-static void ReadLocalInfo(char info[NETWORK_HTTPS_VOICE_LOCAL_BYTES])
+typedef struct {
+    char info[NETWORK_HTTPS_VOICE_LOCAL_BYTES]; // Время, температура и код условий
+    char place[NETWORK_HTTPS_VOICE_PLACE_BYTES]; // Байт места после процентного кодирования
+    char date[NETWORK_HTTPS_VOICE_DATE_BYTES]; // Байт местной даты в ISO
+    char weather_at[NETWORK_HTTPS_VOICE_WEATHER_AT_BYTES]; // Байт отметки свежих условий UTC
+} LocalVoice_t;
+
+/* Город не переносит управляющие символы UTF-8 напрямую в заголовок. */
+static void EncodePlace(char output[NETWORK_HTTPS_VOICE_PLACE_BYTES], const WeatherStatus_t *weather)
+{
+    if (!weather->configured)
+        return;
+    char place[WEATHER_PLACE_BYTES + WEATHER_COUNTRY_BYTES + 2];
+    if (weather->place[0])
+        snprintf(place, sizeof(place), "%s%s%s", weather->place, weather->country[0] ? ", " : "", weather->country);
+    else {
+        int lat = weather->latitude_cdeg, lon = weather->longitude_cdeg;
+        unsigned latitude = lat < 0 ? -lat : lat, longitude = lon < 0 ? -lon : lon;
+        snprintf(place, sizeof(place), "%s%u.%02u, %s%u.%02u", lat < 0 ? "-" : "", latitude / 100, latitude % 100,
+            lon < 0 ? "-" : "", longitude / 100, longitude % 100);
+    }
+    static const char hex[] = "0123456789ABCDEF"; // Символ по значению полубайта
+    size_t length = 0;
+    for (const unsigned char *p = (const unsigned char *)place; *p; ++p) {
+        unsigned ch = *p;
+        bool plain = (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+            ch == '-' || ch == '.' || ch == '_' || ch == '~';
+        if (plain)
+            output[length++] = ch;
+        else {
+            output[length++] = '%';
+            output[length++] = hex[ch >> 4];
+            output[length++] = hex[ch & 15];
+        }
+    }
+    output[length] = 0;
+}
+
+/* Голосовой ответ получает часы и текущие условия из тех же снимков, что экран. */
+static void ReadLocalInfo(LocalVoice_t *local)
 {
     enum { WEATHER_AGE_SECONDS = 2 * 60 * 60 };
     Sensors_t sensors;
@@ -49,17 +88,23 @@ static void ReadLocalInfo(char info[NETWORK_HTTPS_VOICE_LOCAL_BYTES])
     uint32_t sync;
     Services_Read(&sensors);
     Weather_Status(&weather);
-    size_t written = sensors.clock_valid ? snprintf(info, NETWORK_HTTPS_VOICE_LOCAL_BYTES,
+    EncodePlace(local->place, &weather);
+    if (sensors.clock_valid)
+        strftime(local->date, sizeof(local->date), "%Y-%m-%d", &sensors.date);
+    size_t written = sensors.clock_valid ? snprintf(local->info, sizeof(local->info),
         "%02u:%02u", (unsigned)sensors.date.tm_hour, (unsigned)sensors.date.tm_min) :
-        strlcpy(info, "-", NETWORK_HTTPS_VOICE_LOCAL_BYTES);
+        strlcpy(local->info, "-", sizeof(local->info));
     bool fresh = weather.available && NetworkClock_Now(&utc, &sync) &&
         weather.forecast.current_unix > 0 && weather.forecast.current_unix <= utc &&
-        utc - weather.forecast.current_unix <= WEATHER_AGE_SECONDS;
-    if (fresh)
-        snprintf(info + written, NETWORK_HTTPS_VOICE_LOCAL_BYTES - written, ";%d;%u",
+        utc - weather.forecast.current_unix <= WEATHER_AGE_SECONDS &&
+        weather.forecast.current_unix <= INT64_C(253402300799);
+    if (fresh) {
+        snprintf(local->info + written, sizeof(local->info) - written, ";%d;%u",
             (int)weather.forecast.current_deci_c, (unsigned)weather.forecast.code);
+        snprintf(local->weather_at, sizeof(local->weather_at), "%" PRIu64, (uint64_t)weather.forecast.current_unix);
+    }
     else
-        strlcpy(info + written, ";-;-", NETWORK_HTTPS_VOICE_LOCAL_BYTES - written);
+        strlcpy(local->info + written, ";-;-", sizeof(local->info) - written);
 }
 
 /* Между сетевыми вызовами проверяется номер переданного запроса. */
@@ -117,7 +162,8 @@ static void SpeechTask(void *context)
         if (xQueueReceive(inbox, &job, portMAX_DELAY) != pdTRUE)
             continue;
         uint8_t header[WAV_HEADER_BYTES];
-        char local_info[NETWORK_HTTPS_VOICE_LOCAL_BYTES]; // Снимок для текущей отправки
+        LocalVoice_t local = {0}; // Снимок для текущей отправки
+        ReadLocalInfo(&local);
         // Токен действителен только в том же сеансе и на том же шлюзе.
         if (epoch != job.conversation_epoch || strcmp(conversation_url, job.url)) {
             conversation[0] = 0;
@@ -127,9 +173,11 @@ static void SpeechTask(void *context)
         NetworkHttpsVoiceHeaders_t voice = {
             .request = voice_types[job.kind],
             .conversation = conversation[0] ? conversation : "new",
-            .local_info = local_info,
+            .local_info = local.info,
+            .place = local.place[0] ? local.place : NULL,
+            .date = local.date[0] ? local.date : NULL,
+            .weather_at = local.weather_at[0] ? local.weather_at : NULL,
         };
-        ReadLocalInfo(local_info);
         NetworkHttpsPayload_t payload = {
             .content_type = "audio/wav",
             .prefix = header,

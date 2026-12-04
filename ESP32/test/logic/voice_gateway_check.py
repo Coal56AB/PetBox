@@ -8,6 +8,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import quote
 import wave
 
 
@@ -130,11 +131,78 @@ class VoiceGatewayTest(unittest.TestCase):
                 headers = Message()
                 if header is not None:
                     headers[gateway.LOCAL_INFO_HEADER] = header
-                self.assertEqual(gateway.local_answer("который час", headers), time_answer)
-                self.assertEqual(gateway.local_answer("погода", headers), weather_answer)
+                facts = gateway.local_facts(headers)
+                self.assertEqual(gateway.local_answer("который час", facts), time_answer)
+                self.assertEqual(gateway.local_answer("погода", facts), weather_answer)
         headers[gateway.LOCAL_INFO_HEADER] = "08:00;21;0"
-        self.assertEqual(gateway.local_answer("который час", headers), unknown_time)
-        self.assertEqual(gateway.local_answer("погода", headers), unknown_weather)
+        facts = gateway.local_facts(headers)
+        self.assertEqual(gateway.local_answer("который час", facts), unknown_time)
+        self.assertEqual(gateway.local_answer("погода", facts), unknown_weather)
+
+    def test_device_facts_context_for_local_and_general_questions(self):
+        headers = self.handler.headers
+        headers[gateway.LOCAL_INFO_HEADER] = "09:05;-37;71"
+        headers[gateway.LOCAL_PLACE_HEADER] = quote("Санкт-Петербург, RU", safe="")
+        headers[gateway.LOCAL_DATE_HEADER] = "2026-12-04"
+        headers[gateway.WEATHER_AT_HEADER] = "1796364000"
+        with patch.object(gateway.time, "time", return_value=1796364300):
+            facts = gateway.local_facts(headers)
+            self.assertEqual(facts["местное время устройства"], "09:05")
+            self.assertEqual(facts["местная дата устройства"], "2026-12-04")
+            self.assertEqual(facts["сохранённое место для прогноза"], "Санкт-Петербург, RU")
+            self.assertEqual(facts["свежий прогноз"]["температура на высоте 2 м, °C"], -3.7)
+            self.assertEqual(facts["свежий прогноз"]["условия"], "снег")
+            self.assertEqual(facts["свежий прогноз"]["источник"], "Open-Meteo")
+            self.assertTrue(facts["свежий прогноз"]["время данных прогноза UTC"].endswith("+00:00"))
+            for phrase, prefix in (
+                ("где ты находишься", "Для погоды сохранено место: Санкт-Петербург, RU."),
+                ("какая сегодня дата", "Сегодня 4 декабря 2026 года."),
+                ("ты сама измеряешь погоду", "Уличного датчика у меня нет. Прогноз Open-Meteo"),
+                ("откуда данные о погоде", "Погоду беру из прогноза Open-Meteo"),
+                ("на какое время прогноз", "Данные Open-Meteo на"),
+            ):
+                with self.subTest(phrase=phrase):
+                    _, history, response = self.request(phrase, audio=False)
+                    self.assertIsNone(history)
+                    self.assertTrue(response[0].decode().startswith("ANSWER " + prefix))
+            self.assertIsNone(gateway.local_answer("если спросят где ты находишься", facts))
+            for phrase in ("где измерял погоду", "где ты измеряла погоду"):
+                self.assertEqual(gateway.local_answer(phrase, facts),
+                                 "Уличного датчика у меня нет. Прогноз Open-Meteo для места: Санкт-Петербург, RU.")
+            with patch.object(gateway, "recognize", return_value="нужен ли сегодня зонт"), \
+                    patch.object(gateway, "generate_answer", return_value="Возьми зонт.") as model, \
+                    patch.object(gateway, "synthesize", return_value=(self.wav, 10)):
+                self.handler.speech()
+            self.assertEqual(model.call_args[1]["facts"], facts)
+
+    def test_optional_headers_reject_invalid_values_independently(self):
+        headers = Message()
+        for place in ("%00Moscow", "Moscow%0D%0ARU", "%ff", "Moscow%5", "Moscow+RU", "x" * 69):
+            with self.subTest(place=place):
+                headers[gateway.LOCAL_PLACE_HEADER] = place
+                self.assertNotIn("сохранённое место для прогноза", gateway.local_facts(headers))
+                del headers[gateway.LOCAL_PLACE_HEADER]
+        headers[gateway.LOCAL_PLACE_HEADER] = quote("59.93, 30.31", safe="")
+        self.assertEqual(gateway.local_facts(headers)["сохранённое место для прогноза"], "59.93, 30.31")
+        headers[gateway.LOCAL_PLACE_HEADER] = "Paris"
+        headers[gateway.LOCAL_DATE_HEADER] = "2026-02-29"
+        headers[gateway.LOCAL_INFO_HEADER] = "09:05;210;3"
+        facts = gateway.local_facts(headers)
+        self.assertNotIn("сохранённое место для прогноза", facts)
+        self.assertNotIn("местная дата устройства", facts)
+        self.assertIn("свежий прогноз", facts)
+        self.assertEqual(facts["местное время устройства"], "09:05")
+        with patch.object(gateway.time, "time", return_value=1796364300):
+            for stale in ("1796357099", "1796364301", "1796364300000", "yesterday"):
+                with self.subTest(stamp=stale):
+                    headers[gateway.WEATHER_AT_HEADER] = stale
+                    facts = gateway.local_facts(headers)
+                    self.assertNotIn("свежий прогноз", facts)
+                    self.assertEqual(facts["местное время устройства"], "09:05")
+                    del headers[gateway.WEATHER_AT_HEADER]
+            headers[gateway.WEATHER_AT_HEADER] = "1796364000"
+            headers[gateway.WEATHER_AT_HEADER] = "1796364000"
+            self.assertNotIn("свежий прогноз", gateway.local_facts(headers))
 
     def test_command_shaped_model_output_is_caption(self):
         self.handler.headers["X-PetBox-Voice-Type"] = "wish"
@@ -264,11 +332,14 @@ class VoiceGatewayTest(unittest.TestCase):
 
     def test_model_reply_with_connection_close(self):
         requests = []
+        complete_answer = ("Меркурий ближе всех планет к Солнцу, и один его год длится всего восемьдесят восемь дней. "
+                           "Из-за медленного вращения солнечные сутки там длятся вдвое дольше года.")
+        self.assertGreater(len(complete_answer.encode("utf-8")), 200)
 
         class ModelHandler(BaseHTTPRequestHandler):
             def do_POST(self):
                 requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-                body = '{"choices":[{"message":{"content":"Меркурий"}}]}'.encode()
+                body = json.dumps({"choices": [{"message": {"content": complete_answer}}]}).encode()
                 self.send_response(200)
                 self.send_header("Connection", "close")
                 self.send_header("Content-Length", str(len(body)))
@@ -286,7 +357,15 @@ class VoiceGatewayTest(unittest.TestCase):
                 endpoint = (model.server_port, "/v1/chat/completions")
                 text = "п" * 550
                 history = (("предыдущий вопрос", "предыдущий ответ"),)
-                self.assertEqual(gateway.generate_answer(endpoint, "petbox", text, history), "Меркурий")
+                facts = {"сохранённое место для прогноза": "Санкт-Петербург, RU", "местное время устройства": "09:05"}
+                trace = {}
+                self.assertEqual(gateway.generate_answer(endpoint, "petbox", text, history, trace, facts), complete_answer)
+                system = requests[0]["messages"][0]["content"]
+                self.assertIn("сама не измеряешь", system)
+                self.assertIn("Open-Meteo", system)
+                self.assertIn("Санкт-Петербург, RU", system)
+                self.assertIn("09:05", system)
+                self.assertEqual(trace["prompt"], requests[0]["messages"])
                 self.assertEqual(requests[0]["messages"][1:], [
                     {"role": "user", "content": "предыдущий вопрос"},
                     {"role": "assistant", "content": "предыдущий ответ"},
