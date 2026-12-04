@@ -634,6 +634,21 @@ class VoiceGatewayTest(unittest.TestCase):
         with self.assertRaisesRegex(gateway.RequestError, "invalid_music_context"):
             self.handler.speech()
 
+    def test_spoken_repeat_modes_work_during_music_without_model(self):
+        self.music_context()
+        self.handler.headers[gateway.VOICE_MODE_HEADER] = "music"
+        for phrase, order in (
+                ("зацикли этот трек", "TRACK"),
+                ("зацекли этот трек", "TRACK"),
+                ("играй весь список по кругу", "REPEAT"),
+                ("играй в случайном порядке", "SHUFFLE"),
+                ("отключи повтор", "SINGLE")):
+            with self.subTest(phrase=phrase), patch.object(gateway, "recognize", return_value=phrase), \
+                    patch.object(gateway, "generate_answer") as model:
+                self.handler.speech()
+                model.assert_not_called()
+                self.assertEqual(self.handler.reply.call_args.args[0], f"MUSIC ORDER {order}".encode("ascii"))
+
     def test_exact_transliterated_title_works_during_music(self):
         context = "23;0;0;1\nУтренний мотив\0Linkin Park\0Coldplay\0".encode()
         self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
