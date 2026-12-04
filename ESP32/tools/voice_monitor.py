@@ -29,7 +29,7 @@ class VoiceMonitor:
         self.lock = Lock()
         self.requests = self.errors = 0
         self.active = None
-        self.active_phase = self.active_bytes = None
+        self.active_phase = self.active_bytes = self.active_total_bytes = None
         self.last_peer = self.last_seen = None
 
     def begin(self, peer):
@@ -37,19 +37,20 @@ class VoiceMonitor:
             self.requests += 1
             self.last_peer, self.last_seen = peer, timestamp()
             self.active = self.requests
-            self.active_phase = self.active_bytes = None
+            self.active_phase = self.active_bytes = self.active_total_bytes = None
             return {"id": self.requests, "time": self.last_seen, "timings": {}}
 
-    def progress(self, event, phase, received=None):
+    def progress(self, event, phase, transferred=None, total=None):
         with self.lock:
             if event is not None and self.active == event["id"]:
                 self.active_phase = phase
-                self.active_bytes = received
+                self.active_bytes = transferred
+                self.active_total_bytes = total
 
     def finish(self, event):
         with self.lock:
             self.events.append(event)
-            self.active = self.active_phase = self.active_bytes = None
+            self.active = self.active_phase = self.active_bytes = self.active_total_bytes = None
             if event.get("error"):
                 self.errors += 1
 
@@ -94,6 +95,7 @@ class VoiceMonitor:
                 "active": self.active,
                 "active_phase": self.active_phase,
                 "active_bytes": self.active_bytes,
+                "active_total_bytes": self.active_total_bytes,
             }
         status["model_ready"] = self.model_ready()
         return {"events": events, "model": self.model, "status": status}

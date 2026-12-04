@@ -46,6 +46,7 @@ STREAM_IDLE_SECONDS = 6
 REPLY_MAX_FRAMES = WAV_RATE * 20
 REPLY_HEADER = "X-PetBox-Reply"
 REPLY_PCM_MEDIA = "application/x-petbox-pcm16"
+REPLY_SEND_CHUNK_BYTES = 16_384
 ANSWER_MAX_BYTES = 96
 MODEL_RESPONSE_MAX_BYTES = 8192
 CONVERSATION_HEADER = "X-PetBox-Conversation"
@@ -679,8 +680,16 @@ class SpeechHandler(BaseHTTPRequestHandler):
         for key, value in headers:
             self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(payload)
-        self.wfile.flush()
+        monitor = getattr(self.server, "monitor", None)
+        total = len(payload)
+        for offset in range(0, total, REPLY_SEND_CHUNK_BYTES):
+            part = memoryview(payload)[offset:offset + REPLY_SEND_CHUNK_BYTES]
+            self.wfile.write(part)
+            self.wfile.flush()
+            sent = offset + len(part)
+            self.trace_update(response_bytes=sent)
+            if monitor is not None:
+                monitor.progress(self.trace, "download", sent, total)
 
     def send_payload(self, status, payload, media, headers=()):
         self.trace_update(response_status=status, response_expected_bytes=len(payload))

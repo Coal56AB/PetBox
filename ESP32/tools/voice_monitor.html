@@ -134,7 +134,7 @@
       model: 'Ответ модели', llm: 'Ответ модели', command: 'Команда',
       local: 'Данные PetBox', research: 'Веб-поиск', time: 'Время', weather: 'Погода', message: 'Голосовое сообщение'
     };
-    const outputs = {wav: 'WAV', text: 'текст', command: 'команда', 'audio/wav': 'WAV', 'text/plain': 'текст'};
+    const outputs = {wav: 'WAV', pcm16: 'PCM16', text: 'текст', command: 'команда', 'audio/wav': 'WAV', 'text/plain': 'текст'};
     const formatter = new Intl.DateTimeFormat('ru', {dateStyle: 'short', timeStyle: 'medium'});
     const numbers = new Intl.NumberFormat('ru', {maximumFractionDigits: 1});
     const timings = {
@@ -289,8 +289,12 @@
         row.append(element('p', 'meta', 'Запись без текста'));
       const requestBytes = Number.isFinite(event.request_bytes) ? `Запись: ${numbers.format(event.request_bytes)} Б` : '';
       let responseBytes = '';
-      if (Number.isFinite(event.response_bytes))
-        responseBytes = `Ответ: ${numbers.format(event.response_bytes)} Б`;
+      if (Number.isFinite(event.response_bytes)) {
+        const total = event.response_expected_bytes;
+        const sent = numbers.format(event.response_bytes);
+        responseBytes = total > event.response_bytes ?
+          `Отправлено: ${sent} из ${numbers.format(total)} Б` : `Ответ: ${sent} Б`;
+      }
       else if (Number.isFinite(event.response_expected_bytes))
         responseBytes = `Планируемый ответ: ${numbers.format(event.response_expected_bytes)} Б`;
       const meta = [
@@ -381,8 +385,11 @@
           upload: 'Приём речи', recognition: 'Распознавание', location: 'Определение места',
           research: 'Веб-поиск', model: 'Подготовка ответа', synthesis: 'Озвучка', download: 'Передача ответа'
         }[data.status?.active_phase];
-        const received = data.status?.active_bytes;
-        const progress = Number.isFinite(received) ? ` · ${numbers.format(received / 1024)} КиБ` : '';
+        const transferred = data.status?.active_bytes;
+        const total = data.status?.active_total_bytes;
+        const size = value => numbers.format(value / 1024);
+        const progress = Number.isFinite(transferred) ?
+          ` · ${size(transferred)}${Number.isFinite(total) ? ` из ${size(total)}` : ''} КиБ` : '';
         connection(Number.isInteger(active) ? (phase ?? `Запрос № ${active}`) + progress : 'Шлюз подключён', false);
       } catch {
         connection('Нет связи со шлюзом. Повторяем подключение…', true);

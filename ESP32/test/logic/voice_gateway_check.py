@@ -993,6 +993,32 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertIn("download_ms", event["timings"])
         self.assertEqual(monitor.errors, 1)
 
+    def test_monitor_retains_sent_bytes_on_mid_response_disconnect(self):
+        wire, monitor = self.monitor_wire()
+        audio = gateway.pcm_wav(b"\x18\x00" * 12000)
+        chunk_size = gateway.REPLY_SEND_CHUNK_BYTES
+        seen = []
+
+        def write(part):
+            seen.append(len(part))
+            if len(seen) == 2:
+                status = monitor.snapshot()["status"]
+                self.assertEqual(status["active_phase"], "download")
+                self.assertEqual(status["active_bytes"], chunk_size)
+                self.assertEqual(status["active_total_bytes"], len(audio))
+                raise BrokenPipeError()
+
+        wire.wfile.write.side_effect = write
+        with patch.object(gateway, "recognize", return_value="как дела"), \
+                patch.object(gateway, "generate_answer", return_value="Хорошо."), \
+                patch.object(gateway, "synthesize", return_value=(audio, 1500)):
+            wire.do_POST()
+        event = monitor.events[0]
+        self.assertEqual(event["interrupted_phase"], "download")
+        self.assertEqual(event["response_bytes"], chunk_size)
+        self.assertEqual(event["response_expected_bytes"], len(audio))
+        self.assertIsNone(monitor.snapshot()["status"]["active_total_bytes"])
+
     def test_monitor_reports_interrupted_upload(self):
         wire, monitor = self.monitor_wire()
         wire.body.side_effect = gateway.RequestError(400, "incomplete_body")
