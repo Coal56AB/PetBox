@@ -154,6 +154,7 @@ void PetNameScreen_Build(lv_obj_t *root, bool (*input_allowed)(void), bool (*sav
     Button(root, 251, 276, 88, "Пробел", Space);
     Button(root, 126, 321, 55, "<-", Erase);
     done_button = lv_obj_get_parent(Button(root, 210, 321, 96, "Готово", Done));
+    Ui_ThemeStyle(done_button, UI_TONE_ACCENT, LV_PART_MAIN);
     lv_obj_set_style_opa(done_button, LV_OPA_50, LV_STATE_DISABLED);
     PetNameScreen_Open("");
 }

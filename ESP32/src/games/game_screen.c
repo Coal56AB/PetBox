@@ -12,8 +12,8 @@ static lv_obj_t *game_keys[MEMORY_KEYS];              // Клавиши по н�
 static Label_t key_text[MEMORY_KEYS];                 // Подпись по номеру клавиши
 static lv_obj_t *lights_progress;
 static int strip_origin_y;
-/* Размеры в пикселях. По вертикали у края экрана видны 20 пикселей соседнего круга */
-enum { LIST_SIZE = 360, CARD_DIAMETER = 308, CARD_STEP = CARD_DIAMETER + 6,
+/* Размеры в пикселях. По вертикали у края экрана видны 42 пикселя соседнего круга */
+enum { LIST_SIZE = 360, CARD_DIAMETER = 276, CARD_STEP = CARD_DIAMETER + 6,
     STRIP_CENTER = (LIST_SIZE - CARD_DIAMETER) / 2,
     LIGHT_DOT_SIZE = 8, LIGHT_DOT_STEP = 18 };
 static const char *const game_titles[GAME_COUNT] = { "Огоньки", "Сигнал", "Эхо" };
@@ -73,9 +73,12 @@ void GameList_Build(lv_obj_t *root)
         (GAME_COUNT - 1) * CARD_STEP + CARD_DIAMETER, 0, UI_TONE_SCREEN);
     for (unsigned i = 0; i < GAME_COUNT; ++i) {
         game_cards[i] = GameBox(game_strip, 0, i * CARD_STEP, CARD_DIAMETER, CARD_DIAMETER, LV_RADIUS_CIRCLE, UI_TONE_CARD);
-        Ui_ThemeStyle(game_cards[i], UI_TONE_ACTIVE, LV_STATE_CHECKED);
-        Ui_Label(game_cards[i], CARD_DIAMETER / 2 - 18, 268, game_titles[i]);
-        Ui_Label(game_cards[i], CARD_DIAMETER / 2 + 18, 268, game_hints[i]);
+        lv_obj_set_style_border_width(game_cards[i], 3, LV_STATE_CHECKED);
+        lv_obj_set_style_border_width(game_cards[i], 3, LV_STATE_CHECKED);
+        Ui_ThemeStyle(Ui_Label(game_cards[i], CARD_DIAMETER / 2 - 18, 252, game_titles[i]),
+            UI_TONE_TEXT, LV_PART_MAIN);
+        lv_obj_t *hint = Ui_Label(game_cards[i], CARD_DIAMETER / 2 + 18, 252, game_hints[i]);
+        Ui_ThemeStyle(hint, UI_TONE_MUTED, LV_PART_MAIN);
     }
     SelectGame(selected_game, false);
 }
@@ -145,6 +148,8 @@ void GameScreen_Build(lv_obj_t *root)
     round_detail.text[0] = 0;
     round_title.object = Ui_Label(root, 48, 188, "");
     round_detail.object = Ui_Label(root, 94, 250, "");
+    Ui_ThemeStyle(round_title.object, UI_TONE_MUTED, LV_PART_MAIN);
+    Ui_ThemeStyle(round_detail.object, UI_TONE_TEXT, LV_PART_MAIN);
     lights_progress = lv_obj_create(root);
     lv_obj_remove_style_all(lights_progress);
     lv_obj_clear_flag(lights_progress, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);

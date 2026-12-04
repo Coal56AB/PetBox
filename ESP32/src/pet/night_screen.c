@@ -80,7 +80,8 @@ void NightScreen_Build(lv_obj_t *root, bool (*input_allowed)(void), void (*save)
     }
     Button(root, 120, 236, 65, "-", LESS);
     Button(root, 240, 236, 65, "+", MORE);
-    Button(root, 180, 292, 152, "Готово", SAVE);
+    lv_obj_t *done = Button(root, 180, 292, 152, "Готово", SAVE);
+    Ui_ThemeStyle(lv_obj_get_parent(done), UI_TONE_ACCENT, LV_PART_MAIN);
 }
 
 void NightScreen_Open(unsigned start, unsigned end)

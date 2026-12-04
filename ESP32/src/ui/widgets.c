@@ -147,7 +147,11 @@ void Ui_Text(Label_t *label, const char *format, ...)
     if (!strcmp(buffer, label->text))
         return;
     memcpy(label->text, buffer, strlen(buffer) + 1);
-    lv_label_set_text_static(label->object, label->text);
+    /* Троеточие меняет строку LVGL, поэтому исходный текст хранится отдельно. */
+    if (lv_label_get_long_mode(label->object) == LV_LABEL_LONG_DOT)
+        lv_label_set_text(label->object, label->text);
+    else
+        lv_label_set_text_static(label->object, label->text);
 }
 
 /* Настраивает строку по центру видимой хорды */
@@ -238,7 +242,8 @@ static void DrawTransport(lv_event_t *event)
     lv_draw_rect_dsc_t fill;
     lv_draw_rect_dsc_init(&fill);
     lv_obj_t *label = lv_obj_get_child(control->button, 0);
-    fill.bg_color = lv_obj_get_style_text_color(label, LV_PART_MAIN);
+    fill.bg_color = lv_obj_has_state(control->button, LV_STATE_DISABLED) ?
+        Ui_ThemeTone(UI_TONE_LINE) : lv_obj_get_style_text_color(label, LV_PART_MAIN);
     if (control->glyph == TRANSPORT_PLAY) {
         lv_point_t points[3] = {{x - 7, y - 10}, {x + 10, y}, {x - 7, y + 10}};
         lv_draw_triangle(ctx, &fill, points);

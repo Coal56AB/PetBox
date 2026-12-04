@@ -27,10 +27,10 @@ typedef struct {
 } Row_t;
 
 static Row_t rows[MESSAGE_HISTORY_PAGE_COUNT]; // Строки от новой к старой
-static lv_obj_t *back_button, *next_button, *new_button, *confirmation;
+static lv_obj_t *back_button, *next_button, *retry_button, *new_button, *confirmation;
 static lv_obj_t *pair_accept, *pair_cancel, *pair_confirmation;
 static lv_obj_t *compose_popup;
-static Label_t new_label;
+static lv_obj_t *heading;
 static uint32_t event_at; // Время показа результата по монотонным тикам LVGL
 static bool event_result_visible;
 static bool composing;
@@ -85,9 +85,12 @@ static bool CanRevoke(void)
 static void Controls(void)
 {
     bool modal = confirming || pair_confirming || composing;
+    Visible(heading, !modal);
+    Visible(pair_label.object, !modal);
     Visible(back_button, card_available && shown_before != 0 && !modal);
-    Visible(next_button, card_available && (older_available || reading_error) && !modal);
-    Visible(new_button, !modal && CanCompose());
+    Visible(next_button, card_available && older_available && !reading_error && !modal);
+    Visible(retry_button, card_available && reading_error && !modal);
+    Visible(new_button, !modal && !reading_error && CanCompose());
     Visible(pair_accept, !modal && pair_state == MESSAGE_PAIR_AVAILABLE);
     Visible(pair_cancel, !modal && CanRevoke());
     Enable(back_button, !pending);
@@ -98,8 +101,8 @@ static void Controls(void)
         "Архив недоступен" : "Нет сообщений");
     Visible(empty_label.object, row_count == 0 && !modal);
     for (unsigned index = 0; index < MESSAGE_HISTORY_PAGE_COUNT; ++index) {
-        Visible(rows[index].item, index < row_count && !composing);
-        Visible(rows[index].remove, index < row_count && !composing);
+        Visible(rows[index].item, index < row_count && !modal);
+        Visible(rows[index].remove, index < row_count && !modal);
     }
 }
 
@@ -267,7 +270,7 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     consent_action = consent;
     event_action = send_event;
     confirmation = NULL;
-    Ui_Label(root, 30, 185, "Сообщения");
+    heading = Ui_Label(root, 29, 185, "Сообщения");
     pair_label.object = Ui_Label(root, 65, 216, "");
     Ui_ThemeStyle(pair_label.object, UI_TONE_MUTED, LV_PART_MAIN);
     empty_label.object = Ui_Label(root, 170, 240, "");
@@ -277,10 +280,12 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
         BuildRow(root, index);
     back_button = Button(root, 95, 302, 43, "<", MOVE_BACK);
     new_button = Button(root, 180, 302, 118, "Новое", CREATE);
-    new_label.object = lv_obj_get_child(new_button, 0);
     next_button = Button(root, 265, 302, 43, ">", MOVE_FORWARD);
+    retry_button = Button(root, 180, 302, 124, "Повторить", MOVE_FORWARD);
     pair_accept = Button(root, 180, 302, 108, "Связать", PAIR_ACCEPT);
-    pair_cancel = Button(root, 250, 60, 104, "Отвязать", PAIR_CANCEL);
+    pair_cancel = Button(root, 250, 63, 104, "Отвязать", PAIR_CANCEL);
+    lv_obj_set_height(pair_cancel, 32);
+    lv_obj_set_y(pair_cancel, 47);
 
     pair_confirmation = lv_obj_create(root);
     lv_obj_remove_style_all(pair_confirmation);
@@ -291,8 +296,8 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     lv_obj_set_style_bg_opa(pair_confirmation, LV_OPA_COVER, LV_PART_MAIN);
     Ui_ThemeStyle(pair_confirmation, UI_TONE_CARD, LV_PART_MAIN);
     Ui_Label(pair_confirmation, 35, 223, "Разорвать пару?");
-    Ui_ThemeStyle(Button(pair_confirmation, 63, 85, 84, "Нет", PAIR_KEEP), UI_TONE_SCREEN, LV_PART_MAIN);
-    Ui_ThemeStyle(Button(pair_confirmation, 177, 85, 108, "Отвязать", PAIR_REVOKE), UI_TONE_ACTIVE, LV_PART_MAIN);
+    Ui_ThemeStyle(Button(pair_confirmation, 67, 85, 100, "Отмена", PAIR_KEEP), UI_TONE_SCREEN, LV_PART_MAIN);
+    Ui_ThemeStyle(Button(pair_confirmation, 180, 85, 104, "Отвязать", PAIR_REVOKE), UI_TONE_STATUS, LV_PART_MAIN);
 
     compose_popup = lv_obj_create(root);
     lv_obj_remove_style_all(compose_popup);
@@ -301,13 +306,13 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     lv_obj_clear_flag(compose_popup, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_radius(compose_popup, 17, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(compose_popup, LV_OPA_COVER, LV_PART_MAIN);
-    Ui_ThemeStyle(compose_popup, UI_TONE_CARD, LV_PART_MAIN);
-    Ui_Label(compose_popup, 21, 230, "Отправить");
-    Ui_ThemeStyle(Button(compose_popup, 72, 60, 106, "Голос", COMPOSE_VOICE), UI_TONE_SCREEN, LV_PART_MAIN);
-    Ui_ThemeStyle(Button(compose_popup, 196, 60, 106, "Сердце", COMPOSE_HEART), UI_TONE_SCREEN, LV_PART_MAIN);
-    Ui_ThemeStyle(Button(compose_popup, 72, 109, 106, "Обнять", COMPOSE_HUG), UI_TONE_SCREEN, LV_PART_MAIN);
-    Ui_ThemeStyle(Button(compose_popup, 196, 109, 106, "Цветок", COMPOSE_FLOWER), UI_TONE_SCREEN, LV_PART_MAIN);
-    Ui_ThemeStyle(Button(compose_popup, 134, 154, 104, "Назад", COMPOSE_CANCEL), UI_TONE_SCREEN, LV_PART_MAIN);
+    Ui_ThemeStyle(compose_popup, UI_TONE_SCREEN, LV_PART_MAIN);
+    Ui_Label(compose_popup, 15, 230, "Новое сообщение");
+    Ui_ThemeStyle(Button(compose_popup, 72, 60, 106, "Голос", COMPOSE_VOICE), UI_TONE_ACTIVE, LV_PART_MAIN);
+    Button(compose_popup, 196, 60, 106, "Сердце", COMPOSE_HEART);
+    Button(compose_popup, 72, 109, 106, "Обнять", COMPOSE_HUG);
+    Button(compose_popup, 196, 109, 106, "Цветок", COMPOSE_FLOWER);
+    Button(compose_popup, 134, 154, 104, "Назад", COMPOSE_CANCEL);
 
     if (remove_action) {
         confirmation = lv_obj_create(root);
@@ -319,8 +324,8 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
         lv_obj_set_style_bg_opa(confirmation, LV_OPA_COVER, LV_PART_MAIN);
         Ui_ThemeStyle(confirmation, UI_TONE_CARD, LV_PART_MAIN);
         Ui_Label(confirmation, 35, 223, "Удалить сообщение?");
-        Button(confirmation, 63, 85, 84, "Нет", DELETE_CANCEL);
-        Button(confirmation, 177, 85, 108, "Удалить", DELETE_ACCEPT);
+        Ui_ThemeStyle(Button(confirmation, 67, 85, 100, "Отмена", DELETE_CANCEL), UI_TONE_SCREEN, LV_PART_MAIN);
+        Ui_ThemeStyle(Button(confirmation, 180, 85, 104, "Удалить", DELETE_ACCEPT), UI_TONE_STATUS, LV_PART_MAIN);
     }
     MessageHistory_Leave();
     pair_state = -1;
@@ -426,16 +431,14 @@ static void RefreshRow(Row_t *row, const MessageArchiveEntry_t *entry)
 
 void MessageHistory_Pair(MessagePairState_t pair)
 {
-    if (event_result_visible && lv_tick_elaps(event_at) >= 1800) {
-        event_result_visible = false;
-        Ui_Text(&new_label, "Новое");
-    }
-    if (pair_state == pair)
+    bool result_expired = event_result_visible && lv_tick_elaps(event_at) >= 1800;
+    if (pair_state == pair && !result_expired)
         return;
+    event_result_visible = false;
     pair_state = pair;
     bool can_revoke = CanRevoke();
     lv_obj_set_width(pair_label.object, can_revoke ? 138 : 216);
-    lv_obj_align(pair_label.object, LV_ALIGN_TOP_MID, can_revoke ? -54 : 0, 52);
+    lv_obj_align(pair_label.object, LV_ALIGN_TOP_MID, can_revoke ? -54 : 0, 50);
     const char *label = "Без пары";
     switch (pair) {
     case MESSAGE_PAIR_UNAVAILABLE: label = "Проверяем связь"; break;
@@ -455,7 +458,7 @@ void MessageHistory_EventResult(bool saved)
 {
     event_at = lv_tick_get();
     event_result_visible = true;
-    Ui_Text(&new_label, "%s", saved ? "В очереди" : "Ошибка");
+    Ui_Text(&pair_label, "%s", saved ? "В очереди" : "Не ушло");
 }
 
 void MessageHistory_Show(uint64_t before, const MessageArchiveEntry_t *entries, size_t count,

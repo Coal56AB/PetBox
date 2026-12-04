@@ -4,15 +4,13 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { LEVEL_SAMPLES = 33, NOISE_BAR_WIDTH = 106 };
+enum { LEVEL_SAMPLES = 33, NOISE_BAR_WIDTH = 106, SETTINGS_ARC_DEG = 70 };
 static unsigned timer_seconds, timer_degrees;
 static bool timer_has_duration;
 static bool timer_running;
 static uint8_t levels[LEVEL_SAMPLES]; // Уровень от старого к новому, проценты
 static bool record_red;
 static int64_t last_sample_ms;
-static unsigned disc_phase, disc_volume;
-static bool spinning;
 static unsigned scale_degrees, scale_field;
 static unsigned noise_width; // Заполненная часть шкалы микрофона, пиксели
 static bool noise_visible, noise_above_gate;
@@ -146,57 +144,16 @@ void RecorderArt_Update(lv_obj_t *screen, unsigned level, bool active, bool reco
         RefreshArea(screen, 66, 82, 298, 164);
 }
 
-/* Дорожки и этикетка пластинки движутся только во время музыки */
-static void DrawPlayer(lv_event_t *event)
-{
-    Surface_t s = Surface(event);
-    if (!lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1)) {
-        UiTone_t tone = spinning ? UI_TONE_ACCENT : UI_TONE_LINE;
-        Stroke(s, 166, 153, 166, 94, 7, tone);
-        Stroke(s, 166, 94, 215, 80, 8, tone);
-        Stroke(s, 215, 80, 215, 139, 7, tone);
-        Panel(s, 137, 145, 33, 22, 11, tone);
-        Panel(s, 186, 131, 33, 22, 11, tone);
-        return;
-    }
-    Panel(s, 62, 70, 236, 111, 32, UI_TONE_CARD);
-    Panel(s, 96, 74, 104, 104, 52, UI_TONE_SCREEN);
-    for (int r = 30; r <= 47; r += 6) {
-        Arc(s, 148, 126, r, 2, 0, 359, UI_TONE_CARD);
-        Arc(s, 148, 126, r, 2, disc_phase + 195, 40, UI_TONE_LINE);
-    }
-    Panel(s, 128, 106, 40, 40, 20, UI_TONE_MUTED);
-    int angle = (int)disc_phase;
-    int x = 148 + lv_trigo_cos(angle) * 12 / 32768, y = 126 + lv_trigo_sin(angle) * 12 / 32768;
-    Panel(s, x - 2, y - 2, 4, 4, 2, UI_TONE_SCREEN);
-    Panel(s, 145, 123, 6, 6, 3, UI_TONE_SCREEN);
-    int tip_x = spinning ? 181 : 208;
-    Stroke(s, 224, 90, 217, 132, 4, UI_TONE_TEXT);
-    Stroke(s, 217, 132, tip_x, 146, 4, UI_TONE_TEXT);
-    Panel(s, tip_x - 5, 143, 10, 7, 2, UI_TONE_ACCENT);
-    Panel(s, 217, 83, 14, 14, 7, UI_TONE_LINE);
-    for (int i = 0; i < 10; ++i)
-        Panel(s, 255, 148 - 6 * i, 14, 3, 1, disc_volume > (unsigned)i * 10 ? UI_TONE_ACCENT : UI_TONE_LINE);
-}
-
-void PlayerArt_Update(lv_obj_t *screen, bool playing, unsigned volume, int64_t now_ms)
-{
-    unsigned phase = playing && lv_obj_has_state(screen, LV_STATE_USER_1) ? (unsigned)(now_ms / 120 % 60) * 6 : disc_phase;
-    if (phase != disc_phase || spinning != playing || disc_volume != volume)
-        RefreshArea(screen, 95, 72, 275, 179);
-    spinning = playing;
-    disc_phase = phase;
-    disc_volume = volume;
-}
-
 /* Дуга соответствует диапазону параметра, нижние точки отмечают его место в списке */
 static void DrawSettings(lv_event_t *event)
 {
     Surface_t s = Surface(event);
     if (!lv_obj_has_state(lv_event_get_target(event), LV_STATE_USER_1))
         return;
-    Arc(s, 180, 154, 94, 6, 235, 70, UI_TONE_CARD);
-    Arc(s, 180, 154, 94, 6, 235, scale_degrees, UI_TONE_ACCENT);
+    if (scale_degrees <= SETTINGS_ARC_DEG) {
+        Arc(s, 180, 154, 94, 6, 235, SETTINGS_ARC_DEG, UI_TONE_CARD);
+        Arc(s, 180, 154, 94, 6, 235, scale_degrees, UI_TONE_ACCENT);
+    }
     if (noise_visible) {
         int x = 180 - NOISE_BAR_WIDTH / 2;
         Panel(s, x, 193, NOISE_BAR_WIDTH, 5, 2, UI_TONE_CARD);
@@ -214,7 +171,10 @@ static void DrawSettings(lv_event_t *event)
 void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value, unsigned noise, unsigned gate)
 {
     unsigned low = Setting_Min(field), high = Setting_Max(field);
-    unsigned degrees = (LV_CLAMP(low, value, high) - low) * 70 / (high - low);
+    /* Для переключателей достаточно подписи выбранного режима. */
+    unsigned degrees = SETTINGS_ARC_DEG + 1;
+    if (field == SET_LIGHT || field == SET_VOLUME || field == SET_SENSE)
+        degrees = (LV_CLAMP(low, value, high) - low) * SETTINGS_ARC_DEG / (high - low);
     if (scale_degrees != degrees)
         RefreshArea(screen, 121, 57, 239, 81);
     if (scale_field != (unsigned)field) {
@@ -283,9 +243,9 @@ static void DrawDevice(lv_event_t *event)
     UiTone_t fill_tone = battery_charge <= 15 ? UI_TONE_STATUS : UI_TONE_ACCENT;
     if (fill)
         Panel(s, inner.x1, inner.y1, fill, height - 12, detailed ? 4 : 7, fill_tone);
-    DrawBatteryVoltage(s, screen, &inner, fill, fill_tone);
     if (!detailed)
         return;
+    DrawBatteryVoltage(s, screen, &inner, fill, fill_tone);
     /* Тон по виду памяти. Подписи обозначают сами пулы. */
     static const UiTone_t tones[MEMORY_COUNT] = {UI_TONE_ACCENT, UI_TONE_TEXT, UI_TONE_MUTED};
     for (unsigned i = 0; i < MEMORY_COUNT; ++i) {
@@ -311,6 +271,6 @@ void DeviceArt_Update(lv_obj_t *screen, int charge, int voltage_mv, const unsign
 void UtilityArt_Attach(lv_obj_t *screen, UtilityArt_t kind)
 {
     static const lv_event_cb_t draw[] = { [ART_TIMER] = DrawTimer, [ART_RECORDER] = DrawRecorder,
-        [ART_PLAYER] = DrawPlayer, [ART_SETTINGS] = DrawSettings, [ART_DEVICE] = DrawDevice };
+        [ART_SETTINGS] = DrawSettings, [ART_DEVICE] = DrawDevice };
     lv_obj_add_event_cb(screen, draw[kind], LV_EVENT_DRAW_MAIN_END, NULL);
 }

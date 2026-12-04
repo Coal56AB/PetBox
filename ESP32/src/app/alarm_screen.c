@@ -112,8 +112,10 @@ void AlarmScreen_Build(lv_obj_t *screen, App_t *app, void (*close)(void))
     EditorButton(screen, 96, 86, 62, "<", ALARM_PREVIOUS);
     EditorButton(screen, 264, 86, 62, ">", ALARM_NEXT);
     time_label.object = Ui_Label(screen, 133, 100, "");
+    lv_obj_set_x(time_label.object, -53);
     volume_label.object = Ui_Label(screen, 133, 120, "");
-    lv_obj_set_x(volume_label.object, 94);
+    lv_obj_set_x(volume_label.object, 54);
+    Ui_ThemeStyle(volume_label.object, UI_TONE_MUTED, LV_PART_MAIN);
     EditorButton(screen, 77, 171, 53, "-", ALARM_MINUS);
     field_label.object = EditorButton(screen, 180, 171, 133, "", ALARM_FIELD);
     EditorButton(screen, 283, 171, 53, "+", ALARM_PLUS);
@@ -126,7 +128,8 @@ void AlarmScreen_Build(lv_obj_t *screen, App_t *app, void (*close)(void))
     }
     repeat_label.object = Ui_Label(screen, 262, 200, "");
     enabled_label.object = EditorButton(screen, 125, 304, 100, "", ALARM_ENABLE);
-    EditorButton(screen, 235, 304, 100, "Готово", ALARM_SAVE);
+    lv_obj_t *done = EditorButton(screen, 235, 304, 100, "Готово", ALARM_SAVE);
+    Ui_ThemeStyle(lv_obj_get_parent(done), UI_TONE_ACCENT, LV_PART_MAIN);
 }
 
 void AlarmScreen_Open(void)

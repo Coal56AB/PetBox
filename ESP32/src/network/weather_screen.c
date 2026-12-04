@@ -280,7 +280,8 @@ void WeatherScreen_Build(lv_obj_t *screen)
         CoordinateButton(283, y, "+", (int)(axis + 1));
     }
     editor_message.object = Ui_Label(editor_panel, 244, 270, "");
-    WeatherButton(editor_panel, 180, 285, 142, "Готово", WEATHER_SAVE_LOCATION);
+    lv_obj_t *done = WeatherButton(editor_panel, 180, 285, 142, "Готово", WEATHER_SAVE_LOCATION);
+    Ui_ThemeStyle(done, UI_TONE_ACCENT, LV_PART_MAIN);
     SetEditing(false);
 }
 

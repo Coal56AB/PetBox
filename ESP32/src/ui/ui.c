@@ -113,15 +113,14 @@ static lv_obj_t *recorder_archive, *recorder_speech; // Ссылки дикто�
 #endif
 static bool device_expanded;
 static bool device_has_personal;
-static TransportButton_t timer_control, player_control, player_stop, record_control, replay_control;
+static TransportButton_t timer_control, player_control, record_control, replay_control;
 static Label_t timer_mode;
 static lv_obj_t *timer_minus, *timer_plus;
 static enum { TIMER_COUNTDOWN, TIMER_STOPWATCH, TIMER_POMODORO, TIMER_MODE_COUNT } timer_view;
 static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по MemoryKind_t
-static lv_obj_t *device_details, *device_backup, *device_personal, *volume_minus, *volume_plus;
+static lv_obj_t *device_details, *device_backup, *device_personal;
 static lv_obj_t *player_previous, *player_next, *player_list;
 static lv_obj_t *player_seek_back, *player_seek_forward;
-static Label_t player_index;
 static unsigned track_first; // Первый номер страницы от 1
 static unsigned track_shown; // Первый номер страницы, видимой на экране
 static bool track_page_requested; // Запрос принят аудиозадачей
@@ -187,6 +186,8 @@ static void ChangeUtilityPrefs(Action_t action)
     if (prefs_owner == PLAYER) {
         if (action == LESS || action == MORE)
             App_Adjust(app, SET_VOLUME, action == LESS ? -5 : 5);
+        else if (app->audio.music_seekable && (action == SEEK_BACK || action == SEEK_FORWARD))
+            App_SeekMusic(app, action == SEEK_BACK ? -10 : 10);
     }
     else if (prefs_owner == CLOCK && action != ACTION) {
         if (action == CLOCK_WEATHER_LOCATION) {
@@ -321,14 +322,8 @@ static void Click(lv_event_t *event)
     else if (page == PLAYER) {
         if (action == ACTION)
             App_Audio(app, AUDIO_MUSIC_TOGGLE);
-        else if (action == SECONDARY)
-            App_Audio(app, AUDIO_MUSIC_STOP);
         else if (action == NEXT || action == PREVIOUS)
             App_Audio(app, action == NEXT ? AUDIO_NEXT : AUDIO_PREVIOUS);
-        else if (action == SEEK_BACK || action == SEEK_FORWARD)
-            App_SeekMusic(app, action == SEEK_BACK ? -10 : 10);
-        else
-            App_Adjust(app, SET_VOLUME, step * 5);
     }
     else if (page == RECORDER) {
         if (action == ACTION)
@@ -814,7 +809,7 @@ static void Build(Page_t id)
             DeleteHistoryEntry, MessageService_SetConsent, SendHistoryEvent);
         return;
     }
-    static const char *const titles[] = { [TIMER] = "Таймер", [RECORDER] = "Диктофон", [PLAYER] = "Музыка",
+    static const char *const titles[] = { [TIMER] = "Таймер", [RECORDER] = "Диктофон",
         [SETTINGS] = "Настройки", [CONNECTIONS] = "Связь", [EDITOR] = "Дата и время", [DIAGNOSTICS] = "Устройство" };
     if (id == GAME_LIST) {
         GameList_Build(view->root);
@@ -847,6 +842,8 @@ static void Build(Page_t id)
         prefs_value.object = Ui_Label(view->root, 139, 120, "");
         prefs_minus = lv_obj_get_parent(Button(view, 93, 139, 48, "-", LESS));
         prefs_plus = lv_obj_get_parent(Button(view, 267, 139, 48, "+", MORE));
+        player_seek_back = lv_obj_get_parent(Button(view, 115, 230, 100, "-10 с", SEEK_BACK));
+        player_seek_forward = lv_obj_get_parent(Button(view, 245, 230, 100, "+10 с", SEEK_FORWARD));
         prefs_volume = lv_bar_create(view->root);
         lv_obj_remove_style_all(prefs_volume);
         lv_obj_set_size(prefs_volume, 128, 7);
@@ -863,6 +860,7 @@ static void Build(Page_t id)
         lv_obj_set_y(lv_obj_get_parent(clock_transition.object), 244);
         clock_location = lv_obj_get_parent(Button(view, 126, 306, 98, "Место", CLOCK_WEATHER_LOCATION));
         prefs_done = lv_obj_get_parent(Button(view, 180, 306, 98, "Готово", SECONDARY));
+        Ui_ThemeStyle(prefs_done, UI_TONE_ACCENT, LV_PART_MAIN);
         return;
     }
     if (id == NETWORK_PAGE) {
@@ -937,11 +935,12 @@ static void Build(Page_t id)
         timer_plus = lv_obj_get_parent(Button(view, 283, 233, 54, "+", MORE));
         view->action.object = Button(view, 180, 233, 128, "Старт", ACTION);
         Ui_TransportAttach(&timer_control, view->action.object, TRANSPORT_PLAY);
+        Ui_ThemeStyle(timer_control.button, UI_TONE_ACCENT, LV_PART_MAIN);
         Button(view, 113, 282, 98, "Сброс", SECONDARY);
         timer_mode.object = Button(view, 234, 282, 136, "Секундомер", TIMER_MODE);
         return;
     }
-    lv_obj_t *title = Ui_Label(view->root, id == PLAYER || id == RECORDER ? 50 : 40,
+    lv_obj_t *title = id == PLAYER ? NULL : Ui_Label(view->root, id == RECORDER ? 50 : 40,
         id == RECORDER ? 150 : 210, titles[id]);
     if (id == RECORDER) {
         UtilityArt_Attach(view->root, ART_RECORDER);
@@ -949,6 +948,8 @@ static void Build(Page_t id)
         view->detail.object = Ui_Label(view->root, 217, 300, "");
         view->action.object = Button(view, 180, 255, 180, "Запись", ACTION);
         Ui_TransportAttach(&record_control, view->action.object, TRANSPORT_RECORD);
+        Ui_ThemeStyle(record_control.button, UI_TONE_ACCENT, LV_PART_MAIN);
+        Ui_ThemeStyle(record_control.button, UI_TONE_STATUS, LV_STATE_CHECKED);
         replay_action.object = Button(view, 125, 302, 110, "Прослушка", SECONDARY);
         Ui_TransportAttach(&replay_control, replay_action.object, TRANSPORT_PLAY);
         lv_obj_t *archive = Button(view, 242, 302, 94, "Записи", GO_RECORDINGS);
@@ -961,24 +962,24 @@ static void Build(Page_t id)
 #endif
     }
     else if (id == PLAYER) {
-        UtilityArt_Attach(view->root, ART_PLAYER);
-        view->value.object = Ui_Label(view->root, 198, 280, "");
-        lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_SCROLL_CIRCULAR);
-        view->detail.object = Ui_Label(view->root, 226, 270, "");
-        volume_minus = lv_obj_get_parent(Button(view, 78, 261, 52, "-", LESS));
-        volume_plus = lv_obj_get_parent(Button(view, 282, 261, 52, "+", MORE));
-        view->action.object = Button(view, 144, 261, 64, "", ACTION);
+        view->value.object = Ui_Label(view->root, 66, 244, "");
+        lv_obj_set_height(view->value.object, 28);
+        lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_DOT);
+        view->detail.object = Ui_Label(view->root, 102, 244, "");
+        Ui_ThemeStyle(view->detail.object, UI_TONE_MUTED, LV_PART_MAIN);
+        lv_obj_t *note = Ui_Label(view->root, 151, 92, LV_SYMBOL_AUDIO);
+        lv_obj_set_style_text_font(note, &lv_font_montserrat_48, LV_PART_MAIN);
+        lv_obj_set_y(note, 151 - lv_font_montserrat_48.line_height / 2);
+        Ui_ThemeStyle(note, UI_TONE_MUTED, LV_PART_MAIN);
+        view->action.object = Button(view, 180, 214, 88, "", ACTION);
         Ui_TransportAttach(&player_control, view->action.object, TRANSPORT_PLAY);
-        lv_obj_t *stop = Button(view, 216, 261, 64, "", SECONDARY);
-        Ui_TransportAttach(&player_stop, stop, TRANSPORT_STOP);
-        player_previous = lv_obj_get_parent(Button(view, 106, 307, 54, "<", PREVIOUS));
-        player_next = lv_obj_get_parent(Button(view, 254, 307, 54, ">", NEXT));
-        player_list = lv_obj_get_parent(Button(view, 180, 307, 84, "Список", GO_TRACKS));
-        player_index.object = Ui_Label(view->root, 342, 70, "");
-        player_seek_back = lv_obj_get_parent(Button(view, 105, 53, 64, "-10с", SEEK_BACK));
-        player_seek_forward = lv_obj_get_parent(Button(view, 255, 53, 64, "+10с", SEEK_FORWARD));
-        lv_obj_set_height(player_seek_back, 36);
-        lv_obj_set_height(player_seek_forward, 36);
+        Ui_ThemeStyle(player_control.button, UI_TONE_ACCENT, LV_PART_MAIN);
+        Ui_ThemeStyle(player_control.button, UI_TONE_ACCENT, LV_STATE_CHECKED);
+        lv_obj_set_y(player_control.button, 182);
+        lv_obj_set_height(player_control.button, 64);
+        player_previous = lv_obj_get_parent(Button(view, 90, 214, 58, "|<", PREVIOUS));
+        player_next = lv_obj_get_parent(Button(view, 270, 214, 58, ">|", NEXT));
+        player_list = lv_obj_get_parent(Button(view, 180, 281, 100, "Треки", GO_TRACKS));
     }
     else if (id == SETTINGS) {
         UtilityArt_Attach(view->root, ART_SETTINGS);
@@ -1001,7 +1002,7 @@ static void Build(Page_t id)
         Button(view, 247, 221, 110, "Далее", NEXT);
         Button(view, 99, 269, 108, "Палитра", GO_PALETTE);
         Button(view, 237, 269, 154, "Откуда звук", GO_LOCATOR);
-        lv_obj_t *device = Button(view, 180, 335, 134, "Устройство", GO_DEVICE);
+        lv_obj_t *device = Button(view, 180, 329, 134, "Устройство", GO_DEVICE);
         lv_obj_set_height(lv_obj_get_parent(device), 30);
     }
     else if (id == CONNECTIONS) {
@@ -1039,7 +1040,8 @@ static void Build(Page_t id)
         clock_minus = lv_obj_get_parent(Button(view, 81, 197, 58, "-", LESS));
         clock_plus = lv_obj_get_parent(Button(view, 279, 197, 58, "+", MORE));
         Button(view, 180, 197, 124, "Поле", NEXT);
-        Button(view, 180, 251, 175, "Готово", ACTION);
+        lv_obj_t *done = Button(view, 180, 251, 175, "Готово", ACTION);
+        Ui_ThemeStyle(lv_obj_get_parent(done), UI_TONE_ACCENT, LV_PART_MAIN);
         clock_auto_button = lv_obj_get_parent(Button(view, 180, 300, 150, "Автовремя", CLOCK_AUTO));
         clock_city_button = lv_obj_get_parent(Button(view, 106, 146, 132, "По городу", CLOCK_ZONE_CITY));
         clock_manual_button = lv_obj_get_parent(Button(view, 254, 146, 132, "Вручную", CLOCK_ZONE_MANUAL));
@@ -1060,7 +1062,7 @@ static void Visible(lv_obj_t *object, bool visible)
 static void RefreshUtilityPrefs(void)
 {
     static const char *const titles[] = {
-        [CLOCK] = "Часы", [TIMER] = "Таймер", [RECORDER] = "Диктофон", [PLAYER] = "Музыка",
+        [CLOCK] = "Часы", [TIMER] = "Таймер", [RECORDER] = "Диктофон", [PLAYER] = "Параметры музыки",
         [WEATHER_PAGE] = "Погода", [CONNECTIONS] = "Связь"
     };
     static const char *const modes[] = { "Отсчет", "Секундомер", "Помодоро" };
@@ -1083,6 +1085,8 @@ static void RefreshUtilityPrefs(void)
     Visible(prefs_minus, prefs_owner == PLAYER);
     Visible(prefs_plus, prefs_owner == PLAYER);
     Visible(prefs_volume, prefs_owner == PLAYER);
+    Visible(player_seek_back, prefs_owner == PLAYER && app->audio.music_seekable);
+    Visible(player_seek_forward, prefs_owner == PLAYER && app->audio.music_seekable);
     lv_obj_set_style_text_font(prefs_primary.object, prefs_owner == CLOCK ? &lv_font_montserrat_48 : &petbox_font, 0);
     if (prefs_owner == TIMER || prefs_owner == WEATHER_PAGE)
         lv_obj_align(prefs_primary.object, LV_ALIGN_LEFT_MID, 59, 0);
@@ -1141,12 +1145,6 @@ static void ApplyUtilityStyle(Page_t id)
         lv_obj_set_pos(clock_alarm_button, 182, detailed ? 232 : 257);
         Visible(clock_power.object, detailed);
     }
-    else if (id == PLAYER) {
-        lv_obj_set_y(view->value.object, detailed ? 185 : 181);
-        lv_obj_set_pos(volume_minus, detailed ? 52 : 39, detailed ? 240 : 205);
-        lv_obj_set_pos(volume_plus, detailed ? 256 : 269, detailed ? 240 : 205);
-    }
-
 
     if (id == DIAGNOSTICS) {
         for (unsigned group = 0; group < MEMORY_COUNT; ++group) {
@@ -1154,6 +1152,7 @@ static void ApplyUtilityStyle(Page_t id)
             Visible(free_memory[group].object, show_details);
         }
         Visible(lv_obj_get_parent(view->action.object), show_details);
+        Visible(device_version.object, show_details);
         lv_obj_t *details = lv_obj_get_parent(device_details);
         lv_obj_t *backup = lv_obj_get_parent(device_backup);
         device_has_personal = PersonalAvailable();
@@ -1275,7 +1274,7 @@ static void BuildPalette(View_t *view)
         lv_obj_set_height(role_buttons[role], 34);
 
     PalettePicker_Build(view->root);
-    lv_obj_set_height(lv_obj_get_parent(Button(view, 180, 312, 140, "Исходная", PALETTE_RESET)), 36);
+    lv_obj_set_height(lv_obj_get_parent(Button(view, 180, 312, 160, "Сброс цветов", PALETTE_RESET)), 36);
 }
 
 void Ui_Init(App_t *device)
@@ -1628,14 +1627,10 @@ static void Refresh(View_t *view, int64_t now)
         TimerArt_Update(view->root, seconds, app->duration_min, app->running);
         if (app->finished)
             Ui_Text(&view->detail, "Время вышло");
-        else if (!app->settings.values[SET_DETAIL] && (app->running || seconds == app->duration_min * 60u))
+        else if (app->running || seconds == app->duration_min * 60u)
             Ui_Text(&view->detail, "");
-        else if (app->running)
-            Ui_Text(&view->detail, "Идет отсчет");
-        else if (seconds < app->duration_min * 60u)
-            Ui_Text(&view->detail, "На паузе");
         else
-            Ui_Text(&view->detail, "Длительность %u мин", app->duration_min);
+            Ui_Text(&view->detail, "На паузе");
         Ui_TransportUpdate(&timer_control, app->running ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
         Ui_Text(&view->action, "%s", app->running ? "Пауза" : "Старт");
         break;
@@ -1645,15 +1640,7 @@ static void Refresh(View_t *view, int64_t now)
         Visible(player_previous, several);
         Visible(player_next, several);
         Visible(player_list, app->audio.ready);
-        Visible(player_seek_back, app->audio.music_seekable);
-        Visible(player_seek_forward, app->audio.music_seekable);
-        if (several)
-            Ui_Text(&player_index, "%u/%u", app->audio.track_number, app->audio.track_total);
-        else
-            Ui_Text(&player_index, "");
-        PlayerArt_Update(view->root, app->audio.mode == AUDIO_MUSIC && !app->audio.music_buffering && !app->audio.music_seeking,
-            app->settings.values[SET_VOLUME], App_Now());
-        Ui_Text(&view->value, "%s", app->audio.title);
+        Ui_Text(&view->value, "%s", *app->audio.title ? app->audio.title : "Нет трека");
         if (app->audio.error)
             Ui_Text(&view->detail, "Ошибка");
         else if (!app->audio.ready)
@@ -1663,11 +1650,19 @@ static void Refresh(View_t *view, int64_t now)
         else if (app->audio.music_buffering)
             Ui_Text(&view->detail, "Ожидание");
         else
-            Ui_Text(&view->detail, "%s%u%%", app->audio.music_paused ? "Пауза  " : "", app->settings.values[SET_VOLUME]);
+            Ui_Text(&view->detail, "");
         Ui_TransportUpdate(&player_control, app->audio.mode == AUDIO_MUSIC ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
         break;
     }
-    case RECORDER:
+    case RECORDER: {
+        bool recording = app->audio.mode == AUDIO_RECORD;
+        bool replaying = app->audio.mode == AUDIO_REPLAY;
+        bool has_recording = app->audio.saved;
+        lv_obj_t *replay = lv_obj_get_parent(replay_action.object);
+        if (replaying || (has_recording && !recording && app->audio.ready))
+            lv_obj_clear_state(replay, LV_STATE_DISABLED);
+        else
+            lv_obj_add_state(replay, LV_STATE_DISABLED);
 #ifdef PETBOX_FACE_GIFT
         Visible(recorder_speech, app->audio.speech_gateway);
         lv_obj_set_x(lv_obj_get_parent(replay_action.object), app->audio.speech_gateway ? 62 : 70);
@@ -1681,13 +1676,15 @@ static void Refresh(View_t *view, int64_t now)
         Ui_TransportUpdate(&replay_control, app->audio.mode == AUDIO_REPLAY ? TRANSPORT_STOP : TRANSPORT_PLAY);
         Ui_TransportUpdate(&record_control, app->audio.mode == AUDIO_RECORD ? TRANSPORT_STOP : TRANSPORT_RECORD);
         Ui_Text(&replay_action, "%s", app->audio.mode == AUDIO_REPLAY ? "Стоп" : "Прослушка");
-        Ui_Text(&view->value, "%s  %u:%02u", app->audio.mode == AUDIO_RECORD ? "Запись" :
-            app->audio.mode == AUDIO_REPLAY ? "Прослушка" : "Длительность",
-            app->audio.recorded_ms / 60000, app->audio.recorded_ms / 1000 % 60);
+        if (recording || replaying || has_recording)
+            Ui_Text(&view->value, "%u:%02u", app->audio.recorded_ms / 60000, app->audio.recorded_ms / 1000 % 60);
+        else
+            Ui_Text(&view->value, "");
         Ui_Text(&view->detail, "%s", app->audio.error ? "Ошибка записи или чтения" :
             !app->audio.ready ? "Звук недоступен" : app->audio.card ? "Карта SD" : "Память до 30 с");
         Ui_Text(&view->action, "%s", app->audio.mode == AUDIO_RECORD ? "Стоп" : "Запись");
         break;
+    }
     case SETTINGS:
         Ui_Text(&settings_title, "%s", app->sensors.storage_error ? "Не сохранено" : "Настройки");
         if (app->sensors.storage_error)
@@ -1756,14 +1753,15 @@ static void Refresh(View_t *view, int64_t now)
             Ui_Text(&view->value, "%d%%", app->sensors.battery.percent);
         else
             Ui_Text(&view->value, "%s", app->sensors.battery.mode == BAT_USB_ONLY ? "USB" : "—");
-        Ui_Text(&view->detail, "SD %s    Чип %s C", app->audio.card ? "есть" : "нет", temperature);
         Ui_Text(&device_version, "ПО %s", esp_app_get_description()->version);
         if (!lv_obj_has_state(view->root, LV_STATE_USER_1)) {
+            Ui_Text(&view->detail, "Карта SD %s", app->audio.card ? "подключена" : "не вставлена");
             const unsigned hidden_memory[MEMORY_COUNT] = {0};
             DeviceArt_Update(view->root, app->sensors.battery.mode == BAT_CONNECTED ? app->sensors.battery.percent : -1, app->sensors.battery_mv,
                 hidden_memory);
             break;
         }
+        Ui_Text(&view->detail, "SD %s    Чип %s C", app->audio.card ? "есть" : "нет", temperature);
         static const unsigned caps[MEMORY_COUNT] = {MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT,
             MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA, MALLOC_CAP_SPIRAM};
         unsigned percent[MEMORY_COUNT];
@@ -2014,6 +2012,9 @@ void Ui_Update(void)
     }
     else if (page == TRACKS_PAGE)
         RefreshTracks();
+    else if (page == UTILITY_PREFS && prefs_owner == PLAYER &&
+        lv_obj_has_flag(player_seek_back, LV_OBJ_FLAG_HIDDEN) == app->audio.music_seekable)
+        RefreshUtilityPrefs();
     else if (page == BACKUP_PAGE)
         SettingsBackupScreen_Show(app->backup_status, app->audio.card);
     else if (page == PERSONAL_PAGE) {

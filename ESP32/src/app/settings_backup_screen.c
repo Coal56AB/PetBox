@@ -80,14 +80,13 @@ void SettingsBackupScreen_Build(lv_obj_t *root, bool (*input_allowed)(void),
     lv_obj_add_event_cb(card, DrawCard, LV_EVENT_DRAW_MAIN, NULL);
     caption.object = Ui_Label(root, 193, 230, "");
     restart_label.object = Ui_Label(root, 207, 220, "С перезапуском");
-    save_button = lv_obj_get_parent(Ui_Button(root, 180, 246, 170, "Сохранить"));
+    save_button = lv_obj_get_parent(Ui_Button(root, 180, 226, 170, "Сохранить"));
     lv_obj_add_event_cb(save_button, Save, LV_EVENT_CLICKED, NULL);
-    restore_label.object = Ui_Button(root, 180, 298, 184, "");
+    restore_label.object = Ui_Button(root, 180, 274, 184, "");
     restore_button = lv_obj_get_parent(restore_label.object);
     lv_obj_add_event_cb(restore_button, Restore, LV_EVENT_CLICKED, NULL);
-    reset_button = lv_obj_get_parent(Ui_Button(root, 180, 335, 120, "Сброс"));
-    lv_obj_set_y(reset_button, 321);
-    lv_obj_set_height(reset_button, 28);
+    reset_button = lv_obj_get_parent(Ui_Button(root, 180, 321, 120, "Сброс"));
+    lv_obj_set_height(reset_button, 36);
     lv_obj_add_event_cb(reset_button, PrepareReset, LV_EVENT_CLICKED, NULL);
     cancel_button = lv_obj_get_parent(Ui_Button(root, 180, 298, 144, "Отмена"));
     lv_obj_add_event_cb(cancel_button, Cancel, LV_EVENT_CLICKED, NULL);
@@ -109,7 +108,7 @@ void SettingsBackupScreen_Show(SettingsBackupStatus_t status, bool card)
     Ui_Text(&caption, "%s", labels[shown]);
     bool reset_ready = shown == BACKUP_RESET_READY;
     bool two_lines = shown == BACKUP_BROWSER_FOUND || reset_ready;
-    lv_obj_set_y(caption.object, (two_lines ? 180 : 193) - 13);
+    lv_obj_set_y(caption.object, (shown == BACKUP_FOUND ? 193 : 180) - 13);
     if (two_lines)
         lv_obj_clear_flag(restart_label.object, LV_OBJ_FLAG_HIDDEN);
     else
@@ -123,15 +122,17 @@ void SettingsBackupScreen_Show(SettingsBackupStatus_t status, bool card)
         lv_obj_add_flag(save_button, LV_OBJ_FLAG_HIDDEN);
     if (!busy && (card || found)) {
         Ui_Text(&restore_label, "%s", reset_ready ? "Сброс" : found ? "Применить" : "Восстановить");
-        lv_obj_set_y(restore_button, (found ? 246 : 298) - 21);
+        lv_obj_set_y(restore_button, (found ? 246 : 274) - 21);
         lv_obj_clear_flag(restore_button, LV_OBJ_FLAG_HIDDEN);
     }
     else
         lv_obj_add_flag(restore_button, LV_OBJ_FLAG_HIDDEN);
-    if (!busy && !found && status != BACKUP_BUSY)
+    if (!busy && !found && status != BACKUP_BUSY) {
+        lv_obj_set_y(reset_button, (card ? 321 : 246) - 18);
         lv_obj_clear_flag(reset_button, LV_OBJ_FLAG_HIDDEN);
-    else
+    } else {
         lv_obj_add_flag(reset_button, LV_OBJ_FLAG_HIDDEN);
+    }
     if (reset_ready)
         lv_obj_clear_flag(cancel_button, LV_OBJ_FLAG_HIDDEN);
     else
