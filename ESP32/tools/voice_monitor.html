@@ -135,7 +135,11 @@
     const outputs = {wav: 'WAV', text: 'текст', command: 'команда', 'audio/wav': 'WAV', 'text/plain': 'текст'};
     const formatter = new Intl.DateTimeFormat('ru', {dateStyle: 'short', timeStyle: 'medium'});
     const numbers = new Intl.NumberFormat('ru', {maximumFractionDigits: 1});
-    const timings = {recognition_ms: 'Распознавание', model_ms: 'Модель', synthesis_ms: 'Озвучка', total_ms: 'Всего'};
+    const timings = {
+      upload_ms: 'Приём записи', recognition_ms: 'Распознавание', model_ms: 'Модель',
+      synthesis_ms: 'Озвучка', download_ms: 'Отправка ответа', other_ms: 'Прочее',
+      total_ms: 'Всего на шлюзе'
+    };
     let gatewayState = '';
 
     function element(tag, className = '', value = '') {
@@ -241,20 +245,42 @@
       const output = asText(event.output);
       if (transcript) bubble(row, 'Распознано', transcript, 'question');
       if (answer) bubble(row, route === 'command' ? 'Команда' : 'Ответ Подарочной версии', answer);
-      if (caption && caption !== answer) disclosure(row, 'caption', 'На экране Подарочной версии', caption);
-      if (error) bubble(row, 'Ошибка', error, 'problem');
-      if (!transcript && !answer && !error) row.append(element('p', 'meta', 'Запись без текста'));
+      if ((output === 'text' || output === 'text/plain') && caption && caption !== answer)
+        disclosure(row, 'caption', 'На экране Подарочной версии', caption);
+      if (event.interrupted) {
+        const phase = {
+          upload: 'Соединение прервалось при приёме записи.',
+          download: 'Соединение прервалось при отправке ответа.'
+        }[event.interrupted_phase];
+        bubble(row, 'Передача прервана', phase ?? 'Соединение закрыто до завершения запроса.', 'problem');
+      } else if (error) {
+        bubble(row, 'Ошибка', error, 'problem');
+      }
+      if (!transcript && !answer && !error && !event.interrupted)
+        row.append(element('p', 'meta', 'Запись без текста'));
+      const requestBytes = Number.isFinite(event.request_bytes) ? `Запись: ${numbers.format(event.request_bytes)} Б` : '';
+      let responseBytes = '';
+      if (Number.isFinite(event.response_bytes))
+        responseBytes = `Ответ: ${numbers.format(event.response_bytes)} Б`;
+      else if (Number.isFinite(event.response_expected_bytes))
+        responseBytes = `Планируемый ответ: ${numbers.format(event.response_expected_bytes)} Б`;
       const meta = [
         routes[route] ?? route,
         output ? `Выход: ${outputs[output] ?? output}` : '',
         event.response_status ? `HTTP ${event.response_status}` : '',
-        Number.isFinite(event.request_bytes) ? `${numbers.format(event.request_bytes)} Б` : ''
+        requestBytes,
+        responseBytes
       ].filter(Boolean);
       if (meta.length) row.append(element('p', 'meta', meta.join(' · ')));
       const measurements = Object.entries(timings)
         .filter(([key]) => Number.isFinite(event.timings?.[key]))
         .map(([key, label]) => `${label}: ${numbers.format(event.timings[key])} мс`);
-      if (measurements.length) row.append(element('p', 'meta', measurements.join(' · ')));
+      if (measurements.length) {
+        const elapsed = element('p', 'meta', measurements.join(' · '));
+        elapsed.title = 'От HTTP-заголовков запроса до отправки ответа сокету. '
+          + 'Подключение, TLS и воспроизведение на PetBox не входят.';
+        row.append(elapsed);
+      }
       if (asText(event.prompt) && (!Array.isArray(event.prompt) || event.prompt.length))
         disclosure(row, 'prompt', 'Что отправлено модели', event.prompt);
       if (raw && raw !== answer)

@@ -309,14 +309,87 @@ class VoiceGatewayTest(unittest.TestCase):
                 self.handler.body.assert_not_called()
 
     def test_reply_encodes_conversation_header_only_when_present(self):
-        wire = SimpleNamespace(send_response=Mock(), send_header=Mock(), end_headers=Mock(),
-                               wfile=SimpleNamespace(write=Mock()))
+        wire = self.handler
+        wire.send_response = Mock()
+        wire.send_header = Mock()
+        wire.end_headers = Mock()
+        wire.wfile = SimpleNamespace(write=Mock(), flush=Mock())
         gateway.SpeechHandler.reply(wire, b"ANSWER test", "text/plain", "message")
         self.assertNotIn(gateway.CONVERSATION_HEADER,
                          [entry[0][0] for entry in wire.send_header.call_args_list])
         token = "b" * 32
         gateway.SpeechHandler.reply(wire, self.wav, "audio/wav", "wish", b"ANSWER test", token)
         wire.send_header.assert_any_call(gateway.CONVERSATION_HEADER, token)
+        self.assertEqual(wire.wfile.flush.call_count, 2)
+
+    def monitor_wire(self):
+        wire = self.handler
+        wire.client_address = ("127.0.0.1", 1)
+        wire.send_response = Mock()
+        wire.send_header = Mock()
+        wire.end_headers = Mock()
+        wire.wfile = SimpleNamespace(write=Mock(), flush=Mock())
+        del wire.reply
+        monitor = gateway.VoiceMonitor(("127.0.0.1", 8443), "petbox", "vosk", (1234, "/health"))
+        wire.server.monitor = monitor
+        return wire, monitor
+
+    def test_monitor_separates_body_phases_and_sizes(self):
+        wire, monitor = self.monitor_wire()
+        now = [0]
+
+        def delayed(milliseconds, result=None):
+            def finish(*_args, **_kwargs):
+                now[0] += milliseconds
+                return result
+            return finish
+
+        wire.body.side_effect = delayed(6030, self.wav)
+        wire.send_response.side_effect = delayed(10)
+        wire.wfile.write.side_effect = delayed(20)
+        wire.wfile.flush.side_effect = delayed(30)
+        audio = self.wav + b"\0" * 17
+        with patch.object(gateway.time, "monotonic", side_effect=lambda: now[0] / 1000), \
+                patch.object(gateway, "recognize", side_effect=delayed(188, "как дела")), \
+                patch.object(gateway, "generate_answer", side_effect=delayed(609, "Хорошо.")), \
+                patch.object(gateway, "synthesize", side_effect=delayed(281, (audio, 10))), \
+                patch.object(gateway, "wav_duration", side_effect=delayed(41, 10)):
+            wire.do_POST()
+        event = monitor.events[0]
+        self.assertEqual(event["timings"], {
+            "upload_ms": 6030, "recognition_ms": 188, "model_ms": 609, "synthesis_ms": 281,
+            "download_ms": 60, "other_ms": 41, "total_ms": 7209,
+        })
+        self.assertEqual(event["request_bytes"], len(self.wav))
+        self.assertEqual(event["response_bytes"], len(audio))
+        self.assertNotIn("interrupted", event)
+        wire.wfile.flush.assert_called_once_with()
+
+    def test_monitor_reports_interrupted_download(self):
+        wire, monitor = self.monitor_wire()
+        wire.wfile.flush.side_effect = BrokenPipeError()
+        with patch.object(gateway, "recognize", return_value="включи музыку"):
+            wire.do_POST()
+        event = monitor.events[0]
+        self.assertTrue(event["interrupted"])
+        self.assertEqual(event["interrupted_phase"], "download")
+        self.assertEqual(event["request_bytes"], len(self.wav))
+        self.assertEqual(event["response_expected_bytes"], len("включи музыку".encode()))
+        self.assertNotIn("response_bytes", event)
+        self.assertIn("download_ms", event["timings"])
+        self.assertEqual(monitor.errors, 1)
+
+    def test_monitor_reports_interrupted_upload(self):
+        wire, monitor = self.monitor_wire()
+        wire.body.side_effect = gateway.RequestError(400, "incomplete_body")
+        wire.do_POST()
+        event = monitor.events[0]
+        self.assertTrue(event["interrupted"])
+        self.assertEqual(event["interrupted_phase"], "upload")
+        self.assertEqual(event["response_status"], 400)
+        self.assertNotIn("request_bytes", event)
+        self.assertIn("upload_ms", event["timings"])
+        self.assertIn("download_ms", event["timings"])
 
     def test_idle_service_discards_expired_context(self):
         clock = Mock()
@@ -363,6 +436,8 @@ class VoiceGatewayTest(unittest.TestCase):
                 system = requests[0]["messages"][0]["content"]
                 self.assertIn("сама не измеряешь", system)
                 self.assertIn("Open-Meteo", system)
+                self.assertIn("только если о них спросили или они нужны для ответа", system)
+                self.assertIn("«как дела» ответь по смыслу беседы", system)
                 self.assertIn("Санкт-Петербург, RU", system)
                 self.assertIn("09:05", system)
                 self.assertEqual(trace["prompt"], requests[0]["messages"])
