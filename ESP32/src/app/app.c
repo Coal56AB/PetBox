@@ -45,7 +45,7 @@ static bool TapLaughActive(const App_t *app, int64_t now)
 
 static Sound_t HeldVoice(const App_t *app, int64_t now)
 {
-    if (app->laugh_releasing)
+    if (!app->pet_face_visible || app->laugh_releasing)
         return SOUND_NONE;
     if (TapLaughActive(app, now))
         return SOUND_GIGGLE;

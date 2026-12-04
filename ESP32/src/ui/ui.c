@@ -1298,7 +1298,7 @@ void Ui_Init(App_t *device)
 /* Одно начало мимики и один звук на смену жеста */
 static void TouchExpression(PetMood_t mood, Sound_t sound, bool down)
 {
-    App_Contact(app, mood, sound);
+    App_Contact(app, mood, page == SPEECH_PAGE ? SOUND_NONE : sound);
     if (app->pet.mood == mood)
         app->pet.touch_expression = down ? PET_TOUCH_HELD : PET_TOUCH_BRIEF;
 }
@@ -1322,6 +1322,7 @@ void Ui_Touch(bool down, int x, int y)
     }
 #endif
     bool face = page == FACE;
+    bool wake_face = page == SPEECH_PAGE && wake_speech;
     int64_t now = App_Now();
     bool started = !touch.down && !touch.blocked && down;
     bool released = touch.down && !down;
@@ -1329,8 +1330,10 @@ void Ui_Touch(bool down, int x, int y)
         face_control_touch = true;
         return;
     }
-    EyeHit_t eye = face && down && !touch.down ? Face_EyeAt(x, y) : EYE_OUTSIDE;
-    TouchAction_t action = Gesture_Sample(&touch, face, down, x, y, eye, now);
+    // Прокрутка ответа сохраняет владение контактом до его конца.
+    bool face_touch = face || (wake_face && (touch.down ? touch.face : !SpeechScreen_AnswerAt(x, y)));
+    EyeHit_t eye = face_touch && started ? Face_EyeAt(x, y) : EYE_OUTSIDE;
+    TouchAction_t action = Gesture_Sample(&touch, face_touch, down, x, y, eye, now);
 
     if (page == PALETTE && ((down && touch.down) || released) && PaletteDrag(x, y, released))
         return;
@@ -1375,7 +1378,7 @@ void Ui_Touch(bool down, int x, int y)
         }
         return;
     }
-    if (face && (released || action == TOUCH_TRACK))
+    if (face_touch && (released || action == TOUCH_TRACK))
         App_ReleaseTouch(app, now, action == TOUCH_TRACK || now - touch.start_ms >= TOUCH_SETTLE_MS);
     if (page == GAME_PLAY) {
         if (action == TOUCH_SWIPE_RIGHT)
@@ -1414,7 +1417,7 @@ void Ui_Touch(bool down, int x, int y)
         }
         return;
     }
-    if (action == TOUCH_SWIPE_RIGHT && (page == ARCHIVE_PAGE || page == SPEECH_PAGE)) {
+    if (action == TOUCH_SWIPE_RIGHT && (page == ARCHIVE_PAGE || (page == SPEECH_PAGE && !wake_face))) {
         target = page == SPEECH_PAGE ? speech_return : RECORDER;
         return;
     }
@@ -1431,11 +1434,11 @@ void Ui_Touch(bool down, int x, int y)
         target = page == EDITOR || page == ALARMS ? CLOCK : SETTINGS;
         return;
     }
-    if (!face && action == TOUCH_SWIPE_LEFT) {
+    if (!face && !wake_face && action == TOUCH_SWIPE_LEFT) {
         target = FACE;
         return;
     }
-    if (!face) {
+    if (!face_touch) {
         if (released && IsUtility(page)) {
             int dx = x - touch.origin_x, dy = y - touch.origin_y;
             if (abs(dy) >= 55 && abs(dy) >= 2 * abs(dx) && touch.travel <= 1.4f * abs(dy))
@@ -1452,7 +1455,10 @@ void Ui_Touch(bool down, int x, int y)
     }
     switch (action) {
     case TOUCH_TAP_BURST:
-        App_TapLaugh(app);
+        if (wake_face)
+            TouchExpression(PET_GIGGLE, SOUND_NONE, false);
+        else
+            App_TapLaugh(app);
         break;
     case TOUCH_CIRCLE: TouchExpression(PET_DIZZY, down ? SOUND_NONE : SOUND_DIZZY, down); break;
     case TOUCH_SCRATCH: TouchExpression(PET_GIGGLE, down ? SOUND_NONE : SOUND_GIGGLE, down); break;

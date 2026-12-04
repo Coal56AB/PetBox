@@ -248,10 +248,10 @@ static void Gift_Mouth(lv_event_t *event)
     static const lv_point_t calm[] = {{10,25},{17,42},{26,53},{35,58},{43,56},{50,46},
         {57,56},{65,58},{74,53},{83,42},{90,25}};
     lv_color_t pink = face_colors[COLOR_EXPRESSION];
-    if (drawn_mood == PET_GIGGLE)
-        Gift_Path(event, smile, sizeof(smile) / sizeof(*smile), false, pink, 3, true);
-    else if (speech_output || Gift_OpenMouth(drawn_mood))
+    if (speech_output || Gift_OpenMouth(drawn_mood))
         Gift_Oval(event, pink, 0, false);
+    else if (drawn_mood == PET_GIGGLE)
+        Gift_Path(event, smile, sizeof(smile) / sizeof(*smile), false, pink, 3, true);
     else
         Gift_Path(event, calm, sizeof(calm) / sizeof(*calm), false, pink, 7, false);
 }
@@ -605,7 +605,7 @@ void Face_Draw(void)
         for (unsigned side = 0; side < 2; ++side)
             SetVisible(menu_hints[side], !speech_active);
     Pet_t face_pet = app->pet;
-    if (speech_active)
+    if (speech_active && face_pet.touch_expression == PET_TOUCH_NONE)
         face_pet.mood = PET_IDLE;
     Pet_Animate(&face_pet, &pose, now_ms, app->audio.level);
     PetMood_t mood = speech_wish ? PET_LOVE : face_pet.mood;
