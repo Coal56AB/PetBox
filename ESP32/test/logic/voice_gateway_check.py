@@ -624,14 +624,16 @@ class VoiceGatewayTest(unittest.TestCase):
     def test_release_date_followup_uses_dialogue_but_never_device_forecast(self):
         self.handler.headers[gateway.LOCAL_PLACE_HEADER] = "59.96%2C%2030.16"
         self.handler.headers[gateway.LOCAL_INFO_HEADER] = "09:28;25;2"
-        token, _, _ = self.request("найди дата выхода когда шесть", "new", answer="Уточни название игры.")
+        with patch.object(gateway, "lookup_reference", return_value=[]):
+            token, _, _ = self.request("найди дата выхода когда шесть", "new")
         self.handler.headers.replace_header(gateway.CONVERSATION_HEADER, token)
         with patch.object(gateway, "recognize", return_value="я имею в виду года шесть"), \
                 patch.object(gateway, "generate_answer", return_value="Уточни название игры.") as model, \
                 patch.object(gateway, "synthesize", return_value=(self.wav, 10)), \
                 patch.object(gateway, "reverse_weather_place") as geocode:
             self.handler.speech()
-        self.assertIn(("найди дата выхода когда шесть", "Уточни название игры."), model.call_args.args[3])
+        self.assertEqual(model.call_args.args[3][0][0], "найди дата выхода когда шесть")
+        self.assertIn("не нашла подходящей статьи", model.call_args.args[3][0][1])
         self.assertEqual(model.call_args.kwargs["facts"], {})
         geocode.assert_not_called()
 

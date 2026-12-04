@@ -810,7 +810,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
                 answer = None
             else:
                 answer = "Я не нашла подходящей статьи в Википедии. Попробуй уточнить запрос."
-        if answer is None or hosted_search:
+        if answer is None or query is not None:
             token, history = self.server.conversations.resume(self.state_conversation or requested[0], capture_started)
             if self.state_conversation is not None:
                 token = self.state_conversation
