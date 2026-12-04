@@ -14,6 +14,10 @@ CUT_WINDOW_SAMPLES = RATE // 50
 OVERLAP_SAMPLES = RATE * 240 // 1000
 QUIET_RMS = 128
 MIN_INFERENCE_SAMPLES = RATE // 10
+GAIN_WINDOW_SAMPLES = RATE // 10  # 100 мс
+QUIET_RMS_LIMIT = 120  # Среднеквадратичная амплитуда PCM16
+QUIET_RMS_TARGET = 600  # Целевая амплитуда очень тихой речи
+QUIET_GAIN_MAX = 8  # Максимальный множитель
 
 
 def quiet_cut(pcm):
@@ -110,6 +114,15 @@ class GigaAm:
             return ""
         if len(samples) < MIN_INFERENCE_SAMPLES:
             samples = self._np.pad(samples, (0, MIN_INFERENCE_SAMPLES - len(samples)))
+        # Умеренное усиление действует только на очень тихие участки целиком.
+        tail = (-samples.size) % GAIN_WINDOW_SAMPLES
+        padded = self._np.pad(samples, (0, tail)) if tail else samples
+        windows = padded.reshape(-1, GAIN_WINDOW_SAMPLES)
+        rms = self._np.sqrt(self._np.mean(windows ** 2, axis=1))
+        speech_rms = self._np.quantile(rms, .75)
+        if 0 < speech_rms < QUIET_RMS_LIMIT:
+            peak = self._np.max(self._np.abs(samples))
+            samples *= min(QUIET_GAIN_MAX, QUIET_RMS_TARGET / speech_rms, 32768 / peak)
         try:
             return self._model.recognize(samples / 32768, sample_rate=RATE)
         except Exception as error:

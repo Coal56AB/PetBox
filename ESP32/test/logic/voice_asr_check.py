@@ -4,6 +4,11 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import voice_asr as asr
@@ -39,6 +44,21 @@ class GigaAmTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "PCM16"):
             model.recognize_pcm(b"x")
         model._recognize_chunk.assert_called_once_with(b"\x00\x00")
+
+    @unittest.skipIf(np is None, "NumPy unavailable")
+    def test_quiet_gain_leaves_normal_speech_and_loud_peaks_intact(self):
+        model = asr.GigaAm.__new__(asr.GigaAm)
+        model._np = np
+        model._model = Mock()
+        cases = ((50, None, 400), (500, None, 500), (50, -32768, 50))
+        for level, spike, expected in cases:
+            samples = np.full(asr.GAIN_WINDOW_SAMPLES * 5, level, dtype="<i2")
+            if spike is not None:
+                samples[0] = spike
+            model._recognize_chunk(samples.tobytes())
+            output = model._model.recognize.call_args.args[0]
+            self.assertAlmostEqual(float(output[-1]), expected / 32768)
+            self.assertLessEqual(float(np.abs(output).max()), 1)
 
     def test_quiet_cut_covers_original_audio_and_keeps_final_word(self):
         speech = b"\xe8\x03"
