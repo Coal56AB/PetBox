@@ -354,11 +354,12 @@ class Conversations:
         self.active = OrderedDict()
         self.snapshots = OrderedDict()
 
-    def resume(self, requested):
+    def resume(self, requested, started=None):
         if requested is None:
             return None, ()
         entry = self.active.get(requested)
-        if entry is not None and time.monotonic() < entry[0]:
+        now = time.monotonic() if started is None else started
+        if entry is not None and now < entry[0]:
             return requested, entry[1]
         token = secrets.token_hex(16)
         while token == requested or token in self.active or token in self.snapshots:
@@ -374,16 +375,17 @@ class Conversations:
         while self.snapshots and next(iter(self.snapshots.values()))[0] <= now:
             self.snapshots.popitem(last=False)
 
-    def synchronize(self, requested, mode, headers, catalog):
+    def synchronize(self, requested, mode, headers, catalog, started=None):
         now = time.monotonic()
-        self.expire(now)
+        # Приход запроса сохраняет право на снимок до завершения длинной реплики.
+        self.expire(now if started is None else started)
         previous = self.snapshots.get(requested)
         if mode == "same":
             if previous is None:
                 fail(409, "voice_state_missing")
             token, snapshot, catalog = requested, previous[1], previous[2]
         else:
-            token = requested if previous is not None else self.resume(requested)[0]
+            token = requested if previous is not None else self.resume(requested, started)[0]
             snapshot = Message()
             for name in SNAPSHOT_HEADERS:
                 value = single_header(headers, name)
@@ -697,7 +699,10 @@ class SpeechHandler(BaseHTTPRequestHandler):
                          int(contexts[0]) > CONTEXT_BYTES):
             fail(400, "invalid_music_context")
         context_size = int(contexts[0]) if contexts else 0
+        if state_modes[0] == "same" and (contexts or any(name in self.headers for name in SNAPSHOT_HEADERS)):
+            fail(400, "invalid_voice_state")
         stream = self.headers.get_content_type() == STREAM_MEDIA
+        capture_started = time.monotonic() if stream else None
         cloud = getattr(self.server, "cloud", None)
         monitor = getattr(self.server, "monitor", None)
         catalog = None
@@ -715,6 +720,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
                     catalog = parse_context(next(chunks))
                 except (StopIteration, ValueError):
                     fail(400, "invalid_music_context")
+            transcript = self.recognize_stream(monitor, chunks)
         else:
             wav = self.timed("upload", self.body, CAPTURE_MAX_BYTES + context_size, "audio/wav")
             self.trace_update(request_bytes=len(wav))
@@ -727,14 +733,10 @@ class SpeechHandler(BaseHTTPRequestHandler):
                 fail(413, "phrase_too_long")
         fact_headers = self.headers
         if state_modes[0] is not None:
-            if state_modes[0] == "same" and (contexts or any(name in self.headers for name in SNAPSHOT_HEADERS)):
-                fail(400, "invalid_voice_state")
             self.state_conversation, fact_headers, catalog = self.server.conversations.synchronize(
-                requested[0], state_modes[0], self.headers, catalog)
+                requested[0], state_modes[0], self.headers, catalog, capture_started)
         model_options = {"name": device_name(fact_headers), "cloud": cloud}
-        if stream:
-            transcript = self.recognize_stream(monitor, chunks)
-        else:
+        if not stream:
             if monitor is not None:
                 monitor.capture(self.trace, wav)
             try:
@@ -798,7 +800,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
             else:
                 answer = "Я не нашла подходящей статьи в Википедии. Попробуй уточнить запрос."
         if answer is None or hosted_search:
-            token, history = self.server.conversations.resume(self.state_conversation or requested[0])
+            token, history = self.server.conversations.resume(self.state_conversation or requested[0], capture_started)
             if self.state_conversation is not None:
                 token = self.state_conversation
         if hosted_search:

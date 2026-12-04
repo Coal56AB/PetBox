@@ -116,6 +116,29 @@ class SpeechStreamTest(unittest.TestCase):
         self.assertEqual(payload, b"MUSIC SELECT 23 1")
         self.assertEqual(self.chunks, [b"\x01\x00\x02\x00"] * 2)
 
+    def test_long_stream_renews_snapshot_for_followup(self):
+        recognizer = self.server.recognizer_factory.return_value
+        recognizer.FinalResult.return_value = '{"text":"включи последний трек"}'
+        token = "1" * 32
+        catalog = {"generation": 23, "selected": 0, "order": "SINGLE", "playing": False,
+                   "tracks": ["First", "Second"]}
+        self.server.conversations.snapshots[token] = (120, Message(), catalog)
+        headers = f"X-PetBox-Voice-State: same\r\nX-PetBox-Conversation: {token}\r\n".encode()
+        now = [30]
+        with patch.object(gateway.time, "monotonic", lambda: now[0]):
+            link = self.request(headers)
+            link.sendall(b"4\r\n\x01\x00\x02\x00\r\n")
+            self.assertTrue(self.started_recognition.wait(2))
+            now[0] = 170
+            link.sendall(b"0\r\n\r\n")
+            response, payload = self.response(link)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(payload, b"MUSIC SELECT 23 1")
+            now[0] = 175
+            followup = self.request(headers)
+            followup.sendall(b"4\r\n\x01\x00\x02\x00\r\n0\r\n\r\n")
+            self.assertEqual(self.response(followup)[1], b"MUSIC SELECT 23 1")
+
     def test_protected_gateway_rejects_before_reading_and_accepts_board(self):
         headers = b"Authorization: Basic cGV0Ym94OmZpeHR1cmU=\r\n"
         self.server.device_auth = b"Basic cGV0Ym94OmZpeHR1cmU="
