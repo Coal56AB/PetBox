@@ -33,13 +33,63 @@ CONVERSATION_LIMIT = 8
 CONVERSATION_TURNS = 2
 CONVERSATION_INPUT_CHARS = 512
 CONVERSATION_TOKEN = re.compile(r"[0-9a-f]{32}")
+LOCAL_INFO_HEADER = "X-PetBox-Local-Info"
+LOCAL_CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+LOCAL_TEMPERATURE = re.compile(r"-?[0-9]{1,4}")
+LOCAL_WEATHER_CODE = re.compile(r"[0-9]{1,2}")
 LAN_NETWORKS = tuple(ipaddress.ip_network(block) for block in (
     "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
 ))
 # Этот список соответствует локальному парсеру VoiceCommand_Parse.
-COMMANDS = frozenset((
+COMMANDS = {phrase: phrase for phrase in (
     "громче", "тише", "включи музыку", "пауза музыки", "запусти таймер", "пауза таймера",
-))
+)}
+COMMANDS.update({
+    "выключи музыку": "пауза музыки",
+    "останови музыку": "пауза музыки",
+    "поставь музыку на паузу": "пауза музыки",
+    "продолжи музыку": "включи музыку",
+})
+TIME_QUESTIONS = {"который час", "сколько времени", "скажи время"}
+WEATHER_QUESTIONS = {"какая погода", "погода", "скажи погоду"}
+WEATHER_CONDITIONS = {
+    code: label
+    for codes, label in (
+        ((0,), "ясно"), ((1, 2), "малооблачно"), ((3,), "пасмурно"),
+        ((45, 48), "туман"), ((51, 53, 55), "морось"), ((56, 57), "ледяная морось"),
+        ((61, 63, 65), "дождь"), ((66, 67), "ледяной дождь"),
+        ((71, 73, 75, 77, 85, 86), "снег"), ((80, 81, 82), "ливень"),
+        ((95, 96, 99), "гроза"),
+    )
+    for code in codes
+}
+
+
+def local_answer(transcript, headers):
+    if transcript not in TIME_QUESTIONS and transcript not in WEATHER_QUESTIONS:
+        return None
+    values = headers.get_all(LOCAL_INFO_HEADER, [])
+    parts = values[0].split(";") if len(values) == 1 else ()
+    clock, temperature, code = parts if len(parts) == 3 else ("-", "-", "-")
+    if transcript in TIME_QUESTIONS:
+        return f"Сейчас {clock}." if LOCAL_CLOCK.fullmatch(clock) else "Не знаю текущее время"
+    if (not LOCAL_TEMPERATURE.fullmatch(temperature) or not LOCAL_WEATHER_CODE.fullmatch(code)
+            or not -1500 <= int(temperature) <= 1500):
+        return "Нет свежего прогноза"
+
+    tenths = int(temperature)
+    whole, fraction = divmod(abs(tenths), 10)
+    sign = "минус " if tenths < 0 else ""
+    if fraction:
+        degrees = f"{whole},{fraction} градуса"
+    elif 11 <= whole % 100 <= 14:
+        degrees = f"{whole} градусов"
+    else:
+        unit = {1: "градус", 2: "градуса", 3: "градуса", 4: "градуса"}.get(whole % 10, "градусов")
+        degrees = f"{whole} {unit}"
+    condition = WEATHER_CONDITIONS.get(int(code))
+    weather = f", {condition}" if condition else ""
+    return f"Сейчас {sign}{degrees}{weather}."
 
 
 def recognize(model, recognizer_factory, wav):
@@ -233,11 +283,15 @@ class SpeechHandler(BaseHTTPRequestHandler):
             kind = automatic_type(transcript, recognized=True)
 
         # Команда приходит только из точного результата распознавания, до обращения к модели.
-        if transcript in COMMANDS:
-            self.reply(transcript.encode("utf-8"), "text/plain; charset=utf-8", kind)
+        command = COMMANDS.get(transcript)
+        if command is not None:
+            self.reply(command.encode("utf-8"), "text/plain; charset=utf-8", kind)
             return
-        token, history = self.server.conversations.resume(requested[0])
-        answer = generate_answer(self.server.llama_endpoint, self.server.llama_model, transcript, history)
+        token, history = None, ()
+        answer = local_answer(transcript, self.headers)
+        if answer is None:
+            token, history = self.server.conversations.resume(requested[0])
+            answer = generate_answer(self.server.llama_endpoint, self.server.llama_model, transcript, history)
         caption = ("ANSWER " + answer).encode("utf-8")
         response_headers = {"conversation": token} if token is not None else {}
         try:

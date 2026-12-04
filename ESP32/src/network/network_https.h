@@ -12,7 +12,8 @@ typedef enum {
 enum {
     NETWORK_HTTPS_VOICE_TYPE_BYTES = 8,
     NETWORK_HTTPS_VOICE_ANSWER_BYTES = 129,
-    NETWORK_HTTPS_VOICE_CONVERSATION_BYTES = 33
+    NETWORK_HTTPS_VOICE_CONVERSATION_BYTES = 33,
+    NETWORK_HTTPS_VOICE_LOCAL_BYTES = 16
 };
 
 typedef struct {
@@ -21,6 +22,7 @@ typedef struct {
     char response_answer[NETWORK_HTTPS_VOICE_ANSWER_BYTES]; // Подпись ответа в байтах Base64 либо пустая строка
     const char *conversation; // Токен голосового диалога, new или NULL
     char response_conversation[NETWORK_HTTPS_VOICE_CONVERSATION_BYTES]; // Токен ответа ASCII либо пустая строка
+    const char *local_info; // ASCII время и текущие условия погоды либо NULL
 } NetworkHttpsVoiceHeaders_t;
 
 /* Токен диалога состоит из 32 строчных шестнадцатеричных цифр. */

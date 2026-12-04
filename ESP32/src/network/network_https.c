@@ -16,6 +16,7 @@ enum { IO_TIMEOUT_MS = 2000, GET_TIMEOUT_MS = 10000, POST_TIMEOUT_MS = 20000,
 static const char voice_type_header[] = "X-PetBox-Voice-Type"; // Имя заголовка HTTP в ASCII
 static const char voice_answer_header[] = "X-PetBox-Answer"; // Имя заголовка с подписью WAV
 static const char voice_conversation_header[] = "X-PetBox-Conversation"; // Имя заголовка диалога
+static const char voice_local_header[] = "X-PetBox-Local-Info"; // Время RTC и текущие условия погоды
 
 typedef struct {
     NetworkHttpsVoiceHeaders_t *voice; // Владелец буфера ответа остается в стеке запроса
@@ -105,6 +106,10 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
             return false;
         const char *conversation = payload->voice->conversation;
         if (conversation && strcmp(conversation, "new") && !NetworkHttps_VoiceToken(conversation))
+            return false;
+        const char *local_info = payload->voice->local_info;
+        if (local_info && (strnlen(local_info, NETWORK_HTTPS_VOICE_LOCAL_BYTES) == NETWORK_HTTPS_VOICE_LOCAL_BYTES ||
+            strspn(local_info, "0123456789:;-") != strlen(local_info)))
             return false;
     }
     return true;
@@ -219,6 +224,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             header = esp_http_client_set_header(client, voice_type_header, payload->voice->request);
         if (header == ESP_OK && payload->voice && payload->voice->conversation)
             header = esp_http_client_set_header(client, voice_conversation_header, payload->voice->conversation);
+        if (header == ESP_OK && payload->voice && payload->voice->local_info)
+            header = esp_http_client_set_header(client, voice_local_header, payload->voice->local_info);
         if (header == ESP_OK && payload->pair_revision)
             header = esp_http_client_set_header(client, "X-PetBox-Pair-Revision", payload->pair_revision);
         result = PrepareIo(client, deadline, payload);

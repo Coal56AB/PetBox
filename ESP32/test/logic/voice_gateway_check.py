@@ -54,6 +54,71 @@ class VoiceGatewayTest(unittest.TestCase):
         self.handler.reply.assert_called_once_with("запусти таймер".encode(), "text/plain; charset=utf-8", "message")
         generate.assert_not_called()
 
+    def test_exact_music_aliases_return_existing_commands(self):
+        for alias, command in (
+            ("выключи музыку", "пауза музыки"), ("останови музыку", "пауза музыки"),
+            ("поставь музыку на паузу", "пауза музыки"), ("продолжи музыку", "включи музыку"),
+        ):
+            with self.subTest(alias=alias):
+                token, history, response = self.request(alias, "new")
+                self.assertIsNone(token)
+                self.assertIsNone(history)
+                self.assertEqual(response, (command.encode(), "text/plain; charset=utf-8", "message"))
+                for phrase in ("не " + alias, "он сказал " + alias):
+                    _, history, response = self.request(phrase, audio=False)
+                    self.assertEqual(history, ())
+                    self.assertEqual(response[0], "ANSWER Ответ".encode())
+
+    def test_local_facts_skip_model_and_preserve_conversation(self):
+        conversation, _, _ = self.request("запомни вопрос", "new")
+        previous = list(self.handler.server.conversations.active.items())
+        self.handler.headers[gateway.LOCAL_INFO_HEADER] = "09:05;-37;71"
+        for phrase, answer in (
+            ("который час", "Сейчас 09:05."), ("сколько времени", "Сейчас 09:05."),
+            ("скажи время", "Сейчас 09:05."), ("какая погода", "Сейчас минус 3,7 градуса, снег."),
+            ("погода", "Сейчас минус 3,7 градуса, снег."), ("скажи погоду", "Сейчас минус 3,7 градуса, снег."),
+        ):
+            with self.subTest(phrase=phrase):
+                caption = ("ANSWER " + answer).encode()
+                token, history, response = self.request(phrase, conversation)
+                self.assertIsNone(token)
+                self.assertIsNone(history)
+                self.assertEqual(response, (self.wav, "audio/wav", "message", caption))
+                token, history, response = self.request(phrase, conversation, audio=False)
+                self.assertIsNone(token)
+                self.assertIsNone(history)
+                self.assertEqual(response, (caption, "text/plain; charset=utf-8", "message"))
+        self.assertEqual(list(self.handler.server.conversations.active.items()), previous)
+        _, history, response = self.request("не говори который час", audio=False)
+        self.assertEqual(history, ())
+        self.assertEqual(response[0], "ANSWER Ответ".encode())
+
+    def test_local_info_validation_and_independent_fields(self):
+        unknown_time = "Не знаю текущее время"
+        unknown_weather = "Нет свежего прогноза"
+        for header, time_answer, weather_answer in (
+            (None, unknown_time, unknown_weather),
+            ("-;-;-", unknown_time, unknown_weather),
+            ("23:59;-;-", "Сейчас 23:59.", unknown_weather),
+            ("24:01;210;3", unknown_time, "Сейчас 21 градус, пасмурно."),
+            ("00:00;1501;0", "Сейчас 00:00.", unknown_weather),
+            ("00:00;-1500;67", "Сейчас 00:00.", "Сейчас минус 150 градусов, ледяной дождь."),
+            ("00:60;11;10", unknown_time, "Сейчас 1,1 градуса."),
+            ("08:00;21;100", "Сейчас 08:00.", unknown_weather),
+            ("08:00;-;1", "Сейчас 08:00.", unknown_weather),
+            ("08:00;1;-", "Сейчас 08:00.", unknown_weather),
+            ("08:00;1", unknown_time, unknown_weather),
+        ):
+            with self.subTest(header=header):
+                headers = Message()
+                if header is not None:
+                    headers[gateway.LOCAL_INFO_HEADER] = header
+                self.assertEqual(gateway.local_answer("который час", headers), time_answer)
+                self.assertEqual(gateway.local_answer("погода", headers), weather_answer)
+        headers[gateway.LOCAL_INFO_HEADER] = "08:00;21;0"
+        self.assertEqual(gateway.local_answer("который час", headers), unknown_time)
+        self.assertEqual(gateway.local_answer("погода", headers), unknown_weather)
+
     def test_command_shaped_model_output_is_caption(self):
         self.handler.headers["X-PetBox-Voice-Type"] = "wish"
         with patch.object(gateway, "recognize", return_value="не запускай таймер"), \

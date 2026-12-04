@@ -10,6 +10,9 @@
 #include "freertos/task.h"
 #include "mbedtls/base64.h"
 #include "network_https.h"
+#include "network_clock.h"
+#include "sensors/services.h"
+#include "weather_service.h"
 
 typedef struct {
     uint32_t request;    // Номер ручной отправки
@@ -34,6 +37,29 @@ static const char *const voice_types[] = { // Значения заголовк�
     [SPEECH_MESSAGE_MESSAGE] = "message",
     [SPEECH_MESSAGE_WISH] = "wish"
 };
+
+/* Голосовой ответ получает те же часы и текущие условия, что экран. */
+static void ReadLocalInfo(char info[NETWORK_HTTPS_VOICE_LOCAL_BYTES])
+{
+    enum { WEATHER_AGE_SECONDS = 2 * 60 * 60 };
+    Sensors_t sensors;
+    WeatherStatus_t weather;
+    time_t utc;
+    uint32_t sync;
+    Services_Read(&sensors);
+    Weather_Status(&weather);
+    size_t written = sensors.clock_valid ? snprintf(info, NETWORK_HTTPS_VOICE_LOCAL_BYTES,
+        "%02u:%02u", (unsigned)sensors.date.tm_hour, (unsigned)sensors.date.tm_min) :
+        strlcpy(info, "-", NETWORK_HTTPS_VOICE_LOCAL_BYTES);
+    bool fresh = weather.available && NetworkClock_Now(&utc, &sync) &&
+        weather.forecast.current_unix > 0 && weather.forecast.current_unix <= utc &&
+        utc - weather.forecast.current_unix <= WEATHER_AGE_SECONDS;
+    if (fresh)
+        snprintf(info + written, NETWORK_HTTPS_VOICE_LOCAL_BYTES - written, ";%d;%u",
+            (int)weather.forecast.current_deci_c, (unsigned)weather.forecast.code);
+    else
+        strlcpy(info + written, ";-;-", NETWORK_HTTPS_VOICE_LOCAL_BYTES - written);
+}
 
 /* Между сетевыми вызовами проверяется номер переданного запроса. */
 static bool Canceled(void *context)
@@ -90,6 +116,7 @@ static void SpeechTask(void *context)
         if (xQueueReceive(inbox, &job, portMAX_DELAY) != pdTRUE)
             continue;
         uint8_t header[WAV_HEADER_BYTES];
+        char local_info[NETWORK_HTTPS_VOICE_LOCAL_BYTES]; // Снимок для текущей отправки
         // Токен действителен только в том же сеансе и на том же шлюзе.
         if (epoch != job.conversation_epoch || strcmp(conversation_url, job.url)) {
             conversation[0] = 0;
@@ -99,7 +126,9 @@ static void SpeechTask(void *context)
         NetworkHttpsVoiceHeaders_t voice = {
             .request = voice_types[job.kind],
             .conversation = conversation[0] ? conversation : "new",
+            .local_info = local_info,
         };
+        ReadLocalInfo(local_info);
         NetworkHttpsPayload_t payload = {
             .content_type = "audio/wav",
             .prefix = header,
