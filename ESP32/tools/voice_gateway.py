@@ -28,8 +28,8 @@ from message_server import (
 from voice_cloud import CloudVoice, ResponseSocket
 from voice_llm import LlmPool
 from voice_monitor import VoiceMonitor, start_monitor
-from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, FALLBACK_HINTS, allows_action, command_from_model,
-                         corroborates_command, direct_command, fallback_words, is_music_request, model_format,
+from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, FALLBACK_HINTS, command_from_model,
+                         corroborates_command, direct_command, fallback_words, is_action_request, is_music_request, model_format,
                          model_instructions, model_result, parse_context, track_number, unpack_context)
 from voice_research import TavilySearch, lookup_reference, research_intent
 
@@ -476,7 +476,8 @@ def fit_answer(answer, maximum):
 
 
 def generate_answer(endpoint, model, text, history=(), trace=None, facts=None, catalog=None, *, cloud=None, llm=None,
-                    name="esp"):
+                    name="esp", plan=False, background=False):
+    plan = plan or catalog is not None
     instructions = (
         "Ты дружелюбный голосовой питомец PetBox. Говори по-русски живо и просто. "
         "О себе говори от первого лица, в женском роде. Назови себя только если спросили твоё имя. "
@@ -490,14 +491,12 @@ def generate_answer(endpoint, model, text, history=(), trace=None, facts=None, c
         instructions += (" Уличную погоду берёшь из прогноза Open-Meteo. Положение по GPS неизвестно. "
                          "Для названия города используй только поле «сохранённое место для прогноза». "
                          "При отсутствии поля город неизвестен. Координаты и прежние реплики не заменяют название.")
+    if plan:
+        instructions += model_instructions(background)
     if catalog is not None:
-        instructions = ("Ты голосовой помощник плеера PetBox. Отвечай по-русски кратко. "
-                        "Выражения «поставь что-нибудь про» и «включи что-то для» означают подбор музыки по теме. "
-                        "Если попросили подобрать и включить любой подходящий трек, выбери один по названию. "
-                        "Если данных недостаточно, задай уточняющий вопрос.") + model_instructions()
-        facts = {"music": {"tracks_by_index": list(enumerate(catalog["tracks"])),
-                           "selected": catalog["selected"], "playing": catalog["playing"],
-                           "order": catalog["order"]}}
+        facts = dict(facts or {}, music={"tracks_by_index": list(enumerate(catalog["tracks"])),
+                                       "selected": catalog["selected"], "playing": catalog["playing"],
+                                       "order": catalog["order"]})
     if facts and "online_reference" in facts:
         instructions += (" Используй относящиеся к вопросу выдержки из найденных источников. "
                          "Начни сразу с ответа, затем назови источник. Уложись в два коротких предложения "
@@ -525,9 +524,10 @@ def generate_answer(endpoint, model, text, history=(), trace=None, facts=None, c
         "stream": False,
         "chat_template_kwargs": {"enable_thinking": False},
     }
-    if catalog is not None:
-        prompt["response_format"] = model_format()
+    if plan:
+        prompt["response_format"] = model_format(background)
         prompt["temperature"] = 0
+        prompt["max_tokens"] = 224
     elif facts and "online_reference" in facts:
         prompt["temperature"] = 0
     try:
@@ -548,19 +548,19 @@ def generate_answer(endpoint, model, text, history=(), trace=None, facts=None, c
             trace["llm_provider"] = "openai" if cloud is not None else "local"
             actual_model = result.get("model")
             trace["llm_model"] = actual_model if isinstance(actual_model, str) else model
-    if catalog is not None:
+    if plan:
         try:
             decision = model_result(json.loads(answer))
         except (KeyError, TypeError, ValueError):
             fail(502, "invalid_model_answer")
-        if decision.action != "ANSWER":
+        if decision.steps:
             return decision
         answer = decision.answer
     answer = re.sub(r"[^\x20-\x7e\u0400-\u045f]", " ", answer)
     answer = " ".join(answer.split())
     if not answer:
         fail(502, "invalid_model_answer")
-    return decision._replace(answer=answer) if catalog is not None else answer
+    return decision._replace(answer=answer) if plan else answer
 
 
 def local_completion(endpoint, prompt):
@@ -952,12 +952,13 @@ class SpeechHandler(BaseHTTPRequestHandler):
                             self.trace_update(music_transcript=candidate)
                     except (RequestError, OSError, RuntimeError, TypeError, ValueError, KeyError) as error:
                         self.trace_update(music_fallback_error=str(error))
-            if command is None and catalog is not None and not missing_track and is_music_request(transcript, True):
+            if command is None and not missing_track and is_action_request(transcript, True):
                 try:
                     answer = self.timed("model", generate_answer, self.server.llama_endpoint,
                                         self.server.llama_model, transcript, trace=self.trace, catalog=catalog,
+                                        plan=True, background=True,
                                         **model_options)
-                    command = command_from_model(answer, catalog, transcript)
+                    command = command_from_model(answer, catalog, transcript, background=True)
                 except RequestError as error:
                     self.trace_update(error=str(error))
             if command is None:
@@ -1032,7 +1033,10 @@ class SpeechHandler(BaseHTTPRequestHandler):
         elif answer is None:
             self.trace_update(route="model")
             music_context = catalog if query is None and is_music_request(transcript, False) else None
+            plan = query is None and (music_context is not None or is_action_request(transcript, False))
             extra = {"catalog": music_context} if music_context is not None else {}
+            if plan:
+                extra["plan"] = True
             try:
                 answer = self.timed("model", generate_answer, self.server.llama_endpoint,
                                     self.server.llama_model, transcript, history if music_context is None else history[-1:],
@@ -1042,20 +1046,20 @@ class SpeechHandler(BaseHTTPRequestHandler):
                     raise
                 self.trace_update(error=str(error))
                 answer = "Помощник сейчас недоступен. Попробуй чуть позже."
-                music_context = None
+                plan = False
                 token = None
-            if music_context is not None:
-                command = command_from_model(answer, music_context, transcript) if allows_action(transcript) else None
+            if plan:
+                command = command_from_model(answer, music_context, transcript)
                 if command:
                     self.trace_update(route="command", answer=command, output="command")
                     self.reply(command.encode("ascii"), "text/plain; charset=utf-8", kind)
                     return
-                if answer.action == "ANSWER":
+                if not answer.steps:
                     answer = answer.answer
-                elif answer.action == "SELECT":
+                elif any(step.action == "SELECT" for step in answer.steps):
                     answer = "Какой трек включить? Назови его или скажи номер в списке."
                 else:
-                    answer = "Ты хочешь сменить режим воспроизведения или узнать, какой сейчас включён?"
+                    answer = "Уточни, какое действие нужно выполнить."
         else:
             self.trace_update(route="local")
         self.trace_update(answer=answer)

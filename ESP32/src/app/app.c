@@ -428,7 +428,7 @@ SpeechStatus_t App_SpeechStatus(const App_t *app)
 }
 
 /* Закрытие освобождает фразу. Явная отмена завершает разговор. */
-static void ClearSpeech(App_t *app, bool end_conversation)
+static void ClearSpeech(App_t *app, bool end_conversation, bool cue)
 {
     if (end_conversation)
         SpeechGateway_EndConversation();
@@ -439,22 +439,23 @@ static void ClearSpeech(App_t *app, bool end_conversation)
     app->speech_report = SPEECH_STATUS_IDLE;
     app->speech_answer[0] = 0;
     app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
-    App_Audio(app, AUDIO_SPEECH_CANCEL);
+    if (app->audio.ready)
+        Audio_Command(AUDIO_SPEECH_CANCEL, cue && PetSounds(app));
 }
 
 void App_CancelSpeech(App_t *app)
 {
-    ClearSpeech(app, true);
+    ClearSpeech(app, true, false);
 }
 
-void App_FinishWakeSpeech(App_t *app)
+void App_FinishWakeSpeech(App_t *app, bool cue)
 {
-    ClearSpeech(app, false);
+    ClearSpeech(app, false, cue);
 }
 
-void App_LeaveSpeech(App_t *app)
+void App_LeaveSpeech(App_t *app, bool cue)
 {
-    App_CancelSpeech(app);
+    ClearSpeech(app, true, cue);
     app->message_composing = false;
     app->message_reply_to[0] = 0;
 }
@@ -656,12 +657,22 @@ static void UpdateMessages(App_t *app)
 }
 
 /* Подтвержденный текст выбирает действие через обычные прикладные команды. */
-static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command)
+static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command, unsigned value)
 {
     switch (command) {
     case VOICE_COMMAND_VOLUME_UP:
     case VOICE_COMMAND_VOLUME_DOWN:
         App_Adjust(app, SET_VOLUME, command == VOICE_COMMAND_VOLUME_UP ? 5 : -5);
+        return SPEECH_STATUS_APPLIED;
+    case VOICE_COMMAND_VOLUME_SET:
+        App_Adjust(app, SET_VOLUME, (int)value - Setting_Value(&app->settings, SET_VOLUME));
+        return SPEECH_STATUS_APPLIED;
+    case VOICE_COMMAND_BRIGHTNESS_SET:
+        App_Adjust(app, SET_LIGHT, (int)value - Setting_Value(&app->settings, SET_LIGHT));
+        return SPEECH_STATUS_APPLIED;
+    case VOICE_COMMAND_DND_ON:
+    case VOICE_COMMAND_DND_OFF:
+        App_Adjust(app, SET_DND, (command == VOICE_COMMAND_DND_ON) - (int)app->settings.dnd);
         return SPEECH_STATUS_APPLIED;
     case VOICE_COMMAND_MUSIC_STOP:
         return app->audio.ready && Audio_Command(AUDIO_MUSIC_STOP, 0) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
@@ -675,17 +686,23 @@ static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command)
     case VOICE_COMMAND_MUSIC_PLAY:
     case VOICE_COMMAND_MUSIC_PAUSE: {
         bool play = command == VOICE_COMMAND_MUSIC_PLAY;
-        if ((app->audio.mode == AUDIO_MUSIC) == play)
-            return SPEECH_STATUS_APPLIED;
         if (!app->audio.ready || (play && (app->alarms.ringing || app->audio.mode == AUDIO_RECORD ||
             app->audio.mode == AUDIO_REPLAY || app->audio.mode == AUDIO_SPEECH)))
             return SPEECH_STATUS_BUSY;
-        return Audio_Command(AUDIO_MUSIC_TOGGLE, 0) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
+        return Audio_Command(play ? AUDIO_MUSIC_PLAY : AUDIO_MUSIC_PAUSE, 0) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
     }
     case VOICE_COMMAND_TIMER_START:
     case VOICE_COMMAND_TIMER_PAUSE:
         if (app->running != (command == VOICE_COMMAND_TIMER_START))
             App_TimerToggle(app);
+        return SPEECH_STATUS_APPLIED;
+    case VOICE_COMMAND_TIMER_RESET:
+        App_TimerReset(app);
+        return SPEECH_STATUS_APPLIED;
+    case VOICE_COMMAND_TIMER_MINUTES:
+        if (app->running)
+            return SPEECH_STATUS_BUSY;
+        App_Duration(app, value);
         return SPEECH_STATUS_APPLIED;
     default:
         return SPEECH_STATUS_UNKNOWN;
@@ -699,12 +716,33 @@ static SpeechStatus_t ApplyVoiceMusic(App_t *app, VoiceMusicAction_t action)
         return SPEECH_STATUS_BUSY;
     if (action.kind == VOICE_MUSIC_ORDER)
         return Audio_Command(AUDIO_MUSIC_ORDER_SET, action.order) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
-
     if (action.generation != app->audio.track_generation || action.index >= app->audio.track_total ||
         app->alarms.ringing || app->audio.mode == AUDIO_RECORD || app->audio.mode == AUDIO_REPLAY ||
         app->audio.mode == AUDIO_SPEECH)
         return SPEECH_STATUS_BUSY;
     return Audio_PlayTrack(action.generation, action.index) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
+}
+
+/* Каталог сверяется перед первым действием. После отказа следующие действия не выполняются. */
+static SpeechStatus_t ApplyVoicePlan(App_t *app, const char *text, bool music_only)
+{
+    VoicePlan_t plan;
+    if (!VoiceCommand_Plan(text, music_only, &plan))
+        return SPEECH_STATUS_UNKNOWN;
+    for (unsigned index = 0; index < plan.count; ++index) {
+        VoiceMusicAction_t music = plan.steps[index].music;
+        if (music.kind == VOICE_MUSIC_SELECT &&
+            (music.generation != app->audio.track_generation || music.index >= app->audio.track_total))
+            return SPEECH_STATUS_BUSY;
+    }
+    for (unsigned index = 0; index < plan.count; ++index) {
+        VoicePlanStep_t step = plan.steps[index];
+        SpeechStatus_t result = step.music.kind != VOICE_MUSIC_NONE ? ApplyVoiceMusic(app, step.music) :
+            ApplyVoiceCommand(app, step.command, step.value);
+        if (result != SPEECH_STATUS_APPLIED)
+            return result;
+    }
+    return SPEECH_STATUS_APPLIED;
 }
 
 static void UpdateSpeech(App_t *app)
@@ -714,7 +752,9 @@ static void UpdateSpeech(App_t *app)
     if (received && response.music_only && response.result == NETWORK_HTTPS_OK &&
         response.request == app->audio.music_command_request) {
         VoiceMusicAction_t action = VoiceCommand_Music(response.text);
-        if (action.kind != VOICE_MUSIC_NONE)
+        if (!strncmp(response.text, "PLAN ", sizeof("PLAN ") - 1))
+            ApplyVoicePlan(app, response.text, true);
+        else if (action.kind != VOICE_MUSIC_NONE)
             ApplyVoiceMusic(app, action);
         else {
             VoiceCommand_t command = VoiceCommand_Parse(response.text);
@@ -722,7 +762,7 @@ static void UpdateSpeech(App_t *app)
             case VOICE_COMMAND_MUSIC_PLAY: case VOICE_COMMAND_MUSIC_PAUSE: case VOICE_COMMAND_MUSIC_STOP:
             case VOICE_COMMAND_MUSIC_NEXT: case VOICE_COMMAND_MUSIC_PREVIOUS:
             case VOICE_COMMAND_VOLUME_UP: case VOICE_COMMAND_VOLUME_DOWN:
-                ApplyVoiceCommand(app, command);
+                ApplyVoiceCommand(app, command, 0);
                 break;
             default: break;
             }
@@ -757,10 +797,12 @@ static void UpdateSpeech(App_t *app)
                 strlcpy(app->speech_answer, answer, sizeof(app->speech_answer));
                 app->speech_report = SPEECH_STATUS_ANSWER;
             }
+            else if (!strncmp(response.text, "PLAN ", sizeof("PLAN ") - 1))
+                app->speech_report = ApplyVoicePlan(app, response.text, false);
             else {
                 VoiceMusicAction_t action = VoiceCommand_Music(response.text);
                 app->speech_report = action.kind != VOICE_MUSIC_NONE ? ApplyVoiceMusic(app, action) :
-                    ApplyVoiceCommand(app, VoiceCommand_Parse(response.text));
+                    ApplyVoiceCommand(app, VoiceCommand_Parse(response.text), 0);
             }
         }
         if (app->speech_report != SPEECH_STATUS_ANSWER && PetSounds(app)) {

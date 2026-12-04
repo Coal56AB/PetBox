@@ -124,7 +124,8 @@ static uint32_t music_voice_serial = UINT32_C(0x40000000); // Номера фо�
 static float speech_background; // Оценка фона вопроса, единицы PCM16
 static int64_t speech_after_us; // Начало приема после касания и остаточного звука, мкс
 static uint32_t speech_overruns; // Счетчик потерь DMA на момент начала сессии
-static atomic_bool speech_cancel; // Отмена сессии обходит заполненную очередь
+enum { SPEECH_CANCEL = 1u, SPEECH_END_CUE = 2u }; // Биты запроса закрытия
+static atomic_uint speech_cancel; // Отмена сессии обходит заполненную очередь
 static atomic_bool wake_detected; // Локальное срабатывание для задачи интерфейса
 static atomic_bool personal_stop; // Выход из записки обходит заполненную очередь
 static atomic_bool personal_note_ready; // Признак публикации неизменяемой строки
@@ -144,6 +145,7 @@ static bool dialogue_purr_requested;    // Жест ждет блока вход
 static bool dialogue_purr_output;       // DMA еще выводит мурчание
 static unsigned wake_cue_left; // Отсчёты оставшейся ноты активации
 static int cue_volume;
+static Sound_t cue_sound; // Тембр короткого сигнала
 static atomic_uint ring_volume;
 static FILE *stream;
 static const char message_directory[] = "/sd/PETBOX/MESSAGES"; // Каталог общего архива
@@ -1473,8 +1475,11 @@ static void Command(Request_t request)
     default:
         break;
     }
-    if (request.command == AUDIO_MUSIC_TOGGLE) {
-        ToggleMusic();
+    if (request.command == AUDIO_MUSIC_TOGGLE || request.command == AUDIO_MUSIC_PLAY ||
+        request.command == AUDIO_MUSIC_PAUSE) {
+        if (request.command == AUDIO_MUSIC_TOGGLE ||
+            (request.command == AUDIO_MUSIC_PLAY) != (state.mode == AUDIO_MUSIC))
+            ToggleMusic();
         return;
     }
     if (request.command == AUDIO_MUSIC_STOP) {
@@ -1499,6 +1504,7 @@ static void Command(Request_t request)
                 return;
         }
         cue_volume = request.value;
+        cue_sound = SOUND_TIMER;
         cue_left = cue_volume && state.mode != AUDIO_RECORD && state.mode != AUDIO_SPEECH ? CUE_FRAMES : 0;
         return;
     }
@@ -1546,6 +1552,8 @@ static int16_t Tone(Sound_t voice, uint32_t frame, unsigned frames)
     unsigned length = voice == SOUND_MELODY ? RATE / 2 : frames / 3;
     unsigned note = frame / length;
     unsigned hz = voice == SOUND_MELODY ? melody[note % 16] : alarm[note % 3];
+    if (voice == SOUND_DIALOGUE_END)
+        hz = 330;
     /* Фазовый аккумулятор повторно использует таблицу синуса */
     static int16_t sine[256];
     static bool initialized;
@@ -1578,7 +1586,7 @@ static bool WritePlayback(const int16_t *samples, bool track_output)
     for (unsigned index = 0; index < BLOCK; ++index) {
         int32_t sample = samples ? (int32_t)samples[index] * volume / 100 : 0;
         if (cue_left)
-            sample += (int32_t)Tone(SOUND_TIMER, CUE_FRAMES - cue_left + index, CUE_FRAMES * 3) * cue_volume / 100;
+            sample += (int32_t)Tone(cue_sound, CUE_FRAMES - cue_left + index, CUE_FRAMES * 3) * cue_volume / 100;
         if (wake_cue_left)
             sample += (int32_t)Tone(SOUND_TIMER, WAKE_CUE_FRAMES - wake_cue_left + index, WAKE_CUE_FRAMES * 3) *
                 volume * 65 / 10000;
@@ -2340,8 +2348,15 @@ static void AudioTask(void *context)
         bool stop_personal = atomic_exchange_explicit(&personal_stop, false, memory_order_acquire);
         if (state.personal_playing && (stop_personal || !PersonalAvailableNow()))
             Stop();
-        if (atomic_exchange_explicit(&speech_cancel, false, memory_order_acquire))
+        unsigned cancel = atomic_exchange_explicit(&speech_cancel, 0, memory_order_acquire);
+        if (cancel) {
             CancelSpeech();
+            if ((cancel & SPEECH_END_CUE) && volume && state.mode != AUDIO_RECORD) {
+                cue_sound = SOUND_DIALOGUE_END;
+                cue_volume = volume;
+                cue_left = CUE_FRAMES;
+            }
+        }
         ReturnSpeech();
 #ifdef MUSIC_VOICE_ENABLED
         if (music_listener && state.mode != AUDIO_MUSIC)
@@ -2523,7 +2538,8 @@ bool Audio_Command(AudioCommand_t command, int value)
         return true;
     }
     if (command == AUDIO_SPEECH_CANCEL && requests) {
-        atomic_store_explicit(&speech_cancel, true, memory_order_release);
+        unsigned cancel = SPEECH_CANCEL | (value ? SPEECH_END_CUE : 0);
+        atomic_fetch_or_explicit(&speech_cancel, cancel, memory_order_release);
         return true;
     }
     Request_t request = { .command = command, .value = value, .queued_us = Now() };

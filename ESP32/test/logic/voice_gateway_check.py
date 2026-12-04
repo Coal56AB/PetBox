@@ -19,7 +19,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import voice_gateway as gateway
-from voice_music import MusicDecision
+from voice_music import VoiceDecision, VoiceStep, command_from_model, model_result
 
 
 class SpeechStreamTest(unittest.TestCase):
@@ -763,17 +763,18 @@ class VoiceGatewayTest(unittest.TestCase):
                 self.handler.headers[gateway.VOICE_MODE_HEADER] = "music"
             self.handler.reply.reset_mock()
             with patch.object(gateway, "recognize", return_value="включи песню про ветер") as recognize, \
-                    patch.object(gateway, "generate_answer", return_value=MusicDecision("SELECT", 1, "")) as model:
+                    patch.object(gateway, "generate_answer",
+                                 return_value=VoiceDecision((VoiceStep("SELECT", 1),), "")) as model:
                 self.handler.speech()
             self.assertEqual(recognize.call_args.args[-1], self.wav)
             self.assertEqual(model.call_args.kwargs["catalog"]["tracks"], ["Утренний мотив", "Северный ветер"])
-            self.handler.reply.assert_called_once_with(b"MUSIC SELECT 23 1", "text/plain; charset=utf-8", "message")
+            self.handler.reply.assert_called_once_with(b"PLAN MUSIC SELECT 23 1", "text/plain; charset=utf-8", "message")
 
     def test_music_catalog_invalid_index_and_negative_do_not_execute(self):
         self.music_context()
-        for text, output in (("включи песню про ветер", MusicDecision("SELECT", 2, "")),
-                             ("не включай эту песню", MusicDecision("SELECT", 1, "")),
-                             ("включи песню про ветер", MusicDecision("ANSWER", 0, "SELECT 1"))):
+        for text, output in (("включи песню про ветер", VoiceDecision((VoiceStep("SELECT", 2),), "")),
+                             ("не включай эту песню", VoiceDecision((VoiceStep("SELECT", 1),), "")),
+                             ("включи песню про ветер", VoiceDecision((), "SELECT 1"))):
             _, _, reply = self.request(text, audio=False, answer=output)
             self.assertTrue(reply[0].startswith(b"ANSWER "))
 
@@ -793,6 +794,50 @@ class VoiceGatewayTest(unittest.TestCase):
         self.handler.body.return_value += b"bad"
         with self.assertRaisesRegex(gateway.RequestError, "invalid_music_context"):
             self.handler.speech()
+
+    def test_explicit_play_with_repeat_starts_music(self):
+        self.music_context()
+        with patch.object(gateway, "recognize", return_value="включи музыку на повторе"), \
+                patch.object(gateway, "generate_answer") as model:
+            self.handler.speech()
+        model.assert_not_called()
+        self.handler.reply.assert_called_once_with(b"PLAN MUSIC ORDER REPEAT;MUSIC PLAY",
+                                                  "text/plain; charset=utf-8", "message")
+
+    def test_composed_actions_without_catalog_keep_model_order(self):
+        decision = VoiceDecision((VoiceStep("VOLUME_DOWN", 0), VoiceStep("TIMER_START", 0)), "")
+        _, _, reply = self.request("сделай тише и запусти таймер", answer=decision)
+        self.assertEqual(reply[0], b"PLAN VOLUME DOWN;TIMER START")
+        self.assertIsNone(command_from_model(decision, None, "сделай тише и запусти таймер", background=True))
+        self.assertIsNone(command_from_model(decision, None, "сделай тише, но не запускай таймер"))
+
+    def test_invalid_steps_and_wire_length_reject_whole_plan(self):
+        with self.assertRaises(ValueError):
+            model_result({"steps": [{"action": "TIMER_START", "index": 1}], "answer": ""})
+        with self.assertRaises(ValueError):
+            model_result({"steps": [{"action": "MUSIC_PLAY", "index": 0}] * 5, "answer": ""})
+        catalog = {"generation": 4294967295, "tracks": ["песня"] * 33}
+        decision = model_result({"steps": [{"action": "SELECT", "index": 32}] * 4, "answer": ""})
+        self.assertIsNone(command_from_model(decision, catalog, "включи песню"))
+
+    def test_numeric_actions_and_dnd_mode(self):
+        steps = (VoiceStep("TIMER_MINUTES", 5), VoiceStep("TIMER_START", 0), VoiceStep("DND_ON", 0),
+                 VoiceStep("BRIGHTNESS_SET", 50))
+        decision = VoiceDecision(steps, "")
+        self.assertEqual(command_from_model(decision, None, "поставь таймер на пять минут, включи не беспокоить и "
+                                                           "установи яркость на пятьдесят"),
+                         "PLAN TIMER MINUTES 5;TIMER START;DND ON;BRIGHTNESS SET 50")
+        volume = model_result({"steps": [{"action": "VOLUME_SET", "index": 100}], "answer": ""})
+        self.assertEqual(command_from_model(volume, None, "выставь громкость на сто", background=True),
+                         "PLAN VOLUME SET 100")
+        for action, index in (("TIMER_MINUTES", 0), ("TIMER_MINUTES", 181), ("VOLUME_SET", 101),
+                              ("BRIGHTNESS_SET", 101), ("DND_OFF", 1)):
+            with self.subTest(action=action, index=index), self.assertRaises(ValueError):
+                model_result({"steps": [{"action": action, "index": index}], "answer": ""})
+        self.assertIsNone(command_from_model(VoiceDecision((VoiceStep("DND_ON", 0),), ""),
+                                             None, "включи не беспокоить", background=True))
+        self.assertIsNone(command_from_model(VoiceDecision((VoiceStep("DND_OFF", 0),), ""),
+                                             None, "не выключай режим не беспокоить"))
 
     def test_spoken_repeat_modes_work_during_music_without_model(self):
         self.music_context()

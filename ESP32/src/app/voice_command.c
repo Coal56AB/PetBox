@@ -122,6 +122,80 @@ VoiceMusicAction_t VoiceCommand_Music(const char *text)
     return (VoiceMusicAction_t){0};
 }
 
+static VoicePlanStep_t PlanStep(const char *text, bool music_only)
+{
+    static const char *const names[] = { // Базовые действия по значению VoiceCommand_t
+        [VOICE_COMMAND_VOLUME_UP] = "VOLUME UP",
+        [VOICE_COMMAND_VOLUME_DOWN] = "VOLUME DOWN",
+        [VOICE_COMMAND_MUSIC_PLAY] = "MUSIC PLAY",
+        [VOICE_COMMAND_MUSIC_PAUSE] = "MUSIC PAUSE",
+        [VOICE_COMMAND_MUSIC_STOP] = "MUSIC STOP",
+        [VOICE_COMMAND_MUSIC_NEXT] = "MUSIC NEXT",
+        [VOICE_COMMAND_MUSIC_PREVIOUS] = "MUSIC PREVIOUS",
+        [VOICE_COMMAND_TIMER_START] = "TIMER START",
+        [VOICE_COMMAND_TIMER_PAUSE] = "TIMER PAUSE",
+        [VOICE_COMMAND_TIMER_RESET] = "TIMER RESET",
+        [VOICE_COMMAND_DND_ON] = "DND ON",
+        [VOICE_COMMAND_DND_OFF] = "DND OFF"
+    };
+    for (unsigned action = 1; action < sizeof(names) / sizeof(*names); ++action) {
+        if (names[action] && !strcmp(text, names[action])) {
+            if (music_only && strncmp(text, "MUSIC ", 6) && strncmp(text, "VOLUME ", 7))
+                return (VoicePlanStep_t){0};
+            return (VoicePlanStep_t){ .command = action };
+        }
+    }
+    static const struct {
+        const char *prefix; // Префикс перед числовым аргументом
+        VoiceCommand_t command; // Действие с аргументом
+        unsigned minimum, maximum; // Минуты или проценты
+    } numbers[] = {
+        {"VOLUME SET ", VOICE_COMMAND_VOLUME_SET, 0, 100},
+        {"BRIGHTNESS SET ", VOICE_COMMAND_BRIGHTNESS_SET, 0, 100},
+        {"TIMER MINUTES ", VOICE_COMMAND_TIMER_MINUTES, 1, 180}
+    };
+    for (unsigned index = 0; index < sizeof(numbers) / sizeof(*numbers); ++index) {
+        size_t length = strlen(numbers[index].prefix);
+        if (strncmp(text, numbers[index].prefix, length))
+            continue;
+        const char *argument = text + length;
+        uint32_t value;
+        if ((music_only && numbers[index].command != VOICE_COMMAND_VOLUME_SET) ||
+            !VoiceUnsigned(&argument, &value) || *argument ||
+            value < numbers[index].minimum || value > numbers[index].maximum)
+            return (VoicePlanStep_t){0};
+        return (VoicePlanStep_t){ .command = numbers[index].command, .value = value };
+    }
+    return (VoicePlanStep_t){ .music = VoiceCommand_Music(text) };
+}
+
+bool VoiceCommand_Plan(const char *text, bool music_only, VoicePlan_t *plan)
+{
+    static const char prefix[] = "PLAN ";
+    if (!text || strnlen(text, VOICE_TEXT_BYTES + 1) > VOICE_TEXT_BYTES ||
+        strncmp(text, prefix, sizeof(prefix) - 1))
+        return false;
+    VoicePlan_t parsed = {0};
+    text += sizeof(prefix) - 1;
+    for (;;) {
+        char item[VOICE_TEXT_BYTES + 1]; // Текущее действие без разделителя
+        size_t length = strcspn(text, ";");
+        if (!length || parsed.count == VOICE_PLAN_STEPS)
+            return false;
+        memcpy(item, text, length);
+        item[length] = '\0';
+        VoicePlanStep_t step = PlanStep(item, music_only);
+        if (step.command == VOICE_COMMAND_NONE && step.music.kind == VOICE_MUSIC_NONE)
+            return false;
+        parsed.steps[parsed.count++] = step;
+        if (!text[length])
+            break;
+        text += length + 1;
+    }
+    *plan = parsed;
+    return true;
+}
+
 const char *VoiceCommand_Answer(const char *text)
 {
     static const char prefix[] = "ANSWER ";

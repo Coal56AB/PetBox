@@ -111,7 +111,7 @@ void App_SeekMusic(const App_t *app, int seconds);
 /* Явные действия на экране ручного голосового ввода. */
 void App_ToggleSpeech(App_t *app);
 bool App_BeginWakeSpeech(App_t *app, bool first_question);
-void App_FinishWakeSpeech(App_t *app);
+void App_FinishWakeSpeech(App_t *app, bool cue);
 void App_SendSpeech(App_t *app);
 MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry);
 bool App_MessagePlay(App_t *app, bool repeat);
@@ -121,7 +121,7 @@ bool App_MessageCanCompose(const App_t *app, bool reply);
 bool App_MessageSendEvent(const App_t *app, uint32_t serial, MessageEvent_t event);
 bool App_MessageCompose(App_t *app, bool reply);
 void App_CancelSpeech(App_t *app);
-void App_LeaveSpeech(App_t *app);
+void App_LeaveSpeech(App_t *app, bool cue);
 SpeechStatus_t App_SpeechStatus(const App_t *app);
 /* Готовая локальная фраза доступна для отправки или повтора. */
 bool App_CanSendSpeech(const App_t *app);

@@ -100,6 +100,7 @@ static Page_t speech_return = RECORDER; // Экран, с которого от�
 static bool wake_speech; // Открытый голосовой разговор с главного экрана
 static int64_t wake_next_ms; // Момент повторного захвата или возврата, мс
 static int64_t wake_reconnect_until_ms; // Крайний срок ожидания сети в разговоре, мс
+static int64_t wake_music_until_ms; // Срок ожидания следующей реплики поверх музыки, мс
 
 bool Ui_FaceVisible(void)
 {
@@ -1932,11 +1933,24 @@ void Ui_Update(void)
             app->speech_pending || app->audio.speech_reply || app->audio.speech_playing;
         // Пока сеть восстанавливается, токен диалога остается у шлюза.
         bool followup = app->audio.mode == AUDIO_QUIET && (status == SPEECH_STATUS_ANSWER ||
-            status == SPEECH_STATUS_OFFLINE || status == SPEECH_STATUS_GATEWAY_ERROR || status == SPEECH_STATUS_TIMEOUT);
+            status == SPEECH_STATUS_APPLIED || status == SPEECH_STATUS_OFFLINE ||
+            status == SPEECH_STATUS_GATEWAY_ERROR || status == SPEECH_STATUS_TIMEOUT);
         NetworkStatus_t network = {0};
         if (!busy && followup)
             Network_Status(&network);
-        if (!busy && followup && network.phase != NETWORK_ONLINE) {
+        bool music = app->audio.mode == AUDIO_MUSIC && status == SPEECH_STATUS_APPLIED;
+        if (!music)
+            wake_music_until_ms = 0;
+        if (!busy && music) {
+            if (!wake_music_until_ms)
+                wake_music_until_ms = now + 60000;
+            wake_next_ms = 0;
+            if (now >= wake_music_until_ms) {
+                wake_finished = true;
+                target = FACE;
+            }
+        }
+        else if (!busy && followup && network.phase != NETWORK_ONLINE) {
             if (!wake_reconnect_until_ms)
                 wake_reconnect_until_ms = now + 60000;
             wake_next_ms = 0;
@@ -1977,14 +1991,16 @@ void Ui_Update(void)
         if (page == MESSAGE_HISTORY)
             MessageHistory_Leave();
         if (page == SPEECH_PAGE) {
+            bool cue = wake_speech && !ringing && !app->finished;
             wake_speech = false;
             wake_reconnect_until_ms = 0;
+            wake_music_until_ms = 0;
             SpeechScreen_Visible(false);
             Face_Speech(false, false, false, 0);
             if (wake_finished)
-                App_FinishWakeSpeech(app);
+                App_FinishWakeSpeech(app, cue);
             else
-                App_LeaveSpeech(app);
+                App_LeaveSpeech(app, cue);
         }
         if (page == PERSONAL_PAGE)
             App_Audio(app, AUDIO_PERSONAL_STOP);
