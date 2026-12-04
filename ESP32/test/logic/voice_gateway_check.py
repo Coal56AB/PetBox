@@ -62,6 +62,8 @@ class SpeechStreamTest(unittest.TestCase):
         link = self.request()
         link.sendall(b"4\r\n\x01\x00\x02\x00\r\n")
         self.assertTrue(self.started_recognition.wait(2))
+        active = self.server.monitor.snapshot()["status"]
+        self.assertEqual((active["active_phase"], active["active_bytes"]), ("upload", 4))
         link.sendall(b"0\r\n\r\n")
         response, payload = self.response(link)
         self.assertEqual(response.status, 200)

@@ -377,7 +377,13 @@
         updateGateway(data.status);
         update(data.events);
         const active = data.status?.active;
-        connection(Number.isInteger(active) ? `Обрабатывается запрос № ${active}` : 'Шлюз подключён', false);
+        const phase = {
+          upload: 'Приём речи', recognition: 'Распознавание', location: 'Определение места',
+          research: 'Веб-поиск', model: 'Подготовка ответа', synthesis: 'Озвучка', download: 'Передача ответа'
+        }[data.status?.active_phase];
+        const received = data.status?.active_bytes;
+        const progress = Number.isFinite(received) ? ` · ${numbers.format(received / 1024)} КиБ` : '';
+        connection(Number.isInteger(active) ? (phase ?? `Запрос № ${active}`) + progress : 'Шлюз подключён', false);
       } catch {
         connection('Нет связи со шлюзом. Повторяем подключение…', true);
       } finally {

@@ -542,6 +542,9 @@ class SpeechHandler(BaseHTTPRequestHandler):
     def timed(self, phase, call, *args, **kwargs):
         if self.trace is None:
             return call(*args, **kwargs)
+        monitor = getattr(self.server, "monitor", None)
+        if monitor is not None:
+            monitor.progress(self.trace, phase)
         started = time.monotonic()
         try:
             return call(*args, **kwargs)
@@ -626,6 +629,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
             recognition_time += time.monotonic() - turn
             for pcm in chunks:
                 byte_count += len(pcm)
+                if monitor is not None:
+                    monitor.progress(self.trace, "upload", byte_count)
                 if recording is not None:
                     recording.extend(pcm)
                 turn = time.monotonic()
@@ -634,6 +639,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
                 elif recognizer.AcceptWaveform(pcm):
                     append(json.loads(recognizer.Result())["text"])
                 recognition_time += time.monotonic() - turn
+            if monitor is not None:
+                monitor.progress(self.trace, "recognition")
             turn = time.monotonic()
             append(recognizer.finish() if gigaam is not None else json.loads(recognizer.FinalResult())["text"])
             recognition_time += time.monotonic() - turn
