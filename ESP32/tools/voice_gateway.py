@@ -27,9 +27,9 @@ from message_server import (
 )
 from voice_cloud import CloudVoice, ResponseSocket
 from voice_monitor import VoiceMonitor, start_monitor
-from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, allows_action, command_from_model, corroborates_command,
-                         direct_command, fallback_words, is_music_request, model_format, model_instructions,
-                         model_result, parse_context, unpack_context)
+from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, FALLBACK_HINTS, allows_action, command_from_model,
+                         corroborates_command, direct_command, fallback_words, is_music_request, model_format,
+                         model_instructions, model_result, parse_context, unpack_context)
 from voice_research import lookup_reference, research_intent
 
 
@@ -97,7 +97,8 @@ COMMANDS.update({
     "предыдущая песня": "предыдущий трек",
     "переключи на предыдущий трек": "предыдущий трек",
 })
-MUSIC_ACTIONS = {"включи музыку", "пауза музыки", "останови музыку", "следующий трек", "предыдущий трек"}
+MUSIC_ACTIONS = {"включи музыку", "пауза музыки", "останови музыку", "следующий трек", "предыдущий трек",
+                 "громче", "тише"}
 MUSIC_COMMANDS = {phrase: command for phrase, command in COMMANDS.items() if command in MUSIC_ACTIONS}
 MUSIC_COMMANDS.update({
     "пауза": "пауза музыки",
@@ -109,6 +110,11 @@ MUSIC_COMMANDS.update({
     "предыдущая": "предыдущий трек",
     "предыдущее": "предыдущий трек",
     "включи предыдущую": "предыдущий трек",
+    "погромче": "громче",
+    "потише": "тише",
+    "сделай музыку громче": "громче",
+    "сделай музыку тише": "тише",
+    "сделай музыку потише": "тише",
 })
 MUSIC_NO_COMMAND = b"NO_COMMAND"
 LEGACY_STOP_PHRASES = {"останови музыку", "выключи музыку"}
@@ -1066,7 +1072,8 @@ def main(path):
             raise ValueError("vosk_model должен содержать путь к модели Vosk")
         vosk_model = Model(str(path.parent / model_path))
     if music_fallback:
-        grammar = json.dumps(list(MUSIC_COMMANDS), ensure_ascii=False)
+        grammar = json.dumps([phrase for phrase, action in MUSIC_COMMANDS.items() if action in FALLBACK_HINTS],
+                             ensure_ascii=False)
 
         def grammar_recognizer(model, rate):
             return KaldiRecognizer(model, rate, grammar)

@@ -720,6 +720,7 @@ static void UpdateSpeech(App_t *app)
             switch (command) {
             case VOICE_COMMAND_MUSIC_PLAY: case VOICE_COMMAND_MUSIC_PAUSE: case VOICE_COMMAND_MUSIC_STOP:
             case VOICE_COMMAND_MUSIC_NEXT: case VOICE_COMMAND_MUSIC_PREVIOUS:
+            case VOICE_COMMAND_VOLUME_UP: case VOICE_COMMAND_VOLUME_DOWN:
                 ApplyVoiceCommand(app, command);
                 break;
             default: break;
