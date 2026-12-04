@@ -1727,6 +1727,10 @@ static void CaptureSpeech(AcousticBlock_t block)
         speech_background += ((float)block.mean - speech_background) * 0.06f;
     float gate = speech_from_wake ? fmaxf(60, speech_background * 1.65f + 25) :
         Acoustics_VoiceGate(acoustics.background, sensitivity);
+    // В тишине начатую реплику удерживают более тихие слоги.
+    if (speech_from_wake && speech.state == SPEECH_ACTIVE && speech_background < SPEECH_QUIET_BACKGROUND_MAX)
+        gate = fmaxf(SPEECH_QUIET_CONTINUE_MIN,
+            speech_background * (SPEECH_QUIET_CONTINUE_PERCENT / 100.0f) + SPEECH_QUIET_CONTINUE_MARGIN);
     bool above = !gap && block.mean > gate && block.crossings && block.crossings < BLOCK / 2;
     switch (SpeechSegment_Push(&speech, above)) {
     case SPEECH_WAIT:

@@ -17,6 +17,13 @@ enum {
     SPEECH_SESSION_BLOCKS = SPEECH_WAIT_BLOCKS - SPEECH_START_BLOCKS + SPEECH_ACTIVE_BLOCKS
 };
 
+enum {
+    SPEECH_QUIET_BACKGROUND_MAX = 35, // Фон тихого разговора, средний модуль PCM16
+    SPEECH_QUIET_CONTINUE_MIN = 36,   // Нижний порог продолжения, средний модуль PCM16
+    SPEECH_QUIET_CONTINUE_MARGIN = 12, // Добавка к фону, средний модуль PCM16
+    SPEECH_QUIET_CONTINUE_PERCENT = 130 // Множитель фона при продолжении, %
+};
+
 typedef enum {
     SPEECH_WAIT,
     SPEECH_ACTIVE,
