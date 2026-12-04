@@ -201,6 +201,18 @@ class YandexMusic:
             except self.errors:
                 raise MusicError(502, "yandex_library_failed") from None
 
+    def search(self, query, page):
+        with self.lock:
+            try:
+                result = self._client().search(query, type_="track", page=page, timeout=8)
+                found = result.tracks if result is not None else None
+                entries = (found.results or []) if found is not None else []
+                more = bool(entries and found.per_page > 0 and (page + 1) * found.per_page < found.total)
+                return {"playlists": [], "tracks": [track_metadata(item) for item in entries],
+                        "next": page + 1 if more else None}
+            except self.errors:
+                raise MusicError(502, "yandex_search_failed") from None
+
     def stream(self, track_id):
         if not isinstance(track_id, str) or not re.fullmatch(r"[0-9]{1,14}(?::[0-9]{1,14})?", track_id):
             raise MusicError(400, "invalid_track_id")

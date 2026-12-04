@@ -8,6 +8,7 @@ from threading import Thread
 import time
 from types import SimpleNamespace
 import unittest
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from music_portal import MusicPortal, basic
@@ -56,6 +57,13 @@ class Client:
     def users_playlists(self, playlist, **_):
         assert playlist == "42"
         return SimpleNamespace(tracks=[SimpleNamespace(track_id="18:3", track=None)])
+
+    def search(self, text, type_, page, **_):
+        assert type_ == "track"
+        if text != "Зимнее солнце" or page > 1:
+            return SimpleNamespace(tracks=None)
+        tracks = self.tracks([f"{91 + page}:17"])
+        return SimpleNamespace(tracks=SimpleNamespace(results=tracks, per_page=1, total=2))
 
     def tracks(self, ids, **_):
         return [SimpleNamespace(track_id=id_, title="Зимнее солнце", artists=[SimpleNamespace(name="Артист")],
@@ -155,6 +163,25 @@ class MusicPortalTest(unittest.TestCase):
             self.assertEqual(self.request(server, "/api/yandex/disconnect", {})[0], 204)
             self.assertFalse(self.path.exists())
             self.assertEqual(self.request(server, "/device/selection", auth="device")[0], 204)
+
+    def test_owner_searches_catalog_and_plays_result_outside_library(self):
+        with portal(self.provider) as server:
+            search = "/api/yandex/search?q=" + quote("Зимнее солнце")
+            self.assertEqual(self.request(server, search)[0], 401)
+            self.connect(server)
+            self.assertEqual(self.request(server, search, auth="device")[0], 401)
+            self.assertEqual(self.request(server, search + "&page=-1")[0], 400)
+            status, first = self.request(server, search)
+            self.assertEqual((status, first["tracks"][0]["id"], first["next"]), (200, "91:17", 1))
+            status, second = self.request(server, search + "&page=1")
+            self.assertEqual((status, second["tracks"][0]["id"], second["next"]), (200, "92:17", None))
+            self.assertEqual(self.request(server, "/api/yandex/search?q=absent")[1]["tracks"], [])
+            self.client.preview = False
+            status, queued = self.request(server, "/api/yandex/play", {"id": second["tracks"][0]["id"]})
+            self.assertEqual(status, 200)
+            self.assertNotIn("url", queued)
+            self.assertEqual(self.request(server, "/device/selection", auth="device"),
+                             (200, dict(queued, url="https://cdn.example/track.mp3")))
 
     def test_scope_and_expiration(self):
         with portal(self.provider) as server:

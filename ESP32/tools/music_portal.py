@@ -136,6 +136,15 @@ class MusicHandler(BaseHTTPRequestHandler):
         values = self.headers.get_all("Authorization", [])
         if len(values) != 1 or not hmac.compare_digest(values[0].encode("latin1"), expected):
             self._send(401, challenge=not device)
+            lengths = self.headers.get_all("Content-Length", [])
+            if (self.command == "POST" and len(lengths) == 1 and re.fullmatch(r"[0-9]{1,3}", lengths[0]) and
+                    "Transfer-Encoding" not in self.headers):
+                # Ответ успевает дойти до клиента до закрытия сокета с непрочитанным телом.
+                self.connection.settimeout(0.2)
+                try:
+                    self.rfile.read(int(lengths[0]))
+                except OSError:
+                    pass
             return False
         return True
 
@@ -190,6 +199,12 @@ class MusicHandler(BaseHTTPRequestHandler):
         provider = self.server.providers[name]
         if not post and action == "status":
             self._json(provider.status())
+        elif not post and action == "search" and name == "yandex":
+            query = self._query(query_string, {"q", "page"})
+            search = query.get("q", [""])[0].strip()
+            if not 0 < len(search) <= 160:
+                raise MusicError(400, "invalid_query")
+            self._json(provider.search(search, argument(query, "page", 100000, 0)))
         elif not post and action == "library":
             allowed = {"playlist", "offset", "limit"}
             if name == "vk":

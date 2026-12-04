@@ -37,12 +37,13 @@
   <section id="library" hidden>
     <label for="playlist">Медиатека</label>
     <select id="playlist"></select>
-    <form id="search" role="search" hidden>
-      <label for="search-text">Поиск композиций</label>
+    <form id="search" role="search">
+      <label for="search-text">Поиск по каталогу</label>
       <input id="search-text" type="search" maxlength="160">
       <button>Найти</button>
     </form>
     <ul id="tracks"></ul>
+    <p id="empty-list" hidden></p>
     <button id="more" hidden>Показать ещё</button>
   </section>
   <button id="disconnect" hidden>Отключить аккаунт</button>
@@ -61,6 +62,7 @@
   const status = element('status');
   const playlist = element('playlist');
   const tracks = element('tracks');
+  const emptyList = element('empty-list');
   const more = element('more');
   const service = element('service');
   let provider = 'yandex';
@@ -77,6 +79,7 @@
     yandex_connection_failed: 'Не удалось подключиться к Яндексу.',
     full_mp3_not_available: 'Яндекс не выдал полный MP3 для этой композиции.',
     yandex_library_failed: 'Не удалось загрузить медиатеку.',
+    yandex_search_failed: 'Не удалось выполнить поиск в Яндекс Музыке.',
     yandex_stream_failed: 'Не удалось открыть композицию.',
     invalid_yandex_token: 'Проверьте токен доступа.',
     invalid_vk_token: 'Проверьте токен доступа.',
@@ -140,10 +143,11 @@
     loading = true;
     playlist.disabled = more.disabled = service.disabled = true;
     try {
-      const query = new URLSearchParams({offset});
+      const yandexSearch = search && provider === 'yandex';
+      const query = new URLSearchParams(yandexSearch ? {page: offset} : {offset});
       if (search) query.set('q', search);
       else if (playlist.value) query.set('playlist', playlist.value);
-      const page = await api('library?' + query);
+      const page = await api((yandexSearch ? 'search?' : 'library?') + query);
       if (!playlist.options.length) {
         playlist.add(new Option(provider === 'vk' ? 'Мои аудиозаписи' : 'Любимые треки', ''));
         for (const list of page.playlists) playlist.add(new Option(list.title, list.id));
@@ -173,7 +177,9 @@
       }
       next = page.next;
       more.hidden = next === null;
-      if (!tracks.childElementCount) status.textContent = 'В этом списке пока нет композиций.';
+      emptyList.hidden = tracks.childElementCount > 0;
+      if (!emptyList.hidden)
+        emptyList.textContent = search ? 'Композиции не найдены.' : 'В этом списке пока нет композиций.';
     } catch (error) { showError(error); }
     finally { loading = false; playlist.disabled = more.disabled = service.disabled = false; }
   }
@@ -214,6 +220,7 @@
     search = '';
     next = null;
     more.hidden = true;
+    emptyList.hidden = true;
   }
   service.onchange = () => {
     generation++;
@@ -223,7 +230,6 @@
     element('import-label').textContent = provider === 'vk' ? 'Подключить токен VK Музыки'
       : 'Подключить своим токеном Яндекс Музыки';
     for (const id of ['login', 'verification', 'library', 'disconnect']) element(id).hidden = true;
-    element('search').hidden = provider !== 'vk';
     status.textContent = 'Проверяю подключение…';
     clearLibrary();
     state();
