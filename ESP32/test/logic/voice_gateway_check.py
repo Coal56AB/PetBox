@@ -497,6 +497,53 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertLessEqual(len(caption), gateway.ANSWER_MAX_BYTES)
         self.assertTrue(caption.decode().endswith("..."))
 
+    def test_external_llm_uses_local_recognition_and_synthesis_and_preserves_history(self):
+        self.handler.headers[gateway.CONVERSATION_HEADER] = "new"
+        self.handler.headers[gateway.REPLY_HEADER] = "pcm16"
+        llm = Mock()
+        llm.chat.return_value = json.dumps({"choices": [{"message": {"content": "Я слушаю."}}]}).encode()
+        self.handler.server.llm = llm
+        self.handler.trace = {"timings": {}}
+        with patch.object(gateway, "recognize", side_effect=["как дела", "ты меня слышишь"]), \
+                patch.object(gateway, "synthesize", return_value=(self.wav, 0.01)) as synth:
+            self.handler.speech()
+            token = self.handler.reply.call_args.kwargs["conversation"]
+            self.handler.headers.replace_header(gateway.CONVERSATION_HEADER, token)
+            self.handler.speech()
+        self.assertEqual(self.handler.reply.call_args.args[1], gateway.REPLY_PCM_MEDIA)
+        self.assertEqual(llm.chat.call_count, 2)
+        self.assertEqual(llm.chat.call_args.args[0]["messages"][-3]["content"], "как дела")
+        synth.assert_called_with(["synthesizer"], "Я слушаю.")
+
+    def test_external_llm_unavailable_still_voices_fallback_and_local_command_bypasses_it(self):
+        llm = Mock()
+        llm.chat.side_effect = gateway.RequestError(503, "llm_unavailable")
+        self.handler.server.llm = llm
+        self.handler.trace = {"timings": {}}
+        with patch.object(gateway, "recognize", side_effect=["как дела", "запусти таймер"]), \
+                patch.object(gateway, "synthesize", return_value=(self.wav, 0.01)) as synth:
+            self.handler.speech()
+            self.handler.speech()
+        llm.chat.assert_called_once()
+        synth.assert_called_once_with(["synthesizer"], "Помощник сейчас недоступен. Попробуй чуть позже.")
+
+    def test_external_search_is_separate_and_skips_locally_known_time(self):
+        self.handler.headers[gateway.LOCAL_INFO_HEADER] = "09:05;-;-"
+        reference = {"title": "Издатель", "excerpt": "Дата выхода объявлена.", "url": "https://example.com/"}
+        lookup = self.handler.server.web_search = Mock()
+        self.handler.server.search_backend = "tavily"
+        lookup.lookup.return_value = [reference]
+        with patch.object(gateway, "recognize", side_effect=["поищи в интернете который час",
+                                                            "найди дату выхода игры"]), \
+                patch.object(gateway, "generate_answer", return_value="Объявлена дата.") as model, \
+                patch.object(gateway, "synthesize", return_value=(self.wav, 0.01)) as synth:
+            self.handler.speech()
+            self.handler.speech()
+        lookup.lookup.assert_called_once_with("найди дату выхода игры")
+        model.assert_called_once()
+        self.assertEqual(model.call_args.kwargs["facts"]["online_reference"], [reference])
+        self.assertEqual(synth.call_args_list[0].args[1], "Сейчас 09:05.")
+
     def test_cloud_request_uses_provisioned_name_and_all_three_remote_stages(self):
         cloud = Mock()
         cloud.recognize.return_value = "расскажи короткую сказку"

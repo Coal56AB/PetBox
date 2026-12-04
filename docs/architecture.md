@@ -202,7 +202,31 @@ USB CDC-NCM получает встроенный USB PHY на время сеа
 
 `tts_command` получает UTF-8 на stdin и выдаёт WAV PCM16, моно 16 кГц, на stdout. Для Windows `voice_sapi.py` использует установленный Microsoft Irina Desktop, другое установленное имя голоса передаётся дополнительным аргументом.
 
-При `"cloud": {}` шлюз использует OpenAI для распознавания, модели и озвучки. Ключ `OPENAI_API_KEY` задаётся в окружении хоста. Имена моделей и голос меняются в объекте `cloud`. Для работы без домашнего ПК этот процесс запускается на внешнем сервере. Доступ извне требует HTTPS и аутентификации на входном прокси. Монитор по-прежнему слушает только loopback. `VOICE.URL` на карте содержит адрес защищённой точки входа.
+Для работы без домашнего ПК шлюз запускается на внешнем сервере. Доступ извне требует HTTPS и аутентификации на входном прокси. Монитор слушает только loopback. `VOICE.URL` на карте содержит адрес защищённой точки входа. Смена модели выполняется в конфигурации шлюза.
+
+В голосовом профиле `stt_backend` выбирает `vosk`, `gigaam` или `cloud`. Поле `llm_backend` выбирает `local`, `pool` или `openai`. Наличие массива `llm` включает `pool` по умолчанию. Поле `tts_backend` выбирает `command` или `openai`. Прежний профиль с одним объектом `"cloud": {}` сохраняет прежний выбор всех трёх компонентов OpenAI и использует ключ `OPENAI_API_KEY` из окружения.
+
+Для CPU-сервера подходит профиль ниже. Путь к модели Vosk задаётся прежним параметром `vosk_model`. Piper устанавливается в отдельное окружение командой `pip install piper-tts==1.8.0`. Для голоса Denis нужны файл модели `.onnx` и одноимённый `.onnx.json` рядом. [Piper](https://github.com/OHF-Voice/piper1-gpl) · [Модель Denis](https://huggingface.co/rhasspy/piper-voices/tree/cf910fb59f1d79ab3b625a63993a108751c6c25d/ru/ru_RU/denis/medium)
+
+```json
+{
+  "stt_backend": "vosk",
+  "vosk_model": "/srv/petbox/models/vosk-model-small-ru-0.22",
+  "tts_backend": "command",
+  "tts_command": ["/srv/petbox/piper/bin/python", "/srv/petbox/ESP32/tools/voice_piper.py", "/srv/petbox/models/ru_RU-denis-medium.onnx"],
+  "llm_timeout": 5,
+  "llm": [
+    {"provider": "groq", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "qwen/qwen3.8-27b", "key_env": "GROQ_API_KEY", "free": true, "timeout": 1.8, "reasoning_effort": "none"},
+    {"provider": "gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "model": "gemini-4-hydrogen", "key_env": "GEMINI_API_KEY", "free": true, "timeout": 1.6},
+    {"provider": "openrouter", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "google/gemma-4-26b-a4b-it:free", "key_env": "OPENROUTER_API_KEY", "free": true, "timeout": 1.5}
+  ],
+  "web_search": {"provider": "tavily", "key_env": "TAVILY_API_KEY"}
+}
+```
+
+Это дополнение к существующему профилю HTTPS. Ключи задаются только в окружении серверного процесса. Для Groq и Gemini создаются проекты без платного тарифа. Шлюз не видит состояние биллинга этих аккаунтов. OpenRouter дополнительно получает серверное ограничение цены ввода и вывода в ноль. Платные записи в очереди требуют `allow_paid_llm: true`. Каждая доступная запись получает одну попытку в рамках общего срока. При 429 и временных сбоях поставщик пропускается до окончания паузы. Команда выполняется только после получения корректного ответа.
+
+Поиск выбирается независимо. `wikipedia` применяется по умолчанию для справочных запросов, `tavily` использует бесплатный тариф Basic, `disabled` отключает интернет-поиск. Для прежней интеграции доступен `openai` с моделью поиска из `cloud.web_search_model`. Для известных данных устройства шлюз отвечает локально. Ссылки от поиска и результаты попыток LLM видны в локальном журнале. [Groq](https://console.groq.com/docs/rate-limits) · [Gemini](https://aistudio.google.com/docs/rate-limits) · [OpenRouter](https://openrouter.ai/collections/free-models/) · [Tavily](https://docs.tavily.com/documentation/api-credits)
 
 Для защищённого голосового шлюза поле `device_key_env` указывает имя переменной окружения с отдельным паролем устройства. Тот же пароль записан в `VOICE.KEY` рядом с `VOICE.URL` на microSD. Поддерживаются буквы ASCII, цифры и `.-_~`, от 32 до 128 символов. Плата передаёт Basic-заголовок `petbox` в HTTPS. Внешний HTTPS-прокси пропускает этот заголовок и для потоковой передачи отправляет тело на шлюз по мере прихода. Адрес монитора не публикуется.
 

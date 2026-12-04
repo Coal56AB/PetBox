@@ -136,6 +136,11 @@
       state_recovery: 'Шлюз запросил состояние колонки'
     };
     const outputs = {wav: 'WAV', pcm16: 'PCM16', text: 'текст', command: 'команда', 'audio/wav': 'WAV', 'text/plain': 'текст'};
+    const attemptReasons = {
+      ok: 'Ответ получен', rate_limit: 'Лимит запросов', cooldown: 'Временно пропущен',
+      timeout: 'Тайм-аут', transport: 'Ошибка соединения', invalid_response: 'Некорректный ответ',
+      http_rejected: 'Запрос отклонён', temporary_http: 'Временная ошибка', missing_key: 'Нет ключа'
+    };
     const formatter = new Intl.DateTimeFormat('ru', {dateStyle: 'short', timeStyle: 'medium'});
     const numbers = new Intl.NumberFormat('ru', {maximumFractionDigits: 1});
     const timings = {
@@ -300,6 +305,7 @@
         responseBytes = `Планируемый ответ: ${numbers.format(event.response_expected_bytes)} Б`;
       const meta = [
         routes[route] ?? route,
+        event.llm_provider && event.llm_model ? event.llm_provider + ' / ' + event.llm_model : '',
         event.pcm_recovery ? 'Состояние восстановлено' : '',
         output ? `Выход: ${outputs[output] ?? output}` : '',
         event.response_status ? `HTTP ${event.response_status}` : '',
@@ -327,6 +333,14 @@
         disclosure(row, 'raw', 'Исходный ответ модели', event.model_raw);
       if (event.device_facts)
         disclosure(row, 'device-facts', 'Данные устройства и прогноза', JSON.stringify(event.device_facts, null, 2));
+      if (event.llm_attempts?.length) {
+        const attempts = event.llm_attempts.map(attempt => ({
+          Поставщик: attempt.provider, Модель: attempt.model,
+          Результат: attemptReasons[attempt.reason] ?? attempt.reason, HTTP: attempt.http,
+          'Запросы с запуска': attempt.requests, 'Повтор через, с': attempt.retry_after_s, 'Лимиты API': attempt.limits
+        }));
+        disclosure(row, 'llm-attempts', 'Запросы к моделям', attempts);
+      }
       for (const details of row.querySelectorAll('details')) {
         details.open = open.has(details.dataset.key);
       }

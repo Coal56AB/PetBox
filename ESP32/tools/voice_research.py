@@ -1,10 +1,13 @@
 """Справочный поиск голосового шлюза в русской Википедии."""
 
-from http.client import HTTPException
+from http.client import HTTPException, HTTPSConnection
 import json
+import os
 import re
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
+
+from message_server import RequestError
 
 
 WIKI_API = "https://ru.wikipedia.org/w/api.php"
@@ -27,6 +30,50 @@ RELEASE_PREFIX = re.compile(
     re.IGNORECASE,
 )
 DEFINITION_PREFIX = re.compile(r"^(?:что такое|кто такой|кто такая|кто такие)\s+", re.IGNORECASE)
+
+
+class TavilySearch:
+    def __init__(self, key_env="TAVILY_API_KEY"):
+        if not isinstance(key_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_env):
+            raise ValueError("web_search.key_env должен содержать имя переменной окружения")
+        self.key = os.getenv(key_env, "")
+        if self.key and not re.fullmatch(r"[!-~]{1,512}", self.key):
+            raise ValueError(f"Недопустимый ключ в переменной {key_env}")
+
+    def lookup(self, query):
+        if not self.key:
+            raise RequestError(503, "web_search_missing_key")
+        body = json.dumps({
+            "query": query[:MAX_QUERY_CHARS], "search_depth": "basic", "auto_parameters": False,
+            "include_answer": False, "include_raw_content": False, "max_results": MAX_RESULTS,
+        }).encode()
+        connection = HTTPSConnection("api.tavily.com", timeout=REQUEST_TIMEOUT)
+        try:
+            connection.request("POST", "/search", body, {"Authorization": "Bearer " + self.key,
+                                                         "Content-Type": "application/json"})
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    raise RequestError(502, f"web_search_http_{response.status}")
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise ValueError
+            results = json.loads(raw)["results"]
+            if not isinstance(results, list):
+                raise ValueError
+            references = []
+            for entry in results[:MAX_RESULTS]:
+                title, excerpt, url = (entry.get(field) for field in ("title", "content", "url"))
+                if not all(isinstance(item, str) and item.strip() for item in (title, excerpt, url)):
+                    continue
+                address = urlsplit(url)
+                if len(url) <= 2048 and address.scheme in ("https", "http") and address.hostname and address.username is None:
+                    references.append({"title": title[:MAX_QUERY_CHARS],
+                                       "excerpt": " ".join(excerpt.split())[:MAX_EXCERPT_CHARS], "url": url})
+            return references
+        except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
+            raise RequestError(502, "web_search_failed") from None
+        finally:
+            connection.close()
 
 
 def research_intent(text):
