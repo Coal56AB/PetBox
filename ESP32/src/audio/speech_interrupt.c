@@ -46,6 +46,7 @@ typedef struct {
 typedef struct {
     unsigned generation;                              // Номер непрерывной сессии
     int16_t samples[SPEECH_INTERRUPT_SAMPLES];          // Очищенные отсчёты по времени
+    bool speech;                                      // Речь в очищенном блоке
 } InterruptOutput_t;
 
 typedef struct {
@@ -180,17 +181,13 @@ static void Report(const InterruptWorker_t *worker, const char *event)
 static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
 {
     unsigned current = worker->block.generation;
+    bool speech = vad_process(vad, worker->block.samples, INTERRUPT_RATE, INTERRUPT_BLOCK_MS) == VAD_SPEECH;
     if (worker->triggered) {
+        worker->block.speech = speech && PeakCorrelation(worker) < 0.38f;
         Send(&worker->block);
         return;
     }
 
-    worker->history[worker->history_next] = worker->block;
-    worker->history_next = (worker->history_next + 1) % INTERRUPT_HISTORY_BLOCKS;
-    if (worker->history_count < INTERRUPT_HISTORY_BLOCKS)
-        ++worker->history_count;
-
-    bool speech = vad_process(vad, worker->block.samples, INTERRUPT_RATE, INTERRUPT_BLOCK_MS) == VAD_SPEECH;
     bool reference_active = worker->reference_power >=
         SPEECH_INTERRUPT_SAMPLES * INTERRUPT_ACTIVE_REF_RMS * INTERRUPT_ACTIVE_REF_RMS;
     bool saturated = worker->clipped > INTERRUPT_CLIPPED_MAX;
@@ -221,6 +218,11 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
     float minimum = SPEECH_INTERRUPT_SAMPLES * INTERRUPT_MIN_RMS * INTERRUPT_MIN_RMS;
     float threshold = echo_floor > minimum ? echo_floor : minimum;
     bool near_end = !warming && speech && !coherent_echo && !worker->clip_tail && residual > threshold;
+    worker->block.speech = speech && !coherent_echo;
+    worker->history[worker->history_next] = worker->block;
+    worker->history_next = (worker->history_next + 1) % INTERRUPT_HISTORY_BLOCKS;
+    if (worker->history_count < INTERRUPT_HISTORY_BLOCKS)
+        ++worker->history_count;
 #ifdef PETBOX_SPEECH_INTERRUPT_DIAG
     ++worker->blocks;
     worker->active += reference_active;
@@ -401,7 +403,7 @@ bool SpeechInterrupt_Triggered(void)
     return true;
 }
 
-bool SpeechInterrupt_Read(int16_t clean[SPEECH_INTERRUPT_SAMPLES])
+bool SpeechInterrupt_Read(int16_t clean[SPEECH_INTERRUPT_SAMPLES], bool *speech)
 {
     if (!reading || atomic_load(&broken) == reading)
         return false;
@@ -410,6 +412,8 @@ bool SpeechInterrupt_Read(int16_t clean[SPEECH_INTERRUPT_SAMPLES])
         if (block.generation != reading)
             continue;
         memcpy(clean, block.samples, sizeof(block.samples));
+        if (speech)
+            *speech = block.speech;
         return true;
     }
     return false;

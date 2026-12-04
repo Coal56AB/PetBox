@@ -14,5 +14,5 @@ bool SpeechInterrupt_Feed(const int16_t mic[SPEECH_INTERRUPT_SAMPLES],
     const int16_t reference[SPEECH_INTERRUPT_SAMPLES]);
 /* Однократное подтверждение перебивания делает доступной очищенную предысторию. */
 bool SpeechInterrupt_Triggered(void);
-/* После срабатывания выдаёт предысторию и последующие блоки по порядку. */
-bool SpeechInterrupt_Read(int16_t clean[SPEECH_INTERRUPT_SAMPLES]);
+/* После срабатывания выдаёт очищенные блоки и признак речи по порядку. */
+bool SpeechInterrupt_Read(int16_t clean[SPEECH_INTERRUPT_SAMPLES], bool *speech);

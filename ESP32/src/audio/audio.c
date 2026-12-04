@@ -1695,11 +1695,11 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled)
         if (!music_phrase)
             SpeechInterrupt_Reset();
     }
-    while (music_phrase && SpeechInterrupt_Read(mono)) {
+    bool has_speech;
+    while (music_phrase && SpeechInterrupt_Read(mono, &has_speech)) {
         memcpy(music_phrase + music_phrase_blocks * BLOCK, mono, sizeof(mono));
         ++music_phrase_blocks;
-        AcousticBlock_t block = Acoustics_Measure(mono, BLOCK);
-        music_phrase_tail = block.mean < 85 ? music_phrase_tail + 1 : 0;
+        music_phrase_tail = has_speech ? 0 : music_phrase_tail + 1;
         if (music_phrase_blocks == MUSIC_VOICE_BLOCKS || music_phrase_tail >= MUSIC_VOICE_TAIL_BLOCKS) {
             if (++music_voice_serial > INT32_MAX)
                 music_voice_serial = UINT32_C(0x40000000);

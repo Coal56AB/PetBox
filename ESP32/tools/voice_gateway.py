@@ -466,6 +466,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
         if len(modes) != 1 or modes[0] not in (None, "music"):
             fail(400, "invalid_voice_mode")
         music = modes[0] == "music"
+        self.trace_update(voice_mode="music" if music else "dialogue")
         voice_types = self.headers.get_all("X-PetBox-Voice-Type", ["auto"])
         if len(voice_types) != 1 or voice_types[0] not in ("auto", "message", "wish"):
             fail(400, "invalid_voice_type")

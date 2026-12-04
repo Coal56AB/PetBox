@@ -104,6 +104,7 @@ class VoiceGatewayTest(unittest.TestCase):
         conversation, _, _ = self.request("запомни вопрос", "new")
         previous = list(self.handler.server.conversations.active.items())
         self.handler.headers[gateway.VOICE_MODE_HEADER] = "music"
+        self.handler.trace = {"timings": {}}
         self.handler.headers[gateway.CONVERSATION_HEADER] = conversation
         for phrase, command in (
             ("ключи следующую", "следующий трек"),
@@ -125,6 +126,7 @@ class VoiceGatewayTest(unittest.TestCase):
                 self.handler.reply.assert_called_once_with(body, "text/plain; charset=utf-8", "message")
                 model.assert_not_called()
                 synth.assert_not_called()
+                self.assertEqual(self.handler.trace["voice_mode"], "music")
         self.assertEqual(list(self.handler.server.conversations.active.items()), previous)
 
     def test_music_mode_rejects_unknown_or_duplicate_mode_before_upload(self):
