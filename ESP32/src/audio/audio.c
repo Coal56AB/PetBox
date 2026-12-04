@@ -112,7 +112,7 @@ static bool speech_from_wake; // После слова активации при
 static uint32_t wake_stream_candidate; // Номер текущего вопроса после пробуждения
 static uint32_t streaming_speech; // Аудиозадача ещё передаёт отсчёты этого вопроса
 #ifdef MUSIC_VOICE_ENABLED
-enum { MUSIC_VOICE_BLOCKS = 200, MUSIC_VOICE_TAIL_BLOCKS = 35 }; // Захват команды и хвост тишины, блоки по 10 мс
+enum { MUSIC_VOICE_BLOCKS = 400, MUSIC_VOICE_TAIL_BLOCKS = 55 }; // Захват команды и хвост тишины, блоки по 10 мс
 static bool music_listener; // Состояние опорного канала во время музыки
 static bool music_aligned; // Непрерывная опора проходит в фильтр
 static int16_t *music_phrase; // Выделенная очищенная реплика
