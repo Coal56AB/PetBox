@@ -19,6 +19,7 @@
 #include "network/setup_portal.h"
 #include "audio/tracks_screen.h"
 #include "network/network.h"
+#include "network/hosted_music.h"
 #include "network/network_screen.h"
 #include "network/weather_screen.h"
 
@@ -212,9 +213,13 @@ static lv_obj_t *player_list;
 static Label_t player_volume;
 static lv_obj_t *player_seek_back, *player_seek_forward;
 static lv_obj_t *player_progress; // Шкала показывает положение при известной длительности
+static lv_obj_t *player_note, *player_cover; // Заглушка и обложка текущего трека
+static lv_img_dsc_t player_cover_image; // Дескриптор и буфер принадлежат графическому потоку
+static uint64_t player_cover_revision; // Номер загруженной в буфер обложки
 static Label_t player_elapsed, player_duration; // Подписи прошедшего и полного времени
 static Label_t face_track; // Название текущего трека под лицом во время танца
 static unsigned track_first; // Первый номер страницы от 1
+static unsigned track_hosted_total; // Доступные композиции сетевого списка
 static unsigned track_shown; // Первый номер страницы, видимой на экране
 static bool track_page_requested; // Запрос принят аудиозадачей
 static Label_t free_memory[MEMORY_COUNT]; // Свободные КБ по MemoryKind_t
@@ -615,22 +620,25 @@ static void TurnTrackPage(int step)
     if (screen_loading || touch.skip_click || target != TRACKS_PAGE || track_shown != track_first)
         return;
     int first = (int)track_first + step * AUDIO_TRACK_PAGE_SIZE;
-    if (first < 1 || (unsigned)first > app->audio.track_total)
+    bool service = app->audio.music_origin == MUSIC_ORIGIN_SERVICE;
+    if (first < 1 || (unsigned)first > (service ? track_hosted_total : app->audio.track_total))
         return;
     track_first = (unsigned)first;
-    track_page_requested = Audio_Command(AUDIO_TRACK_PAGE, first);
+    track_page_requested = service ? HostedMusic_RequestTracks(track_first) : Audio_Command(AUDIO_TRACK_PAGE, first);
 }
 
 static void ChooseTrack(unsigned number)
 {
-    if (!screen_loading && !touch.skip_click && target == TRACKS_PAGE && track_shown == track_first &&
-        App_SelectTrack(app, number))
+    if (screen_loading || touch.skip_click || target != TRACKS_PAGE || track_shown != track_first)
+        return;
+    bool service = app->audio.music_origin == MUSIC_ORIGIN_SERVICE;
+    if (service ? HostedMusic_PlayIndex(number) : App_SelectTrack(app, number))
         target = PLAYER;
 }
 
 static void CycleTrackOrder(void)
 {
-    if (!screen_loading && !touch.skip_click && target == TRACKS_PAGE)
+    if (!screen_loading && !touch.skip_click && target == TRACKS_PAGE && app->audio.music_origin != MUSIC_ORIGIN_SERVICE)
         App_Audio(app, AUDIO_MUSIC_ORDER_NEXT);
 }
 
@@ -797,6 +805,18 @@ static void CancelReset(void)
 static void RefreshTracks(void)
 {
     AudioTrackPage_t result;
+    if (app->audio.music_origin == MUSIC_ORIGIN_SERVICE) {
+        TracksScreen_Order(PLAY_ORDER_COUNT);
+        if (!track_page_requested)
+            track_page_requested = HostedMusic_RequestTracks(track_first);
+        unsigned selected;
+        if (HostedMusic_CopyTracks(&result, &selected) && result.first == track_first) {
+            track_hosted_total = result.total;
+            TracksScreen_Show(result.first, result.total, selected, result.titles);
+            track_shown = result.first;
+        }
+        return;
+    }
     TracksScreen_Order(app->audio.play_order);
     if (!track_page_requested && app->audio.ready)
         track_page_requested = Audio_Command(AUDIO_TRACK_PAGE, track_first);
@@ -1094,24 +1114,30 @@ static void Build(Page_t id)
 #endif
     }
     else if (id == PLAYER) {
-        view->value.object = Ui_Label(view->root, 143, 254, "");
-        lv_obj_set_height(view->value.object, 2 * petbox_font.line_height);
-        lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_DOT);
-        view->detail.object = Ui_Label(view->root, 188, 218, "");
+        view->value.object = Ui_Label(view->root, 152, 254, "");
+        lv_obj_set_height(view->value.object, petbox_font.line_height);
+        lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_SCROLL);
+        lv_obj_set_style_anim_speed(view->value.object, 32, LV_PART_MAIN);
+        view->detail.object = Ui_Label(view->root, 179, 146, "");
         Ui_ThemeStyle(view->detail.object, UI_TONE_MUTED, LV_PART_MAIN);
-        enum { SEEK_Y = 83, TRANSPORT_Y = 258, CONTROL_WIDTH = 64 };
+        enum { SEEK_Y = 86, TRANSPORT_Y = 235, CONTROL_WIDTH = 64 };
         lv_obj_t *art = lv_obj_create(view->root);
         lv_obj_remove_style_all(art);
         lv_obj_set_size(art, 96, 96);
-        lv_obj_align(art, LV_ALIGN_TOP_MID, 0, 27);
+        lv_obj_align(art, LV_ALIGN_TOP_MID, 0, SEEK_Y - 48);
         lv_obj_set_style_radius(art, 22, LV_PART_MAIN);
+        lv_obj_set_style_clip_corner(art, true, LV_PART_MAIN);
         lv_obj_set_style_bg_opa(art, LV_OPA_COVER, LV_PART_MAIN);
         Ui_ThemeStyle(art, UI_TONE_CARD, LV_PART_MAIN);
         lv_obj_clear_flag(art, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_t *note = Ui_Label(art, 48, 96, LV_SYMBOL_AUDIO);
+        player_note = note;
         lv_obj_set_style_text_font(note, &lv_font_montserrat_48, LV_PART_MAIN);
         lv_obj_set_y(note, 48 - lv_font_montserrat_48.line_height / 2);
         Ui_ThemeStyle(note, UI_TONE_MUTED, LV_PART_MAIN);
+        player_cover = lv_img_create(art);
+        lv_obj_center(player_cover);
+        lv_obj_add_flag(player_cover, LV_OBJ_FLAG_HIDDEN);
         view->action.object = Button(view, 180, TRANSPORT_Y, 62, "", ACTION);
         Ui_TransportAttach(&player_control, view->action.object, TRANSPORT_PLAY);
         Ui_ThemeStyle(player_control.button, UI_TONE_ACCENT, LV_PART_MAIN);
@@ -1125,8 +1151,8 @@ static void Build(Page_t id)
             TRANSPORT_NEXT);
         player_seek_back = lv_obj_get_parent(Button(view, 89, SEEK_Y, CONTROL_WIDTH, "-10 с", SEEK_BACK));
         player_seek_forward = lv_obj_get_parent(Button(view, 271, SEEK_Y, CONTROL_WIDTH, "+10 с", SEEK_FORWARD));
-        player_list = lv_obj_get_parent(Button(view, 126, 310, 84, "Треки", GO_TRACKS));
-        player_volume = (Label_t){ .object = Button(view, 234, 310, 84, "Звук", OPEN_UTILITY_PREFS) };
+        player_list = lv_obj_get_parent(Button(view, 126, 291, 84, "Треки", GO_TRACKS));
+        player_volume = (Label_t){ .object = Button(view, 234, 291, 84, "Звук", OPEN_UTILITY_PREFS) };
         lv_obj_t *controls[] = { player_previous.button, player_next.button, player_seek_back, player_seek_forward,
             player_list, lv_obj_get_parent(player_volume.object) };
         for (unsigned index = 0; index < sizeof(controls) / sizeof(*controls); ++index) {
@@ -1137,7 +1163,7 @@ static void Build(Page_t id)
         player_progress = lv_bar_create(view->root);
         lv_obj_remove_style_all(player_progress);
         lv_obj_set_size(player_progress, 208, 4);
-        lv_obj_align(player_progress, LV_ALIGN_TOP_MID, 0, 221);
+        lv_obj_align(player_progress, LV_ALIGN_TOP_MID, 0, 194);
         lv_obj_set_style_radius(player_progress, 2, LV_PART_MAIN);
         lv_obj_set_style_radius(player_progress, 2, LV_PART_INDICATOR);
         Ui_ThemeStyle(player_progress, UI_TONE_CARD, LV_PART_MAIN);
@@ -1145,8 +1171,8 @@ static void Build(Page_t id)
         lv_obj_set_style_bg_opa(player_progress, LV_OPA_COVER, LV_PART_MAIN);
         lv_obj_set_style_bg_opa(player_progress, LV_OPA_COVER, LV_PART_INDICATOR);
         lv_bar_set_range(player_progress, 0, 1000);
-        player_elapsed.object = Ui_Label(view->root, 210, 208, "");
-        player_duration.object = Ui_Label(view->root, 210, 208, "");
+        player_elapsed.object = Ui_Label(view->root, 179, 224, "");
+        player_duration.object = Ui_Label(view->root, 179, 224, "");
         lv_obj_set_style_text_align(player_elapsed.object, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
         lv_obj_set_style_text_align(player_duration.object, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
         Ui_ThemeStyle(player_elapsed.object, UI_TONE_MUTED, LV_PART_MAIN);
@@ -1226,6 +1252,35 @@ static void Visible(lv_obj_t *object, bool visible)
         lv_obj_clear_flag(object, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* Новая композиция сразу скрывает прежнюю обложку до получения своей. */
+static void RefreshPlayerCover(uint64_t revision)
+{
+    if (revision && revision != player_cover_revision) {
+        if (!player_cover_image.data) {
+            player_cover_image.data = heap_caps_malloc(HOSTED_MUSIC_COVER_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            player_cover_image.data_size = HOSTED_MUSIC_COVER_BYTES;
+            player_cover_image.header.cf = LV_IMG_CF_TRUE_COLOR;
+            player_cover_image.header.w = HOSTED_MUSIC_COVER_SIZE;
+            player_cover_image.header.h = HOSTED_MUSIC_COVER_SIZE;
+        }
+        if (player_cover_image.data && HostedMusic_CopyCover(revision, (void *)player_cover_image.data)) {
+#if LV_COLOR_16_SWAP
+            uint16_t *pixels = (uint16_t *)player_cover_image.data; // Пиксели из сети по строкам
+            for (size_t index = 0; index < HOSTED_MUSIC_COVER_BYTES / sizeof(*pixels); ++index)
+                pixels[index] = (uint16_t)(pixels[index] >> 8 | pixels[index] << 8);
+#endif
+            player_cover_revision = revision;
+            lv_img_cache_invalidate_src(&player_cover_image);
+            lv_img_set_src(player_cover, &player_cover_image);
+            lv_obj_center(player_cover);
+            lv_obj_invalidate(player_cover);
+        }
+    }
+    bool show_cover = revision && revision == player_cover_revision;
+    Visible(player_cover, show_cover);
+    Visible(player_note, !show_cover);
 }
 
 /* Активный источник подтверждает аудиозадача. */
@@ -1869,12 +1924,13 @@ static void Refresh(View_t *view, int64_t now)
     }
     case PLAYER: {
         bool service = app->audio.music_origin == MUSIC_ORIGIN_SERVICE;
-        bool several = !service && app->audio.track_total > 1;
+        RefreshPlayerCover(app->audio.music_cover_revision);
+        bool several = service ? app->audio.music_service_configured : app->audio.track_total > 1;
         if (app->audio.ready && (!service || app->audio.music_service_selected))
             lv_obj_clear_state(player_control.button, LV_STATE_DISABLED);
         else
             lv_obj_add_state(player_control.button, LV_STATE_DISABLED);
-        if (!service && app->audio.ready)
+        if (app->audio.ready && (!service || app->audio.music_service_configured))
             lv_obj_clear_state(player_previous.button, LV_STATE_DISABLED);
         else
             lv_obj_add_state(player_previous.button, LV_STATE_DISABLED);
@@ -1890,7 +1946,7 @@ static void Refresh(View_t *view, int64_t now)
             lv_obj_add_state(player_seek_back, LV_STATE_DISABLED);
             lv_obj_add_state(player_seek_forward, LV_STATE_DISABLED);
         }
-        bool show_tracks = !service && app->audio.ready;
+        bool show_tracks = app->audio.ready && (!service || app->audio.music_service_configured);
         Visible(player_list, show_tracks);
         lv_obj_set_x(lv_obj_get_parent(player_volume.object), show_tracks ? 192 : 138);
         Ui_Text(&view->value, "%s", service && !app->audio.music_service_selected ? "Выберите трек" :
@@ -1912,8 +1968,9 @@ static void Refresh(View_t *view, int64_t now)
             app->audio.music_elapsed_s || app->audio.music_duration_s;
         uint32_t elapsed = app->audio.music_elapsed_s, duration = app->audio.music_duration_s;
         Visible(player_progress, show_time && duration);
-        Visible(player_elapsed.object, show_time);
-        Visible(player_duration.object, show_time && duration);
+        bool show_labels = show_time && (!view->detail.text[0] || (elapsed < 3600 && duration < 3600));
+        Visible(player_elapsed.object, show_labels);
+        Visible(player_duration.object, show_labels && duration);
         if (show_time)
             Ui_Text(&player_elapsed, "%u:%02u", (unsigned)(elapsed / 60), (unsigned)(elapsed % 60));
         if (duration) {
@@ -2274,9 +2331,11 @@ void Ui_Update(void)
         if (page == BACKUP_PAGE)
             App_BackupOpen(app);
         if (page == TRACKS_PAGE) {
-            unsigned index = app->audio.track_number ? app->audio.track_number - 1 : 0;
+            unsigned index = app->audio.music_origin != MUSIC_ORIGIN_SERVICE && app->audio.track_number ?
+                app->audio.track_number - 1 : 0;
             track_first = index - index % AUDIO_TRACK_PAGE_SIZE + 1;
             track_shown = 0;
+            track_hosted_total = 0;
             track_page_requested = false;
             TracksScreen_Show(0, 0, 0, NULL);
         }

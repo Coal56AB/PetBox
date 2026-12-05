@@ -6,12 +6,19 @@
 #include "audio/track_page.h"
 #include "radio_stream.h"
 
+enum { HOSTED_MUSIC_COVER_SIZE = 96, HOSTED_MUSIC_COVER_BYTES = HOSTED_MUSIC_COVER_SIZE * HOSTED_MUSIC_COVER_SIZE * 2 };
+enum { HOSTED_MUSIC_TRACK_LIMIT = 100 }; // Максимальное число композиций серверного списка
+
 typedef struct {
     char url[RADIO_URL_BYTES]; // HTTPS-адрес MP3 по позиции байта
     char title[AUDIO_TRACK_TITLE_BYTES]; // Название по позиции байта UTF-8
     const char *ca_pem; // PEM для источника на том же HTTPS-адресе
     uint32_t duration_s; // Длительность в секундах, ноль при неизвестной
+    uint32_t position_s; // Начальная позиция в секундах
     int64_t received_us; // Момент получения адреса, мкс
+    uint64_t cover_revision; // Номер команды с обложкой либо ноль
+    bool preserve_state; // Команда с колонки сохраняет состояние пуска или паузы
+    bool seekable; // Сервер поддерживает выбор позиции для этой композиции
 } HostedMusicSelection_t;
 
 /* Параметры передаются после монтирования карты. CA остаётся доступен до перезапуска. */
@@ -20,3 +27,12 @@ bool HostedMusic_Start(const char *url, const char *key, const char *ca);
 bool HostedMusic_PortalUrl(char *url, size_t capacity);
 /* Аудиозадача забирает последнюю команду без ожидания. */
 bool HostedMusic_Take(HostedMusicSelection_t *selection);
+/* Графика копирует RGB565 указанной команды без ожидания сетевой задачи. */
+bool HostedMusic_CopyCover(uint64_t revision, void *pixels);
+/* Запрос страницы и команды плеера попадают в сетевую очередь без ожидания. */
+bool HostedMusic_RequestTracks(unsigned first);
+bool HostedMusic_PlayIndex(unsigned index);
+bool HostedMusic_Step(int step);
+bool HostedMusic_Seek(uint32_t seconds);
+/* Графика копирует последнюю готовую страницу и номер выбранного трека. */
+bool HostedMusic_CopyTracks(AudioTrackPage_t *page, unsigned *selected);

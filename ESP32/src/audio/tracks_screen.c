@@ -82,9 +82,12 @@ void TracksScreen_Build(lv_obj_t *root, void (*page_step)(int step), void (*choo
 void TracksScreen_Order(PlayOrder_t order)
 {
     static const char *const names[PLAY_ORDER_COUNT] = { "Один", "Повтор", "Случайно", "По кругу" }; // Подпись по режиму
-    if ((unsigned)order >= PLAY_ORDER_COUNT)
-        return;
     lv_obj_t *button = lv_obj_get_parent(order_label.object);
+    if ((unsigned)order >= PLAY_ORDER_COUNT) {
+        lv_obj_add_flag(button, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_clear_flag(button, LV_OBJ_FLAG_HIDDEN);
     if (order == PLAY_ORDER_SINGLE)
         lv_obj_clear_state(button, LV_STATE_CHECKED);
     else

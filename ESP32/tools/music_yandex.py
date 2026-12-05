@@ -9,6 +9,8 @@ import time
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from music_cover import cover_url
+
 
 class MusicError(Exception):
     def __init__(self, status, code):
@@ -48,6 +50,23 @@ def track_metadata(track):
     artist = ", ".join(str(item.name) for item in track.artists)
     title = track.title or "Без названия"
     return {"id": str(track.track_id), "title": title, "artist": artist}
+
+
+def track_cover_url(track):
+    albums = getattr(track, "albums", None) or ()
+    for entry in (track, *albums):
+        uri = getattr(entry, "cover_uri", None)
+        if not isinstance(uri, str):
+            continue
+        uri = uri.replace("%%", "200x200")
+        if uri.startswith("//"):
+            uri = "https:" + uri
+        elif "://" not in uri:
+            uri = "https://" + uri
+        image = cover_url(uri)
+        if image:
+            return image
+    return None
 
 
 def https_url(url, limit):
@@ -230,10 +249,11 @@ class YandexMusic:
                     url = variant.get_direct_link(timeout=8)
                     if https_url(url, 511):
                         metadata = track_metadata(track)
-                        title = " - ".join(filter(None, (metadata["artist"], metadata["title"])))
                         milliseconds = getattr(track, "duration_ms", None)
                         duration = (milliseconds + 999) // 1000 if type(milliseconds) is int and milliseconds > 0 else None
-                        return {"url": url, "title": title, "duration_s": duration}
+                        return {"url": url, "title": metadata["title"], "artist": metadata["artist"],
+                                "duration_s": duration,
+                                "cover_url": track_cover_url(track)}
                 raise MusicError(409, "full_mp3_not_available")
             except self.errors:
                 raise MusicError(502, "yandex_stream_failed") from None

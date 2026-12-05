@@ -1,11 +1,13 @@
 """Подключение аккаунта VK, каталог и разрешение аудиопотока."""
 
 import json
+from html import unescape
 import re
 import threading
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from music_cover import cover_url
 from music_yandex import MusicError, https_url, write_session
 
 
@@ -33,6 +35,22 @@ def media_url(url):
 def track_metadata(track):
     return {"id": f'{track["owner_id"]}_{track["id"]}',
             "title": track.get("title") or "Без названия", "artist": track.get("artist") or ""}
+
+
+def track_cover_url(track):
+    for key in ("cover_url", "coverUrl"):
+        value = track.get(key)
+        if isinstance(value, str) and cover_url(unescape(value)):
+            return unescape(value)
+    album = track.get("album")
+    for thumb in (album.get("thumb") if isinstance(album, dict) else None, track.get("thumb")):
+        if isinstance(thumb, dict):
+            for key in ("photo_300", "photo_270", "photo_600", "photo_135", "photo_120", "photo_68"):
+                value = thumb.get(key)
+                image = cover_url(unescape(value)) if isinstance(value, str) else None
+                if image:
+                    return image
+    return None
 
 
 class VKMusic:
@@ -137,7 +155,8 @@ class VKMusic:
         if track.get("is_restricted") or not media_url(url) or session["token"] in url:
             raise MusicError(404, "vk_track_unavailable")
         path = urlsplit(url).path.lower()
-        metadata = dict(track_metadata(track), url=url, duration_s=track.get("duration"))
+        metadata = dict(track_metadata(track), url=url, duration_s=track.get("duration"),
+                        cover_url=track_cover_url(track))
         if path.endswith(".mp3") and len(url) <= 511:
             return metadata
         if path.endswith(".m3u8"):

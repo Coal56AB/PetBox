@@ -1,18 +1,23 @@
 from contextlib import contextmanager
 from http.client import HTTPConnection, HTTPResponse
+import importlib.util
+import io
 import json
 from pathlib import Path
 import socket
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from music_portal import MusicPortal, basic
+from music_cover import fetch_cover
+from music_vk import track_cover_url as vk_cover_url
 from music_yandex import YandexMusic
 
 
@@ -24,6 +29,7 @@ class Client:
         self.variant_requests = []
         self.session = None
         self.preview = True
+        self.cover_uri = None
 
     def factory(self, token=None):
         self.session = token
@@ -68,7 +74,7 @@ class Client:
 
     def tracks(self, ids, **_):
         return [SimpleNamespace(track_id=id_, title="Зимнее солнце", artists=[SimpleNamespace(name="Артист")],
-                                duration_ms=184400,
+                                duration_ms=184400, cover_uri=self.cover_uri,
                                 get_download_info=self.download_info) for id_ in ids]
 
     def download_info(self, **_):
@@ -197,6 +203,165 @@ class MusicPortalTest(unittest.TestCase):
                 server.revision = 8
                 server.expires = time.monotonic() - 1
             self.assertEqual(self.request(server, "/device/selection", auth="device")[0], 204)
+
+    def test_device_cover_is_private_and_bound_to_selection(self):
+        source = "https://avatars.yandex.net/get-music-content/42/200x200"
+        image = b"\x00\xf8" * (96 * 96)
+        with portal(self.provider) as server, patch("music_portal.fetch_cover", return_value=image) as load:
+            self.connect(server)
+            self.client.preview = False
+            self.client.cover_uri = "avatars.yandex.net/get-music-content/42/%%"
+            status, queued = self.request(server, "/api/yandex/play", {"id": "17:3"})
+            self.assertEqual(status, 200)
+            path = f"/device/cover?revision={queued['revision']}"
+            status, selection = self.request(server, "/device/selection", auth="device")
+            self.assertEqual(status, 200)
+            self.assertTrue(selection["has_cover"])
+            self.assertNotIn("cover_url", selection)
+            load.assert_not_called()
+            self.assertEqual(self.request(server, path)[0], 401)
+            self.assertEqual(self.request(server, path, auth="device"), (200, image))
+            self.assertEqual(self.request(server, path, auth="device"), (200, image))
+            load.assert_called_once_with(source)
+            load.return_value = None
+            status, queued = self.request(server, "/api/yandex/play", {"id": "18:3"})
+            self.assertEqual(status, 200)
+            self.assertEqual(self.request(server, path, auth="device")[0], 404)
+            path = f"/device/cover?revision={queued['revision']}"
+            self.assertEqual(self.request(server, path, auth="device")[0], 404)
+            self.assertEqual(self.request(server, path, auth="device")[0], 404)
+            self.assertEqual(load.call_count, 2)
+
+    def test_vk_only_uses_track_and_album_art(self):
+        cdn = "https://sun9-1.vkuserphoto.ru/impg/album.jpg"
+        self.assertEqual(vk_cover_url({"album": {"thumb": {"photo_300": cdn}}}), cdn)
+        self.assertEqual(vk_cover_url({"coverUrl": cdn + "?a=1&amp;b=2"}), cdn + "?a=1&b=2")
+        self.assertIsNone(vk_cover_url({"artist": {"photo_300": cdn}}))
+        self.assertIsNone(vk_cover_url({"coverUrl": "https://vkuserphoto.ru.example.org/album.jpg"}))
+
+    def wait_for_selection(self, server, after=0):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            status, selection = self.request(server, f"/device/selection?after={after}", auth="device")
+            if status == 200:
+                return selection
+            time.sleep(0.01)
+        self.fail("device selection was not published")
+
+    def test_device_library_and_play_commands(self):
+        with portal(self.provider) as server:
+            self.connect(server)
+            self.client.preview = False
+            tracks = "/device/tracks?first=1"
+            play = "/device/play"
+            self.assertEqual(self.request(server, tracks)[0], 401)
+            self.assertEqual(self.request(server, play, {"index": 1})[0], 401)
+            self.assertEqual(self.request(server, play, {"index": True}, auth="device")[0], 400)
+            self.assertEqual(self.request(server, play, {"step": 2}, auth="device")[0], 400)
+            self.assertEqual(self.request(server, tracks, auth="device"),
+                             (200, {"first": 1, "total": 2, "selected": 0,
+                                    "titles": ["Артист - Зимнее солнце"] * 2}))
+            self.assertEqual(self.request(server, "/device/tracks?first=3", auth="device"),
+                             (200, {"first": 3, "total": 2, "selected": 0, "titles": []}))
+
+            started, release = Event(), Event()
+            provider_stream = self.provider.stream
+
+            def slow_stream(track_id):
+                started.set()
+                if not release.wait(2):
+                    raise OSError("test stream was not released")
+                return provider_stream(track_id)
+
+            with patch.object(self.provider, "stream", side_effect=slow_stream):
+                try:
+                    self.assertEqual(self.request(server, play, {"index": 1}, auth="device")[0], 202)
+                    self.assertTrue(started.wait(1))
+                    self.assertEqual(self.request(server, "/device/selection", auth="device")[0], 204)
+                    self.assertEqual(self.request(server, play, {"step": 1}, auth="device")[0], 409)
+                finally:
+                    release.set()
+                first = self.wait_for_selection(server)
+            self.assertNotIn("preserve_state", first)
+            self.assertEqual(self.request(server, tracks, auth="device")[1]["selected"], 1)
+
+            self.assertEqual(self.request(server, play, {"step": 1}, auth="device")[0], 202)
+            second = self.wait_for_selection(server, first["revision"])
+            self.assertTrue(second["preserve_state"])
+            self.assertEqual(self.request(server, tracks, auth="device")[1]["selected"], 2)
+
+            with server.lock:
+                server.expires = time.monotonic() - 1
+            self.assertEqual(self.request(server, play, {"step": 0}, auth="device")[0], 202)
+            restarted = self.wait_for_selection(server, second["revision"])
+            self.assertTrue(restarted["preserve_state"])
+            self.assertEqual(self.request(server, tracks, auth="device")[1]["selected"], 2)
+
+            self.assertEqual(self.request(server, play, {"step": 1}, auth="device")[0], 202)
+            wrapped = self.wait_for_selection(server, restarted["revision"])
+            self.assertEqual(self.request(server, tracks, auth="device")[1]["selected"], 1)
+            self.assertEqual(self.request(server, play, {"step": -1}, auth="device")[0], 202)
+            self.wait_for_selection(server, wrapped["revision"])
+            self.assertEqual(self.request(server, tracks, auth="device")[1]["selected"], 2)
+
+            for step, index in ((1, 1), (-1, 2)):
+                browser = self.request(server, "/api/yandex/play", {"id": "91:17"})[1]
+                self.assertEqual(self.request(server, tracks, auth="device")[1]["selected"], 0)
+                self.assertEqual(self.request(server, play, {"step": step}, auth="device")[0], 202)
+                self.wait_for_selection(server, browser["revision"])
+                self.assertEqual(self.request(server, tracks, auth="device")[1]["selected"], index)
+
+    def test_device_seeks_only_seekable_selection(self):
+        with portal(self.provider) as server:
+            self.connect(server)
+            self.client.preview = False
+            play = "/device/play"
+            self.assertEqual(self.request(server, play, {"seek": 25})[0], 401)
+            for value in (True, -1, 1.5, 0x100000000):
+                self.assertEqual(self.request(server, play, {"seek": value}, auth="device")[0], 400)
+            self.assertEqual(self.request(server, play, {"seek": 25}, auth="device")[0], 409)
+            self.assertEqual(self.request(server, "/api/yandex/play", {"id": "17:3"})[0], 200)
+            self.assertEqual(self.request(server, play, {"seek": 25}, auth="device")[0], 409)
+
+            track = dict(self.provider.stream("17:3"), seekable=True)
+            with patch.object(server, "_resolve_track", return_value=track):
+                first = self.request(server, "/api/yandex/play", {"id": "17:3"})[1]
+            selection = self.request(server, "/device/selection", auth="device")[1]
+            self.assertTrue(selection["seekable"])
+            self.assertNotIn("position_s", selection)
+
+            started, release = Event(), Event()
+
+            def slow_seek(track_id, provider, position_s):
+                self.assertEqual((track_id, provider, position_s), ("17:3", "yandex", 1000))
+                started.set()
+                if not release.wait(2):
+                    raise OSError("test seek was not released")
+                return dict(track, position_s=184)
+
+            with patch.object(server, "_seek_track", side_effect=slow_seek):
+                try:
+                    self.assertEqual(self.request(server, play, {"seek": 1000}, auth="device")[0], 202)
+                    self.assertTrue(started.wait(1))
+                    self.assertEqual(self.request(server, f"/device/selection?after={first['revision']}",
+                                                  auth="device")[0], 204)
+                finally:
+                    release.set()
+                sought = self.wait_for_selection(server, first["revision"])
+            self.assertEqual(sought["position_s"], 184)
+            self.assertTrue(sought["preserve_state"])
+            self.assertTrue(sought["seekable"])
+            self.assertEqual(self.request(server, "/device/tracks", auth="device")[1]["selected"], 1)
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow unavailable")
+    def test_cover_is_square_little_endian_rgb565(self):
+        from PIL import Image
+
+        source = io.BytesIO()
+        Image.new("RGB", (192, 96), (255, 0, 0)).save(source, format="PNG")
+        url = "https://avatars.yandex.net/get-music-content/42/200x200"
+        result = fetch_cover(url, opener=lambda *_args, **_kwargs: io.BytesIO(source.getvalue()))
+        self.assertEqual(result, b"\x00\xf8" * (96 * 96))
 
     def test_rejected_post_returns_status_when_body_arrives_after_headers(self):
         with portal(self.provider) as server:

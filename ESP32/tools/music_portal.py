@@ -15,6 +15,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from https_server import BoundedHttpServer
+from music_cover import cover_url, fetch_cover
 from music_vk import VKMusic
 from music_vk_relay import VKRelay
 from music_yandex import MusicError, YandexMusic
@@ -23,6 +24,9 @@ from music_yandex import MusicError, YandexMusic
 TOKEN = re.compile(r"[A-Za-z0-9._~-]{32,128}")
 MAX_REVISION = (1 << 53) - 1
 SELECTION_SECONDS = 120
+DEVICE_CATALOG_SIZE = 100
+DEVICE_PAGE_SIZE = 4
+DEVICE_CATALOG_SECONDS = 60
 
 
 def basic(user, token):
@@ -34,6 +38,13 @@ def argument(params, name, maximum, default):
     if len(values) != 1 or not re.fullmatch(r"[0-9]{1,16}", values[0]) or int(values[0]) > maximum:
         raise MusicError(400, "invalid_query")
     return int(values[0])
+
+
+def track_title(track):
+    artist = " ".join((track.get("artist") or "").replace("\0", " ").split())
+    title = " ".join((track.get("title") or "").replace("\0", " ").split()) or "Без названия"
+    artist = artist.encode("utf-8")[:44].decode("utf-8", "ignore").rstrip()
+    return " - ".join(filter(None, (artist, title))).encode("utf-8")[:95].decode("utf-8", "ignore")
 
 
 class MusicPortal(BoundedHttpServer):
@@ -52,25 +63,132 @@ class MusicPortal(BoundedHttpServer):
         self.selection = None
         self.expires = 0
         self.selection_provider = None
+        self.selection_track_id = None
         self.relay_access = None
+        self.cover_source = None
+        self.cover_cache = None
+        self.cover_lock = threading.Lock()
+        self.command_lock = threading.Lock()
+        self.catalog_lock = threading.Lock()
+        self.catalog = None
+        self.device_pending = False
         super().__init__(address, MusicHandler)
 
-    def select(self, track_id, provider="yandex"):
-        with self.lock:
-            track = self.providers[provider].stream(track_id)
+    def _resolve_track(self, track_id, provider):
+        return self.providers[provider].stream(track_id)
+
+    def _seek_track(self, track_id, provider, position_s):
+        raise MusicError(409, "seek_unavailable")
+
+    def select(self, track_id, provider="yandex", *, preserve_state=False, expected_revision=None, position_s=None):
+        with self.command_lock:
+            with self.lock:
+                if expected_revision is not None and self.revision != expected_revision:
+                    raise MusicError(409, "selection_changed")
+                if position_s is not None and (not self.selection or not self.selection.get("seekable") or
+                                               self.selection_provider != provider or self.selection_track_id != track_id):
+                    raise MusicError(409, "seek_unavailable")
+            track = (self._resolve_track(track_id, provider) if position_s is None
+                     else self._seek_track(track_id, provider, position_s))
             if track.get("hls") and self.vk_relay is None:
                 raise MusicError(503, "vk_hls_not_configured")
-            name = " ".join(track["title"].replace("\0", " ").split()) or "Без названия"
-            title = name.encode("utf-8")[:95].decode("utf-8", "ignore")
-            self.revision = max(self.revision + 1, time.time_ns() // 1_000_000)
-            self.selection = {"revision": self.revision, "url": track["url"], "title": title}
-            duration = track.get("duration_s")
-            if type(duration) is int and 0 < duration <= 0xFFFFFFFF:
-                self.selection["duration_s"] = duration
-            self.selection_provider = provider
-            self.relay_access = {"code": secrets.token_urlsafe(32), "client": None} if track.get("hls") else None
-            self.expires = time.monotonic() + SELECTION_SECONDS
-            return {"revision": self.revision, "title": title}
+            title = track_title(track)
+            with self.lock:
+                self.revision = max(self.revision + 1, time.time_ns() // 1_000_000)
+                self.selection = {"revision": self.revision, "url": track["url"], "title": title}
+                if preserve_state or position_s is not None:
+                    self.selection["preserve_state"] = True
+                if track.get("seekable") is True:
+                    self.selection["seekable"] = True
+                if position_s is not None:
+                    resolved = track.get("position_s", position_s)
+                    if type(resolved) is not int or not 0 <= resolved <= 0xFFFFFFFF:
+                        resolved = position_s
+                    self.selection["position_s"] = resolved
+                self.cover_source = cover_url(track.get("cover_url"))
+                self.cover_cache = None
+                if self.cover_source:
+                    self.selection["has_cover"] = True
+                duration = track.get("duration_s")
+                if type(duration) is int and 0 < duration <= 0xFFFFFFFF:
+                    self.selection["duration_s"] = duration
+                self.selection_provider = provider
+                self.selection_track_id = track_id
+                self.relay_access = {"code": secrets.token_urlsafe(32), "client": None} if track.get("hls") else None
+                self.expires = time.monotonic() + SELECTION_SECONDS
+                return {"revision": self.revision, "title": title}
+
+    def _catalog(self, provider):
+        with self.catalog_lock:
+            if self.catalog and self.catalog[0] == provider and self.catalog[1] > time.monotonic():
+                return self.catalog[2]
+            try:
+                tracks = self.providers[provider].library(None, 0, DEVICE_CATALOG_SIZE)["tracks"]
+            except MusicError as error:
+                if error.status == 401:
+                    return []
+                raise
+            tracks = [(track["id"], track_title(track)) for track in tracks[:DEVICE_CATALOG_SIZE]]
+            self.catalog = provider, time.monotonic() + DEVICE_CATALOG_SECONDS, tracks
+            return tracks
+
+    @staticmethod
+    def _selected_index(tracks, track_id):
+        return next((index for index, (item_id, _title) in enumerate(tracks, 1)
+                     if item_id == track_id), 0)
+
+    def device_tracks(self, first):
+        with self.lock:
+            provider = self.selection_provider or "yandex"
+            track_id = self.selection_track_id
+        tracks = self._catalog(provider)
+        return {"first": first, "total": len(tracks), "selected": self._selected_index(tracks, track_id),
+                "titles": [title for _item_id, title in tracks[first - 1:first - 1 + DEVICE_PAGE_SIZE]]}
+
+    def device_play(self, index=None, step=None, seek=None):
+        with self.lock:
+            if self.device_pending:
+                raise MusicError(409, "selection_pending")
+            if seek is not None and (not self.selection or not self.selection.get("seekable")):
+                raise MusicError(409, "seek_unavailable")
+            self.device_pending = True
+            provider = self.selection_provider or "yandex"
+            current, revision = self.selection_track_id, self.revision
+        worker = threading.Thread(target=self._device_play, args=(provider, current, revision, index, step, seek),
+                                  daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            with self.lock:
+                self.device_pending = False
+            raise MusicError(503, "selection_unavailable") from None
+
+    def _device_play(self, provider, current, revision, index, step, seek):
+        try:
+            if seek is not None:
+                self.select(current, provider, expected_revision=revision, position_s=seek)
+                return
+            if step == 0:
+                if current is not None:
+                    self.select(current, provider, preserve_state=True, expected_revision=revision)
+                return
+            tracks = self._catalog(provider)
+            if step is not None:
+                selected = self._selected_index(tracks, current)
+                if not selected:
+                    index = 1 if step > 0 else len(tracks)
+                elif len(tracks) > 1:
+                    index = (selected - 1 + step) % len(tracks) + 1
+                else:
+                    return
+            if 1 <= index <= len(tracks):
+                self.select(tracks[index - 1][0], provider, preserve_state=step is not None,
+                            expected_revision=revision)
+        except (MusicError, OSError, ValueError):
+            pass
+        finally:
+            with self.lock:
+                self.device_pending = False
 
     def device_selection(self, after, client=None):
         with self.lock:
@@ -85,6 +203,22 @@ class MusicPortal(BoundedHttpServer):
             url = self.vk_relay.origin + "/device/vk-audio/" + self.relay_access["code"]
             return dict(self.selection, url=url)
 
+    def device_cover(self, revision):
+        with self.cover_lock:
+            with self.lock:
+                if self.revision != revision or self.expires <= time.monotonic() or not self.cover_source:
+                    return None
+                if self.cover_cache is not None:
+                    return self.cover_cache
+                source = self.cover_source
+            cover = fetch_cover(source)
+            with self.lock:
+                if self.revision != revision or self.expires <= time.monotonic() or not self.cover_source:
+                    return None
+                # Пустой результат тоже сохраняется до следующего выбора.
+                self.cover_cache = cover or b""
+                return self.cover_cache
+
     def relay_source(self, code, client):
         with self.lock:
             access = self.relay_access
@@ -94,21 +228,34 @@ class MusicPortal(BoundedHttpServer):
             return self.selection["url"]
 
     def _clear_selection(self, provider):
+        if self.selection_provider is None or self.selection_provider == provider:
+            self.revision += 1
         if self.selection_provider == provider:
             self.selection = None
+            self.selection_provider = None
+            self.selection_track_id = None
             self.relay_access = None
+            self.cover_source = None
+            self.cover_cache = None
             self.expires = 0
 
     def disconnect(self, provider="yandex"):
-        with self.lock:
+        with self.command_lock:
             self.providers[provider].disconnect()
-            self._clear_selection(provider)
+            self._invalidate_provider(provider)
 
     def import_token(self, token, provider="yandex"):
-        with self.lock:
+        with self.command_lock:
             account = self.providers[provider].import_token(token)
-            self._clear_selection(provider)
+            self._invalidate_provider(provider)
             return account
+
+    def _invalidate_provider(self, provider):
+        with self.catalog_lock:
+            if self.catalog and self.catalog[0] == provider:
+                self.catalog = None
+        with self.lock:
+            self._clear_selection(provider)
 
 
 class MusicHandler(BaseHTTPRequestHandler):
@@ -172,14 +319,39 @@ class MusicHandler(BaseHTTPRequestHandler):
         media = re.fullmatch(r"/device/vk-audio/([A-Za-z0-9_-]{43})", route.path)
         if not post and media and not route.query:
             return self._audio(self.server.relay_source(media[1], self.client_address[0]))
-        device = route.path == "/device/selection"
+        device = route.path in ("/device/selection", "/device/cover", "/device/tracks", "/device/play")
         if not self._authorized(device):
             return
-        if not post and device:
+        if not post and route.path == "/device/cover":
+            query = self._query(route.query, {"revision"})
+            cover = self.server.device_cover(argument(query, "revision", MAX_REVISION, 0))
+            if cover:
+                self._send(200, cover, "application/octet-stream")
+            else:
+                self._send(404)
+        elif not post and route.path == "/device/selection":
             query = self._query(route.query, {"after"})
             selection = self.server.device_selection(argument(query, "after", MAX_REVISION, 0),
                                                      self.client_address[0])
             self._json(selection) if selection is not None else self._send(204)
+        elif not post and route.path == "/device/tracks":
+            query = self._query(route.query, {"first"})
+            first = argument(query, "first", DEVICE_CATALOG_SIZE, 1)
+            if not first:
+                raise MusicError(400, "invalid_query")
+            self._json(self.server.device_tracks(first))
+        elif post and route.path == "/device/play" and not route.query:
+            command = self._body()
+            index, step, seek = command.get("index"), command.get("step"), command.get("seek")
+            if set(command) == {"index"} and type(index) is int and 1 <= index <= DEVICE_CATALOG_SIZE:
+                self.server.device_play(index=index)
+            elif set(command) == {"step"} and type(step) is int and step in (-1, 0, 1):
+                self.server.device_play(step=step)
+            elif set(command) == {"seek"} and type(seek) is int and 0 <= seek <= 0xFFFFFFFF:
+                self.server.device_play(seek=seek)
+            else:
+                raise MusicError(400, "invalid_track_command")
+            self._send(202)
         elif not post and route.path == "/":
             self._send(200, self.server.page, "text/html; charset=utf-8")
         elif not post and route.path == "/api/providers":

@@ -9,7 +9,7 @@ void TracksScreen_Build(lv_obj_t *root, void (*page_step)(int step), void (*choo
 /* Показывает текущую страницу, номера композиций начинаются с единицы */
 void TracksScreen_Show(unsigned first, unsigned total, unsigned selected,
     const char titles[AUDIO_TRACK_PAGE_SIZE][AUDIO_TRACK_TITLE_BYTES]);
-/* Показывает подтвержденный порядок воспроизведения */
+/* Показывает порядок воспроизведения. PLAY_ORDER_COUNT скрывает кнопку сетевого списка. */
 void TracksScreen_Order(PlayOrder_t order);
 /* Выделение следует за текущим треком во время автоматического перехода. */
 void TracksScreen_Selected(unsigned selected);

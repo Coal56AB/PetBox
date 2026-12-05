@@ -101,6 +101,7 @@ static AudioMusicCatalog_t *music_catalog; // Названия и состоян
 static uint32_t track_generation = 1; // Поколение списка в текущем сеансе
 static Codec_t codec;
 static AudioStatus_t state;
+static bool hosted_resume_pending; // Команда пуска ждет обновленного адреса
 static HostedMusicSelection_t hosted_selection; // Последний выбор веб-плеера в текущем сеансе
 static int volume, sensitivity;
 static unsigned selected, track_count, record_number, last_number;
@@ -1065,8 +1066,11 @@ static bool HostedSelectionFresh(void)
 /* Выбранный сервис использует тот же декодер потока, что и интернет-радио. */
 static void StartHostedSelection(void)
 {
-    if (!HostedSelectionFresh())
+    if (!HostedSelectionFresh()) {
+        if (hosted_selection.url[0] && HostedMusic_Step(0))
+            hosted_resume_pending = true;
         return;
+    }
     state.error = !RadioPlayback_Start(&station, hosted_selection.url, hosted_selection.ca_pem);
     if (!state.error) {
         music.radio = true;
@@ -1159,6 +1163,7 @@ static void StopMusic(void)
     if (paused_music.stream)
         fclose(paused_music.stream);
     paused_music = (MusicPause_t){0};
+    hosted_resume_pending = false;
     state.music_paused = false;
     if (state.mode == AUDIO_QUIET)
         state.error = false;
@@ -1184,18 +1189,31 @@ static void PollHostedMusic(void)
     if ((!AudioIdle() && state.mode != AUDIO_MUSIC) || !HostedMusic_Take(&command) ||
         Now() - command.received_us > HOSTED_SELECTION_MAX_US)
         return;
+    bool keep_idle = command.preserve_state && state.mode != AUDIO_MUSIC && !hosted_resume_pending;
+    bool paused = state.music_origin == MUSIC_ORIGIN_SERVICE && state.music_paused;
     StopMusic();
     pending_held = SOUND_NONE;
     hosted_selection = command;
     state.music_origin = MUSIC_ORIGIN_SERVICE;
     strlcpy(state.title, hosted_selection.title, sizeof(state.title));
-    StartHostedSelection();
+    if (keep_idle)
+        state.music_paused = paused;
+    else
+        StartHostedSelection();
 }
 
 /* Курсор на паузе меняется без возобновления звука. */
 static void SeekMusic(int seconds)
 {
     bool paused = state.music_paused;
+    if (state.music_origin == MUSIC_ORIGIN_SERVICE) {
+        if (seconds && hosted_selection.seekable && (paused || state.mode == AUDIO_MUSIC)) {
+            int64_t seek = (int64_t)state.music_elapsed_s + seconds; // Позиция с учетом сетевого смещения, секунды
+            uint32_t limit = hosted_selection.duration_s ? hosted_selection.duration_s - 1 : UINT32_MAX;
+            HostedMusic_Seek(seek < 0 ? 0 : seek > limit ? limit : (uint32_t)seek);
+        }
+        return;
+    }
     if ((paused ? !paused_music.active : state.mode != AUDIO_MUSIC) || !seconds)
         return;
     MusicSource_t *source = paused ? &paused_music.source : &music;
@@ -1243,8 +1261,15 @@ static void SelectMusic(unsigned index)
 /* Переключение сохраняет режим плеера и сбрасывает позицию выбранного трека. */
 static void NavigateMusic(bool previous)
 {
-    if (state.music_origin == MUSIC_ORIGIN_SERVICE)
+    if (state.music_origin == MUSIC_ORIGIN_SERVICE) {
+        uint64_t frames = state.music_paused ? paused_music.position :
+            state.mode == AUDIO_MUSIC ? position : 0;
+        if (state.music_paused || state.mode == AUDIO_MUSIC)
+            frames += (uint64_t)hosted_selection.position_s * RATE;
+        bool restart = previous && frames > 5 * RATE;
+        HostedMusic_Step(restart ? 0 : previous ? -1 : 1);
         return;
+    }
 
     bool playing = state.mode == AUDIO_MUSIC;
     bool paused = state.music_paused;
@@ -2085,8 +2110,11 @@ static void PublishAudio(void)
     state.giggle_sustained = volume && ((voice.pcm && voice.loop && !voice.ending && sound == SOUND_GIGGLE) ||
         (!dialogue_purr_output && Codec_OutputPending(&codec)));
     const MusicSource_t *source = state.music_paused ? &paused_music.source : &music;
-    state.music_seekable = (paused_music.active || state.mode == AUDIO_MUSIC) &&
-        !source->radio && (!source->mp3 || Mp3Source_CanSeek(source->mp3));
+    bool service = state.music_origin == MUSIC_ORIGIN_SERVICE;
+    state.music_seekable = service ?
+        hosted_selection.seekable && (state.music_paused || state.mode == AUDIO_MUSIC) :
+        (paused_music.active || state.mode == AUDIO_MUSIC) &&
+            !source->radio && (!source->mp3 || Mp3Source_CanSeek(source->mp3));
     state.music_seeking = Mp3Source_Seeking(source->mp3);
     uint64_t elapsed = 0, duration = 0; // Позиция и длина в отсчетах на 16 кГц
     if (paused_music.active || state.mode == AUDIO_MUSIC) {
@@ -2104,13 +2132,18 @@ static void PublishAudio(void)
                 duration = (uint64_t)hosted_selection.duration_s * RATE;
         }
     }
+    if (service && (state.mode == AUDIO_MUSIC || state.music_paused)) {
+        elapsed += (uint64_t)hosted_selection.position_s * RATE;
+        if (!duration)
+            duration = (uint64_t)hosted_selection.duration_s * RATE;
+    }
     state.music_duration_s = (duration + RATE - 1) / RATE;
     state.music_elapsed_s = elapsed / RATE;
     if (state.music_duration_s && state.music_elapsed_s > state.music_duration_s)
         state.music_elapsed_s = state.music_duration_s;
-    bool service = state.music_origin == MUSIC_ORIGIN_SERVICE;
     state.music_service_selected = HostedSelectionFresh() ||
         (service && (state.mode == AUDIO_MUSIC || state.music_paused));
+    state.music_cover_revision = service && state.music_service_selected ? hosted_selection.cover_revision : 0;
     if (service && !state.music_service_selected)
         state.title[0] = ' ';
     state.track_number = service ? state.music_service_selected : selected + 1;

@@ -109,6 +109,7 @@ typedef struct {
     bool music_seeking;       // Идет поиск и прогрев MP3 перед выдачей
     MusicOrigin_t music_origin; // Источник плеера в текущем сеансе
     bool music_service_configured; // Запущен клиент веб-плеера
+    uint64_t music_cover_revision; // Номер команды с обложкой либо ноль
     bool music_service_selected; // Есть доступный выбор веб-плеера
     PlayOrder_t play_order;   // Порядок автоматического воспроизведения
     unsigned track_number;    // Порядковый номер композиции выбранного источника
