@@ -152,7 +152,6 @@ static Page_t speech_return = RECORDER; // Экран, с которого от�
 static bool wake_speech; // Открытый голосовой разговор с главного экрана
 static int64_t wake_next_ms; // Момент повторного захвата или возврата, мс
 static int64_t wake_reconnect_until_ms; // Крайний срок ожидания сети в разговоре, мс
-static int64_t wake_music_until_ms; // Срок ожидания следующей реплики поверх музыки, мс
 static bool sleep_clock_visible; // Часы замещают мимику после засыпания
 enum { SLEEP_FACE_MS = 45000 }; // Лицо перед появлением часов, мс
 
@@ -1853,9 +1852,9 @@ void Ui_Touch(bool down, int x, int y)
         }
         return;
     }
-    /* Короткое касание танцующего лица открывает плеер, включая касание глаза. */
-    if (face && app->pet.mood == PET_DANCE && app->audio.mode == AUDIO_MUSIC &&
-        (action == TOUCH_TAP || action == TOUCH_WINK_LEFT || action == TOUCH_WINK_RIGHT)) {
+    /* Короткое касание лица открывает плеер во время музыки, в том числе между танцевальными движениями. */
+    if (face && app->audio.mode == AUDIO_MUSIC &&
+        (action == TOUCH_TAP || action == TOUCH_TAP_BURST || action == TOUCH_WINK_LEFT || action == TOUCH_WINK_RIGHT)) {
         target = PLAYER;
         app->pet.tracking = false;
         return;
@@ -2281,10 +2280,17 @@ void Ui_Update(void)
 
     static bool was_finished;
     static bool was_ringing;
+    static bool was_music; // Предыдущий снимок воспроизведения
     if (app->finished && !was_finished)
         target = FACE;
     was_finished = app->finished;
     bool ringing = app->alarms.ringing != 0;
+    bool music = app->audio.mode == AUDIO_MUSIC;
+    bool manual_music = target == SPEECH_PAGE && !wake_speech && !app->message_composing &&
+        App_SpeechStatus(app) == SPEECH_STATUS_APPLIED;
+    if (music && !was_music && !ringing && (target == PLAYER || target == TRACKS_PAGE || manual_music))
+        target = FACE;
+    was_music = music;
     bool wake_finished = false; // Естественный возврат сохраняет короткий разговор
 #ifdef PETBOX_FACE_GIFT
     if (welcome_close_setup && Network_Request(NETWORK_CANCEL_SETUP))
@@ -2336,12 +2342,12 @@ void Ui_Update(void)
         wake_speech = false;
         wake_next_ms = 0;
         wake_reconnect_until_ms = 0;
-        wake_music_until_ms = 0;
     }
     if (wake_speech && page == SPEECH_PAGE && target == SPEECH_PAGE) {
         SpeechStatus_t status = App_SpeechStatus(app);
+        bool music_pending = status == SPEECH_STATUS_APPLIED && HostedMusic_Status() == HOSTED_MUSIC_PENDING;
         bool busy = app->speech_auto_send || status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE ||
-            app->speech_pending || app->audio.speech_reply || app->audio.speech_playing;
+            app->speech_pending || app->audio.speech_reply || app->audio.speech_playing || music_pending;
         // Пока сеть восстанавливается, токен диалога остается у шлюза.
         bool followup = app->audio.mode == AUDIO_QUIET && (status == SPEECH_STATUS_ANSWER ||
             status == SPEECH_STATUS_APPLIED || status == SPEECH_STATUS_OFFLINE ||
@@ -2349,17 +2355,9 @@ void Ui_Update(void)
         NetworkStatus_t network = {0};
         if (!busy && followup)
             Network_Status(&network);
-        bool music = app->audio.mode == AUDIO_MUSIC && status == SPEECH_STATUS_APPLIED;
-        if (!music)
-            wake_music_until_ms = 0;
-        if (!busy && music) {
-            if (!wake_music_until_ms)
-                wake_music_until_ms = now + 60000;
-            wake_next_ms = 0;
-            if (now >= wake_music_until_ms) {
-                wake_finished = true;
-                target = FACE;
-            }
+        if (!busy && music && status == SPEECH_STATUS_APPLIED) {
+            wake_finished = true;
+            target = FACE;
         }
         else if (!busy && followup && network.phase != NETWORK_ONLINE) {
             if (!wake_reconnect_until_ms)
@@ -2402,10 +2400,9 @@ void Ui_Update(void)
         if (page == MESSAGE_HISTORY)
             MessageHistory_Leave();
         if (page == SPEECH_PAGE) {
-            bool cue = wake_speech && !ringing && !app->finished;
+            bool cue = wake_speech && !ringing && !app->finished && !music;
             wake_speech = false;
             wake_reconnect_until_ms = 0;
-            wake_music_until_ms = 0;
             SpeechScreen_Visible(false);
             Face_Speech(false, false, false, 0);
             if (wake_finished)

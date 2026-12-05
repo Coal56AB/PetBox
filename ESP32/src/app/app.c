@@ -1140,6 +1140,7 @@ void App_Update(App_t *app, bool face_visible)
     Audio_PetFace(face_visible);
     int64_t now = App_Now();
     bool ready = app->audio.ready;
+    bool was_music = app->audio.mode == AUDIO_MUSIC;
     uint32_t previous_look = app->audio.look_serial;
     uint32_t previous_noise = app->audio.noise_serial;
     PetMood_t previous_mood = app->pet.mood;
@@ -1232,9 +1233,11 @@ void App_Update(App_t *app, bool face_visible)
     if (occupied && !sleep_requested)
         App_Activity(app, now);
     UpdateLaughRelease(app, now);
-    if (!app->laugh_releasing && !TapLaughActive(app, now))
-        Pet_Update(&app->pet, now, app->settings.values[SET_SLEEP], Night(app),
-            !sleep_requested && !app->alarms.ringing && app->pet.mood != PET_SLEEP && app->audio.mode == AUDIO_MUSIC);
+    bool music = !sleep_requested && !app->alarms.ringing && app->audio.mode == AUDIO_MUSIC;
+    if (music && !was_music)
+        Pet_React(&app->pet, PET_DANCE, now, true);
+    else if (!app->laugh_releasing && !TapLaughActive(app, now))
+        Pet_Update(&app->pet, now, app->settings.values[SET_SLEEP], Night(app), music && app->pet.mood != PET_SLEEP);
     if (previous_mood != PET_SLEEP && app->pet.mood == PET_SLEEP)
         Effect(app, SOUND_SLEEP);
     else if (previous_mood != PET_DROWSY && app->pet.mood == PET_DROWSY)
