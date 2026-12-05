@@ -102,6 +102,7 @@ typedef struct {
     bool card_checked;        // Проверка microSD завершена
     bool saved;               // Последняя запись доступна
     int64_t music_beat_ms; // Расчетный выход удара на динамик, мс
+    unsigned music_period_ms; // Период зафиксированного ритма, мс, ноль без темпа
     uint32_t music_elapsed_s; // Позиция композиции, секунды
     uint32_t music_duration_s; // Длительность композиции, секунды, ноль если неизвестна
     bool music_paused;        // Позиция выбранной композиции сохранена
@@ -128,7 +129,7 @@ bool Audio_Command(AudioCommand_t command, int value);
 /* Передает номер фразы и выбор типа одним сообщением очереди. */
 bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind);
 /* Голосовой разговор заранее выделяет номер для потоковой отправки. */
-bool Audio_WakeSpeech(bool announce, uint32_t request);
+bool Audio_WakeSpeech(bool announce, uint32_t request, bool stop_music);
 /* Забирает одно локальное срабатывание слова активации. */
 bool Audio_TakeWake(void);
 /* Запускает сохраненное вложение или останавливает указанную попытку. */

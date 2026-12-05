@@ -69,6 +69,7 @@ typedef struct {
     SpeechMessageKind_t speech_kind; // Тип голосового сообщения для отправки
     uint32_t track_generation; // Поколение списка для голосового выбора композиции
     uint32_t wake_request;    // Номер потенциальной потоковой отправки
+    bool wake_stop_music; // Музыка останавливается перед началом диалога
     uint32_t message_attempt; // Номер попытки проигрывания вложения
     union {
         char message_audio[MESSAGE_ID_BYTES]; // ID вложения по позиции байта
@@ -339,6 +340,7 @@ static void Stop(void)
 {
     music_beat = (MusicBeat_t){0};
     state.music_beat_ms = 0;
+    state.music_period_ms = 0;
     if (streaming_speech) {
         SpeechGateway_Cancel(streaming_speech);
         streaming_speech = 0;
@@ -1573,6 +1575,8 @@ static void Command(Request_t request)
         return;
     case AUDIO_SPEECH_START:
     case AUDIO_SPEECH_WAKE:
+        if (request.wake_stop_music && state.mode == AUDIO_MUSIC)
+            StopMusic();
         StartSpeech(request.command == AUDIO_SPEECH_WAKE, request.command == AUDIO_SPEECH_WAKE && request.value);
         if (request.command == AUDIO_SPEECH_WAKE && state.mode == AUDIO_SPEECH)
             wake_stream_candidate = request.wake_request;
@@ -2065,11 +2069,14 @@ static void PlayBlock(void)
     AcousticBlock_t measured = Acoustics_Measure(mono, BLOCK);
     Analyze(measured, false);
     state.error = !WritePlayback(mono, track_fade) || failed;
-    if (state.mode == AUDIO_MUSIC && !state.error &&
-        MusicBeat_Update(&music_beat, mono, count, Now() / 1000)) {
-        /* Заполненный дескриптор звучит в следующем обороте TX DMA. */
-        const unsigned lead_ms = (CODEC_DMA_WINDOW_FRAMES - BLOCK) * 1000 / RATE;
-        state.music_beat_ms = music_beat.last_ms + lead_ms;
+    if (state.mode == AUDIO_MUSIC && !state.error) {
+        if (MusicBeat_Update(&music_beat, mono, count, Now() / 1000)) {
+            /* Плата выдает начало блока примерно через половину его длительности. */
+            const unsigned lead_ms = BLOCK * 1000 / (2 * RATE);
+            state.music_beat_ms = music_beat.last_ms + lead_ms;
+        } else if (!music_beat.last_ms)
+            state.music_beat_ms = 0;
+        state.music_period_ms = music_beat.period_ms;
     }
     if (state.speech_reply || state.speech_playing || state.message_status == AUDIO_MESSAGE_PLAYING)
         state.speech_output_level = state.error ? 0 : measured.peak * volume / 32768;
@@ -2734,9 +2741,10 @@ bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind)
     return requests && xQueueSend(requests, &job, 0) == pdTRUE;
 }
 
-bool Audio_WakeSpeech(bool announce, uint32_t request)
+bool Audio_WakeSpeech(bool announce, uint32_t request, bool stop_music)
 {
-    Request_t job = { .command = AUDIO_SPEECH_WAKE, .value = announce, .wake_request = request, .queued_us = Now() };
+    Request_t job = { .command = AUDIO_SPEECH_WAKE, .value = announce, .wake_request = request, .queued_us = Now(),
+        .wake_stop_music = stop_music };
     return requests && xQueueSend(requests, &job, 0) == pdTRUE;
 }
 

@@ -2311,14 +2311,18 @@ void Ui_Update(void)
         AlarmScreen_Notice();
         was_ringing = ringing;
     }
-    if (Audio_TakeWake() && Ui_FaceVisible() && !ringing && !app->finished && App_BeginWakeSpeech(app, true)) {
+    bool button_dialogue = app->music_dialogue_requested;
+    app->music_dialogue_requested = false;
+    bool wake = Audio_TakeWake() && Ui_FaceVisible();
+    if ((wake || button_dialogue) && !ringing && !app->finished && App_BeginWakeSpeech(app, true, button_dialogue)) {
         speech_return = FACE;
         target = SPEECH_PAGE;
         wake_speech = true;
         wake_next_ms = 0;
         wake_reconnect_until_ms = 0;
         next_frame = 0;
-    }
+    } else if (button_dialogue)
+        App_Audio(app, AUDIO_MUSIC_STOP);
     if (app->voice_view != VOICE_VIEW_NONE) {
         static const Page_t voice_pages[] = { // Штатный экран по значению VoiceView_t
             [VOICE_VIEW_CLOCK] = CLOCK,
@@ -2371,7 +2375,7 @@ void Ui_Update(void)
         else if (!wake_next_ms)
             wake_next_ms = now + (followup ? 450 : 1600);
         else if (now >= wake_next_ms) {
-            if (followup && App_BeginWakeSpeech(app, false)) {
+            if (followup && App_BeginWakeSpeech(app, false, false)) {
                 wake_next_ms = 0;
                 wake_reconnect_until_ms = 0;
             }

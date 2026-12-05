@@ -23,6 +23,7 @@ typedef struct {
     bool speech_pending;       // Ответ еще может исполнить команду
     bool speech_auto_send;     // Слово активации разрешило отправку одного вопроса
     VoiceView_t voice_view;    // Экран, запрошенный голосовой командой
+    bool music_dialogue_requested; // Короткое нажатие во время музыки
     uint32_t voice_schedule_write; // Запись расписания, ожидающая результата NVS
     int64_t speech_clock_until_ms; // Монотонный предел ожидания сетевых часов перед автоотправкой, мс
     Messages_t messages;       // Текущие метаданные личных сообщений
@@ -116,7 +117,7 @@ bool App_SelectTrack(const App_t *app, unsigned number);
 void App_SeekMusic(const App_t *app, int seconds);
 /* Явные действия на экране ручного голосового ввода. */
 void App_ToggleSpeech(App_t *app);
-bool App_BeginWakeSpeech(App_t *app, bool first_question);
+bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button);
 void App_FinishWakeSpeech(App_t *app, bool cue);
 void App_SendSpeech(App_t *app);
 MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry);

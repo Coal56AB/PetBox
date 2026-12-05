@@ -119,6 +119,7 @@ void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms, unsigned level)
     float t = (now_ms % 60000) * 0.001f;
     float beat = (now_ms - pet->since_ms) * 0.001f;
     float eye = 27, width = 24, mouth = 7, smile = 8, blush = 2, tilt = 0, lift = 0;
+    face->sway = 0;
     switch (pet->mood) {
     case PET_HAPPY: eye = 15; smile = 30; blush = 15; lift = -6 * fabsf(sinf(beat * 6)); break;
     case PET_WINK: tilt = 12; smile = 19; blush = 8; break;
@@ -135,9 +136,17 @@ void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms, unsigned level)
     case PET_TALK: mouth = 12 + 6 * sinf(t * 17); break;
     case PET_LOUD: width = 24; eye = 14; tilt = -12; mouth = 17; lift = 5 * sinf(beat * 24); break;
     case PET_DANCE: {
-        /* Подъем начинается с ударом и уступает следующему движению за 200 мс. */
+        /* Зафиксированный темп ведет движение между слышимыми ударами. */
         int64_t elapsed = now_ms - pet->music_beat_ms;
-        if (pet->music_beat_ms && elapsed >= 0 && elapsed < 200) {
+        if (pet->music_period_ms && pet->music_beat_ms) {
+            int32_t period = pet->music_period_ms;
+            float phase = (elapsed % period) * (6.2831853f / period);
+            float sideways = sinf(phase);
+            lift = -6.0f * (1.0f + cosf(phase));
+            face->sway = 6.0f * sideways;
+            tilt = 8.0f * sideways;
+        }
+        else if (pet->music_beat_ms && elapsed >= 0 && elapsed < 200) {
             float pulse = elapsed < 40 ? elapsed / 40.0f : (200 - elapsed) / 160.0f;
             lift = -(14 + 0.1f * fminf(level, 30)) * pulse;
         }

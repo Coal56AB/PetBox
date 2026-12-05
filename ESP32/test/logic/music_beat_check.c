@@ -7,23 +7,31 @@
 
 enum { RATE = 16000, BLOCK = 160, BLOCK_MS = 10, KICK_MS = 100 };
 
-/* Ритмический бас звучит поверх постоянной ноты и редких высоких акцентов. */
-static void PulseTrain(unsigned period_ms)
+/* Удар звучит поверх слабого постоянного баса и средней ноты. */
+static void PulseBlock(int16_t *pcm, unsigned ms, unsigned phase, unsigned frequency)
+{
+    for (unsigned index = 0; index < BLOCK; ++index) {
+        double time = (ms * RATE / 1000 + index) / (double)RATE;
+        double sample = 180 * sin(2 * 3.141592653589793 * 60 * time) +
+            1000 * sin(2 * 3.141592653589793 * 2300 * time);
+        unsigned kick_frame = phase * RATE / 1000 + index;
+        if (phase < KICK_MS)
+            sample += 14000 * (1.0 - kick_frame / (double)(RATE * KICK_MS / 1000)) *
+                sin(2 * 3.141592653589793 * frequency * kick_frame / RATE);
+        pcm[index] = (int16_t)sample;
+    }
+}
+
+static void PulseTrain(unsigned period_ms, unsigned frequency)
 {
     MusicBeat_t beat = {0};
     int16_t pcm[BLOCK]; // Отсчеты очередного моно блока по положению
     unsigned hits = 0;
+    bool predicted = false;
     for (unsigned ms = BLOCK_MS; ms < 5500; ms += BLOCK_MS) {
-        unsigned phase = ms < 1000 ? period_ms - BLOCK_MS : (ms - 1000) % period_ms;
-        for (unsigned index = 0; index < BLOCK; ++index) {
-            double time = (ms * RATE / 1000 + index) / (double)RATE;
-            double bass = 850 * sin(2 * 3.141592653589793 * 60 * time);
-            unsigned kick_frame = phase * RATE / 1000 + index;
-            if (ms >= 1000 && phase < KICK_MS)
-                bass += 14000 * (1.0 - kick_frame / (double)(RATE * KICK_MS / 1000)) *
-                    sin(2 * 3.141592653589793 * 67 * kick_frame / RATE);
-            pcm[index] = (int16_t)(bass + 1000 * sin(2 * 3.141592653589793 * 2300 * time));
-        }
+        unsigned phase = ms < 1000 ? KICK_MS : (ms - 1000) % period_ms;
+        bool missing = ms >= 1000 && (ms - 1000) / period_ms == 6;
+        PulseBlock(pcm, ms, missing ? KICK_MS : phase, frequency);
         bool hit = MusicBeat_Update(&beat, pcm, BLOCK, ms);
         if (ms < 1000) {
             assert(!hit || ms <= 20);
@@ -31,10 +39,46 @@ static void PulseTrain(unsigned period_ms)
         }
         if (hit) {
             assert(phase <= BLOCK_MS);
+            assert(beat.last_ms <= ms && beat.last_ms >= ms - BLOCK_MS);
+            predicted |= missing;
             ++hits;
         }
     }
     assert(hits == (4499 / period_ms) + 1);
+    assert(predicted);
+    assert(beat.period_ms == period_ms);
+    for (unsigned ms = 5500; ms < 5500 + 3 * period_ms; ms += BLOCK_MS)
+        MusicBeat_Update(&beat, NULL, 0, ms);
+    assert(beat.period_ms == 0 && beat.last_ms == 0);
+}
+
+static void ChangingTempo(void)
+{
+    MusicBeat_t beat = {0};
+    int16_t pcm[BLOCK]; // Отсчеты очередного моно блока по положению
+    for (unsigned ms = BLOCK_MS; ms <= 8000; ms += BLOCK_MS) {
+        unsigned phase = ms < 4000 ? ms % 500 : (ms - 4000) % 330;
+        PulseBlock(pcm, ms, phase, 1100);
+        MusicBeat_Update(&beat, pcm, BLOCK, ms);
+        if (ms == 3500)
+            assert(beat.period_ms >= 490 && beat.period_ms <= 510);
+    }
+    assert(beat.period_ms >= 320 && beat.period_ms <= 340);
+}
+
+static void IrregularAttacks(void)
+{
+    static const unsigned attack_ms[] = {1000, 1490, 1820, 2540, 3030, 3360, 4080}; // Моменты атак, мс
+    MusicBeat_t beat = {0};
+    int16_t pcm[BLOCK]; // Отсчеты очередного моно блока по положению
+    unsigned attack = 0;
+    for (unsigned ms = BLOCK_MS; ms < 4800; ms += BLOCK_MS) {
+        if (attack + 1 < sizeof(attack_ms) / sizeof(*attack_ms) && ms >= attack_ms[attack + 1])
+            ++attack;
+        PulseBlock(pcm, ms, ms < attack_ms[attack] ? KICK_MS : ms - attack_ms[attack], 3900);
+        MusicBeat_Update(&beat, pcm, BLOCK, ms);
+        assert(!beat.period_ms);
+    }
 }
 
 int main(void)
@@ -43,8 +87,11 @@ int main(void)
     int16_t pcm[BLOCK] = {0}; // Отсчеты блока по положению
     for (unsigned block = 1; block <= 100; ++block)
         assert(!MusicBeat_Update(&beat, pcm, BLOCK, block * BLOCK_MS));
-    PulseTrain(500);
-    PulseTrain(330);
+    PulseTrain(500, 67);
+    PulseTrain(330, 1100);
+    PulseTrain(500, 4900);
+    ChangingTempo();
+    IrregularAttacks();
 
     Pet_t pet = { .mood = PET_DANCE, .music_beat_ms = 1000 };
     Face_t pose = {0};
@@ -57,6 +104,13 @@ int main(void)
     pet.music_beat_ms = 1490;
     Pet_Animate(&pet, &pose, 1510, 50);
     assert(pose.lift < -6);
+    pet.music_period_ms = 500;
+    Pet_Animate(&pet, &pose, 1490, 50);
+    assert(pose.lift < -10 && fabsf(pose.sway) < 1);
+    Pet_Animate(&pet, &pose, 1615, 50);
+    assert(pose.sway > 5);
+    Pet_Animate(&pet, &pose, 1865, 50);
+    assert(pose.sway < -5);
     puts("music beat: OK");
     return 0;
 }

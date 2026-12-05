@@ -513,13 +513,15 @@ void App_ToggleSpeech(App_t *app)
 }
 
 /* Голосовая активация открывает штатный захват и разрешает одну отправку. */
-bool App_BeginWakeSpeech(App_t *app, bool first_question)
+bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button)
 {
     uint32_t request = app->speech_serial == INT32_MAX ? 1 : app->speech_serial + 1;
-    if (!app->audio.speech_gateway || app->audio.mode != AUDIO_QUIET ||
+    bool ready = app->audio.mode == AUDIO_QUIET || (music_button && app->audio.mode == AUDIO_MUSIC);
+    bool sounds = PetSounds(app);
+    if (!app->audio.speech_gateway || !ready ||
         app->audio.speech_status == SPEECH_STATUS_READY || app->speech_pending ||
-        app->message_composing || app->alarms.ringing || !PetSounds(app) ||
-        !Audio_WakeSpeech(first_question, request))
+        app->message_composing || app->alarms.ringing || (!music_button && !sounds) ||
+        !Audio_WakeSpeech(first_question && sounds, request, music_button))
         return false;
     app->speech_serial = request;
     Pet_React(&app->pet, PET_WAKE, App_Now(), true);
@@ -989,6 +991,10 @@ static void UpdateSpeech(App_t *app)
                 break;
             }
         }
+        else if (!strcmp(response.text, "NO_COMMAND")) {
+            app->speech_answer[0] = 0;
+            app->speech_report = SPEECH_STATUS_ANSWER;
+        }
         else if (response.audio) {
             app->speech_answer[0] = 0;
             app->speech_report = SPEECH_STATUS_ANSWER;
@@ -1179,6 +1185,8 @@ void App_Update(App_t *app, bool face_visible)
         App_Activity(app, now);
         if (event == BUTTON_SHORT && app->alarms.ringing)
             App_AlarmAcknowledge(app, false);
+        else if (event == BUTTON_SHORT && app->audio.mode == AUDIO_MUSIC)
+            app->music_dialogue_requested = true;
         else if (event == BUTTON_SHORT)
             App_Contact(app, PET_HAPPY, SOUND_JOY);
         else if (app->pet.mood == PET_SLEEP)

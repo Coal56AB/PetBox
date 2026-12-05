@@ -580,14 +580,16 @@ void Face_Draw(void)
         for (unsigned side = 0; side < 2; ++side)
             SetVisible(menu_hints[side], !speech_active);
     Pet_t face_pet = app->pet;
-    face_pet.music_beat_ms = app->audio.music_beat_ms;
+    enum { DANCE_DISPLAY_LEAD_MS = 17 }; // Упреждение для подготовки кадра и передачи на дисплей, мс
+    face_pet.music_beat_ms = app->audio.music_beat_ms ? app->audio.music_beat_ms - DANCE_DISPLAY_LEAD_MS : 0;
+    face_pet.music_period_ms = app->audio.music_period_ms;
     if (speech_active && face_pet.touch_expression == PET_TOUCH_NONE)
         face_pet.mood = PET_IDLE;
     Pet_Animate(&face_pet, &pose, now_ms, app->audio.level);
     PetMood_t mood = speech_wish ? PET_LOVE : face_pet.mood;
     drawn_mood = mood;
     StyleFace(mood);
-    int head_x = (int)(pose.x * 0.6f);
+    int head_x = (int)(pose.x * 0.6f + pose.sway);
     int head_y = (int)(pose.y * 0.6f + pose.lift);
 #ifdef PETBOX_FACE_GIFT
     for (unsigned side = 0; side < 2; ++side)
@@ -621,7 +623,8 @@ void Face_Draw(void)
         Place(&eyes[side], x, y, pose.width * 2, height);
         Place(&pupils[side], pupil_x, pupil_y, pupil, pupil);
         Place(&glints[side], pupil_x - pupil / 5, pupil_y - pupil / 5, shine, shine);
-        Place(&cheeks[side], x + sign * 21, 200 + head_y, 25 + pose.blush, 5 + pose.blush / 2);
+        int cheek_offset = mood == PET_DANCE ? 16 : 21;
+        Place(&cheeks[side], x + sign * cheek_offset, 200 + head_y, 25 + pose.blush, 5 + pose.blush / 2);
         Place(&brows[side], x, y - 43 + sign * pose.tilt, 29, 6);
     }
     bool round_mouth = mood == PET_SURPRISED || mood == PET_DIZZY || mood == PET_LOUD;
