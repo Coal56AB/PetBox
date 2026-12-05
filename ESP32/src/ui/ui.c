@@ -66,7 +66,6 @@ static lv_obj_t *sound_ring;
 static SoundBearing_t ring_projection = BEARING_UNKNOWN;
 
 static int64_t startup_profile_until_ms;
-#ifdef PETBOX_FACE_GIFT
 static bool welcome_active; // Пользователь выполняет шаги знакомства
 static bool welcome_restart; // Новые подключения применяются после перезапуска
 static bool welcome_close_setup; // Сетевой задаче еще нужна команда закрытия
@@ -74,10 +73,8 @@ static int64_t welcome_setup_until; // Ожидаемый срок запуск�
 static WelcomeStep_t welcome_step; // Текущий шаг знакомства
 static lv_obj_t *practice_hint; // Подсказка поверх часов во время практики
 static lv_obj_t *settings_welcome; // Повтор знакомства в дополнительных настройках
-#endif
 
 static Page_t page, target;
-#ifdef PETBOX_FACE_GIFT
 /* Первый запуск и повтор используют одну последовательность экранов. */
 static void StartWelcome(void)
 {
@@ -134,7 +131,6 @@ static void ChooseWelcome(WelcomeAction_t action)
             StartWelcomeSetup();
     }
 }
-#endif
 static Page_t last_utility = CLOCK, prefs_owner = CLOCK;
 static Label_t prefs_title, prefs_primary, prefs_second, prefs_value, clock_transition;
 static lv_obj_t *clock_location, *prefs_done;
@@ -197,9 +193,7 @@ static lv_obj_t *clock_auto_button, *clock_city_button, *clock_manual_button, *c
 static int64_t next_frame;
 static PetMood_t drawn_mood; // Последняя отрисованная эмоция на лице
 static Label_t clock_power, replay_action, device_version;
-#ifdef PETBOX_FACE_GIFT
 static lv_obj_t *recorder_speech;
-#endif
 static lv_obj_t *recorder_archive;
 static bool device_expanded;
 static bool device_has_personal;
@@ -300,11 +294,9 @@ static void ChangeUtilityPrefs(Action_t action)
             settings_detailed = true;
             target = SETTINGS;
         }
-#ifdef PETBOX_FACE_GIFT
         else if (action == REPLAY_WELCOME && !app->alarms.ringing) {
             StartWelcome();
         }
-#endif
         return;
     }
     uint16_t *flags = &app->settings.utility_flags;
@@ -1037,12 +1029,10 @@ static void Build(Page_t id)
     lv_obj_set_style_bg_opa(view->root, LV_OPA_COVER, 0);
     lv_obj_set_style_text_font(view->root, &petbox_font, 0);
     lv_obj_clear_flag(view->root, LV_OBJ_FLAG_SCROLLABLE);
-#ifdef PETBOX_FACE_GIFT
     if (id == WELCOME_PAGE) {
         WelcomeScreen_Build(view->root, ChooseWelcome);
         return;
     }
-#endif
     if (id == FACE)
         return;
     if (id == MESSAGE_HISTORY) {
@@ -1095,10 +1085,8 @@ static void Build(Page_t id)
         lv_obj_t *settings_items[] = { settings_palette, settings_locator, settings_device, settings_advanced };
         for (unsigned index = 0; index < sizeof(settings_items) / sizeof(*settings_items); ++index)
             lv_obj_set_height(settings_items[index], 37);
-#ifdef PETBOX_FACE_GIFT
         settings_welcome = lv_obj_get_parent(Button(view, 180, 262, 182, "Знакомство", REPLAY_WELCOME));
         lv_obj_set_height(settings_welcome, 37);
-#endif
         clock_transition.object = Button(view, 180, 262, 200, "", CLOCK_TRANSITION);
         lv_obj_set_height(lv_obj_get_parent(clock_transition.object), 36);
         lv_obj_set_y(lv_obj_get_parent(clock_transition.object), 244);
@@ -1204,10 +1192,8 @@ static void Build(Page_t id)
         replay_action.object = Button(view, 125, 302, 110, "Прослушка", SECONDARY);
         Ui_TransportAttach(&replay_control, replay_action.object, TRANSPORT_PLAY);
         recorder_archive = lv_obj_get_parent(Button(view, 242, 302, 94, "Записи", GO_RECORDINGS));
-#ifdef PETBOX_FACE_GIFT
         recorder_speech = lv_obj_get_parent(Button(view, 270, 302, 54, "Речь", GO_SPEECH));
         lv_obj_add_flag(recorder_speech, LV_OBJ_FLAG_HIDDEN);
-#endif
     }
     else if (id == PLAYER) {
         view->value.object = Ui_Label(view->root, 152, 254, "");
@@ -1451,9 +1437,7 @@ static void RefreshUtilityPrefs(void)
     Visible(settings_locator, prefs_owner == SETTINGS);
     Visible(settings_device, prefs_owner == SETTINGS);
     Visible(settings_advanced, prefs_owner == SETTINGS);
-#ifdef PETBOX_FACE_GIFT
     Visible(settings_welcome, prefs_owner == SETTINGS);
-#endif
     lv_obj_set_style_text_font(prefs_primary.object, prefs_owner == CLOCK ? &lv_font_montserrat_48 : &petbox_font, 0);
     if (prefs_owner == TIMER || prefs_owner == WEATHER_PAGE)
         lv_obj_align(prefs_primary.object, LV_ALIGN_LEFT_MID, 59, 0);
@@ -1658,10 +1642,8 @@ void Ui_Init(App_t *device)
     Face_MessageControls(OpenFaceMessage, RepeatFaceMessage, StopFaceMessage, ReplyFaceMessage);
     AlarmScreen_BuildNotice(pages[FACE].root, device);
     AlarmScreen_BuildReminder(lv_layer_top());
-#ifdef PETBOX_FACE_GIFT
     if (Services_WelcomePending())
         StartWelcome();
-#endif
     startup_profile_until_ms = App_Now() + 4000;
     profile = true;
     Performance_Enable(profile);
@@ -1721,7 +1703,6 @@ void Ui_Touch(bool down, int x, int y)
     if (touch.skip_click && (down || released) && !note_scroll)
         lv_indev_wait_release(lv_indev_get_act());
 
-#ifdef PETBOX_FACE_GIFT
     if (welcome_active && page == WELCOME_PAGE) {
         if (welcome_step == WELCOME_PRACTICE && action == TOUCH_SWIPE_RIGHT)
             target = CLOCK;
@@ -1734,7 +1715,6 @@ void Ui_Touch(bool down, int x, int y)
         }
         return;
     }
-#endif
 
     /* Удержание на экране утилиты открывает ее параметры. */
     if (down && touch.down && !touch.skip_click &&
@@ -1963,9 +1943,7 @@ static void Refresh(View_t *view, int64_t now)
         uint16_t flags = app->settings.utility_flags;
         unsigned period_ms = 1000 * clock_period_seconds[(flags & UTILITY_CLOCK_PERIOD_MASK) >> UTILITY_CLOCK_PERIOD_SHIFT];
         bool practice = false;
-#ifdef PETBOX_FACE_GIFT
         practice = welcome_active;
-#endif
         bool slideshow = !practice && (flags & UTILITY_CLOCK_SLIDESHOW) != 0;
         bool force_weather = !practice && !slideshow && (flags & UTILITY_CLOCK_WEATHER_FOCUS) != 0;
         if (!touch.down)
@@ -2131,12 +2109,10 @@ static void Refresh(View_t *view, int64_t now)
         bool show_replay = replaying || (has_recording && !recording && app->audio.ready);
         Visible(replay, show_replay);
         bool show_speech = false;
-#ifdef PETBOX_FACE_GIFT
         show_speech = app->audio.speech_gateway;
         Visible(recorder_speech, show_speech);
         lv_obj_set_x(recorder_speech, show_replay ? 244 : 197);
         lv_obj_set_width(recorder_speech, show_replay ? 57 : 88);
-#endif
         lv_obj_set_x(replay, show_speech ? 62 : 70);
         lv_obj_set_width(replay, show_speech ? 82 : 110);
         lv_obj_set_x(recorder_archive, show_replay ? (show_speech ? 150 : 195) : (show_speech ? 75 : 126));
@@ -2292,7 +2268,6 @@ void Ui_Update(void)
         target = FACE;
     was_music = music;
     bool wake_finished = false; // Естественный возврат сохраняет короткий разговор
-#ifdef PETBOX_FACE_GIFT
     if (welcome_close_setup && Network_Request(NETWORK_CANCEL_SETUP))
         welcome_close_setup = false;
     if (welcome_active && welcome_step == WELCOME_NETWORK && SetupPortal_Completed()) {
@@ -2302,7 +2277,6 @@ void Ui_Update(void)
     }
     if (welcome_active && !ringing && !app->finished && target == FACE)
         target = WELCOME_PAGE;
-#endif
     if (ringing != was_ringing) {
         if (ringing)
             target = FACE;
@@ -2493,7 +2467,6 @@ void Ui_Update(void)
             screen_loading = false;
         next_frame = 0;
     }
-#ifdef PETBOX_FACE_GIFT
     if (page == CLOCK) {
         if (welcome_active && !practice_hint) {
             practice_hint = Ui_Label(pages[CLOCK].root, 287, 224, "Смахните влево");
@@ -2502,7 +2475,6 @@ void Ui_Update(void)
         if (practice_hint)
             Visible(practice_hint, welcome_active);
     }
-#endif
     if (page == GAME_PLAY && !screen_loading)
         GameScreen_Update(now);
     bool show_sleep_clock = Ui_FaceVisible() && app->pet.mood == PET_SLEEP && !ringing && !app->finished &&
@@ -2539,13 +2511,11 @@ void Ui_Update(void)
             Ui_Text(&face_track, "%s", app->audio.title);
         drawn_mood = app->pet.mood;
     }
-#ifdef PETBOX_FACE_GIFT
     else if (page == WELCOME_PAGE) {
         NetworkSetupInfo_t info;
         bool connected = welcome_step == WELCOME_NETWORK && Network_SetupInfo(&info) && !info.usb;
         WelcomeScreen_Show(welcome_step, connected ? &info : NULL, now < welcome_setup_until, welcome_restart);
     }
-#endif
     else if (page == NETWORK_PAGE)
         NetworkScreen_Refresh();
     else if (page == NETWORK_SETUP_PAGE)

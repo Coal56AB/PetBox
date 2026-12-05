@@ -35,7 +35,6 @@ static bool storage_ready;
 static Settings_t board_settings;
 static const gpio_num_t boot_pin = GPIO_NUM_0;
 
-#ifdef PETBOX_FACE_GIFT
 enum { WELCOME_INACTIVE, WELCOME_PENDING, WELCOME_WRITE };
 enum { WELCOME_WRITE_ATTEMPTS = 3, WELCOME_RETRY_US = 1000000 };
 static atomic_uint welcome;
@@ -70,7 +69,6 @@ static void StoreWelcome(bool restarting)
         retry_at_us = now_us + WELCOME_RETRY_US;
     }
 }
-#endif
 
 /* События BOOT идут прикладной задаче независимо от LVGL */
 static void PollButton(void *unused)
@@ -150,28 +148,22 @@ static void ServiceTask(void *context)
             continue;
         }
         PollTouch(board);
-#ifdef PETBOX_FACE_GIFT
         StoreWelcome(false);
-#endif
         SaveRequest_t change;
         if (xQueueReceive(changes, &change, 0)) {
             board_settings = change.settings;
             sensors.storage_error = !StoreSettings(&board_settings);
             sensors.settings_write = change.serial;
         }
-#ifdef PETBOX_FACE_GIFT
         if (atomic_load_explicit(&welcome, memory_order_relaxed) == WELCOME_INACTIVE &&
             atomic_exchange_explicit(&welcome_restart, false, memory_order_relaxed)) {
             OtaBoot_PrepareRestart();
             esp_restart();
         }
-#endif
         RestoreRequest_t restore;
         if (restores && xQueueReceive(restores, &restore, 0)) {
             if (StoreSettings(&restore.settings)) {
-#ifdef PETBOX_FACE_GIFT
                 StoreWelcome(true);
-#endif
                 OtaBoot_PrepareRestart();
                 esp_restart();
             }
@@ -222,31 +214,21 @@ bool Services_LoadSettings(Settings_t *settings)
             read = palette == ESP_OK ? ESP_ERR_NVS_INVALID_LENGTH : palette;
     }
     board_settings = *settings;
-#ifdef PETBOX_FACE_GIFT
     LoadWelcome();
-#endif
     return read == ESP_OK || read == ESP_ERR_NVS_NOT_FOUND;
 }
 
 bool Services_WelcomePending(void)
 {
-#ifdef PETBOX_FACE_GIFT
     return atomic_load_explicit(&welcome, memory_order_relaxed) == WELCOME_PENDING;
-#else
-    return false;
-#endif
 }
 
 void Services_FinishWelcome(bool restart)
 {
-#ifdef PETBOX_FACE_GIFT
     unsigned pending = WELCOME_PENDING;
     atomic_compare_exchange_strong_explicit(&welcome, &pending, WELCOME_WRITE,
         memory_order_relaxed, memory_order_relaxed);
     atomic_store_explicit(&welcome_restart, restart, memory_order_relaxed);
-#else
-    (void)restart;
-#endif
 }
 
 /* Опрос I2C начинается после настройки кодеков на той же шине */

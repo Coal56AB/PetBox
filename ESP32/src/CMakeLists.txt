@@ -1,8 +1,3 @@
-if(PETBOX_GIFT)
-    set(petbox_wake_source "audio/wake_word.c" "audio/speech_interrupt.c")
-    set(petbox_wake_dependency wake_model)
-endif()
-
 idf_component_register(
     SRCS "main.c"
          "app/app.c" "app/messages.c" "app/message_archive.c" "app/settings.c" "app/settings_browser.c" "app/alarm.c" "app/alarm_screen.c" "app/stopwatch.c" "app/pomodoro.c" "app/voice_command.c"
@@ -28,17 +23,19 @@ idf_component_register(
          "network/ota_https.c" "network/ota_image.c" "network/ota_update.c"
          "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c"
          "diagnostics/audio_probe.c" "diagnostics/ota_boot.c"
-         ${petbox_wake_source}
+         "audio/wake_word.c" "audio/speech_interrupt.c"
     INCLUDE_DIRS "."
     EMBED_FILES "audio/pet_voice.pcm"
     EMBED_TXTFILES "network/setup_portal.html" "network/portal_theme.js"
     REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format
              esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi hal
              esp_http_client esp_http_server esp-tls mbedtls json app_update bootloader_support
-    PRIV_REQUIRES spi_flash mqtt espressif__mdns ${petbox_wake_dependency})
+    PRIV_REQUIRES spi_flash mqtt espressif__mdns wake_model)
+
+target_compile_definitions(${COMPONENT_LIB} PRIVATE PETBOX_MUSIC_VOICE)
 
 if(PETBOX_GIFT)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE PETBOX_FACE_GIFT PETBOX_MUSIC_VOICE)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PETBOX_FACE_GIFT)
 endif()
 
 idf_component_get_property(petbox_lvgl lvgl__lvgl COMPONENT_LIB)

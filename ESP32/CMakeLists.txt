@@ -20,16 +20,13 @@ string(REGEX REPLACE "#define[ \t]+FF_USE_LABEL[ \t]+CONFIG_FATFS_USE_LABEL"
     petbox_exfat_config "${petbox_exfat_config}")
 file(WRITE "${petbox_fatfs}/src/ffconf.h" "${petbox_exfat_config}")
 list(APPEND EXTRA_COMPONENT_DIRS "${petbox_fatfs}")
-if(PETBOX_GIFT)
-    list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/wake_model")
-    list(APPEND COMPONENTS wake_model)
-endif()
+list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/wake_model")
+list(APPEND COMPONENTS wake_model)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 set(petbox_image_name petbox)
 if(PETBOX_GIFT)
     set(petbox_image_name petbox_gift)
-    idf_build_set_property(DEPENDENCIES_LOCK "${CMAKE_CURRENT_SOURCE_DIR}/dependencies.gift.lock")
 endif()
 project(${petbox_image_name})
 

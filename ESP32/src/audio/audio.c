@@ -7,7 +7,7 @@
 #include "music_beat.h"
 #include "network/hosted_music.h"
 #include "speech_segment.h"
-#if defined(PETBOX_FACE_GIFT) && defined(PETBOX_MUSIC_VOICE)
+#if defined(PETBOX_MUSIC_VOICE)
 #include "speech_interrupt.h"
 #define SPEECH_INTERRUPT_ENABLED 1
 #endif
