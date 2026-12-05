@@ -82,6 +82,39 @@ def match_artist_tracks(query, tracks):
     return ("ready" if best == 0 else "suggestion"), matches[0]
 
 
+def _playlist_rank(query, title):
+    rank = artist_match_rank(query, title)
+    if rank is not None:
+        return rank
+    requested = _phonetic(query).split()
+    existing = _phonetic(normalize(title)).split()
+    if len(requested) != len(existing) or len(requested) < 2 or len(query) < 9:
+        return None
+    changed = [(left, right) for left, right in zip(requested, existing) if left != right]
+    if len(changed) != 1:
+        return None
+    left, right = changed[0]
+    if min(len(left), len(right)) < 4 or abs(len(left) - len(right)) > 2:
+        return None
+    distance = _edit_distance(left, right)
+    return distance if distance <= 2 else None
+
+
+def match_playlist(query, items):
+    exact = [index for index, (_, title) in enumerate(items, 1) if normalize(title) == query]
+    if exact:
+        return ("ready", exact[0]) if len(exact) == 1 else ("ambiguous", None)
+    ranked = [(_playlist_rank(query, title), index) for index, (_, title) in enumerate(items, 1)]
+    candidates = [(rank, index) for rank, index in ranked if rank is not None]
+    if not candidates:
+        return "missing", None
+    best = min(rank for rank, _ in candidates)
+    matches = [index for rank, index in candidates if rank == best]
+    if len(matches) != 1:
+        return "ambiguous", None
+    return "suggestion", matches[0]
+
+
 def match_track(query, tracks, *, artist_fallback=False):
     combined, titles, artists = {}, {}, {}
     for track in tracks:

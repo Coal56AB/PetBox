@@ -29,7 +29,8 @@ from message_server import (
 from voice_cloud import CloudVoice, GroqTranscription, ResponseSocket
 from voice_llm import LlmPool
 from voice_monitor import VoiceMonitor, start_monitor
-from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, FALLBACK_HINTS, allows_action, command_from_model,
+from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, FALLBACK_HINTS, MusicQuery, allows_action, command_from_model,
+                         compound_music_request,
                          corroborates_command, direct_command, direct_device_command, fallback_words, is_action_request,
                          is_music_request, model_format, model_instructions, model_result, music_lookup_query, normalize_device_text,
                          parse_context, track_number, unpack_context)
@@ -42,6 +43,7 @@ MUSIC_NOT_FOUND = "Не нашла в Яндекс Музыке. Можешь н
 MUSIC_SUGGESTION_SECONDS = 20
 MUSIC_CONFIRM = {"да", "ага", "верно", "правильно", "да это он", "да это она"}
 MUSIC_DECLINE = {"нет", "не он", "не она", "отмена"}
+MUSIC_FILLER = re.compile(r"(?:[аэемух]{1,6}|ну|эмм*|хм+|ой|вот|это)")
 CAPABILITY_QUESTION = re.compile(r"\b(?:что (?:ты )?(?:умеешь|можешь)|какие (?:у тебя )?возможности)\b")
 
 
@@ -49,6 +51,16 @@ class MusicSuggestion(NamedTuple):
     artist: str
     title: str
     ticket: str
+    playlist_title: str | None = None
+
+    def question(self):
+        if self.playlist_title:
+            return f"Ты про плейлист {self.playlist_title}?"
+        return f"Ты про {self.artist}?"
+
+
+def redact_music_command(command):
+    return re.sub(r"(?<=MUSIC FIND) [a-f0-9]{32}", "", command)
 
 
 class MusicLookupRedirect(HTTPRedirectHandler):
@@ -76,8 +88,11 @@ class MusicLookup:
         self.opener = build_opener(ProxyHandler({}), HTTPSHandler(context=ssl.create_default_context(cafile=ca)),
                                    MusicLookupRedirect())
 
-    def resolve(self, query):
-        payload = json.dumps({"query": query}, ensure_ascii=False).encode("utf-8")
+    def resolve(self, query, *, kind="track"):
+        payload = {"query": query}
+        if kind == "playlist":
+            payload["kind"] = kind
+        payload = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         request = Request(self.url, data=payload, headers={"Content-Type": "application/json",
                                                             "Authorization": self.authorization})
         try:
@@ -95,29 +110,32 @@ class MusicLookup:
             if isinstance(ticket, str) and re.fullmatch(r"[a-f0-9]{32}", ticket):
                 if result.get("state") == "ready":
                     return ticket
-                artist, title = result.get("artist"), result.get("title")
-                if result.get("state") == "suggestion" and all(
-                        isinstance(name, str) and 0 < len(name.strip()) <= 120 and name.isprintable()
-                        for name in (artist, title)):
-                    return MusicSuggestion(artist.strip(), title.strip(), ticket)
+                if result.get("state") == "suggestion":
+                    names = (result.get("artist"), result.get("title"))
+                    playlist = result.get("playlist_title")
+                    if all(isinstance(name, str) and 0 < len(name.strip()) <= 120 and name.isprintable()
+                           for name in names + ((playlist,) if playlist is not None else ())):
+                        artist, title = (name.strip() for name in names)
+                        return MusicSuggestion(artist, title, ticket, playlist.strip() if playlist else None)
         fail(503, "music_lookup_failed")
 
 
 def music_followup_query(text, history, suggested=False):
     if not history or (not suggested and history[-1][1] not in (MUSIC_CLARIFY, MUSIC_CLARIFY_AGAIN)):
         return None
-    title = music_lookup_query(history[-1][0])
+    query = music_lookup_query(history[-1][0])
     if text.rstrip().endswith("?"):
         return None
     text = normalize_device_text(text)
-    if (not title or allows_action(text) or not re.fullmatch(r"[\w -]+", text) or len(text.split()) > 6 or
+    if (not query or text in MUSIC_CONFIRM | MUSIC_DECLINE or allows_action(text) or
+            not re.fullmatch(r"[\w -]+", text) or len(text.split()) > 6 or
             re.match(r"(?:что|кто|как|зачем|почему|можно|можешь|нет|отмена|забудь|привет|спасибо)\b", text)):
         return None
     text = text.removeprefix("это ")
     if text.startswith("исполнитель "):
         artist = text.removeprefix("исполнитель ").strip()
-        return f"{title} {artist}" if artist and len(title) + len(artist) < 120 else None
-    return text if text and len(text) <= 120 else None
+        text = f"{query.text} {artist}" if artist else ""
+    return MusicQuery(text, query.kind) if text and len(text) <= 120 else None
 
 
 CAPTURE_MAX_FRAMES = WAV_RATE * 21  # 20 с речи, предыстория и запас для WAV
@@ -666,11 +684,11 @@ class Conversations:
         while self.music_suggestions and next(iter(self.music_suggestions.values()))[0] <= now:
             self.music_suggestions.popitem(last=False)
 
-    def remember_music_suggestion(self, conversation, ticket):
+    def remember_music_suggestion(self, conversation, command):
         if conversation is not None:
             now = time.monotonic()
             self.expire(now)
-            self.music_suggestions[conversation] = (now + MUSIC_SUGGESTION_SECONDS, ticket)
+            self.music_suggestions[conversation] = (now + MUSIC_SUGGESTION_SECONDS, command)
             self.music_suggestions.move_to_end(conversation)
             if len(self.music_suggestions) > CONVERSATION_LIMIT:
                 self.music_suggestions.popitem(last=False)
@@ -1208,14 +1226,26 @@ class SpeechHandler(BaseHTTPRequestHandler):
             self.trace_update(transcript=transcript)
         lookup = getattr(self.server, "music_lookup", None)
         conversation = self.state_conversation or requested[0]
-        pending_ticket = (self.server.conversations.take_music_suggestion(conversation)
-                          if conversation not in (None, "new") else None)
         can_find = (not music and lookup is not None and catalog and catalog.get("find") and
                     "YANDEX" in catalog.get("available_sources", ()))
+        confirmation = " ".join(normalize_device_text(transcript).replace(",", " ").split())
+        if (can_find and confirmation and confirmation not in MUSIC_CONFIRM | MUSIC_DECLINE and
+                (len(re.sub(r"\W", "", confirmation)) < 3 or MUSIC_FILLER.fullmatch(confirmation))):
+            self.trace_update(route="music", output="text")
+            self.reply(MUSIC_NO_COMMAND, "text/plain; charset=utf-8", "message")
+            return
+        pending_command = (self.server.conversations.take_music_suggestion(conversation)
+                           if conversation not in (None, "new") else None)
         lookup_query = music_lookup_query(transcript) if can_find else None
+        compound_lookup = compound_music_request(transcript) if can_find else None
+
+        def resolve_music(query):
+            options = {"kind": "playlist"} if query.kind == "playlist" else {}
+            return self.timed("music_lookup", lookup.resolve, query.text, **options)
+
         command = direct_device_command(transcript, music)
         if command is None and catalog is not None:
-            command = direct_command(transcript, catalog, allow_title=lookup_query is None)
+            command = direct_command(transcript, catalog, allow_title=lookup_query is None and compound_lookup is None)
         if command:
             self.trace_update(route="command", answer=command, output="command")
             self.reply(command.encode("ascii"), "text/plain; charset=utf-8", "message" if kind == "auto" else kind)
@@ -1272,28 +1302,28 @@ class SpeechHandler(BaseHTTPRequestHandler):
             token, history = self.server.conversations.resume(conversation, capture_started)
             if self.state_conversation is not None:
                 token = self.state_conversation
-            confirmation = normalize_device_text(transcript).replace(",", "")
-            ticket = None
-            if pending_ticket and confirmation in MUSIC_CONFIRM:
-                ticket = pending_ticket
-            elif pending_ticket and confirmation in MUSIC_DECLINE:
+            music_command = None
+            if pending_command and confirmation in MUSIC_CONFIRM:
+                music_command = pending_command
+            elif pending_command and confirmation in MUSIC_DECLINE:
                 music_answer = "Хорошо."
             elif lookup_query is None:
-                lookup_query = music_followup_query(transcript, history, suggested=bool(pending_ticket))
+                lookup_query = music_followup_query(transcript, history, suggested=bool(pending_command))
                 if lookup_query:
-                    remembered_text = "включи " + lookup_query
+                    prefix = "включи плейлист " if lookup_query.kind == "playlist" else "включи "
+                    remembered_text = prefix + lookup_query.text
             if lookup_query:
                 try:
-                    result = self.timed("music_lookup", lookup.resolve, lookup_query)
+                    result = resolve_music(lookup_query)
                 except RequestError as error:
                     self.trace_update(error=str(error))
                     music_answer = "Поиск музыки сейчас недоступен. Попробуй чуть позже."
                 else:
                     if isinstance(result, MusicSuggestion) and token is not None:
-                        self.server.conversations.remember_music_suggestion(token, result.ticket)
-                        music_answer = f"Ты про {result.artist}?"
+                        self.server.conversations.remember_music_suggestion(token, f"MUSIC FIND {result.ticket}")
+                        music_answer = result.question()
                     elif isinstance(result, str):
-                        ticket = result
+                        music_command = f"MUSIC FIND {result}"
                     else:
                         previous = history[-1][1] if history else ""
                         if previous == MUSIC_CLARIFY_AGAIN:
@@ -1302,10 +1332,10 @@ class SpeechHandler(BaseHTTPRequestHandler):
                             music_answer = MUSIC_CLARIFY_AGAIN
                         else:
                             music_answer = MUSIC_CLARIFY
-            if ticket:
+            if music_command:
                 self.server.conversations.clear_music_clarification(conversation)
-                self.trace_update(route="command", answer="MUSIC FIND", output="command")
-                self.reply(f"MUSIC FIND {ticket}".encode("ascii"), "text/plain; charset=utf-8", kind)
+                self.trace_update(route="command", answer=redact_music_command(music_command), output="command")
+                self.reply(music_command.encode("ascii"), "text/plain; charset=utf-8", kind)
                 return
             if music_answer is None:
                 token, history = None, ()
@@ -1382,13 +1412,36 @@ class SpeechHandler(BaseHTTPRequestHandler):
                 plan = False
                 token = None
             if plan:
-                command = command_from_model(answer, music_context, transcript)
+                proposal = None
+
+                def resolve_plan(query, bind):
+                    nonlocal proposal
+                    result = resolve_music(query)
+                    if isinstance(result, MusicSuggestion):
+                        command = bind(result.ticket)
+                        if command:
+                            proposal = (result, command)
+                        return None
+                    return bind(result)
+
+                try:
+                    command = command_from_model(answer, music_context, transcript,
+                                                 resolve_music=resolve_plan if can_find else None)
+                except RequestError as error:
+                    self.trace_update(error=str(error))
+                    command = None
                 if command:
-                    self.trace_update(route="command", answer=command, output="command")
+                    self.trace_update(route="command", answer=redact_music_command(command), output="command")
                     self.reply(command.encode("ascii"), "text/plain; charset=utf-8", kind)
                     return
-                if not answer.steps:
+                if proposal and token is not None:
+                    suggestion, queued = proposal
+                    self.server.conversations.remember_music_suggestion(token, queued)
+                    answer = suggestion.question()
+                elif not answer.steps:
                     answer = answer.answer
+                elif compound_lookup is not None:
+                    answer = "Уточни название песни или плейлиста и настройки."
                 elif any(step.action == "SELECT" for step in answer.steps):
                     answer = "Какой трек включить? Назови его или скажи номер в списке."
                 else:

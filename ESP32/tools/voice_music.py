@@ -20,6 +20,14 @@ SOURCE_START = re.compile(
     r"(?:включи(?:ть)?|запусти(?:ть)?|поставь|проиграй|воспроизведи|давай послушаем|хочу послушать) "
     r"(?:мне )?(.+?)(?: пожалуйста)?"
 )
+FIND_STEPS = {"MUSIC_FIND_TRACK": "track", "MUSIC_FIND_PLAYLIST": "playlist"}
+MUSIC_ACTION_BREAK = re.compile(
+    r"[,;]|\s+(?:и|затем|потом)\s+(?=(?:пожалуйста )?(?:"
+    r"включи|поставь|проиграй|запусти|воспроизведи|выставь|установи|сделай|измени|"
+    r"увеличь|уменьши|убавь|прибавь|выключи|отключи|перемешай|повторяй|"
+    r"громкость|громче|погромче|тише|потише|яркость)\b)|"
+    r"\s+(?=с громкостью\b|на повторе?\b|по кругу\b|в случайном порядке\b|вразнобой\b)"
+)
 PLAY_ORDER_PHRASES = {
     "включи музыку на повторе": "REPEAT",
     "включи музыку на повтор": "REPEAT",
@@ -104,8 +112,10 @@ SEEK_STEPS = {"SEEK_FORWARD": 1, "SEEK_BACKWARD": -1}
 STEP_ARGUMENTS = {"SELECT": (0, 32), "VOLUME_SET": (0, 100), "BRIGHTNESS_SET": (0, 100),
                   "TIMER_MINUTES": (1, 180), **dict.fromkeys(SEEK_STEPS, (1, 300)),
                   **{action: (1, 3) if action.endswith("_OFF") else (0, 1439) for action in CALENDAR_STEPS}}
-FOREGROUND_STEPS = {*TIMER_STEPS, *DND_STEPS, *DEVICE_STEPS, *CALENDAR_STEPS, "TIMER_MINUTES", "BRIGHTNESS_SET"}
-PLAN_ACTIONS = (*PLAYER_STEPS, *SOURCE_STEPS, *VOLUME_STEPS, *TIMER_STEPS, *DND_STEPS, *DEVICE_STEPS, *STEP_ARGUMENTS, *ORDERS)
+FOREGROUND_STEPS = {*TIMER_STEPS, *DND_STEPS, *DEVICE_STEPS, *CALENDAR_STEPS, *FIND_STEPS,
+                    "TIMER_MINUTES", "BRIGHTNESS_SET"}
+PLAN_ACTIONS = (*PLAYER_STEPS, *SOURCE_STEPS, *FIND_STEPS, *VOLUME_STEPS, *TIMER_STEPS, *DND_STEPS,
+                *DEVICE_STEPS, *STEP_ARGUMENTS, *ORDERS)
 PLAN_MAX_STEPS = 4
 PLAN_MAX_BYTES = 96
 CALENDAR_DAY = re.compile(r"\b(?:сегодня|завтра)\b")
@@ -164,6 +174,12 @@ FALLBACK_AUDIO_WORDS = ("музык", "песн", "трек", "мелоди", "�
 class VoiceStep(NamedTuple):
     action: str
     index: int
+    query: str | None = None
+
+
+class MusicQuery(NamedTuple):
+    text: str
+    kind: str = "track"
 
 
 class VoiceDecision(NamedTuple):
@@ -223,7 +239,7 @@ def requested_music_start(text):
 
 def music_lookup_query(text):
     normalized = normalize_device_text(text)
-    if not allows_action(normalized) or requested_music_start(normalized):
+    if not allows_action(normalized) or requested_music_start(normalized) or MUSIC_ACTION_BREAK.search(normalized):
         return None
     if any(source != "YANDEX" for source in named_music_sources(normalized)):
         return None
@@ -232,13 +248,52 @@ def music_lookup_query(text):
         return None
     target = request[1]
     target = re.sub(r"(?:^| )(?:из|в|на) яндекс(?:а)?[ .-]*музык(?:е|и|у|а)(?: |$)", " ", target)
-    target = re.sub(r"^(?:песню|трек|композицию|мелодию|исполнителя|группу)(?: |$)", "", target.strip())
+    target = target.strip()
+    kind = "playlist" if re.match(r"плейлист(?: |$)", target) else "track"
+    if kind == "playlist":
+        target = target.removeprefix("плейлист").strip()
+    target = re.sub(r"^(?:музыку|песню|трек|композицию|мелодию|исполнителя|группу)(?: |$)", "", target.strip())
     if (not target or target in ("музыку", "песню", "трек", "музычку", "плеер", "проигрыватель", "звук",
                                  "свет", "экран", "подсветку", "таймер", "будильник", "диктофон",
                                  "что нибудь", "что-нибудь", "что то", "что-то", "радио") or
             re.search(r"[,;]|\b(?:потом|громкост\w*|повтор\w*|следующ\w*|предыдущ\w*)\b", target)):
         return None
-    return target if len(target) <= 120 else None
+    return MusicQuery(target, kind) if len(target) <= 120 else None
+
+
+def music_setting(clause):
+    for stem, command in (("громкост", "VOLUME"), ("яркост", "BRIGHTNESS")):
+        value = re.fullmatch(rf"(?:(?:выставь|поставь|установи|сделай|измени) )?"
+                             rf"(?:с )?{stem}(?:ь|и|ью) (?:(?:сделай|поставь|установи) )?"
+                             rf"(?:(?:на|до) )?([а-я0-9 ]+?)(?: процент\w*| ?%)?", clause)
+        if value:
+            index = small_number(value[1])
+            if index is not None and 0 <= index <= 100:
+                return f"{command} SET {index}"
+            return None
+    if clause in ("погромче", "громче", "сделай громче", "прибавь громкость"):
+        return "VOLUME UP"
+    if clause in ("потише", "тише", "сделай тише", "убавь громкость"):
+        return "VOLUME DOWN"
+    order = ORDER_PHRASES.get(clause)
+    if order is None:
+        if clause in ("на повтор", "на повторе", "по кругу"):
+            order = "REPEAT"
+        elif clause in ("в случайном порядке", "вразнобой"):
+            order = "SHUFFLE"
+    return f"MUSIC ORDER {order}" if order else None
+
+
+def compound_music_request(text):
+    clauses = [part.strip() for part in MUSIC_ACTION_BREAK.split(normalize_device_text(text)) if part.strip()]
+    if len(clauses) < 2:
+        return None
+    named = [music_lookup_query(clause) for clause in clauses]
+    queries = [query for query in named if query is not None]
+    if not queries:
+        return None
+    return (queries[0] if len(queries) == 1 else None,
+            [music_setting(clause) for clause, query in zip(clauses, named) if query is None])
 
 
 def is_music_request(text, background):
@@ -281,7 +336,8 @@ def model_instructions(background):
     )
     return (
         " Верни JSON с полями steps и answer. Для ясной просьбы составь от одного до четырёх шагов "
-        "в порядке выполнения и оставь answer пустым. Шаг содержит action и index. "
+        "в порядке выполнения и оставь answer пустым. Шаг содержит action, index и query. "
+        "Укажи query только в MUSIC_FIND_TRACK и MUSIC_FIND_PLAYLIST, иначе передай null. "
         "MUSIC_PLAY запускает музыку из текущего источника. MUSIC_PAUSE ставит на паузу, MUSIC_STOP останавливает. "
         "Источники LOCAL, YANDEX и VK означают локальные треки, Яндекс Музыку и VK Музыку. "
         "Смотри source и available_sources в данных устройства. Для явной просьбы включить указанный "
@@ -292,6 +348,10 @@ def model_instructions(background):
         "MUSIC_NEXT и MUSIC_PREVIOUS листают треки. TRACK повторяет трек, REPEAT повторяет список, "
         "SHUFFLE включает случайный порядок, SINGLE отключает повтор. SELECT включает трек по индексу. "
         "SELECT доступен для локального каталога. Скопируй индекс из показанной пары [индекс, название]. "
+        "Когда запрос содержит название песни, исполнителя или плейлиста и отдельную настройку, "
+        "при find_saved_yandex_tracks применяй MUSIC_FIND_TRACK или MUSIC_FIND_PLAYLIST. "
+        "В query скопируй точное название из реплики без слов команды, index равен 0. "
+        "Громкость, яркость, повтор или перемешивание передай отдельными явно запрошенными действиями. "
         "VOLUME_SET задаёт громкость в index от 0 до 100 процентов. "
         "VOLUME_UP и VOLUME_DOWN меняют громкость на один шаг."
         " SEEK_FORWARD перематывает музыку вперёд и SEEK_BACKWARD назад, index от 1 до 300 секунд."
@@ -308,9 +368,10 @@ def model_format(background):
     return {"type": "json_schema", "json_schema": {"name": "voice_plan", "strict": True, "schema": {
         "type": "object", "additionalProperties": False, "required": ["steps", "answer"],
         "properties": {"steps": {"type": "array", "maxItems": PLAN_MAX_STEPS, "items": {
-            "type": "object", "additionalProperties": False, "required": ["action", "index"],
+            "type": "object", "additionalProperties": False, "required": ["action", "index", "query"],
             "properties": {"action": {"enum": actions}, "index": {"type": "integer", "minimum": 0,
-                                                                      "maximum": 300 if background else 1439}},
+                                                                      "maximum": 300 if background else 1439},
+                           "query": {"type": ["string", "null"]}},
         }}, "answer": {"type": "string"}},
     }}}
 
@@ -324,7 +385,7 @@ def model_result(result):
         raise ValueError("invalid_voice_plan")
     parsed = []
     for step in steps:
-        if not isinstance(step, dict) or step.keys() != {"action", "index"}:
+        if not isinstance(step, dict) or step.keys() not in ({"action", "index"}, {"action", "index", "query"}):
             raise ValueError("invalid_voice_step")
         action, index = step["action"], step["index"]
         if not isinstance(action, str) or action not in PLAN_ACTIONS or type(index) is not int:
@@ -332,19 +393,67 @@ def model_result(result):
         lower, upper = STEP_ARGUMENTS.get(action, (0, 0))
         if not lower <= index <= upper:
             raise ValueError("invalid_voice_step")
-        parsed.append(VoiceStep(action, index))
+        query = step.get("query")
+        if action in FIND_STEPS:
+            if not isinstance(query, str) or not 1 <= len(query.strip()) <= 120 or not query.isprintable():
+                raise ValueError("invalid_voice_step")
+        elif query is not None:
+            raise ValueError("invalid_voice_step")
+        parsed.append(VoiceStep(action, index, query))
     return VoiceDecision(tuple(parsed), answer)
 
 
-def command_from_model(result, catalog, transcript, background=False):
+def compound_music_plan(steps, request, resolve_music):
+    query, requested_settings = request
+    if query is None:
+        return None
+    settings, commands = [], []
+    find = "MUSIC FIND " + "0" * 32
+    find_index = None
+    for action, index, title in steps:
+        if action in FIND_STEPS:
+            if (find_index is not None or index != 0 or title is None or
+                    MusicQuery(normalize_device_text(title), FIND_STEPS[action]) != query):
+                return None
+            find_index = len(commands)
+            commands.append(find)
+            continue
+        if action in VOLUME_STEPS:
+            command = VOLUME_STEPS[action]
+        elif action in ("VOLUME_SET", "BRIGHTNESS_SET"):
+            command = f"{action.replace('_', ' ')} {index}"
+        elif action in ORDERS:
+            command = f"MUSIC ORDER {action}"
+        else:
+            return None
+        settings.append(command)
+        commands.append(command)
+    if (find_index is None or None in requested_settings or
+            sorted(settings) != sorted(requested_settings) or not pack_plan(commands)):
+        return None
+    def bind(ticket):
+        if not isinstance(ticket, str) or not re.fullmatch(r"[a-f0-9]{32}", ticket):
+            return None
+        ready = list(commands)
+        ready[find_index] = f"MUSIC FIND {ticket}"
+        return pack_plan(ready)
+
+    return resolve_music(query, bind)
+
+
+def command_from_model(result, catalog, transcript, background=False, resolve_music=None):
     if not result.steps or not allows_action(transcript):
         return None
+    if resolve_music is not None and not background and catalog and catalog.get("find"):
+        compound = compound_music_request(transcript)
+        if compound is not None:
+            return compound_music_plan(result.steps, compound, resolve_music)
     music = INTENT.search(transcript)
     requested_sources = named_music_sources(transcript)
     order = ORDER_INTENT.search(transcript)
     clauses = [clause.strip() for clause in re.split(r"[,;]|\bи\b", normalize_device_text(transcript))]
     actions = []
-    for action, index in result.steps:
+    for action, index, _ in result.steps:
         if action in SOURCE_STEPS:
             source = SOURCE_STEPS[action]
             command = source_start_command(source, catalog)
