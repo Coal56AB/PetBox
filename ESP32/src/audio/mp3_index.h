@@ -30,6 +30,8 @@ void Mp3Index_Close(Mp3Index_t *index);
 Mp3IndexResult_t Mp3Index_Feed(Mp3Index_t *index, uint32_t offset, const uint8_t *bytes, size_t size, bool eof);
 /* Возвращает абсолютное смещение следующего ожидаемого входного байта. */
 uint32_t Mp3Index_NextOffset(const Mp3Index_t *index);
+/* Длительность в выходных отсчетах на 16 кГц. Ноль означает отсутствие данных. */
+uint64_t Mp3Index_Duration(const Mp3Index_t *index);
 /* Строит план от последней подтвержденной опоры. Номера относятся к MPEG-кадрам, без поправки на задержку кодека. */
 bool Mp3Index_Plan(const Mp3Index_t *index, uint32_t target_frame, uint32_t preroll, Mp3IndexPlan_t *plan);
 

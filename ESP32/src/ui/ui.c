@@ -211,6 +211,9 @@ static TransportButton_t player_previous, player_next;
 static lv_obj_t *player_list;
 static Label_t player_volume;
 static lv_obj_t *player_seek_back, *player_seek_forward;
+static lv_obj_t *player_progress; // Шкала показывает положение при известной длительности
+static Label_t player_elapsed, player_duration; // Подписи прошедшего и полного времени
+static Label_t face_track; // Название текущего трека под лицом во время танца
 static unsigned track_first; // Первый номер страницы от 1
 static unsigned track_shown; // Первый номер страницы, видимой на экране
 static bool track_page_requested; // Запрос принят аудиозадачей
@@ -1091,37 +1094,63 @@ static void Build(Page_t id)
 #endif
     }
     else if (id == PLAYER) {
-        view->value.object = Ui_Label(view->root, 60, 244, "");
+        view->value.object = Ui_Label(view->root, 143, 254, "");
         lv_obj_set_height(view->value.object, 2 * petbox_font.line_height);
         lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_DOT);
-        view->detail.object = Ui_Label(view->root, 108, 244, "");
+        view->detail.object = Ui_Label(view->root, 188, 218, "");
         Ui_ThemeStyle(view->detail.object, UI_TONE_MUTED, LV_PART_MAIN);
-        enum { PLAYER_LEFT = 101, PLAYER_RIGHT = 259, SEEK_Y = 148, TRANSPORT_Y = 213, CONTROL_WIDTH = 70 };
-        lv_obj_t *note = Ui_Label(view->root, SEEK_Y, 80, LV_SYMBOL_AUDIO);
+        enum { SEEK_Y = 83, TRANSPORT_Y = 258, CONTROL_WIDTH = 64 };
+        lv_obj_t *art = lv_obj_create(view->root);
+        lv_obj_remove_style_all(art);
+        lv_obj_set_size(art, 96, 96);
+        lv_obj_align(art, LV_ALIGN_TOP_MID, 0, 27);
+        lv_obj_set_style_radius(art, 22, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(art, LV_OPA_COVER, LV_PART_MAIN);
+        Ui_ThemeStyle(art, UI_TONE_CARD, LV_PART_MAIN);
+        lv_obj_clear_flag(art, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *note = Ui_Label(art, 48, 96, LV_SYMBOL_AUDIO);
         lv_obj_set_style_text_font(note, &lv_font_montserrat_48, LV_PART_MAIN);
-        lv_obj_set_y(note, SEEK_Y - lv_font_montserrat_48.line_height / 2);
+        lv_obj_set_y(note, 48 - lv_font_montserrat_48.line_height / 2);
         Ui_ThemeStyle(note, UI_TONE_MUTED, LV_PART_MAIN);
-        view->action.object = Button(view, 180, TRANSPORT_Y, 68, "", ACTION);
+        view->action.object = Button(view, 180, TRANSPORT_Y, 62, "", ACTION);
         Ui_TransportAttach(&player_control, view->action.object, TRANSPORT_PLAY);
         Ui_ThemeStyle(player_control.button, UI_TONE_ACCENT, LV_PART_MAIN);
         Ui_ThemeStyle(player_control.button, UI_TONE_ACCENT, LV_STATE_CHECKED);
         lv_obj_set_y(player_control.button, TRANSPORT_Y - 31);
         lv_obj_set_height(player_control.button, 62);
-        lv_obj_set_style_radius(player_control.button, 23, LV_PART_MAIN);
-        Ui_TransportAttach(&player_previous, Button(view, PLAYER_LEFT, TRANSPORT_Y, CONTROL_WIDTH, "", PREVIOUS),
+        lv_obj_set_style_radius(player_control.button, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+        Ui_TransportAttach(&player_previous, Button(view, 109, TRANSPORT_Y, CONTROL_WIDTH, "", PREVIOUS),
             TRANSPORT_PREVIOUS);
-        Ui_TransportAttach(&player_next, Button(view, PLAYER_RIGHT, TRANSPORT_Y, CONTROL_WIDTH, "", NEXT),
+        Ui_TransportAttach(&player_next, Button(view, 251, TRANSPORT_Y, CONTROL_WIDTH, "", NEXT),
             TRANSPORT_NEXT);
-        player_seek_back = lv_obj_get_parent(Button(view, PLAYER_LEFT, SEEK_Y, CONTROL_WIDTH, "-10 с", SEEK_BACK));
-        player_seek_forward = lv_obj_get_parent(Button(view, PLAYER_RIGHT, SEEK_Y, CONTROL_WIDTH, "+10 с", SEEK_FORWARD));
-        lv_obj_t *controls[] = { player_previous.button, player_next.button, player_seek_back, player_seek_forward };
+        player_seek_back = lv_obj_get_parent(Button(view, 89, SEEK_Y, CONTROL_WIDTH, "-10 с", SEEK_BACK));
+        player_seek_forward = lv_obj_get_parent(Button(view, 271, SEEK_Y, CONTROL_WIDTH, "+10 с", SEEK_FORWARD));
+        player_list = lv_obj_get_parent(Button(view, 126, 310, 84, "Треки", GO_TRACKS));
+        player_volume = (Label_t){ .object = Button(view, 234, 310, 84, "Звук", OPEN_UTILITY_PREFS) };
+        lv_obj_t *controls[] = { player_previous.button, player_next.button, player_seek_back, player_seek_forward,
+            player_list, lv_obj_get_parent(player_volume.object) };
         for (unsigned index = 0; index < sizeof(controls) / sizeof(*controls); ++index) {
-            lv_obj_set_y(controls[index], (index < 2 ? TRANSPORT_Y : SEEK_Y) - 23);
-            lv_obj_set_height(controls[index], 46);
+            lv_obj_set_style_bg_opa(controls[index], LV_OPA_TRANSP, LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(controls[index], LV_OPA_COVER, LV_STATE_PRESSED);
             lv_obj_set_style_opa(controls[index], LV_OPA_60, LV_STATE_DISABLED);
         }
-        player_list = lv_obj_get_parent(Button(view, 115, 281, 100, "Треки", GO_TRACKS));
-        player_volume = (Label_t){ .object = Button(view, 232, 281, 116, "", OPEN_UTILITY_PREFS) };
+        player_progress = lv_bar_create(view->root);
+        lv_obj_remove_style_all(player_progress);
+        lv_obj_set_size(player_progress, 208, 4);
+        lv_obj_align(player_progress, LV_ALIGN_TOP_MID, 0, 221);
+        lv_obj_set_style_radius(player_progress, 2, LV_PART_MAIN);
+        lv_obj_set_style_radius(player_progress, 2, LV_PART_INDICATOR);
+        Ui_ThemeStyle(player_progress, UI_TONE_CARD, LV_PART_MAIN);
+        Ui_ThemeStyle(player_progress, UI_TONE_ACCENT, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_opa(player_progress, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(player_progress, LV_OPA_COVER, LV_PART_INDICATOR);
+        lv_bar_set_range(player_progress, 0, 1000);
+        player_elapsed.object = Ui_Label(view->root, 210, 208, "");
+        player_duration.object = Ui_Label(view->root, 210, 208, "");
+        lv_obj_set_style_text_align(player_elapsed.object, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+        lv_obj_set_style_text_align(player_duration.object, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+        Ui_ThemeStyle(player_elapsed.object, UI_TONE_MUTED, LV_PART_MAIN);
+        Ui_ThemeStyle(player_duration.object, UI_TONE_MUTED, LV_PART_MAIN);
     }
     else if (id == SETTINGS) {
         UtilityArt_Attach(view->root, ART_SETTINGS);
@@ -1446,6 +1475,11 @@ void Ui_Init(App_t *device)
     NetworkScreen_AnimationEnabled((app->settings.utility_flags & UTILITY_CONNECTION_STATIC) == 0);
     Build(FACE);
     Face_Build(pages[FACE].root, device);
+    face_track.object = Ui_Label(pages[FACE].root, 281, 224, "");
+    lv_obj_set_height(face_track.object, 2 * petbox_font.line_height);
+    lv_label_set_long_mode(face_track.object, LV_LABEL_LONG_DOT);
+    Ui_ThemeStyle(face_track.object, UI_TONE_TEXT, LV_PART_MAIN);
+    Visible(face_track.object, false);
     ClockFace_BuildSleep(pages[FACE].root);
     Face_MessageControls(OpenFaceMessage, RepeatFaceMessage, StopFaceMessage, ReplyFaceMessage);
     AlarmScreen_BuildNotice(pages[FACE].root, device);
@@ -1637,6 +1671,13 @@ void Ui_Touch(bool down, int x, int y)
             if (abs(dy) >= 55 && abs(dy) >= 2 * abs(dx) && touch.travel <= 1.4f * abs(dy))
                 target = NextUtility(page, dy < 0 ? 1 : -1);
         }
+        return;
+    }
+    /* Короткое касание танцующего лица открывает плеер, включая касание глаза. */
+    if (face && app->pet.mood == PET_DANCE && app->audio.mode == AUDIO_MUSIC &&
+        (action == TOUCH_TAP || action == TOUCH_WINK_LEFT || action == TOUCH_WINK_RIGHT)) {
+        target = PLAYER;
+        app->pet.tracking = false;
         return;
     }
     app->pet.tracking = touch.down;
@@ -1851,8 +1892,7 @@ static void Refresh(View_t *view, int64_t now)
         }
         bool show_tracks = !service && app->audio.ready;
         Visible(player_list, show_tracks);
-        lv_obj_set_x(lv_obj_get_parent(player_volume.object), show_tracks ? 174 : 122);
-        Ui_Text(&player_volume, "Звук %u%%", Setting_Value(&app->settings, SET_VOLUME));
+        lv_obj_set_x(lv_obj_get_parent(player_volume.object), show_tracks ? 192 : 138);
         Ui_Text(&view->value, "%s", service && !app->audio.music_service_selected ? "Выберите трек" :
             *app->audio.title ? app->audio.title : "Нет трека");
         if (app->audio.error)
@@ -1867,6 +1907,20 @@ static void Refresh(View_t *view, int64_t now)
             Ui_Text(&view->detail, "Ожидание");
         else
             Ui_Text(&view->detail, "");
+        /* Длительность отсутствует у эфира, но его прошедшее время доступно. */
+        bool show_time = app->audio.mode == AUDIO_MUSIC || app->audio.music_paused ||
+            app->audio.music_elapsed_s || app->audio.music_duration_s;
+        uint32_t elapsed = app->audio.music_elapsed_s, duration = app->audio.music_duration_s;
+        Visible(player_progress, show_time && duration);
+        Visible(player_elapsed.object, show_time);
+        Visible(player_duration.object, show_time && duration);
+        if (show_time)
+            Ui_Text(&player_elapsed, "%u:%02u", (unsigned)(elapsed / 60), (unsigned)(elapsed % 60));
+        if (duration) {
+            Ui_Text(&player_duration, "%u:%02u", (unsigned)(duration / 60), (unsigned)(duration % 60));
+            lv_bar_set_value(player_progress, elapsed >= duration ? 1000 : (uint64_t)elapsed * 1000 / duration,
+                LV_ANIM_OFF);
+        }
         Ui_TransportUpdate(&player_control, app->audio.mode == AUDIO_MUSIC ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
         break;
     }
@@ -2281,6 +2335,10 @@ void Ui_Update(void)
             next && next->type == SPEECH_MESSAGE_WISH, current != NULL,
             app->message_actions && Messages_Last(&app->messages), App_MessageCanCompose(app, true), app->message_error);
         Face_Draw();
+        bool show_track = app->pet.mood == PET_DANCE && app->audio.mode == AUDIO_MUSIC && *app->audio.title;
+        Visible(face_track.object, show_track);
+        if (show_track)
+            Ui_Text(&face_track, "%s", app->audio.title);
         drawn_mood = app->pet.mood;
     }
 #ifdef PETBOX_FACE_GIFT

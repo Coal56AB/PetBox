@@ -419,6 +419,11 @@ static void ReadSeek(Mp3Source_t *source, bool *ended, bool *error)
         seek->stage = SEEK_IDLE;
 }
 
+uint64_t Mp3Source_Duration(const Mp3Source_t *source)
+{
+    return source->seek ? Mp3Index_Duration(source->seek->index) : 0;
+}
+
 uint64_t Mp3Source_Position(const Mp3Source_t *source)
 {
     return Mp3Source_Seeking(source) ? source->seek->target : source->position;

@@ -14,5 +14,7 @@ void WavSource_Close(WavSource_t *source);
 bool WavSource_Seek(WavSource_t *source, int seconds);
 /* Позиция в выходных отсчетах на 16 кГц. */
 uint64_t WavSource_Position(const WavSource_t *source);
+/* Длительность в выходных отсчетах на 16 кГц. */
+uint64_t WavSource_Duration(const WavSource_t *source);
 /* Возвращает отсчеты моно PCM16 16 кГц и состояние конца файла */
 unsigned WavSource_Read(WavSource_t *source, int16_t *mono, unsigned capacity, bool *ended, bool *error);

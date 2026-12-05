@@ -24,6 +24,7 @@ typedef struct {
     uint32_t offset;             // Абсолютная позиция первого байта окна
     uint32_t next;               // Следующее смещение внешнего куска, байты
     uint32_t frame;              // Номер ближайшего ожидаемого MPEG-кадра
+    uint32_t xing_frames;        // Число звуковых кадров из Xing/Info либо ноль
     uint32_t skip;               // Остаток пропуска начального ID3v2, байты
     uint32_t searched;           // Пропущенные байты при поиске первого sync
     uint16_t head;               // Индекс первого байта окна
@@ -32,7 +33,6 @@ typedef struct {
     bool initial;                // Проверка начального ID3v2 еще ожидается
     bool anchor;                 // Скан требует совпадения с подтвержденной опорой
     bool locked;                 // Найдена непрерывная цепочка заголовков
-    bool xing;                   // Начальный кадр содержит подтвержденный Xing/Info
     Mp3IndexResult_t result;     // Состояние приема либо итог
 } Parser_t;
 
@@ -140,19 +140,21 @@ static Mp3IndexResult_t Lock(Parser_t *parser, const Header_t *first, bool eof)
 }
 
 /* Xing/Info использует фиксированное смещение по версии и каналам, в том числе при CRC. */
-static bool Xing(const uint8_t *data, const Header_t *header)
+static uint32_t XingFrames(const uint8_t *data, const Header_t *header)
 {
     bool mono = (data[3] >> 6) == 3;
     unsigned side = header->rate == 16000 ? (mono ? 9 : 17) : (mono ? 17 : 32);
     unsigned offset = HEADER_BYTES + side;
     if (header->bytes < offset + 12)
-        return false;
+        return 0;
     const uint8_t *tag = data + offset;
     if ((memcmp(tag, "Xing", 4) && memcmp(tag, "Info", 4)) || tag[4] || tag[5] || tag[6] ||
-        tag[7] > 15 || !(tag[7] & 1) || !(tag[8] | tag[9] | tag[10] | tag[11]))
-        return false;
+        tag[7] > 15 || !(tag[7] & 1))
+        return 0;
     unsigned options = (tag[7] & 2 ? 4 : 0) + (tag[7] & 4 ? 100 : 0) + (tag[7] & 8 ? 4 : 0);
-    return header->bytes >= offset + 12 + options;
+    if (header->bytes < offset + 12 + options)
+        return 0;
+    return (uint32_t)tag[8] << 24 | (uint32_t)tag[9] << 16 | (uint32_t)tag[10] << 8 | tag[11];
 }
 
 /* До захвата поиск ограничен; после захвата разрыв запрещает дальнейшую нумерацию. */
@@ -199,7 +201,7 @@ static Mp3IndexResult_t Parse(Parser_t *parser, bool eof, FrameVisitor_t visit, 
         if (parser->count < header.bytes)
             return eof ? MP3_INDEX_INVALID : MP3_INDEX_MORE;
         if (!parser->frame && !parser->anchor)
-            parser->xing = Xing(data, &header);
+            parser->xing_frames = XingFrames(data, &header);
         if (visit(context, parser->frame, parser->offset))
             return MP3_INDEX_FOUND;
         ++parser->frame;
@@ -296,6 +298,21 @@ uint32_t Mp3Index_NextOffset(const Mp3Index_t *index)
     return index ? index->parser.next : 0;
 }
 
+/* Чистый конец подтверждает длительность по фактическому числу кадров. */
+uint64_t Mp3Index_Duration(const Mp3Index_t *index)
+{
+    if (!index || !index->parser.locked || index->parser.result == MP3_INDEX_INVALID)
+        return 0;
+    const Parser_t *parser = &index->parser;
+    uint32_t frames = parser->xing_frames;
+    if (parser->result == MP3_INDEX_END)
+        frames = parser->frame - (frames != 0);
+    else if (!frames || parser->frame > (uint64_t)frames + 1)
+        return 0;
+    unsigned samples = parser->rate == 16000 ? 576 : 1152;
+    return (uint64_t)frames * samples * 16000 / parser->rate;
+}
+
 /* Опора остается не позже старта прогрева и имеет проверяемых соседей. */
 bool Mp3Index_Plan(const Mp3Index_t *index, uint32_t target_frame, uint32_t preroll, Mp3IndexPlan_t *plan)
 {
@@ -311,7 +328,7 @@ bool Mp3Index_Plan(const Mp3Index_t *index, uint32_t target_frame, uint32_t prer
         .frame = index->anchors[i].frame,
         .start_frame = start,
         .target_frame = target_frame,
-        .audio_first_frame = index->parser.xing ? 1 : 0,
+        .audio_first_frame = index->parser.xing_frames ? 1 : 0,
         .sample_rate = index->parser.rate,
         .samples_per_frame = index->parser.rate == 16000 ? 576 : 1152,
     };

@@ -137,8 +137,9 @@ class VKMusic:
         if track.get("is_restricted") or not media_url(url) or session["token"] in url:
             raise MusicError(404, "vk_track_unavailable")
         path = urlsplit(url).path.lower()
+        metadata = dict(track_metadata(track), url=url, duration_s=track.get("duration"))
         if path.endswith(".mp3") and len(url) <= 511:
-            return dict(track_metadata(track), url=url)
+            return metadata
         if path.endswith(".m3u8"):
-            return dict(track_metadata(track), url=url, hls=True)
+            return dict(metadata, hls=True)
         raise MusicError(404, "vk_track_unavailable")

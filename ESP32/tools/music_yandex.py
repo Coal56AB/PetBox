@@ -230,8 +230,10 @@ class YandexMusic:
                     url = variant.get_direct_link(timeout=8)
                     if https_url(url, 511):
                         metadata = track_metadata(track)
-                        title = " — ".join(filter(None, (metadata["artist"], metadata["title"])))
-                        return {"url": url, "title": title}
+                        title = " - ".join(filter(None, (metadata["artist"], metadata["title"])))
+                        milliseconds = getattr(track, "duration_ms", None)
+                        duration = (milliseconds + 999) // 1000 if type(milliseconds) is int and milliseconds > 0 else None
+                        return {"url": url, "title": title, "duration_s": duration}
                 raise MusicError(409, "full_mp3_not_available")
             except self.errors:
                 raise MusicError(502, "yandex_stream_failed") from None

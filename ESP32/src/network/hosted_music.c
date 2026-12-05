@@ -31,6 +31,7 @@ static bool ParseSelection(char *body, uint64_t *after, HostedMusicSelection_t *
     const cJSON *revision = cJSON_GetObjectItemCaseSensitive(root, "revision");
     const cJSON *link = cJSON_GetObjectItemCaseSensitive(root, "url");
     const cJSON *title = cJSON_GetObjectItemCaseSensitive(root, "title");
+    const cJSON *duration = cJSON_GetObjectItemCaseSensitive(root, "duration_s");
     double id = cJSON_IsNumber(revision) ? revision->valuedouble : 0;
     bool valid = id > (double)*after && id <= 9007199254740991.0 && id == (double)(uint64_t)id &&
         cJSON_IsString(link) && !strncmp(link->valuestring, "https://", 8) && RadioStream_ValidUrl(link->valuestring) &&
@@ -38,6 +39,8 @@ static bool ParseSelection(char *body, uint64_t *after, HostedMusicSelection_t *
     if (valid) {
         strlcpy(selection->url, link->valuestring, sizeof(selection->url));
         strlcpy(selection->title, title->valuestring, sizeof(selection->title));
+        double seconds = cJSON_IsNumber(duration) ? duration->valuedouble : 0;
+        selection->duration_s = seconds >= 1 && seconds <= UINT32_MAX ? (uint32_t)seconds : 0;
         selection->received_us = esp_timer_get_time();
         *after = (uint64_t)id;
     }

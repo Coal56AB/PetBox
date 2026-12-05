@@ -101,6 +101,8 @@ typedef struct {
     bool card;                // Файловая система SD доступна
     bool card_checked;        // Проверка microSD завершена
     bool saved;               // Последняя запись доступна
+    uint32_t music_elapsed_s; // Позиция композиции, секунды
+    uint32_t music_duration_s; // Длительность композиции, секунды, ноль если неизвестна
     bool music_paused;        // Позиция выбранной композиции сохранена
     bool music_buffering;     // Сетевой поток временно без звуковых данных
     bool music_seekable;      // Источник плеера поддерживает смещение позиции

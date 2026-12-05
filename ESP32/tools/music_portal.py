@@ -64,6 +64,9 @@ class MusicPortal(BoundedHttpServer):
             title = name.encode("utf-8")[:95].decode("utf-8", "ignore")
             self.revision = max(self.revision + 1, time.time_ns() // 1_000_000)
             self.selection = {"revision": self.revision, "url": track["url"], "title": title}
+            duration = track.get("duration_s")
+            if type(duration) is int and 0 < duration <= 0xFFFFFFFF:
+                self.selection["duration_s"] = duration
             self.selection_provider = provider
             self.relay_access = {"code": secrets.token_urlsafe(32), "client": None} if track.get("hls") else None
             self.expires = time.monotonic() + SELECTION_SECONDS

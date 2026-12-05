@@ -2088,6 +2088,26 @@ static void PublishAudio(void)
     state.music_seekable = (paused_music.active || state.mode == AUDIO_MUSIC) &&
         !source->radio && (!source->mp3 || Mp3Source_CanSeek(source->mp3));
     state.music_seeking = Mp3Source_Seeking(source->mp3);
+    uint64_t elapsed = 0, duration = 0; // Позиция и длина в отсчетах на 16 кГц
+    if (paused_music.active || state.mode == AUDIO_MUSIC) {
+        if (source->mp3) {
+            elapsed = Mp3Source_Position(source->mp3);
+            duration = Mp3Source_Duration(source->mp3);
+        } else if (source->wav) {
+            elapsed = WavSource_Position(source->wav);
+            duration = WavSource_Duration(source->wav);
+        } else {
+            elapsed = state.music_paused ? paused_music.position : position;
+            if (!source->radio)
+                duration = state.music_paused ? paused_music.total : total;
+            else if (state.music_origin == MUSIC_ORIGIN_SERVICE)
+                duration = (uint64_t)hosted_selection.duration_s * RATE;
+        }
+    }
+    state.music_duration_s = (duration + RATE - 1) / RATE;
+    state.music_elapsed_s = elapsed / RATE;
+    if (state.music_duration_s && state.music_elapsed_s > state.music_duration_s)
+        state.music_elapsed_s = state.music_duration_s;
     bool service = state.music_origin == MUSIC_ORIGIN_SERVICE;
     state.music_service_selected = HostedSelectionFresh() ||
         (service && (state.mode == AUDIO_MUSIC || state.music_paused));

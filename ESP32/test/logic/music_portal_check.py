@@ -68,6 +68,7 @@ class Client:
 
     def tracks(self, ids, **_):
         return [SimpleNamespace(track_id=id_, title="Зимнее солнце", artists=[SimpleNamespace(name="Артист")],
+                                duration_ms=184400,
                                 get_download_info=self.download_info) for id_ in ids]
 
     def download_info(self, **_):
@@ -159,7 +160,8 @@ class MusicPortalTest(unittest.TestCase):
             self.assertNotIn("url", queued)
             self.assertEqual(self.client.variant_requests, ["full"])
             status, selection = self.request(server, "/device/selection?after=0", auth="device")
-            self.assertEqual((status, selection), (200, dict(queued, url="https://cdn.example/track.mp3")))
+            self.assertEqual((status, selection),
+                             (200, dict(queued, url="https://cdn.example/track.mp3", duration_s=185)))
             self.assertEqual(self.request(server, f"/device/selection?after={selection['revision']}", auth="device")[0], 204)
             self.assertEqual(self.request(server, "/api/yandex/disconnect", {})[0], 204)
             self.assertFalse(self.path.exists())
@@ -182,7 +184,7 @@ class MusicPortalTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertNotIn("url", queued)
             self.assertEqual(self.request(server, "/device/selection", auth="device"),
-                             (200, dict(queued, url="https://cdn.example/track.mp3")))
+                             (200, dict(queued, url="https://cdn.example/track.mp3", duration_s=185)))
 
     def test_scope_and_expiration(self):
         with portal(self.provider) as server:
