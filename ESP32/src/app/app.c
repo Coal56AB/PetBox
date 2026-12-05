@@ -5,6 +5,7 @@
 #include <string.h>
 #include "input/gesture.h"
 #include "network/network.h"
+#include "network/hosted_music.h"
 #include "network/network_clock.h"
 #include "network/message_service.h"
 #include "network/speech_gateway.h"
@@ -426,6 +427,21 @@ void App_Audio(App_t *app, AudioCommand_t command)
 {
     if (app->audio.ready)
         Audio_Command(command, 0);
+}
+
+/* Настройка меняется только после приема явной команды владельца. */
+void App_RememberMusicOrigin(App_t *app, MusicOrigin_t origin)
+{
+    if ((unsigned)origin >= MUSIC_ORIGIN_COUNT || app->settings.music_origin == origin)
+        return;
+    app->settings.music_origin = (uint8_t)origin;
+    Services_Save(&app->settings);
+}
+
+void App_SelectMusicOrigin(App_t *app, MusicOrigin_t origin)
+{
+    if ((unsigned)origin < MUSIC_ORIGIN_COUNT && Audio_Command(AUDIO_MUSIC_SOURCE, origin))
+        App_RememberMusicOrigin(app, origin);
 }
 
 /* Интерфейс возвращается к плееру после приема действительного запроса. */
@@ -879,9 +895,21 @@ static SpeechStatus_t ApplyVoiceMusic(App_t *app, VoiceMusicAction_t action)
         return SPEECH_STATUS_BUSY;
     if (action.kind == VOICE_MUSIC_ORDER)
         return Audio_Command(AUDIO_MUSIC_ORDER_SET, action.order) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
-    if (action.generation != app->audio.track_generation || action.index >= app->audio.track_total ||
-        app->alarms.ringing || app->audio.mode == AUDIO_RECORD || app->audio.mode == AUDIO_REPLAY ||
+    if (app->alarms.ringing || app->audio.mode == AUDIO_RECORD || app->audio.mode == AUDIO_REPLAY ||
         app->audio.mode == AUDIO_SPEECH)
+        return SPEECH_STATUS_BUSY;
+    if (action.kind == VOICE_MUSIC_START_SOURCE) {
+        bool connected;
+        if (action.origin != MUSIC_ORIGIN_LOCAL && (!app->audio.music_service_configured ||
+            (HostedMusic_Account(action.origin, &connected) && !connected)))
+            return SPEECH_STATUS_BUSY;
+        if (!Audio_Command(AUDIO_MUSIC_START_SOURCE, action.origin))
+            return SPEECH_STATUS_BUSY;
+        App_RememberMusicOrigin(app, action.origin);
+        return SPEECH_STATUS_APPLIED;
+    }
+    if (app->audio.music_origin != MUSIC_ORIGIN_LOCAL || action.generation != app->audio.track_generation ||
+        action.index >= app->audio.track_total)
         return SPEECH_STATUS_BUSY;
     return Audio_PlayTrack(action.generation, action.index) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
 }

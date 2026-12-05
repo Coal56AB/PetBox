@@ -652,9 +652,12 @@ def generate_answer(endpoint, model, text, history=(), trace=None, facts=None, c
     if plan:
         instructions += model_instructions(background)
     if catalog is not None:
-        facts = dict(facts or {}, music={"tracks_by_index": list(enumerate(catalog["tracks"])),
-                                       "selected": catalog["selected"], "playing": catalog["playing"],
-                                       "order": catalog["order"]})
+        music = {"playing": catalog["playing"], "order": catalog["order"]}
+        if catalog.get("source", "LOCAL") == "LOCAL":
+            music.update(tracks_by_index=list(enumerate(catalog["tracks"])), selected=catalog["selected"])
+        if "source" in catalog:
+            music.update(source=catalog["source"], available_sources=catalog["available_sources"])
+        facts = dict(facts or {}, music=music)
     if facts and "online_reference" in facts:
         instructions += (" Используй относящиеся к вопросу выдержки из найденных источников. "
                          "Начни сразу с ответа, затем назови источник. Уложись в два коротких предложения "
@@ -1098,7 +1101,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
             self.trace_update(route="command", answer=command, output="command")
             self.reply(command.encode("ascii"), "text/plain; charset=utf-8", "message" if kind == "auto" else kind)
             return
-        missing_track = catalog is not None and track_number(transcript, len(catalog["tracks"])) is not None
+        missing_track = (catalog is not None and catalog.get("source", "LOCAL") == "LOCAL" and
+                         track_number(transcript, len(catalog["tracks"])) is not None)
         if music:
             command = MUSIC_COMMANDS.get(transcript)
             music_recognizer = getattr(self.server, "music_recognizer", None)

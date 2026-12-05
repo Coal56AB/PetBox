@@ -27,5 +27,13 @@ int main(void)
     assert(!VoiceCommand_Plan("PLAN MUSIC SEEK -301", false, &plan));
     assert(!VoiceCommand_Plan("PLAN MUSIC SEEK -0", false, &plan));
     assert(!VoiceCommand_Plan("PLAN TIMER MINUTES 5;ALARM TOMORROW 540x", false, &plan));
+    VoiceMusicAction_t start = VoiceCommand_Music("MUSIC START YANDEX");
+    assert(start.kind == VOICE_MUSIC_START_SOURCE && start.origin == MUSIC_ORIGIN_YANDEX);
+    assert(VoiceCommand_Plan("PLAN MUSIC START VK;MUSIC PLAY", true, &plan));
+    assert(plan.steps[0].music.kind == VOICE_MUSIC_START_SOURCE);
+    assert(plan.steps[0].music.origin == MUSIC_ORIGIN_VK);
+    assert(VoiceCommand_Music("MUSIC START LOCAL").origin == MUSIC_ORIGIN_LOCAL);
+    assert(VoiceCommand_Music("MUSIC START YANDEX ").kind == VOICE_MUSIC_NONE);
+    assert(!VoiceCommand_Plan("PLAN MUSIC START OTHER", false, &plan));
     return 0;
 }

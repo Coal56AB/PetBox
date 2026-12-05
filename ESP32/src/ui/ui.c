@@ -313,7 +313,7 @@ static void ChangeUtilityPrefs(Action_t action)
         if (action == LESS || action == MORE)
             App_Adjust(app, SET_VOLUME, action == LESS ? -5 : 5);
         else if (action >= MUSIC_LOCAL && action <= MUSIC_VK)
-            Audio_Command(AUDIO_MUSIC_SOURCE, action - MUSIC_LOCAL);
+            App_SelectMusicOrigin(app, (MusicOrigin_t)(action - MUSIC_LOCAL));
     }
     else if (prefs_owner == CLOCK && action != ACTION) {
         if (action == CLOCK_WEATHER_LOCATION) {

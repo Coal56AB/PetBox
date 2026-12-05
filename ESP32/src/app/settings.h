@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "alarm.h"
+#include "audio/track_page.h"
 
 typedef enum { SET_LIGHT, SET_VOLUME, SET_SOUNDS, SET_SENSE, SET_SLEEP,
     SET_EMPTY_MV, SET_FULL_MV, SET_MIC_FLIP, SET_DETAIL, SET_DND, SET_TEMPERAMENT, SET_COUNT } Setting_t;
@@ -49,6 +50,7 @@ typedef struct {
     char pet_name[PET_NAME_BYTES]; // Имя питомца UTF-8 по индексу байта
     uint16_t night_start;        // Начало ночи, минуты от полуночи
     uint16_t night_end;          // Конец ночи, минуты от полуночи
+    uint8_t music_origin;         // Выбранный источник по MusicOrigin_t
     uint32_t alarm_dates[ALARM_COUNT]; // Дата ГГГГММДД по номеру будильника, 0 без даты
     uint32_t reminder_dates[ALARM_COUNT]; // Дата ГГГГММДД по номеру напоминания, 0 без даты
     uint32_t background;         // Фон лица RGB888, дополнение NVS

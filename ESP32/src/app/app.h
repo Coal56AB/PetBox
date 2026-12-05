@@ -109,6 +109,9 @@ void App_TapLaugh(App_t *app);
 void App_ReleaseTouch(App_t *app, int64_t now_ms, bool settle);
 /* Раздельные команды диктофона и плеера используют общий аудиотракт */
 void App_Audio(App_t *app, AudioCommand_t command);
+/* Сохраняет принятый выбор источника или отправляет команду смены из плеера. */
+void App_RememberMusicOrigin(App_t *app, MusicOrigin_t origin);
+void App_SelectMusicOrigin(App_t *app, MusicOrigin_t origin);
 bool App_SelectTrack(const App_t *app, unsigned number);
 void App_SeekMusic(const App_t *app, int seconds);
 /* Явные действия на экране ручного голосового ввода. */

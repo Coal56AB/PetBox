@@ -22,5 +22,6 @@ typedef struct {
     unsigned selected; // Индекс выбранной композиции от 0
     PlayOrder_t order; // Порядок автоматического воспроизведения
     bool playing; // Музыка сейчас воспроизводится
+    MusicOrigin_t origin; // Текущий источник воспроизведения
     char titles[AUDIO_TRACK_LIMIT][AUDIO_TRACK_TITLE_BYTES]; // Название UTF-8 по индексу композиции от 0
 } AudioMusicCatalog_t;

@@ -169,7 +169,8 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
         offsetof(Settings_t, alarms) == 40 && offsetof(Settings_t, reminders) == 55 && offsetof(Settings_t, dnd) == 70 &&
         offsetof(Settings_t, clock_zone) == 71 && offsetof(Settings_t, temperament) == LEGACY_V8_TO_V10_SIZE &&
         offsetof(Settings_t, pet_name) == 73 && offsetof(Settings_t, night_start) == 98 &&
-        offsetof(Settings_t, night_end) == 100 && sizeof(AlarmConfig_t) == 5 &&
+        offsetof(Settings_t, night_end) == 100 && offsetof(Settings_t, music_origin) == 102 &&
+        sizeof(AlarmConfig_t) == 5 &&
         offsetof(Settings_t, alarm_dates) == LEGACY_V14_SIZE &&
         offsetof(Settings_t, reminder_dates) == LEGACY_V14_SIZE + ALARM_COUNT * sizeof(uint32_t) &&
         offsetof(Settings_t, background) == SETTINGS_NVS_BYTES, "NVS layout");
@@ -210,6 +211,9 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
                 settings->night_start = stored.night_start;
                 settings->night_end = stored.night_end;
             }
+            /* Ранее этот байт версии 15 всегда был нулевым. */
+            if (current && stored.music_origin < MUSIC_ORIGIN_COUNT)
+                settings->music_origin = stored.music_origin;
             for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
                 if (Alarm_Valid(stored.alarms[slot]))
                     settings->alarms[slot] = stored.alarms[slot];
@@ -273,7 +277,7 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
 /* Блок версии 15 дополняет прежние настройки датами, цвета хранятся отдельно. */
 void Settings_EncodeNvs(const Settings_t *settings, uint8_t bytes[SETTINGS_NVS_BYTES])
 {
-    const size_t fields_end = offsetof(Settings_t, night_end) + sizeof(settings->night_end);
+    const size_t fields_end = offsetof(Settings_t, music_origin) + sizeof(settings->music_origin);
     memcpy(bytes, settings, fields_end);
     const size_t dates_start = offsetof(Settings_t, alarm_dates);
     memset(bytes + fields_end, 0, dates_start - fields_end);

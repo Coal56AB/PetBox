@@ -8,6 +8,18 @@ from typing import NamedTuple
 CONTEXT_HEADER = "X-PetBox-Music-Context"
 CONTEXT_BYTES = 32 + 33 * 96
 ORDERS = ("SINGLE", "TRACK", "SHUFFLE", "REPEAT")
+MUSIC_SOURCES = ("LOCAL", "YANDEX", "VK")
+SOURCE_STEPS = {f"MUSIC_START_{source}": source for source in MUSIC_SOURCES}
+SOURCE_NAMES = {
+    "YANDEX": r"(?:яндекс(?:а|е)?|yandex)",
+    "VK": r"(?:вк|vk|вконтакте|в контакте)",
+    "LOCAL": r"(?:локальн\w*|с карты)",
+}
+SOURCE_START = re.compile(
+    r"(?:да )?(?:можешь )?(?:пожалуйста )?"
+    r"(?:включи(?:ть)?|запусти(?:ть)?|поставь|проиграй|воспроизведи|давай послушаем|хочу послушать) "
+    r"(?:мне )?(.+?)(?: пожалуйста)?"
+)
 PLAY_ORDER_PHRASES = {
     "включи музыку на повторе": "REPEAT",
     "включи музыку на повтор": "REPEAT",
@@ -93,7 +105,7 @@ STEP_ARGUMENTS = {"SELECT": (0, 32), "VOLUME_SET": (0, 100), "BRIGHTNESS_SET": (
                   "TIMER_MINUTES": (1, 180), **dict.fromkeys(SEEK_STEPS, (1, 300)),
                   **{action: (1, 3) if action.endswith("_OFF") else (0, 1439) for action in CALENDAR_STEPS}}
 FOREGROUND_STEPS = {*TIMER_STEPS, *DND_STEPS, *DEVICE_STEPS, *CALENDAR_STEPS, "TIMER_MINUTES", "BRIGHTNESS_SET"}
-PLAN_ACTIONS = (*PLAYER_STEPS, *VOLUME_STEPS, *TIMER_STEPS, *DND_STEPS, *DEVICE_STEPS, *STEP_ARGUMENTS, *ORDERS)
+PLAN_ACTIONS = (*PLAYER_STEPS, *SOURCE_STEPS, *VOLUME_STEPS, *TIMER_STEPS, *DND_STEPS, *DEVICE_STEPS, *STEP_ARGUMENTS, *ORDERS)
 PLAN_MAX_STEPS = 4
 PLAN_MAX_BYTES = 96
 CALENDAR_DAY = re.compile(r"\b(?:сегодня|завтра)\b")
@@ -167,15 +179,44 @@ def unpack_context(body, size):
 
 def parse_context(context):
     state, separator, names = context.partition(b"\n")
-    if not separator or not re.fullmatch(rb"[1-9][0-9]{0,9};[0-9]{1,2};[0-3];[01]", state):
+    if not separator or not re.fullmatch(rb"[1-9][0-9]{0,9};[0-9]{1,2};[0-3];[01](?:;[0-2];[1357])?", state):
         raise ValueError("music_context_state")
-    generation, selected, order, playing = map(int, state.split(b";"))
+    generation, selected, order, playing, *source_state = map(int, state.split(b";"))
     names = names.split(b"\0")
     if (names.pop() != b"" or not 1 <= len(names) <= 33 or selected >= len(names) or
             generation > 0xffffffff or any(not 0 < len(title) < 96 for title in names)):
         raise ValueError("music_context_tracks")
-    return {"generation": generation, "selected": selected, "order": ORDERS[order],
-            "playing": bool(playing), "tracks": [name.decode("utf-8") for name in names]}
+    catalog = {"generation": generation, "selected": selected, "order": ORDERS[order],
+               "playing": bool(playing), "tracks": [name.decode("utf-8") for name in names]}
+    if source_state:
+        origin, available = source_state
+        catalog["source"] = MUSIC_SOURCES[origin]
+        catalog["available_sources"] = [source for index, source in enumerate(MUSIC_SOURCES)
+                                        if available & (1 << index)]
+    return catalog
+
+
+def named_music_sources(text):
+    text = normalize_device_text(text)
+    return [source for source, name in SOURCE_NAMES.items() if re.search(rf"\b{name}\b", text)]
+
+
+def source_start_command(source, catalog):
+    if catalog is not None and source in catalog.get("available_sources", ()):
+        return f"MUSIC START {source}"
+    return None
+
+
+def requested_music_start(text):
+    request = SOURCE_START.fullmatch(normalize_device_text(text))
+    if request:
+        sources = named_music_sources(request[1])
+        if len(sources) == 1:
+            source = sources[0]
+            service = SOURCE_NAMES[source]
+            if re.fullmatch(rf"(?:{service}[ .-]*музыку|музыку (?:из |в |на )?{service})", request[1]):
+                return source
+    return None
 
 
 def is_music_request(text, background):
@@ -219,10 +260,16 @@ def model_instructions(background):
     return (
         " Верни JSON с полями steps и answer. Для ясной просьбы составь от одного до четырёх шагов "
         "в порядке выполнения и оставь answer пустым. Шаг содержит action и index. "
-        "MUSIC_PLAY запускает музыку, MUSIC_PAUSE ставит на паузу, MUSIC_STOP останавливает, "
+        "MUSIC_PLAY запускает музыку из текущего источника. MUSIC_PAUSE ставит на паузу, MUSIC_STOP останавливает. "
+        "Источники LOCAL, YANDEX и VK означают локальные треки, Яндекс Музыку и VK Музыку. "
+        "Смотри source и available_sources в данных устройства. Для явной просьбы включить указанный "
+        "доступный источник выбери MUSIC_START_YANDEX, MUSIC_START_VK или MUSIC_START_LOCAL. "
+        "Фраза «можешь включить Яндекс Музыку» означает просьбу включить её. На вопрос о возможностях "
+        "отвечай по available_sources. Если запрошенного источника там нет, оставь steps пустым. "
+        "При явном запросе сервиса не запускай музыку из другого источника. "
         "MUSIC_NEXT и MUSIC_PREVIOUS листают треки. TRACK повторяет трек, REPEAT повторяет список, "
         "SHUFFLE включает случайный порядок, SINGLE отключает повтор. SELECT включает трек по индексу. "
-        "Для SELECT скопируй индекс из показанной пары [индекс, название]. "
+        "SELECT доступен для локального каталога. Скопируй индекс из показанной пары [индекс, название]. "
         "VOLUME_SET задаёт громкость в index от 0 до 100 процентов. "
         "VOLUME_UP и VOLUME_DOWN меняют громкость на один шаг."
         " SEEK_FORWARD перематывает музыку вперёд и SEEK_BACKWARD назад, index от 1 до 300 секунд."
@@ -271,11 +318,20 @@ def command_from_model(result, catalog, transcript, background=False):
     if not result.steps or not allows_action(transcript):
         return None
     music = INTENT.search(transcript)
+    requested_sources = named_music_sources(transcript)
     order = ORDER_INTENT.search(transcript)
     clauses = [clause.strip() for clause in re.split(r"[,;]|\bи\b", normalize_device_text(transcript))]
     actions = []
     for action, index in result.steps:
-        if action in PLAYER_STEPS and music:
+        if action in SOURCE_STEPS:
+            source = SOURCE_STEPS[action]
+            command = source_start_command(source, catalog)
+            if command is None or not any(requested_music_start(clause) == source for clause in clauses):
+                return None
+            actions.append(command)
+        elif action in PLAYER_STEPS and music:
+            if action == "MUSIC_PLAY" and requested_sources:
+                return None
             actions.append(PLAYER_STEPS[action])
         elif action in VOLUME_STEPS and VOLUME_INTENT.search(transcript):
             actions.append(VOLUME_STEPS[action])
@@ -301,7 +357,8 @@ def command_from_model(result, catalog, transcript, background=False):
             if not any(calendar_command(clause) == command for clause in clauses):
                 return None
             actions.append(command)
-        elif action == "SELECT" and music and catalog is not None and index < len(catalog["tracks"]):
+        elif (action == "SELECT" and music and catalog is not None and index < len(catalog["tracks"]) and
+              catalog.get("source", "LOCAL") == "LOCAL" and not set(requested_sources) - {"LOCAL"}):
             if order and not any(step.action in ORDERS for step in result.steps):
                 return None
             actions.append(f"MUSIC SELECT {catalog['generation']} {index}")
@@ -473,12 +530,17 @@ def track_number(text, count):
 
 
 def direct_command(text, catalog):
+    source = requested_music_start(text)
+    if source is not None:
+        return source_start_command(source, catalog)
     play_order = PLAY_ORDER_PHRASES.get(text)
     if play_order:
         return pack_plan((f"MUSIC ORDER {play_order}", "MUSIC PLAY"))
     order = ORDER_PHRASES.get(text)
     if order:
         return f"MUSIC ORDER {order}"
+    if catalog.get("source", "LOCAL") != "LOCAL":
+        return None
     position = track_number(text, len(catalog["tracks"]))
     if position is not None:
         return f"MUSIC SELECT {catalog['generation']} {position - 1}" if 1 <= position <= len(catalog["tracks"]) else None

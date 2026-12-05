@@ -361,6 +361,27 @@ static void PaletteStorage(void)
     assert(!memcmp(colors, restored_colors, sizeof(colors)));
 }
 
+/* Все источники переживают запись, старые и поврежденные байты дают локальный источник. */
+static void MusicOriginStorage(void)
+{
+    Settings_t settings, restored;
+    uint8_t bytes[SETTINGS_NVS_BYTES]; // Основные настройки NVS по смещению байта
+    Settings_Decode(&settings, NULL, 0);
+    for (unsigned origin = 0; origin < MUSIC_ORIGIN_COUNT; ++origin) {
+        settings.music_origin = (uint8_t)origin;
+        Settings_EncodeNvs(&settings, bytes);
+        Settings_Decode(&restored, bytes, sizeof(bytes));
+        assert(restored.music_origin == origin && bytes[102] == origin && bytes[103] == 0);
+    }
+    bytes[102] = MUSIC_ORIGIN_COUNT;
+    Settings_Decode(&restored, bytes, sizeof(bytes));
+    assert(restored.music_origin == MUSIC_ORIGIN_LOCAL);
+    bytes[0] = 14;
+    bytes[102] = MUSIC_ORIGIN_YANDEX;
+    Settings_Decode(&restored, bytes, 104);
+    assert(restored.music_origin == MUSIC_ORIGIN_LOCAL);
+}
+
 /* Полусутки, полночь и одинаковые границы проверяются на всех минутах суток. */
 static void NightBounds(void)
 {
@@ -393,6 +414,7 @@ int main(void)
     PetNameStorage();
     NightStorage();
     PaletteStorage();
+    MusicOriginStorage();
     NightBounds();
     puts("battery, settings: OK");
     return 0;

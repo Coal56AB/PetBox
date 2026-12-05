@@ -1071,8 +1071,7 @@ static bool HostedSelectionFresh(void)
 static void StartHostedSelection(void)
 {
     if (!HostedSelectionFresh()) {
-        if (hosted_selection.url[0] && HostedMusic_Step(0))
-            hosted_resume_pending = true;
+        hosted_resume_pending = hosted_selection.url[0] ? HostedMusic_Step(0) : HostedMusic_PlayIndex(1, 0);
         return;
     }
     state.error = !RadioPlayback_Start(&station, hosted_selection.url, hosted_selection.ca_pem);
@@ -1319,7 +1318,8 @@ static void NavigateMusic(bool previous)
 /* Ответ шлюза действует только пока индекс относится к тому же списку. */
 static void PlayCatalogTrack(uint32_t generation, unsigned index)
 {
-    if (generation != track_generation || index > track_count || PlaybackBlocked())
+    if (state.music_origin != MUSIC_ORIGIN_LOCAL || generation != track_generation ||
+        index > track_count || PlaybackBlocked())
         return;
     SelectMusic(index);
     if (state.mode != AUDIO_MUSIC)
@@ -1554,6 +1554,13 @@ static void Command(Request_t request)
         return;
     case AUDIO_MUSIC_SOURCE:
         SelectMusicOrigin(request.value);
+        return;
+    case AUDIO_MUSIC_START_SOURCE:
+        if ((unsigned)request.value < MUSIC_ORIGIN_COUNT && !PlaybackBlocked()) {
+            SelectMusicOrigin(request.value);
+            if (state.mode != AUDIO_MUSIC)
+                ToggleMusic();
+        }
         return;
     case AUDIO_SPEECH_START:
     case AUDIO_SPEECH_WAKE:
@@ -2133,7 +2140,8 @@ static void PublishMusicCatalog(void)
 {
     bool playing = state.mode == AUDIO_MUSIC;
     if (!music_catalog || (music_catalog->generation == track_generation && music_catalog->selected == selected &&
-        music_catalog->order == state.play_order && music_catalog->playing == playing) ||
+        music_catalog->order == state.play_order && music_catalog->playing == playing &&
+        music_catalog->origin == state.music_origin) ||
         xSemaphoreTake(music_catalog_lock, 0) != pdTRUE)
         return;
     if (music_catalog->generation != track_generation) {
@@ -2146,6 +2154,7 @@ static void PublishMusicCatalog(void)
     music_catalog->selected = selected;
     music_catalog->order = state.play_order;
     music_catalog->playing = playing;
+    music_catalog->origin = state.music_origin;
     xSemaphoreGive(music_catalog_lock);
 }
 
@@ -2662,8 +2671,10 @@ static void AudioTask(void *context)
 }
 
 /* Очередь команд и однопозиционный снимок отделяют графику от I2S и SD */
-bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity)
+bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity, MusicOrigin_t origin)
 {
+    state.music_origin = (unsigned)origin < MUSIC_ORIGIN_COUNT ? origin : MUSIC_ORIGIN_LOCAL;
+    HostedMusic_SetOrigin(state.music_origin);
     volume = initial_volume;
     sensitivity = initial_sensitivity;
     state.ready = board->bus && Codec_Init(&codec, board->bus) == ESP_OK;

@@ -14,6 +14,7 @@
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "mbedtls/base64.h"
+#include "hosted_music.h"
 #include "network.h"
 #include "network_https.h"
 #include "app/settings_browser.h"
@@ -360,8 +361,18 @@ static size_t PackCatalog(AudioMusicCatalog_t *catalog, char *wire, size_t capac
 {
     if (!Audio_MusicCatalog(catalog) || !catalog->generation || !catalog->count || catalog->count > AUDIO_TRACK_LIMIT)
         return 0;
-    size_t used = snprintf(wire, capacity, "%" PRIu32 ";%u;%u;%u\n",
-        catalog->generation, catalog->selected, (unsigned)catalog->order, (unsigned)catalog->playing);
+    unsigned available = 1u << MUSIC_ORIGIN_LOCAL;
+    for (MusicOrigin_t origin = MUSIC_ORIGIN_YANDEX; origin < MUSIC_ORIGIN_COUNT; ++origin) {
+        bool connected;
+        if (HostedMusic_Account(origin, &connected) && connected)
+            available |= 1u << origin;
+    }
+    int header = snprintf(wire, capacity, "%" PRIu32 ";%u;%u;%u;%u;%u\n",
+        catalog->generation, catalog->selected, (unsigned)catalog->order, (unsigned)catalog->playing,
+        (unsigned)catalog->origin, available);
+    if (header < 0 || (size_t)header >= capacity)
+        return 0;
+    size_t used = header;
     for (unsigned index = 0; index < catalog->count; ++index) {
         size_t bytes = strlen(catalog->titles[index]) + 1;
         if (bytes > capacity - used)

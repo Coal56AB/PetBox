@@ -101,6 +101,8 @@ VoiceMusicAction_t VoiceCommand_Music(const char *text)
 {
     static const char select[] = "MUSIC SELECT "; // Префикс поколения и индекса
     static const char order[] = "MUSIC ORDER "; // Префикс режима
+    static const char start[] = "MUSIC START "; // Префикс пуска выбранного источника
+    static const char *const origins[MUSIC_ORIGIN_COUNT] = { "LOCAL", "YANDEX", "VK" }; // Название по источнику
     static const char *const modes[PLAY_ORDER_COUNT] = {
         [PLAY_ORDER_SINGLE] = "SINGLE",
         [PLAY_ORDER_REPEAT] = "TRACK",
@@ -118,6 +120,11 @@ VoiceMusicAction_t VoiceCommand_Music(const char *text)
         for (unsigned mode = 0; mode < PLAY_ORDER_COUNT; ++mode)
             if (!strcmp(text, modes[mode]))
                 return (VoiceMusicAction_t){ .kind = VOICE_MUSIC_ORDER, .order = mode };
+    } else if (text && !strncmp(text, start, sizeof(start) - 1)) {
+        text += sizeof(start) - 1;
+        for (unsigned index = 0; index < MUSIC_ORIGIN_COUNT; ++index)
+            if (!strcmp(text, origins[index]))
+                return (VoiceMusicAction_t){ .kind = VOICE_MUSIC_START_SOURCE, .origin = index };
     }
     return (VoiceMusicAction_t){0};
 }

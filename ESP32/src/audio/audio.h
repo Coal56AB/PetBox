@@ -23,7 +23,7 @@ typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUD
     AUDIO_SPEECH_START, AUDIO_SPEECH_WAKE, AUDIO_SPEECH_CANCEL, AUDIO_SPEECH_REPLAY, AUDIO_SPEECH_SEND, AUDIO_SPEECH_REPLY,
     AUDIO_PERSONAL_TOGGLE, AUDIO_PERSONAL_STOP, AUDIO_MESSAGE_PLAY, AUDIO_MESSAGE_STOP, AUDIO_MESSAGE_DRAFT,
     AUDIO_MESSAGE_EVENT, AUDIO_DIALOGUE_PURR, AUDIO_TRACK_PLAY, AUDIO_MUSIC_ORDER_SET, AUDIO_MUSIC_SOURCE,
-    AUDIO_MUSIC_SHUFFLE_TOGGLE, AUDIO_MUSIC_REPEAT_NEXT,
+    AUDIO_MUSIC_SHUFFLE_TOGGLE, AUDIO_MUSIC_REPEAT_NEXT, AUDIO_MUSIC_START_SOURCE,
     AUDIO_MUSIC_PLAY, AUDIO_MUSIC_PAUSE } AudioCommand_t;
 
 typedef enum {
@@ -122,7 +122,7 @@ typedef struct {
 } AudioStatus_t;
 
 /* Открывает очередь и запускает рабочего владельца кодеков */
-bool Audio_Init(Board_t *board, int volume, int sensitivity);
+bool Audio_Init(Board_t *board, int volume, int sensitivity, MusicOrigin_t origin);
 /* Передает команду без ожидания файловой системы */
 bool Audio_Command(AudioCommand_t command, int value);
 /* Передает номер фразы и выбор типа одним сообщением очереди. */

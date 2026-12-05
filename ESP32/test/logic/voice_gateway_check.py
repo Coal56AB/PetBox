@@ -786,6 +786,35 @@ class VoiceGatewayTest(unittest.TestCase):
         self.handler.headers[gateway.CONTEXT_HEADER] = str(len(suffix))
         self.handler.body.return_value = self.wav + suffix
 
+    def test_explicit_yandex_request_starts_the_service_without_model(self):
+        context = "23;0;0;0;0;3\nУтренний мотив\0".encode()
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+        self.handler.body.return_value = self.wav + context
+        with patch.object(gateway, "recognize", return_value="можешь включить яндекс музыку"), \
+                patch.object(gateway, "generate_answer") as model:
+            self.handler.speech()
+        model.assert_not_called()
+        self.assertEqual(self.handler.reply.call_args.args[0], b"MUSIC START YANDEX")
+
+    def test_remote_music_context_guards_source_and_local_indices(self):
+        catalog = gateway.parse_context("23;0;0;0;1;3\nУтренний мотив\0".encode())
+        self.assertEqual(catalog["source"], "YANDEX")
+        self.assertEqual(catalog["available_sources"], ["LOCAL", "YANDEX"])
+        self.assertIsNone(gateway.direct_command("включи вк музыку", catalog))
+        self.assertIsNone(gateway.direct_command("у тебя есть яндекс музыка", catalog))
+        self.assertIsNone(gateway.direct_command("включи первый трек", catalog))
+        start = VoiceDecision((VoiceStep("MUSIC_START_YANDEX", 0),), "")
+        play = VoiceDecision((VoiceStep("MUSIC_PLAY", 0),), "")
+        select = VoiceDecision((VoiceStep("SELECT", 0),), "")
+        self.assertEqual(command_from_model(start, catalog, "включи яндекс музыку"), "PLAN MUSIC START YANDEX")
+        self.assertIsNone(command_from_model(start, catalog, "выключи яндекс музыку"))
+        self.assertIsNone(command_from_model(start, catalog, "включи вк музыку"))
+        self.assertIsNone(command_from_model(play, catalog, "включи вк музыку"))
+        self.assertIsNone(command_from_model(select, catalog, "включи первый трек"))
+        legacy = gateway.parse_context("23;0;0;0\nУтренний мотив\0".encode())
+        self.assertIsNone(gateway.direct_command("можешь включить яндекс музыку", legacy))
+        self.assertIsNone(command_from_model(start, legacy, "включи яндекс музыку"))
+
     def test_music_catalog_selects_generation_and_index(self):
         self.music_context()
         for background in (False, True):

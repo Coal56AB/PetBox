@@ -85,7 +85,8 @@ void app_main(void)
     App_Init(&app);
     bool settings_ready = Services_LoadSettings(&app.settings);
     SpeechGateway_SetName(app.settings.pet_name);
-    bool audio_started = Audio_Init(&board, app.settings.values[SET_VOLUME], app.settings.values[SET_SENSE]);
+    bool audio_started = Audio_Init(&board, app.settings.values[SET_VOLUME], app.settings.values[SET_SENSE],
+        app.settings.music_origin);
     if (!audio_started)
         ESP_LOGE("audio", "Audio task unavailable");
     if (!Services_Init(&board)) {

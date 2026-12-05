@@ -57,12 +57,13 @@ typedef enum {
 /* Сопоставляет целую строку UTF-8 длиной до 96 байт с одной известной командой. */
 VoiceCommand_t VoiceCommand_Parse(const char *text);
 
-typedef enum { VOICE_MUSIC_NONE, VOICE_MUSIC_SELECT, VOICE_MUSIC_ORDER } VoiceMusicKind_t;
+typedef enum { VOICE_MUSIC_NONE, VOICE_MUSIC_SELECT, VOICE_MUSIC_ORDER, VOICE_MUSIC_START_SOURCE } VoiceMusicKind_t;
 typedef struct {
     VoiceMusicKind_t kind; // Вид команды плеера
     uint32_t generation; // Поколение списка для выбора
     unsigned index; // Индекс композиции от 0
     PlayOrder_t order; // Режим плеера
+    MusicOrigin_t origin; // Источник пуска
 } VoiceMusicAction_t;
 
 /* Разбирает точные команды каталога и режима от шлюза. */
