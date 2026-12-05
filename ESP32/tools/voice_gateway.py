@@ -40,8 +40,16 @@ from voice_research import TavilySearch, lookup_reference, research_intent
 MUSIC_CLARIFY = "Назови исполнителя или уточни название песни."
 MUSIC_CLARIFY_AGAIN = "Назови одну песню и её исполнителя целиком."
 MUSIC_NOT_FOUND = "Не нашла в Яндекс Музыке. Можешь назвать другую песню."
+PLAYLIST_CLARIFY = "Уточни название плейлиста."
+PLAYLIST_CLARIFY_AGAIN = "Назови плейлист целиком."
+PLAYLIST_NOT_FOUND = "Не нашла такой плейлист среди сохранённых."
+MUSIC_CLARIFICATIONS = (MUSIC_CLARIFY, MUSIC_CLARIFY_AGAIN, PLAYLIST_CLARIFY, PLAYLIST_CLARIFY_AGAIN)
 MUSIC_SUGGESTION_SECONDS = 20
 MUSIC_CONFIRM = {"да", "ага", "верно", "правильно", "да это он", "да это она"}
+MUSIC_CONFIRM_REFERENCE = re.compile(
+    r"(?:(?:да|ага|верно|правильно) )?(?:(?:я )?про (?:него|нее|этот плейлист)|"
+    r"он самый|она самая|это (?:он|она|тот самый|та самая)|именно(?: он| она)?)"
+)
 MUSIC_DECLINE = {"нет", "не он", "не она", "отмена"}
 MUSIC_FILLER = re.compile(r"(?:[аэемух]{1,6}|ну|эмм*|хм+|ой|вот|это)")
 CAPABILITY_QUESTION = re.compile(r"\b(?:что (?:ты )?(?:умеешь|можешь)|какие (?:у тебя )?возможности)\b")
@@ -120,18 +128,36 @@ class MusicLookup:
         fail(503, "music_lookup_failed")
 
 
+def repeated_playlist(text):
+    compound = compound_music_request(text)
+    if compound:
+        query, settings = compound
+        if query and query.kind == "playlist" and settings == ["MUSIC ORDER REPEAT"]:
+            return query
+    return None
+
+
+def music_confirmation(text):
+    text = " ".join(normalize_device_text(text).replace(",", " ").split())
+    return text in MUSIC_CONFIRM or MUSIC_CONFIRM_REFERENCE.fullmatch(text) is not None
+
+
 def music_followup_query(text, history, suggested=False):
-    if not history or (not suggested and history[-1][1] not in (MUSIC_CLARIFY, MUSIC_CLARIFY_AGAIN)):
+    if not history or (not suggested and history[-1][1] not in MUSIC_CLARIFICATIONS):
         return None
-    query = music_lookup_query(history[-1][0])
+    query = music_lookup_query(history[-1][0]) or repeated_playlist(history[-1][0])
     if text.rstrip().endswith("?"):
         return None
     text = normalize_device_text(text)
-    if (not query or text in MUSIC_CONFIRM | MUSIC_DECLINE or allows_action(text) or
+    if (not query or music_confirmation(text) or text in MUSIC_DECLINE or allows_action(text) or
             not re.fullmatch(r"[\w -]+", text) or len(text.split()) > 6 or
             re.match(r"(?:что|кто|как|зачем|почему|можно|можешь|нет|отмена|забудь|привет|спасибо)\b", text)):
         return None
     text = text.removeprefix("это ")
+    if query.kind == "playlist":
+        text = text.removeprefix("плейлист ").strip()
+        if text == "плейлист":
+            return None
     if text.startswith("исполнитель "):
         artist = text.removeprefix("исполнитель ").strip()
         text = f"{query.text} {artist}" if artist else ""
@@ -777,7 +803,7 @@ class Conversations:
 
     def clear_music_clarification(self, token):
         stored = self.active.get(token)
-        if stored and stored[1] and stored[1][-1][1] in (MUSIC_CLARIFY, MUSIC_CLARIFY_AGAIN):
+        if stored and stored[1] and stored[1][-1][1] in MUSIC_CLARIFICATIONS:
             self.active[token] = (stored[0], stored[1][:-1])
 
 
@@ -1277,12 +1303,10 @@ class SpeechHandler(BaseHTTPRequestHandler):
                     self.reply("ANSWER Нет прерванного ответа.".encode("utf-8"),
                                "text/plain; charset=utf-8", "message", conversation=conversation)
                 return
-            _, previous_history = self.server.conversations.resume(conversation, capture_started)
-            if not previous_history:
-                self.trace_update(route="reply_resume", output="text")
-                self.reply("ANSWER Нет прерванного ответа.".encode("utf-8"),
-                           "text/plain; charset=utf-8", "message")
-                return
+            self.trace_update(route="reply_resume", output="text")
+            self.reply("ANSWER Нет прерванного ответа.".encode("utf-8"),
+                       "text/plain; charset=utf-8", "message", conversation=conversation)
+            return
         can_find = (not music and lookup is not None and catalog and catalog.get("find") and
                     "YANDEX" in catalog.get("available_sources", ()))
         confirmation = " ".join(normalize_device_text(transcript).replace(",", " ").split())
@@ -1295,6 +1319,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
                            if conversation not in (None, "new") else None)
         lookup_query = music_lookup_query(transcript) if can_find else None
         compound_lookup = compound_music_request(transcript) if can_find else None
+        repeat_playlist = repeated_playlist(transcript) if compound_lookup else None
+        lookup_query = lookup_query or repeat_playlist
 
         def resolve_music(query):
             options = {"kind": "playlist"} if query.kind == "playlist" else {}
@@ -1360,7 +1386,15 @@ class SpeechHandler(BaseHTTPRequestHandler):
             if self.state_conversation is not None:
                 token = self.state_conversation
             music_command = None
-            if pending_command and confirmation in MUSIC_CONFIRM:
+            if pending_command and compound_lookup:
+                reference, settings = compound_lookup
+                if reference and reference.text in ("его", "ее", "этот", "эту", "этот плейлист") and settings == [
+                        "MUSIC ORDER REPEAT"]:
+                    actions = pending_command.removeprefix("PLAN ").split(";")
+                    actions = [action for action in actions if not action.startswith("MUSIC ORDER ")]
+                    if len(actions) < 4:
+                        music_command = "PLAN " + ";".join([*actions, "MUSIC ORDER REPEAT"])
+            if pending_command and music_confirmation(confirmation):
                 music_command = pending_command
             elif pending_command and confirmation in MUSIC_DECLINE:
                 music_answer = "Хорошо."
@@ -1368,8 +1402,11 @@ class SpeechHandler(BaseHTTPRequestHandler):
                 lookup_query = music_followup_query(transcript, history, suggested=bool(pending_command))
                 if lookup_query:
                     prefix = "включи плейлист " if lookup_query.kind == "playlist" else "включи "
-                    remembered_text = prefix + lookup_query.text
+                    repeat_playlist = repeated_playlist(history[-1][0])
+                    remembered_text = prefix + lookup_query.text + (" на повторе" if repeat_playlist else "")
             if lookup_query:
+                command_prefix = "PLAN MUSIC FIND " if repeat_playlist else "MUSIC FIND "
+                command_suffix = ";MUSIC ORDER REPEAT" if repeat_playlist else ""
                 try:
                     result = resolve_music(lookup_query)
                 except RequestError as error:
@@ -1377,19 +1414,20 @@ class SpeechHandler(BaseHTTPRequestHandler):
                     music_answer = "Поиск музыки сейчас недоступен. Попробуй чуть позже."
                 else:
                     if isinstance(result, MusicSuggestion) and token is not None:
-                        self.server.conversations.remember_music_suggestion(token, f"MUSIC FIND {result.ticket}")
+                        self.server.conversations.remember_music_suggestion(
+                            token, command_prefix + result.ticket + command_suffix)
                         music_answer = result.question()
                     elif isinstance(result, str):
-                        music_command = f"MUSIC FIND {result}"
+                        music_command = command_prefix + result + command_suffix
                     else:
                         previous = history[-1][1] if history else ""
-                        if previous == MUSIC_CLARIFY_AGAIN:
-                            music_answer = MUSIC_NOT_FOUND
-                        elif previous == MUSIC_CLARIFY:
-                            music_answer = MUSIC_CLARIFY_AGAIN
+                        if lookup_query.kind == "playlist":
+                            clarify, again, missing = PLAYLIST_CLARIFY, PLAYLIST_CLARIFY_AGAIN, PLAYLIST_NOT_FOUND
                         else:
-                            music_answer = MUSIC_CLARIFY
+                            clarify, again, missing = MUSIC_CLARIFY, MUSIC_CLARIFY_AGAIN, MUSIC_NOT_FOUND
+                        music_answer = missing if previous == again else again if previous == clarify else clarify
             if music_command:
+                self.server.conversations.pcm_replies.pop(conversation, None)
                 self.server.conversations.clear_music_clarification(conversation)
                 self.trace_update(route="command", answer=redact_music_command(music_command), output="command")
                 self.reply(music_command.encode("ascii"), "text/plain; charset=utf-8", kind)

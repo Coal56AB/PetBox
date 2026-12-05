@@ -983,8 +983,56 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertIsNone(history)
         self.assertEqual(reply[0].decode(), "ANSWER Ты про плейлист Оригинальное имя?")
         lookup.resolve.assert_called_once_with("перокинезиса", kind="playlist")
-        _, _, reply = self.request("верно", conversation)
+        _, _, reply = self.request("да, я про него", conversation)
         self.assertEqual(reply[0], ("MUSIC FIND " + token).encode())
+        lookup.resolve.assert_called_once_with("перокинезиса", kind="playlist")
+
+    def test_repeat_refers_to_offered_playlist_and_continue_does_not_reopen_it(self):
+        context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+        self.handler.body.return_value = self.wav + context
+        token = "b" * 32
+        lookup = Mock()
+        lookup.resolve.return_value = gateway.MusicSuggestion("Исполнитель", "Песня", token, "Pyrokinesis")
+        self.handler.server.music_lookup = lookup
+
+        conversation, _, _ = self.request("включи плейлист перокенезис", "new", audio=False)
+        _, history, reply = self.request("включи его на повторе", conversation)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0], f"PLAN MUSIC FIND {token};MUSIC ORDER REPEAT".encode())
+        lookup.resolve.assert_called_once_with("перокенезис", kind="playlist")
+
+        _, history, reply = self.request("продолжай", conversation, audio=False)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0].decode(), "ANSWER Нет прерванного ответа.")
+
+    def test_repeat_playlist_keeps_order_after_name_correction_and_confirmation(self):
+        context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+        self.handler.body.return_value = self.wav + context
+        token = "b" * 32
+        lookup = Mock()
+        suggestion = gateway.MusicSuggestion("Исполнитель", "Песня", token, "Pyrokinesis")
+        lookup.resolve.side_effect = [None, suggestion, token]
+        self.handler.server.music_lookup = lookup
+
+        conversation, history, reply = self.request(
+            "включи плейлист поликинезиса на повторе", "new", audio=False)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0].decode(), "ANSWER " + gateway.PLAYLIST_CLARIFY)
+        lookup.resolve.assert_called_with("поликинезиса", kind="playlist")
+
+        _, history, reply = self.request("плейлист пирокенезис", conversation, audio=False)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0].decode(), "ANSWER Ты про плейлист Pyrokinesis?")
+        lookup.resolve.assert_called_with("пирокенезис", kind="playlist")
+
+        self.assertFalse(gateway.music_confirmation("да, но включи другую песню"))
+        expected = f"PLAN MUSIC FIND {token};MUSIC ORDER REPEAT".encode()
+        _, _, reply = self.request("да", conversation)
+        self.assertEqual(reply[0], expected)
+        _, _, reply = self.request("включи плейлист пирокинезис на повторе", "new")
+        self.assertEqual(reply[0], expected)
 
     def test_compound_music_plan_checks_name_and_requested_settings_before_lookup(self):
         context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
