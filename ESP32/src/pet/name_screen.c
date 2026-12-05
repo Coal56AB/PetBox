@@ -152,7 +152,8 @@ void PetNameScreen_Build(lv_obj_t *root, bool (*input_allowed)(void), bool (*sav
     case_button = lv_obj_get_parent(Button(root, 84, 276, 43, "Аа", ChangeCase));
     page_label = (Label_t){.object = Button(root, 158, 276, 86, "", ChangePage)};
     Button(root, 251, 276, 88, "Пробел", Space);
-    Button(root, 126, 321, 55, "<-", Erase);
+    lv_obj_t *erase = Button(root, 126, 321, 55, LV_SYMBOL_BACKSPACE, Erase);
+    lv_obj_set_style_text_font(erase, LV_FONT_DEFAULT, LV_PART_MAIN);
     done_button = lv_obj_get_parent(Button(root, 210, 321, 96, "Готово", Done));
     Ui_ThemeStyle(done_button, UI_TONE_ACCENT, LV_PART_MAIN);
     lv_obj_set_style_opa(done_button, LV_OPA_50, LV_STATE_DISABLED);

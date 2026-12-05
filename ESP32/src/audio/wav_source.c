@@ -57,6 +57,11 @@ void WavSource_Close(WavSource_t *source)
     free(source);
 }
 
+uint64_t WavSource_Position(const WavSource_t *source)
+{
+    return source->output_pos;
+}
+
 bool WavSource_Seek(WavSource_t *source, int seconds)
 {
     int64_t requested = (int64_t)source->output_pos + (int64_t)seconds * OUTPUT_RATE;

@@ -11,6 +11,6 @@ void UtilityArt_Attach(lv_obj_t *screen, UtilityArt_t kind);
 /* Нулевая заданная длительность отключает дугу отсчета */
 void TimerArt_Update(lv_obj_t *screen, unsigned seconds, unsigned duration_min, bool running);
 void RecorderArt_Update(lv_obj_t *screen, unsigned level, bool active, bool recording, int64_t now_ms);
-void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value, unsigned noise, unsigned gate);
+void SettingsArt_Update(lv_obj_t *screen, unsigned index, unsigned count, unsigned gate, unsigned noise);
 /* Отрицательные заряд и напряжение обозначают отсутствие соответствующего замера. */
 void DeviceArt_Update(lv_obj_t *screen, int charge, int voltage_mv, const unsigned free_percent[MEMORY_COUNT]);

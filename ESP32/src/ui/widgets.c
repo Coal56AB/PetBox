@@ -256,6 +256,15 @@ static void DrawTransport(lv_event_t *event)
         bar.x2 += 11;
         lv_draw_rect(ctx, &fill, &bar);
     }
+    else if (control->glyph == TRANSPORT_PREVIOUS || control->glyph == TRANSPORT_NEXT) {
+        int direction = control->glyph == TRANSPORT_NEXT ? 1 : -1;
+        lv_point_t points[3] = {{x - 9 * direction, y - 9}, {x + 3 * direction, y}, {x - 9 * direction, y + 9}};
+        lv_draw_triangle(ctx, &fill, points);
+        int bar_x = x + 7 * direction;
+        fill.radius = 1;
+        lv_area_t bar = {bar_x - 2, y - 9, bar_x + 2, y + 9};
+        lv_draw_rect(ctx, &fill, &bar);
+    }
     else {
         lv_area_t mark = {x - 9, y - 9, x + 9, y + 9};
         fill.radius = control->glyph == TRANSPORT_RECORD ? LV_RADIUS_CIRCLE : 2;

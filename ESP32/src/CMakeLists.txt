@@ -17,7 +17,7 @@ idf_component_register(
          "audio/mp3_source.c" "audio/mp3_index.c" "audio/id3.c" "audio/wav_source.c" "audio/src16.c" "audio/tracks_screen.c"
          "audio/radio_playback.c"
          "audio/message_storage.c" "audio/message_outbox.c"
-         "ui/ui.c" "ui/widgets.c" "ui/palette_picker.c" "ui/clock_face.c" "ui/utility_art.c" "ui/message_history.c" "diagnostics/performance.c"
+         "ui/ui.c" "ui/widgets.c" "ui/palette_picker.c" "ui/clock_face.c" "ui/utility_art.c" "ui/message_history.c" "ui/welcome_screen.c" "diagnostics/performance.c"
          "network/network.c" "network/network_clock.c" "network/network_screen.c" "network/network_https.c" "network/setup_portal.c"
          "network/setup_captive_dns.c"
          "network/usb_setup.c" "network/usb_setup_descriptors.c"

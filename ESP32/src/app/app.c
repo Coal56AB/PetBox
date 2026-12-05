@@ -795,7 +795,7 @@ static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command, int 
         if (!app->audio.ready || app->alarms.ringing || app->audio.mode == AUDIO_RECORD ||
             app->audio.mode == AUDIO_REPLAY || app->audio.mode == AUDIO_SPEECH)
             return SPEECH_STATUS_BUSY;
-        return Audio_Command(command == VOICE_COMMAND_MUSIC_NEXT ? AUDIO_NEXT : AUDIO_PREVIOUS, 1) ?
+        return Audio_Command(command == VOICE_COMMAND_MUSIC_NEXT ? AUDIO_NEXT : AUDIO_PREVIOUS, 0) ?
             SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
     case VOICE_COMMAND_MUSIC_PLAY:
     case VOICE_COMMAND_MUSIC_PAUSE: {

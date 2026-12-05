@@ -11,7 +11,7 @@ static bool timer_running;
 static uint8_t levels[LEVEL_SAMPLES]; // Уровень от старого к новому, проценты
 static bool record_red;
 static int64_t last_sample_ms;
-static unsigned scale_field;
+static unsigned scale_index, scale_count; // Текущая позиция и число параметров
 static unsigned noise_width; // Заполненная часть шкалы микрофона, пиксели
 static bool noise_visible, noise_above_gate;
 static unsigned memory_percent[MEMORY_COUNT]; // Свободная память по MemoryKind_t, проценты
@@ -157,21 +157,21 @@ static void DrawSettings(lv_event_t *event)
             Panel(s, x, 193, noise_width, 5, 2, noise_above_gate ? UI_TONE_STATUS : UI_TONE_ACCENT);
         Panel(s, 179, 193, 2, 5, 0, UI_TONE_TEXT);
     }
-    for (unsigned i = 0; i < SET_COUNT; ++i) {
-        int x = 180 + (2 * (int)i - (SET_COUNT - 1)) * 4;
-        int width = i == scale_field ? 7 : 4;
-        Panel(s, x - width / 2, 221, width, 5, 2, i == scale_field ? UI_TONE_ACCENT : UI_TONE_LINE);
+    for (unsigned i = 0; i < scale_count; ++i) {
+        int x = 180 + (2 * (int)i - ((int)scale_count - 1)) * 8;
+        int width = i == scale_index ? 7 : 4;
+        Panel(s, x - width / 2, 221, width, 5, 2, i == scale_index ? UI_TONE_ACCENT : UI_TONE_LINE);
     }
 }
 
-void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value, unsigned noise, unsigned gate)
+void SettingsArt_Update(lv_obj_t *screen, unsigned index, unsigned count, unsigned gate, unsigned noise)
 {
-    if (scale_field != (unsigned)field) {
-        int half_width = (SET_COUNT - 1) * 4 + 4;
+    if (scale_index != index || scale_count != count) {
+        int half_width = (LV_MAX(scale_count, count) - 1) * 8 + 4;
         RefreshArea(screen, 180 - half_width, 220, 180 + half_width, 226);
     }
     /* Середина соответствует порогу, край шкалы удвоенной амплитуде. */
-    bool visible = field == SET_SENSE && value && gate;
+    bool visible = gate != 0;
     unsigned width = visible ? LV_MIN(NOISE_BAR_WIDTH, noise * (NOISE_BAR_WIDTH / 2) / gate) : 0;
     bool above = visible && noise > gate;
     if (noise_visible != visible || noise_width != width || noise_above_gate != above)
@@ -179,7 +179,8 @@ void SettingsArt_Update(lv_obj_t *screen, Setting_t field, unsigned value, unsig
     noise_width = width;
     noise_visible = visible;
     noise_above_gate = above;
-    scale_field = field;
+    scale_index = index;
+    scale_count = count;
 }
 
 /* Цифры меняют цвет на границе заливки батареи. */

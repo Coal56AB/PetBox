@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "audio/track_page.h"
 #include "radio_stream.h"
@@ -14,5 +15,7 @@ typedef struct {
 
 /* Параметры передаются после монтирования карты. CA остаётся доступен до перезапуска. */
 bool HostedMusic_Start(const char *url, const char *key, const char *ca);
+/* Копирует адрес входа владельца без пароля и параметров запроса. */
+bool HostedMusic_PortalUrl(char *url, size_t capacity);
 /* Аудиозадача забирает последнюю команду без ожидания. */
 bool HostedMusic_Take(HostedMusicSelection_t *selection);

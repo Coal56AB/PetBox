@@ -1,6 +1,7 @@
 #include "hosted_music.h"
 
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include "cJSON.h"
@@ -21,6 +22,7 @@ typedef struct {
 } MusicSettings_t;
 
 static QueueHandle_t selections;
+static _Atomic(const MusicSettings_t *) active_settings; // Опубликованный профиль на весь сеанс
 
 /* Поток воспроизведения открывает только подтверждённый адрес HTTPS. */
 static bool ParseSelection(char *body, uint64_t *after, HostedMusicSelection_t *selection)
@@ -88,13 +90,33 @@ bool HostedMusic_Start(const char *url, const char *key, const char *ca)
     strlcpy(settings->key, key, sizeof(settings->key));
     settings->ca = ca;
     selections = xQueueCreateWithCaps(1, sizeof(HostedMusicSelection_t), caps);
-    if (selections && xTaskCreateWithCaps(PollMusic, "host_music", 8192, settings, 3, NULL, caps) == pdPASS)
+    if (selections && xTaskCreateWithCaps(PollMusic, "host_music", 8192, settings, 3, NULL, caps) == pdPASS) {
+        atomic_store(&active_settings, settings);
         return true;
+    }
     if (selections)
         vQueueDeleteWithCaps(selections);
     selections = NULL;
     heap_caps_free(settings);
     return false;
+}
+
+bool HostedMusic_PortalUrl(char *url, size_t capacity)
+{
+    static const char resource[] = "/device/selection";
+    const MusicSettings_t *settings = atomic_load(&active_settings);
+    if (!settings)
+        return false;
+    size_t url_length = strlen(settings->url);
+    if (url_length <= sizeof(resource) - 1)
+        return false;
+    size_t length = url_length - (sizeof(resource) - 1);
+    if (length + 2 > capacity || strcmp(settings->url + length, resource))
+        return false;
+    memcpy(url, settings->url, length);
+    url[length] = '/';
+    url[length + 1] = '\0';
+    return true;
 }
 
 bool HostedMusic_Take(HostedMusicSelection_t *selection)

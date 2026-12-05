@@ -53,31 +53,6 @@ enum { CHARGE_TOP_PX = 10, HINT_LIFETIME_MS = 3000, HINT_ENTER_MS = 240, HINT_FA
     HINT_WIDTH = 60, HINT_HEIGHT = 184, HINT_CENTER_Y = 180, HINT_ARC_RADIUS = 154, HINT_ARC_REACH = 56 };
 static lv_obj_t *charge_icon, *charge_fill;
 static int visible_charge = -1;
-#ifdef PETBOX_FACE_GIFT
-static lv_obj_t *welcome_card;
-
-/* Приветствие остается читаемым при любом цвете фона. */
-void Face_Welcome(bool visible)
-{
-    if (!visible) {
-        if (welcome_card)
-            lv_obj_del(welcome_card);
-        welcome_card = NULL;
-        return;
-    }
-
-    welcome_card = lv_obj_create(face_root);
-    lv_obj_remove_style_all(welcome_card);
-    lv_obj_clear_flag(welcome_card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(welcome_card, 150, 60);
-    lv_obj_align(welcome_card, LV_ALIGN_BOTTOM_MID, 0, -39);
-    lv_obj_set_style_radius(welcome_card, 22, 0);
-    Ui_ThemeStyle(welcome_card, UI_TONE_CARD, LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(welcome_card, LV_OPA_COVER, 0);
-    Ui_Label(welcome_card, 18, 150, "Привет!");
-    Ui_Label(welcome_card, 41, 150, "Пропустить");
-}
-#endif
 
 /* Создает цветные детали лица только при запуске */
 static void InitShape(Shape_t *shape, unsigned color)

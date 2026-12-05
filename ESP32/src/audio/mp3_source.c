@@ -21,7 +21,6 @@ typedef struct {
     uint32_t file_offset;     // Позиция чтения, байты
     uint32_t recent_offset;   // Смещение последней дальней опоры, байты
     uint32_t recent_frame;    // Номер последней дальней опоры
-    uint64_t position;        // Текущая позиция, выходные отсчеты 16 кГц
     uint64_t target;          // Запрошенная позиция, выходные отсчеты 16 кГц
     uint64_t discard;         // Остаток прогрева, выходные отсчеты 16 кГц
     uint16_t phase;           // Сдвиг SRC, 1/160 входного отсчета
@@ -40,6 +39,7 @@ struct Mp3Source {
     Mp3Buffers_t *buffers;                 // Рабочие массивы в PSRAM
     LocalSeek_t *seek;                       // Индекс и перемотка локального файла
     Src16_t resampler;                     // Состояние преобразования в 16 кГц
+    uint64_t position;                     // Текущая позиция, выходные отсчеты 16 кГц
     unsigned rate;                         // Частота PCM декодера, Гц, ноль до первого кадра
     unsigned channels;                     // Число каналов PCM декодера
     unsigned inputPos;                     // Позиция декодера в сжатом блоке, байты
@@ -161,7 +161,7 @@ bool Mp3Source_Seek(Mp3Source_t *source, int seconds)
     Mp3IndexPlan_t plan;
     if (!Mp3Index_Plan(seek->index, 0, 0, &plan))
         return false;
-    uint64_t position = seek->stage == SEEK_IDLE ? seek->position : seek->target;
+    uint64_t position = Mp3Source_Position(source);
     int64_t change = (int64_t)position + (int64_t)seconds * OUTPUT_RATE;
     uint64_t target = change < 0 ? 0 : (uint64_t)change;
     uint64_t frame = target * plan.sample_rate / (OUTPUT_RATE * plan.samples_per_frame) + plan.audio_first_frame;
@@ -410,13 +410,18 @@ static void ReadSeek(Mp3Source_t *source, bool *ended, bool *error)
         unsigned count = seek->discard < SEEK_PCM ? (unsigned)seek->discard : SEEK_PCM;
         seek->discard -= ReadPcm(source, discard, count, ended, error);
         if (!seek->discard) {
-            seek->position = seek->target;
+            source->position = seek->target;
             seek->stage = SEEK_IDLE;
         }
     }
     *error = source->failed;
     if (*ended || *error)
         seek->stage = SEEK_IDLE;
+}
+
+uint64_t Mp3Source_Position(const Mp3Source_t *source)
+{
+    return Mp3Source_Seeking(source) ? source->seek->target : source->position;
 }
 
 unsigned Mp3Source_Read(Mp3Source_t *source, int16_t *mono, unsigned capacity, bool *ended, bool *error)
@@ -429,7 +434,6 @@ unsigned Mp3Source_Read(Mp3Source_t *source, int16_t *mono, unsigned capacity, b
         return 0;
     }
     unsigned count = ReadPcm(source, mono, capacity, ended, error);
-    if (source->seek)
-        source->seek->position += count;
+    source->position += count;
     return count;
 }

@@ -9,12 +9,14 @@
 #include "widgets.h"
 #include "clock_face.h"
 #include "utility_art.h"
+#include "welcome_screen.h"
 #include "app/alarm_screen.h"
 #include "app/settings_backup_screen.h"
 #include "audio/recordings_screen.h"
 #include "audio/speech_screen.h"
 #include "message_history.h"
 #include "network/message_service.h"
+#include "network/hosted_music.h"
 #include "audio/tracks_screen.h"
 #include "network/network.h"
 #include "network/network_screen.h"
@@ -34,12 +36,13 @@ LV_FONT_DECLARE(lv_font_montserrat_48);
 /* Основные утилиты идут подряд в порядке вертикального листания */
 typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, CONNECTIONS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
     SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, NETWORK_SETUP_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
-    SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, UTILITY_PREFS, PERSONAL_PAGE, MESSAGE_HISTORY, WEATHER_PAGE, PAGE_COUNT } Page_t;
+    SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, UTILITY_PREFS, PERSONAL_PAGE, MESSAGE_HISTORY, WEATHER_PAGE,
+    WELCOME_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
     GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, GO_PERSONAL, GO_SPEECH, GO_HISTORY, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
     DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PICK_BACKGROUND, PICK_BROWS,
     PALETTE_RESET, CLOCK_AUTO, CLOCK_ZONE_CITY, CLOCK_ZONE_MANUAL, SEEK_BACK, SEEK_FORWARD,
-    CLOCK_WEATHER_LOCATION, CLOCK_TRANSITION, SETTINGS_MORE, MUSIC_SOURCE, OPEN_UTILITY_PREFS, REPLAY_WELCOME } Action_t;
+    CLOCK_WEATHER_LOCATION, CLOCK_TRANSITION, SETTINGS_MORE, MUSIC_SOURCE, OPEN_UTILITY_PREFS, REPLAY_WELCOME, GO_ADVANCED } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *root;         // Постоянный экран
@@ -62,34 +65,110 @@ static SoundBearing_t ring_projection = BEARING_UNKNOWN;
 
 static int64_t startup_profile_until_ms;
 #ifdef PETBOX_FACE_GIFT
-enum { WELCOME_DURATION_MS = 3200 };
-static int64_t welcome_until_ms; // Момент завершения знакомства, мс
-static bool first_name_setup; // Первое знакомство ещё ждёт сохранения имени
+static bool welcome_active; // Пользователь выполняет шаги знакомства
+static bool welcome_name_saved; // Пользователь подтвердил имя на этом проходе
+static bool welcome_clock_saved; // Пользователь подтвердил время на этом проходе
+static bool welcome_voice_answered; // Голосовой сервис ответил на пробный вопрос
+static uint32_t welcome_voice_serial; // Номер последнего запроса перед пробой
+static WelcomeStep_t welcome_step; // Текущий шаг знакомства
 static bool welcome_needs_marker; // После первого знакомства нужна отметка в NVS
-static uint32_t first_name_write; // Запись имени в NVS перед завершением знакомства
+static uint32_t first_name_write; // Номер ожидаемой записи имени в NVS
 static lv_obj_t *settings_welcome; // Повтор знакомства в дополнительных настройках
+#endif
 
+static Page_t page, target;
+#ifdef PETBOX_FACE_GIFT
 /* Первый запуск и повтор используют одну последовательность экранов. */
 static void StartWelcome(void)
 {
-    first_name_setup = true;
-    Face_Welcome(true);
-    welcome_until_ms = App_Now() + WELCOME_DURATION_MS;
+    welcome_active = true;
+    welcome_name_saved = false;
+    welcome_clock_saved = false;
+    welcome_voice_answered = false;
+    welcome_step = WELCOME_START;
+    target = WELCOME_PAGE;
 }
 
-/* После приветствия имя подтверждается на отдельном экране. */
+/* Отметка относится ко всему знакомству. */
 static void FinishWelcome(void)
 {
-    welcome_until_ms = 0;
-    Face_Welcome(false);
+    if (welcome_needs_marker)
+        Services_FinishWelcome();
+    welcome_needs_marker = false;
+    welcome_active = false;
+    target = FACE;
+}
+
+/* Порядок знакомства использует существующие экраны настройки. */
+static Page_t WelcomeSetupPage(void)
+{
+    switch (welcome_step) {
+    case WELCOME_NAME: return PET_NAME_PAGE;
+    case WELCOME_WIFI: return NETWORK_SETUP_PAGE;
+    case WELCOME_CLOCK: return EDITOR;
+    case WELCOME_VOICE: return SPEECH_PAGE;
+    case WELCOME_MESSAGES: return MESSAGE_HISTORY;
+    default: return WELCOME_PAGE;
+    }
+}
+
+/* На домашнем экране ничего не меняется до подтверждения шагов. */
+static bool WelcomeReady(void)
+{
+    NetworkStatus_t network;
+    switch (welcome_step) {
+    case WELCOME_NAME: return welcome_name_saved;
+    case WELCOME_WIFI:
+        Network_Status(&network);
+        return network.configured && network.enabled;
+    case WELCOME_CLOCK: return welcome_clock_saved && app->sensors.clock_valid && app->sensors.clock_result >= 0;
+    case WELCOME_VOICE: return welcome_voice_answered;
+    case WELCOME_MUSIC: return app->audio.music_service_selected;
+    case WELCOME_MESSAGES: {
+        MessagePairState_t pair = MessageService_PairState();
+        return pair == MESSAGE_PAIR_ACTIVE || pair == MESSAGE_PAIR_OFFLINE_ACTIVE;
+    }
+    default: return false;
+    }
+}
+
+/* Код содержит текущий адрес веб-плеера и не включает учетные данные. */
+static bool WelcomeMusicPortal(bool show)
+{
+    char url[RADIO_URL_BYTES]; // Адрес владельца по позиции байта
+    if (!HostedMusic_PortalUrl(url, sizeof(url)))
+        return false;
+    if (show)
+        WelcomeScreen_MusicQr(url);
+    return true;
+}
+
+/* Дальше доступно после настройки, пропуск подтверждается отдельно. */
+static void ChooseWelcome(WelcomeAction_t action)
+{
+    if (screen_loading || touch.skip_click || target != WELCOME_PAGE)
+        return;
+    if (action == WELCOME_OPEN) {
+        if (welcome_step == WELCOME_MUSIC)
+            WelcomeMusicPortal(true);
+        else {
+            if (welcome_step == WELCOME_VOICE)
+                welcome_voice_serial = app->speech_serial;
+            target = WelcomeSetupPage();
+        }
+    }
+    else if (welcome_step == WELCOME_DONE)
+        FinishWelcome();
+    else
+        ++welcome_step;
 }
 #endif
-static Page_t page, target;
 static Page_t last_utility = CLOCK, prefs_owner = CLOCK;
 static Label_t prefs_title, prefs_primary, prefs_second, prefs_value, clock_transition;
 static lv_obj_t *clock_location, *prefs_done;
 static lv_obj_t *prefs_minus, *prefs_plus;
-static lv_obj_t *settings_palette, *settings_locator, *settings_device;
+static Label_t settings_more;
+static lv_obj_t *settings_palette, *settings_locator, *settings_device, *settings_advanced;
 static Label_t music_source, music_source_status;
 static lv_obj_t *clock_period_minus, *clock_period_plus, *clock_alarm_button;
 static Label_t clock_period_value;
@@ -115,8 +194,23 @@ bool Ui_SleepClockVisible(void)
 }
 static bool profile, setting_clock;
 /* Скрытые замеры остаются совместимыми с сохраненными данными версии 5 */
-enum { SETTINGS_PAGES = SET_COUNT };
-static unsigned setting_field;
+static const Setting_t settings_basic[] = { SET_LIGHT, SET_VOLUME, SET_SOUNDS, SET_SLEEP,
+    SET_DETAIL, SET_DND, SET_TEMPERAMENT }; // Параметр по номеру в основном списке
+static const Setting_t settings_advanced_fields[] = { SET_SENSE, SET_EMPTY_MV, SET_FULL_MV, SET_MIC_FLIP }; // Параметр в подробном списке
+static bool settings_detailed; // Открыты дополнительные параметры
+static const unsigned settings_basic_count = sizeof(settings_basic) / sizeof(*settings_basic); // Основных параметров
+static const unsigned settings_advanced_count = sizeof(settings_advanced_fields) / sizeof(*settings_advanced_fields); // Дополнительных параметров
+static unsigned settings_basic_index; // Последний основной параметр
+static unsigned setting_index; // Номер параметра в открытом списке
+static unsigned setting_field; // Выбранный параметр
+
+/* Возврат из дополнительных параметров восстанавливает основной список. */
+static void CloseAdvancedSettings(void)
+{
+    settings_detailed = false;
+    setting_index = settings_basic_index;
+    setting_field = settings_basic[setting_index];
+}
 static lv_obj_t *setting_minus, *setting_plus, *measure_button, *pet_name_button, *night_button;
 static Label_t settings_title;
 static bool measuring, short_sample;
@@ -143,7 +237,8 @@ static lv_obj_t *timer_minus, *timer_plus;
 static enum { TIMER_COUNTDOWN, TIMER_STOPWATCH, TIMER_POMODORO, TIMER_MODE_COUNT } timer_view;
 static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по MemoryKind_t
 static lv_obj_t *device_details, *device_backup, *device_personal;
-static lv_obj_t *player_previous, *player_next, *player_list;
+static TransportButton_t player_previous, player_next;
+static lv_obj_t *player_list;
 static Label_t player_volume;
 static lv_obj_t *player_seek_back, *player_seek_forward;
 static unsigned track_first; // Первый номер страницы от 1
@@ -214,9 +309,15 @@ static void ChangeUtilityPrefs(Action_t action)
             target = SOUND_LOCATOR;
         else if (action == GO_DEVICE)
             target = DIAGNOSTICS;
+        else if (action == GO_ADVANCED) {
+            settings_basic_index = setting_index;
+            setting_index = 0;
+            setting_field = settings_advanced_fields[0];
+            settings_detailed = true;
+            target = SETTINGS;
+        }
 #ifdef PETBOX_FACE_GIFT
         else if (action == REPLAY_WELCOME && !app->alarms.ringing) {
-            target = FACE;
             StartWelcome();
         }
 #endif
@@ -226,8 +327,6 @@ static void ChangeUtilityPrefs(Action_t action)
     if (prefs_owner == PLAYER) {
         if (action == LESS || action == MORE)
             App_Adjust(app, SET_VOLUME, action == LESS ? -5 : 5);
-        else if (app->audio.music_seekable && (action == SEEK_BACK || action == SEEK_FORWARD))
-            App_SeekMusic(app, action == SEEK_BACK ? -10 : 10);
         else if (action == MUSIC_SOURCE && app->audio.music_service_configured)
             Audio_Command(AUDIO_MUSIC_SOURCE, app->audio.music_origin == MUSIC_ORIGIN_LOCAL ?
                 MUSIC_ORIGIN_SERVICE : MUSIC_ORIGIN_LOCAL);
@@ -368,6 +467,8 @@ static void Click(lv_event_t *event)
             App_Audio(app, AUDIO_MUSIC_TOGGLE);
         else if (action == NEXT || action == PREVIOUS)
             App_Audio(app, action == NEXT ? AUDIO_NEXT : AUDIO_PREVIOUS);
+        else if (action == SEEK_BACK || action == SEEK_FORWARD)
+            App_SeekMusic(app, action == SEEK_BACK ? -10 : 10);
     }
     else if (page == RECORDER) {
         if (action == ACTION)
@@ -376,14 +477,19 @@ static void Click(lv_event_t *event)
             App_Audio(app, app->audio.mode == AUDIO_REPLAY ? AUDIO_STOP : AUDIO_LAST);
     }
     else if (page == SETTINGS) {
+        bool advanced = settings_detailed;
         if (action == SETTINGS_MORE) {
+            if (advanced)
+                CloseAdvancedSettings();
             prefs_owner = SETTINGS;
             target = UTILITY_PREFS;
         }
-        else if (action == PREVIOUS)
-            setting_field = (setting_field + SETTINGS_PAGES - 1) % SETTINGS_PAGES;
-        else if (action == NEXT)
-            setting_field = (setting_field + 1) % SETTINGS_PAGES;
+        else if (action == PREVIOUS || action == NEXT) {
+            const Setting_t *fields = advanced ? settings_advanced_fields : settings_basic;
+            unsigned count = advanced ? settings_advanced_count : settings_basic_count;
+            setting_index = (setting_index + (action == NEXT ? 1 : count - 1)) % count;
+            setting_field = fields[setting_index];
+        }
         else if (setting_field < SET_COUNT && (action == LESS || action == MORE)) {
             int amount = setting_field == SET_SLEEP || setting_field == SET_SOUNDS || setting_field == SET_MIC_FLIP ? 1 : 5;
             if (setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV)
@@ -419,7 +525,14 @@ static void Click(lv_event_t *event)
             editor.tm_sec = 0;
             if (!write_date || Services_SetClock(editor)) {
                 App_ClockZone(app, editor_zone, editor_auto, editor_by_city);
-                CloseClockEditor();
+#ifdef PETBOX_FACE_GIFT
+                if (welcome_active && welcome_step == WELCOME_CLOCK) {
+                    welcome_clock_saved = true;
+                    target = WELCOME_PAGE;
+                }
+                else
+#endif
+                    CloseClockEditor();
                 setting_clock = write_date;
             }
         }
@@ -662,19 +775,26 @@ static bool DeleteHistoryEntry(const char *id)
 
 static bool NameInputAllowed(void)
 {
+#ifdef PETBOX_FACE_GIFT
+    if (first_name_write)
+        return false;
+#endif
     return !screen_loading && !touch.skip_click && target == PET_NAME_PAGE;
 }
 
 static bool SavePetName(const char *name)
 {
     uint32_t written;
+#ifdef PETBOX_FACE_GIFT
+    bool unchanged = !strcmp(app->settings.pet_name, name);
+#endif
     if (!NameInputAllowed() || !App_SetPetName(app, name, &written))
         return false;
 #ifdef PETBOX_FACE_GIFT
-    if (first_name_setup) {
-        if (!written && !welcome_needs_marker) {
-            first_name_setup = false;
-            target = FACE;
+    if (welcome_active) {
+        if (unchanged && !app->sensors.storage_error) {
+            welcome_name_saved = true;
+            target = WELCOME_PAGE;
             return true;
         }
         first_name_write = written ? written : Services_Save(&app->settings);
@@ -855,6 +975,12 @@ static void Build(Page_t id)
     lv_obj_set_style_bg_opa(view->root, LV_OPA_COVER, 0);
     lv_obj_set_style_text_font(view->root, &petbox_font, 0);
     lv_obj_clear_flag(view->root, LV_OBJ_FLAG_SCROLLABLE);
+#ifdef PETBOX_FACE_GIFT
+    if (id == WELCOME_PAGE) {
+        WelcomeScreen_Build(view->root, ChooseWelcome);
+        return;
+    }
+#endif
     if (id == FACE)
         return;
     if (id == MESSAGE_HISTORY) {
@@ -899,16 +1025,16 @@ static void Build(Page_t id)
         prefs_value.object = Ui_Label(view->root, 184, 130, "");
         prefs_minus = lv_obj_get_parent(Button(view, 76, 184, 48, "-", LESS));
         prefs_plus = lv_obj_get_parent(Button(view, 284, 184, 48, "+", MORE));
-        player_seek_back = lv_obj_get_parent(Button(view, 115, 239, 100, "-10 с", SEEK_BACK));
-        player_seek_forward = lv_obj_get_parent(Button(view, 245, 239, 100, "+10 с", SEEK_FORWARD));
-        settings_palette = lv_obj_get_parent(Button(view, 180, 111, 182, "Палитра", GO_PALETTE));
-        settings_locator = lv_obj_get_parent(Button(view, 180, 164, 182, "Откуда звук", GO_LOCATOR));
-        settings_device = lv_obj_get_parent(Button(view, 180, 217, 182, "Устройство", GO_DEVICE));
+        settings_palette = lv_obj_get_parent(Button(view, 180, 94, 182, "Палитра", GO_PALETTE));
+        settings_locator = lv_obj_get_parent(Button(view, 180, 136, 182, "Откуда звук", GO_LOCATOR));
+        settings_device = lv_obj_get_parent(Button(view, 180, 178, 182, "Устройство", GO_DEVICE));
+        settings_advanced = lv_obj_get_parent(Button(view, 180, 220, 182, "Дополнительно", GO_ADVANCED));
+        lv_obj_t *settings_items[] = { settings_palette, settings_locator, settings_device, settings_advanced };
+        for (unsigned index = 0; index < sizeof(settings_items) / sizeof(*settings_items); ++index)
+            lv_obj_set_height(settings_items[index], 37);
 #ifdef PETBOX_FACE_GIFT
-        lv_obj_set_y(settings_palette, 78);
-        lv_obj_set_y(settings_locator, 126);
-        lv_obj_set_y(settings_device, 174);
-        settings_welcome = lv_obj_get_parent(Button(view, 180, 243, 182, "Знакомство", REPLAY_WELCOME));
+        settings_welcome = lv_obj_get_parent(Button(view, 180, 262, 182, "Знакомство", REPLAY_WELCOME));
+        lv_obj_set_height(settings_welcome, 37);
 #endif
         clock_transition.object = Button(view, 180, 262, 200, "", CLOCK_TRANSITION);
         lv_obj_set_height(lv_obj_get_parent(clock_transition.object), 36);
@@ -1021,18 +1147,30 @@ static void Build(Page_t id)
         lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_DOT);
         view->detail.object = Ui_Label(view->root, 102, 244, "");
         Ui_ThemeStyle(view->detail.object, UI_TONE_MUTED, LV_PART_MAIN);
-        lv_obj_t *note = Ui_Label(view->root, 151, 92, LV_SYMBOL_AUDIO);
+        enum { PLAYER_LEFT = 101, PLAYER_RIGHT = 259, SEEK_Y = 148, TRANSPORT_Y = 213, CONTROL_WIDTH = 70 };
+        lv_obj_t *note = Ui_Label(view->root, SEEK_Y, 80, LV_SYMBOL_AUDIO);
         lv_obj_set_style_text_font(note, &lv_font_montserrat_48, LV_PART_MAIN);
-        lv_obj_set_y(note, 151 - lv_font_montserrat_48.line_height / 2);
+        lv_obj_set_y(note, SEEK_Y - lv_font_montserrat_48.line_height / 2);
         Ui_ThemeStyle(note, UI_TONE_MUTED, LV_PART_MAIN);
-        view->action.object = Button(view, 180, 214, 88, "", ACTION);
+        view->action.object = Button(view, 180, TRANSPORT_Y, 68, "", ACTION);
         Ui_TransportAttach(&player_control, view->action.object, TRANSPORT_PLAY);
         Ui_ThemeStyle(player_control.button, UI_TONE_ACCENT, LV_PART_MAIN);
         Ui_ThemeStyle(player_control.button, UI_TONE_ACCENT, LV_STATE_CHECKED);
-        lv_obj_set_y(player_control.button, 182);
-        lv_obj_set_height(player_control.button, 64);
-        player_previous = lv_obj_get_parent(Button(view, 90, 214, 58, "|<", PREVIOUS));
-        player_next = lv_obj_get_parent(Button(view, 270, 214, 58, ">|", NEXT));
+        lv_obj_set_y(player_control.button, TRANSPORT_Y - 31);
+        lv_obj_set_height(player_control.button, 62);
+        lv_obj_set_style_radius(player_control.button, 23, LV_PART_MAIN);
+        Ui_TransportAttach(&player_previous, Button(view, PLAYER_LEFT, TRANSPORT_Y, CONTROL_WIDTH, "", PREVIOUS),
+            TRANSPORT_PREVIOUS);
+        Ui_TransportAttach(&player_next, Button(view, PLAYER_RIGHT, TRANSPORT_Y, CONTROL_WIDTH, "", NEXT),
+            TRANSPORT_NEXT);
+        player_seek_back = lv_obj_get_parent(Button(view, PLAYER_LEFT, SEEK_Y, CONTROL_WIDTH, "-10 с", SEEK_BACK));
+        player_seek_forward = lv_obj_get_parent(Button(view, PLAYER_RIGHT, SEEK_Y, CONTROL_WIDTH, "+10 с", SEEK_FORWARD));
+        lv_obj_t *controls[] = { player_previous.button, player_next.button, player_seek_back, player_seek_forward };
+        for (unsigned index = 0; index < sizeof(controls) / sizeof(*controls); ++index) {
+            lv_obj_set_y(controls[index], (index < 2 ? TRANSPORT_Y : SEEK_Y) - 23);
+            lv_obj_set_height(controls[index], 46);
+            lv_obj_set_style_opa(controls[index], LV_OPA_60, LV_STATE_DISABLED);
+        }
         player_list = lv_obj_get_parent(Button(view, 115, 281, 100, "Треки", GO_TRACKS));
         player_volume = (Label_t){ .object = Button(view, 232, 281, 116, "", OPEN_UTILITY_PREFS) };
     }
@@ -1053,9 +1191,11 @@ static void Build(Page_t id)
         night_button = lv_obj_get_parent(Button(view, 180, 179, 104, "Ночь", GO_NIGHT));
         lv_obj_set_height(night_button, 35);
         lv_obj_add_flag(night_button, LV_OBJ_FLAG_HIDDEN);
-        Button(view, 86, 223, 54, "<", PREVIOUS);
-        Button(view, 274, 223, 54, ">", NEXT);
-        Button(view, 180, 274, 104, "Ещё", SETTINGS_MORE);
+        lv_obj_t *previous = Button(view, 86, 223, 54, LV_SYMBOL_LEFT, PREVIOUS);
+        lv_obj_t *next = Button(view, 274, 223, 54, LV_SYMBOL_RIGHT, NEXT);
+        lv_obj_set_style_text_font(previous, LV_FONT_DEFAULT, LV_PART_MAIN);
+        lv_obj_set_style_text_font(next, LV_FONT_DEFAULT, LV_PART_MAIN);
+        settings_more.object = Button(view, 180, 274, 104, "Ещё", SETTINGS_MORE);
     }
     else if (id == CONNECTIONS) {
         NetworkScreen_StyleLink(Button(view, 180, 113, 244, "Подключение", GO_NETWORK_SETUP), CONNECTION_SETUP);
@@ -1123,8 +1263,6 @@ static void RefreshMusicPrefs(void)
         lv_obj_add_state(source, LV_STATE_DISABLED);
     Ui_Text(&music_source_status, "%s", !audio->music_service_configured ? "Сервис не настроен" :
         service && !audio->music_service_selected ? "Откройте веб-плеер" : "");
-    Visible(player_seek_back, audio->music_seekable);
-    Visible(player_seek_forward, audio->music_seekable);
     unsigned volume = Setting_Value(&app->settings, SET_VOLUME);
     Ui_Text(&prefs_value, "Звук %u%%", volume);
 }
@@ -1148,7 +1286,7 @@ static void RefreshUtilityPrefs(void)
     Visible(clock_location, prefs_owner == CLOCK);
     lv_obj_set_y(primary, (prefs_owner == CLOCK ? 111 : 121) - 21);
     lv_obj_set_width(prefs_done, prefs_owner == CLOCK ? 98 : 148);
-    lv_obj_set_pos(prefs_done, prefs_owner == CLOCK ? 185 : 106, (prefs_owner == CLOCK ? 306 : 302) - 21);
+    lv_obj_set_pos(prefs_done, prefs_owner == CLOCK ? 185 : 106, (prefs_owner == CLOCK || prefs_owner == SETTINGS ? 306 : 302) - 21);
     Visible(clock_period_minus, slideshow);
     Visible(clock_period_plus, slideshow);
     Visible(clock_period_value.object, slideshow);
@@ -1160,11 +1298,10 @@ static void RefreshUtilityPrefs(void)
     Visible(settings_palette, prefs_owner == SETTINGS);
     Visible(settings_locator, prefs_owner == SETTINGS);
     Visible(settings_device, prefs_owner == SETTINGS);
+    Visible(settings_advanced, prefs_owner == SETTINGS);
 #ifdef PETBOX_FACE_GIFT
     Visible(settings_welcome, prefs_owner == SETTINGS);
 #endif
-    Visible(player_seek_back, prefs_owner == PLAYER && app->audio.music_seekable);
-    Visible(player_seek_forward, prefs_owner == PLAYER && app->audio.music_seekable);
     lv_obj_set_style_text_font(prefs_primary.object, prefs_owner == CLOCK ? &lv_font_montserrat_48 : &petbox_font, 0);
     if (prefs_owner == TIMER || prefs_owner == WEATHER_PAGE)
         lv_obj_align(prefs_primary.object, LV_ALIGN_LEFT_MID, 59, 0);
@@ -1403,13 +1540,6 @@ void Ui_Touch(bool down, int x, int y)
         App_Contact(app, PET_WAKE, SOUND_WAKE);
         return;
     }
-#ifdef PETBOX_FACE_GIFT
-    if (welcome_until_ms && down) {
-        FinishWelcome();
-        Gesture_Reset(&touch, true);
-        return;
-    }
-#endif
     bool face = page == FACE;
     bool wake_face = page == SPEECH_PAGE && wake_speech;
     int64_t now = App_Now();
@@ -1439,9 +1569,19 @@ void Ui_Touch(bool down, int x, int y)
     if (down && touch.down && !touch.skip_click &&
         (IsUtility(page) || (page == WEATHER_PAGE && !WeatherScreen_Editing())) &&
         now - touch.start_ms >= TOUCH_HOLD_MS) {
+        if (page == SETTINGS && settings_detailed)
+            CloseAdvancedSettings();
         prefs_owner = page;
         target = UTILITY_PREFS;
         lv_indev_wait_release(lv_indev_get_act());
+        return;
+    }
+    if (page == SETTINGS && settings_detailed) {
+        if (action == TOUCH_SWIPE_RIGHT) {
+            CloseAdvancedSettings();
+            prefs_owner = SETTINGS;
+            target = UTILITY_PREFS;
+        }
         return;
     }
     if (page == UTILITY_PREFS && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
@@ -1496,6 +1636,13 @@ void Ui_Touch(bool down, int x, int y)
             target = SETTINGS;
         return;
     }
+#ifdef PETBOX_FACE_GIFT
+    if (welcome_active && (page == WELCOME_PAGE || page == WelcomeSetupPage())) {
+        if (page != WELCOME_PAGE && action == TOUCH_SWIPE_RIGHT)
+            target = WELCOME_PAGE;
+        return;
+    }
+#endif
     if (action == TOUCH_SWIPE_RIGHT && (page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE || page == MESSAGE_HISTORY)) {
         target = CONNECTIONS;
         return;
@@ -1616,7 +1763,7 @@ static void Refresh(View_t *view, int64_t now)
     static const char *const settings[SET_COUNT] = { [SET_LIGHT] = "Яркость", [SET_VOLUME] = "Громкость",
         [SET_SOUNDS] = "Звуки питомца", [SET_SENSE] = "Чувствительность", [SET_SLEEP] = "Сон через",
         [SET_EMPTY_MV] = "Батарея 0%", [SET_FULL_MV] = "Батарея 100%", [SET_MIC_FLIP] = "Стороны звука",
-        [SET_DETAIL] = "Вид утилит", [SET_DND] = "Не беспокоить", [SET_TEMPERAMENT] = "Характер" };
+        [SET_DETAIL] = "Больше деталей", [SET_DND] = "Не беспокоить", [SET_TEMPERAMENT] = "Характер" };
     static const char *const temperament[TEMPERAMENT_COUNT] = { "Спокойный", "Обычный", "Живой" };
     struct tm *date = &app->sensors.date;
     unsigned seconds = (app->left_ms + 999) / 1000;
@@ -1726,8 +1873,22 @@ static void Refresh(View_t *view, int64_t now)
             lv_obj_clear_state(player_control.button, LV_STATE_DISABLED);
         else
             lv_obj_add_state(player_control.button, LV_STATE_DISABLED);
-        Visible(player_previous, several);
-        Visible(player_next, several);
+        if (!service && app->audio.ready)
+            lv_obj_clear_state(player_previous.button, LV_STATE_DISABLED);
+        else
+            lv_obj_add_state(player_previous.button, LV_STATE_DISABLED);
+        if (several && app->audio.ready)
+            lv_obj_clear_state(player_next.button, LV_STATE_DISABLED);
+        else
+            lv_obj_add_state(player_next.button, LV_STATE_DISABLED);
+        if (app->audio.music_seekable) {
+            lv_obj_clear_state(player_seek_back, LV_STATE_DISABLED);
+            lv_obj_clear_state(player_seek_forward, LV_STATE_DISABLED);
+        }
+        else {
+            lv_obj_add_state(player_seek_back, LV_STATE_DISABLED);
+            lv_obj_add_state(player_seek_forward, LV_STATE_DISABLED);
+        }
         bool show_tracks = !service && app->audio.ready;
         Visible(player_list, show_tracks);
         lv_obj_set_x(lv_obj_get_parent(player_volume.object), show_tracks ? 174 : 122);
@@ -1783,7 +1944,9 @@ static void Refresh(View_t *view, int64_t now)
         break;
     }
     case SETTINGS:
-        Ui_Text(&settings_title, "%s", app->sensors.storage_error ? "Не сохранено" : "Настройки");
+        Ui_Text(&settings_title, "%s", app->sensors.storage_error ? "Не сохранено" :
+            settings_detailed ? "Дополнительно" : "Настройки");
+        Ui_Text(&settings_more, "%s", settings_detailed ? "Назад" : "Ещё");
         if (app->sensors.storage_error)
             lv_obj_add_state(settings_title.object, LV_STATE_USER_1);
         else
@@ -1807,7 +1970,8 @@ static void Refresh(View_t *view, int64_t now)
             break;
         }
         unsigned gate = app->audio.ready && app->audio.mode == AUDIO_QUIET && !app->alarms.ringing ? app->audio.voice_gate : 0;
-        SettingsArt_Update(view->root, setting_field, Setting_Value(&app->settings, setting_field), app->audio.voice_level, gate);
+        SettingsArt_Update(view->root, setting_index, settings_detailed ? settings_advanced_count : settings_basic_count,
+            setting_field == SET_SENSE && app->settings.values[SET_SENSE] ? gate : 0, app->audio.voice_level);
         lv_obj_clear_flag(setting_minus, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(setting_plus, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(measure_button, LV_OBJ_FLAG_HIDDEN);
@@ -1817,7 +1981,7 @@ static void Refresh(View_t *view, int64_t now)
             Ui_Text(&view->detail, "%u,%02u В", mv / 1000, mv % 1000 / 10);
         }
         else if (setting_field == SET_DETAIL)
-            Ui_Text(&view->detail, "%s", app->settings.values[SET_DETAIL] ? "Подробный" : "Простой");
+            Ui_Text(&view->detail, "%s", app->settings.values[SET_DETAIL] ? "Да" : "Нет");
         else if (setting_field == SET_MIC_FLIP)
             Ui_Text(&view->detail, "%s", app->settings.values[SET_MIC_FLIP] ? "Зеркально" : "Обычно");
         else if (setting_field == SET_SOUNDS)
@@ -1836,7 +2000,7 @@ static void Refresh(View_t *view, int64_t now)
             Ui_Text(&view->action, "%u,%u%%", level / 10, level % 10);
         }
         else if ((setting_field == SET_EMPTY_MV || setting_field == SET_FULL_MV) && app->sensors.battery_mv >= 0)
-            Ui_Text(&view->action, "BAT %.2f В", app->sensors.battery_mv / 1000.0);
+            Ui_Text(&view->action, "Сейчас %.2f В", app->sensors.battery_mv / 1000.0);
         else
             Ui_Text(&view->action, "");
         break;
@@ -1909,22 +2073,20 @@ void Ui_Update(void)
     bool ringing = app->alarms.ringing != 0;
     bool wake_finished = false; // Естественный возврат сохраняет короткий разговор
 #ifdef PETBOX_FACE_GIFT
-    if (welcome_until_ms && (now >= welcome_until_ms || ringing || target != FACE))
-        FinishWelcome();
     if (first_name_write && app->sensors.settings_write == first_name_write) {
         first_name_write = 0;
-        if (!app->sensors.storage_error) {
-            first_name_setup = false;
-            if (welcome_needs_marker) {
-                Services_FinishWelcome();
-                welcome_needs_marker = false;
-            }
+        if (!app->sensors.storage_error && welcome_active) {
+            welcome_name_saved = true;
             if (target == PET_NAME_PAGE)
-                target = FACE;
+                target = WELCOME_PAGE;
         }
     }
-    if (first_name_setup && !welcome_until_ms && !ringing && Ui_FaceVisible())
-        target = PET_NAME_PAGE;
+    if (welcome_active && welcome_step == WELCOME_VOICE && page == SPEECH_PAGE &&
+        app->speech_serial != welcome_voice_serial &&
+        (app->speech_report == SPEECH_STATUS_ANSWER || app->speech_report == SPEECH_STATUS_APPLIED))
+        welcome_voice_answered = true;
+    if (welcome_active && !ringing && !app->finished && target == FACE)
+        target = WELCOME_PAGE;
 #endif
     if (ringing != was_ringing) {
         if (ringing)
@@ -1955,7 +2117,11 @@ void Ui_Update(void)
             [VOICE_VIEW_WEATHER] = WEATHER_PAGE
         };
         if (target == SPEECH_PAGE && !app->message_composing) {
+#ifdef PETBOX_FACE_GIFT
+            target = welcome_active && welcome_step == WELCOME_VOICE ? WELCOME_PAGE : voice_pages[app->voice_view];
+#else
             target = voice_pages[app->voice_view];
+#endif
             wake_finished = true;
         }
         app->voice_view = VOICE_VIEW_NONE;
@@ -2156,6 +2322,15 @@ void Ui_Update(void)
         Face_Draw();
         drawn_mood = app->pet.mood;
     }
+#ifdef PETBOX_FACE_GIFT
+    else if (page == WELCOME_PAGE) {
+        bool can_open = welcome_step == WELCOME_MUSIC ? WelcomeMusicPortal(false) :
+            welcome_step == WELCOME_VOICE ? app->audio.speech_gateway :
+            welcome_step == WELCOME_MESSAGES ? MessageService_PairState() != MESSAGE_PAIR_UNCONFIGURED :
+            WelcomeSetupPage() != WELCOME_PAGE;
+        WelcomeScreen_Show(welcome_step, WelcomeReady(), can_open);
+    }
+#endif
     else if (page == NETWORK_PAGE)
         NetworkScreen_Refresh();
     else if (page == NETWORK_SETUP_PAGE)

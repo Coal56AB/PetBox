@@ -27,7 +27,8 @@ void Ui_DigitalTime(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, u
 void Ui_DigitalTimeScaled(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, unsigned second,
     int scale);
 
-typedef enum { TRANSPORT_PLAY, TRANSPORT_PAUSE, TRANSPORT_STOP, TRANSPORT_RECORD } TransportGlyph_t;
+typedef enum { TRANSPORT_PLAY, TRANSPORT_PAUSE, TRANSPORT_STOP, TRANSPORT_RECORD,
+    TRANSPORT_PREVIOUS, TRANSPORT_NEXT } TransportGlyph_t;
 typedef struct {
     lv_obj_t *button;           // Полная область касания
     TransportGlyph_t glyph;     // Знак доступного действия

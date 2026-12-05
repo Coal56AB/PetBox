@@ -20,5 +20,7 @@ bool Mp3Source_CanSeek(const Mp3Source_t *source);
 /* Ставит смещение в секундах, работу выполняют очередные чтения PCM. */
 bool Mp3Source_Seek(Mp3Source_t *source, int seconds);
 bool Mp3Source_Seeking(const Mp3Source_t *source);
+/* Позиция или цель перемотки, выходные отсчеты на 16 кГц. */
+uint64_t Mp3Source_Position(const Mp3Source_t *source);
 /* Возвращает отсчеты моно PCM16 16 кГц. Ноль без признаков конца или ошибки означает продолжение разбора. */
 unsigned Mp3Source_Read(Mp3Source_t *source, int16_t *mono, unsigned capacity, bool *ended, bool *error);

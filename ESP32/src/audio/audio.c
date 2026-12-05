@@ -91,6 +91,7 @@ typedef struct {
     MusicSource_t source; // Декодер и фаза преобразования на паузе
     uint32_t position;  // Следующий кадр композиции
     uint32_t total;     // Длина композиции, кадры
+    bool active;        // Сохранён открытый источник
 } MusicPause_t;
 
 static QueueHandle_t requests, snapshots, track_pages;
@@ -1110,7 +1111,8 @@ static void ToggleMusic(void)
     if (state.mode == AUDIO_MUSIC) {
         if (music.radio)
             RadioPlayback_Pause(&station, Now());
-        paused_music = (MusicPause_t){ .stream = stream, .source = music, .position = position, .total = total };
+        paused_music = (MusicPause_t){ .stream = stream, .source = music, .position = position, .total = total,
+            .active = true };
         stream = NULL;
         music = (MusicSource_t){0};
         Stop();
@@ -1126,7 +1128,8 @@ static void ToggleMusic(void)
     Stop();
     pending_held = SOUND_NONE;
     state.error = false;
-    if (state.music_paused) {
+    state.music_paused = false;
+    if (paused_music.active) {
         stream = paused_music.stream;
         music = paused_music.source;
         if (music.radio)
@@ -1135,7 +1138,6 @@ static void ToggleMusic(void)
         total = paused_music.total;
         sound = SOUND_MELODY;
         state.mode = AUDIO_MUSIC;
-        state.music_paused = false;
         paused_music = (MusicPause_t){0};
     }
     else if (state.music_origin == MUSIC_ORIGIN_SERVICE)
@@ -1193,7 +1195,7 @@ static void PollHostedMusic(void)
 static void SeekMusic(int seconds)
 {
     bool paused = state.music_paused;
-    if ((!paused && state.mode != AUDIO_MUSIC) || !seconds)
+    if ((paused ? !paused_music.active : state.mode != AUDIO_MUSIC) || !seconds)
         return;
     MusicSource_t *source = paused ? &paused_music.source : &music;
     if (source->radio)
@@ -1235,6 +1237,40 @@ static void SelectMusic(unsigned index)
     StopMusic();
     selected = index;
     CopyTrackTitle(selected, state.title);
+}
+
+/* Переключение сохраняет режим плеера и сбрасывает позицию выбранного трека. */
+static void NavigateMusic(bool previous)
+{
+    if (state.music_origin == MUSIC_ORIGIN_SERVICE)
+        return;
+
+    bool playing = state.mode == AUDIO_MUSIC;
+    bool paused = state.music_paused;
+    const MusicSource_t *source = paused ? &paused_music.source : &music;
+    uint64_t frames = 0;
+    if (playing || paused) {
+        if (source->mp3)
+            frames = Mp3Source_Position(source->mp3);
+        else if (source->wav)
+            frames = WavSource_Position(source->wav);
+        else
+            frames = paused ? paused_music.position : position;
+    }
+    bool restart = previous && frames > 5 * RATE;
+    unsigned next = previous ? (selected ? selected - 1 : track_count) :
+        (selected + 1) % (track_count + 1);
+    if (!restart && next == selected)
+        return;
+
+    StopMusic();
+    if (!restart)
+        selected = next;
+    CopyTrackTitle(selected, state.title);
+    if (playing)
+        ToggleMusic();
+    else
+        state.music_paused = paused;
 }
 
 /* Ответ шлюза действует только пока индекс относится к тому же списку. */
@@ -1489,14 +1525,7 @@ static void Command(Request_t request)
         return;
     }
     if (request.command == AUDIO_NEXT || request.command == AUDIO_PREVIOUS) {
-        if (state.music_origin == MUSIC_ORIGIN_SERVICE)
-            return;
-        unsigned adjacent = request.command == AUDIO_NEXT ? (selected + 1) % (track_count + 1) :
-            (selected ? selected - 1 : track_count);
-        SelectMusic(adjacent);
-        // Голосовая команда продолжает воспроизведение с выбранного трека.
-        if (request.value && state.mode != AUDIO_MUSIC)
-            ToggleMusic();
+        NavigateMusic(request.command == AUDIO_PREVIOUS);
         return;
     }
     if (request.command == AUDIO_VOLUME || request.command == AUDIO_NOTICE) {
@@ -1909,6 +1938,7 @@ static void PlayBlock(void)
         position += count;
     } else if (music.radio) {
         count = RadioPlayback_Read(&station, mono, BLOCK, Now(), &ended, &failed);
+        position += count;
     } else if (music.mp3) {
         count = Mp3Source_Read(music.mp3, mono, BLOCK, &ended, &failed);
     } else if (music.wav) {
@@ -2054,7 +2084,7 @@ static void PublishAudio(void)
     state.giggle_sustained = volume && ((voice.pcm && voice.loop && !voice.ending && sound == SOUND_GIGGLE) ||
         (!dialogue_purr_output && Codec_OutputPending(&codec)));
     const MusicSource_t *source = state.music_paused ? &paused_music.source : &music;
-    state.music_seekable = (state.music_paused || state.mode == AUDIO_MUSIC) &&
+    state.music_seekable = (paused_music.active || state.mode == AUDIO_MUSIC) &&
         !source->radio && (!source->mp3 || Mp3Source_CanSeek(source->mp3));
     state.music_seeking = Mp3Source_Seeking(source->mp3);
     bool service = state.music_origin == MUSIC_ORIGIN_SERVICE;

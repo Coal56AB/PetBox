@@ -18,6 +18,3 @@ void Face_Messages(bool visible, unsigned unread, bool wish, bool playing, bool 
 bool Face_MessageControlAt(int x, int y);
 void Face_Wink(bool right);
 EyeHit_t Face_EyeAt(int x, int y);
-#ifdef PETBOX_FACE_GIFT
-void Face_Welcome(bool visible);
-#endif
