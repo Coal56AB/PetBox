@@ -153,6 +153,7 @@ STREAM_IDLE_SECONDS = 6
 REPLY_MAX_FRAMES = WAV_RATE * 20
 REPLY_HEADER = "X-PetBox-Reply"
 REPLY_LIMIT_HEADER = "X-PetBox-Reply-Limit"
+REPLY_PLAYED_HEADER = "X-PetBox-Reply-Played"
 REPLY_PCM_MEDIA = "application/x-petbox-pcm16"
 REPLY_SEND_CHUNK_BYTES = 16_384
 ANSWER_MAX_BYTES = 96
@@ -169,6 +170,8 @@ VOICE_RECOVERY_LIMIT = 8
 CONVERSATION_TURNS = 2
 CONVERSATION_INPUT_CHARS = 1536
 CONVERSATION_TOKEN = re.compile(r"[0-9a-f]{32}")
+CONTINUE_VOICE = {"продолжай", "продолжи", "продолжай ответ", "продолжи ответ",
+                  "продолжай говорить", "продолжи говорить"}
 DEVICE_KEY = re.compile(r"[A-Za-z0-9._~-]{32,128}")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 LOCAL_INFO_HEADER = "X-PetBox-Local-Info"
@@ -640,6 +643,7 @@ class Conversations:
         self.snapshots = OrderedDict()
         self.recoveries = OrderedDict()
         self.music_suggestions = OrderedDict()
+        self.pcm_replies = OrderedDict()
 
     def retain_recovery(self, transcript, kind, event_id=None, recording_finished_at=None, now=None):
         now = time.monotonic() if now is None else now
@@ -683,6 +687,35 @@ class Conversations:
                 del self.recoveries[token]
         while self.music_suggestions and next(iter(self.music_suggestions.values()))[0] <= now:
             self.music_suggestions.popitem(last=False)
+        while self.pcm_replies and next(iter(self.pcm_replies.values()))[0] <= now:
+            self.pcm_replies.popitem(last=False)
+
+    def remember_pcm(self, token, pcm, kind, caption):
+        now = time.monotonic()
+        self.expire(now)
+        self.pcm_replies[token] = (now + CONVERSATION_TTL_SECONDS, pcm, kind, caption)
+        self.pcm_replies.move_to_end(token)
+        if len(self.pcm_replies) > CONVERSATION_LIMIT:
+            self.pcm_replies.popitem(last=False)
+
+    def resume_pcm(self, token, played_frames):
+        now = time.monotonic()
+        self.expire(now)
+        reply = self.pcm_replies.pop(token, None)
+        if reply is None:
+            return None
+        _, pcm, kind, caption = reply
+        offset = played_frames * 2
+        if offset >= len(pcm):
+            return None
+        remaining = pcm[offset:]
+        # Следующий отчет платы относится к этому остатку.
+        self.remember_pcm(token, remaining, kind, caption)
+        active = self.active.get(token)
+        if active is not None:
+            self.active[token] = (now + CONVERSATION_TTL_SECONDS, active[1])
+            self.active.move_to_end(token)
+        return remaining, kind, caption
 
     def remember_music_suggestion(self, conversation, command):
         if conversation is not None:
@@ -1101,6 +1134,11 @@ class SpeechHandler(BaseHTTPRequestHandler):
         if len(requested) != 1 or (requested[0] not in (None, "new") and
                                   not CONVERSATION_TOKEN.fullmatch(requested[0])):
             fail(400, "invalid_conversation")
+        played = self.headers.get_all(REPLY_PLAYED_HEADER, [None])
+        if len(played) != 1 or (played[0] is not None and
+                                (music or not re.fullmatch(r"[0-9]{1,7}", played[0]))):
+            fail(400, "invalid_reply_played")
+        played_frames = int(played[0]) if played[0] is not None else None
         state_modes = self.headers.get_all(VOICE_STATE_HEADER, [None])
         if (len(state_modes) != 1 or state_modes[0] not in (None, "full", "same") or
                 (state_modes[0] is not None and (music or requested[0] is None))):
@@ -1226,6 +1264,25 @@ class SpeechHandler(BaseHTTPRequestHandler):
             self.trace_update(transcript=transcript)
         lookup = getattr(self.server, "music_lookup", None)
         conversation = self.state_conversation or requested[0]
+        if not music and normalize_device_text(transcript) in CONTINUE_VOICE:
+            if played_frames is not None:
+                resumed_pcm = (self.server.conversations.resume_pcm(conversation, played_frames)
+                               if pcm_reply and conversation not in (None, "new") else None)
+                if resumed_pcm:
+                    audio, previous_kind, caption = resumed_pcm
+                    self.trace_update(route="reply_resume", output="pcm16", played_reply_frames=played_frames)
+                    self.reply(audio, REPLY_PCM_MEDIA, previous_kind, caption, conversation=conversation)
+                else:
+                    self.trace_update(route="reply_resume", output="text")
+                    self.reply("ANSWER Нет прерванного ответа.".encode("utf-8"),
+                               "text/plain; charset=utf-8", "message", conversation=conversation)
+                return
+            _, previous_history = self.server.conversations.resume(conversation, capture_started)
+            if not previous_history:
+                self.trace_update(route="reply_resume", output="text")
+                self.reply("ANSWER Нет прерванного ответа.".encode("utf-8"),
+                           "text/plain; charset=utf-8", "message")
+                return
         can_find = (not music and lookup is not None and catalog and catalog.get("find") and
                     "YANDEX" in catalog.get("available_sources", ()))
         confirmation = " ".join(normalize_device_text(transcript).replace(",", " ").split())
@@ -1459,6 +1516,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
         caption = ("ANSWER " + screen_text).encode("utf-8")
         self.trace_update(caption=screen_text)
         response_headers = {"conversation": token} if token is not None else {}
+        if token is not None:
+            self.server.conversations.remember(token, history, remembered_text, answer)
         media = "audio/wav"
         long_reply = pcm_reply and self.headers.get_all(REPLY_LIMIT_HEADER) == ["60"]
         max_frames = WAV_FRAMES if long_reply else REPLY_MAX_FRAMES
@@ -1489,9 +1548,9 @@ class SpeechHandler(BaseHTTPRequestHandler):
             self.reply(caption, "text/plain; charset=utf-8", kind, **response_headers)
         else:
             self.trace_update(output="pcm16" if media == REPLY_PCM_MEDIA else "wav")
+            if token is not None and media == REPLY_PCM_MEDIA:
+                self.server.conversations.remember_pcm(token, audio, kind, caption)
             self.reply(audio, media, kind, caption, **response_headers)
-        if token is not None:
-            self.server.conversations.remember(token, history, remembered_text, answer)
 
     def do_POST(self):
         expected = getattr(self.server, "device_auth", None)

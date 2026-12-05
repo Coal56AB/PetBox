@@ -56,6 +56,7 @@ static QueueHandle_t returned;                // Буфер неудавшейс
 static QueueHandle_t replies;                 // Проверенный WAV для аудиозадачи
 static _Atomic(QueueHandle_t) responses;      // Снимок ответа для прикладной задачи
 static _Atomic uint32_t active;               // Номер запроса, старший бит отмечает отмену
+static atomic_uint interrupted_reply;        // Услышанные кадры плюс один, ноль вне прерывания
 static atomic_uint conversation_epoch;       // Смена диалога после выхода или отмены
 static StreamBufferHandle_t stream_pcm;      // Кольцо PCM16 в PSRAM, один писатель и читатель
 static int16_t *stream_chunk;               // Читаемая сетевая порция в PSRAM
@@ -459,7 +460,14 @@ static void SpeechTask(void *context)
         bool unchanged = !job.music_only && synchronized && conversation[0] &&
             !memcmp(&local, &acknowledged, sizeof(local)) && catalog_size == acknowledged_size &&
             (!catalog_size || !memcmp(catalog_wire, acknowledged_catalog, catalog_size));
+        char played[12] = {0}; // Позиция в последнем ответе, кадры PCM
+        if (!job.music_only) {
+            unsigned interrupted = atomic_exchange_explicit(&interrupted_reply, 0, memory_order_acq_rel);
+            if (interrupted && conversation[0])
+                snprintf(played, sizeof(played), "%u", interrupted - 1);
+        }
         const NetworkHttpsVoiceHeaders_t full = {
+            .reply_played = played[0] ? played : NULL,
             .request = voice_types[job.kind],
             .conversation = job.music_only ? NULL : conversation[0] ? conversation : "new",
             .local_info = job.music_only ? NULL : local.info,
@@ -475,6 +483,7 @@ static void SpeechTask(void *context)
         if (unchanged) {
             voice = (NetworkHttpsVoiceHeaders_t){
                 .request = full.request, .conversation = conversation, .state = "same",
+                .reply_played = full.reply_played,
                 .recovery = job.streaming ? "1" : NULL,
             };
         }
@@ -731,8 +740,20 @@ void SpeechGateway_Cancel(uint32_t request)
     }
 }
 
+/* Аудиозадача сохраняет позицию до освобождения потока ответа. */
+void SpeechGateway_ReplyInterrupted(unsigned played_frames)
+{
+    atomic_store_explicit(&interrupted_reply, played_frames + 1, memory_order_release);
+}
+
+bool SpeechGateway_HasInterruptedReply(void)
+{
+    return atomic_load_explicit(&interrupted_reply, memory_order_acquire) != 0;
+}
+
 void SpeechGateway_EndConversation(void)
 {
+    atomic_store_explicit(&interrupted_reply, 0, memory_order_release);
     atomic_fetch_add_explicit(&conversation_epoch, 1, memory_order_release);
 }
 

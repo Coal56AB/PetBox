@@ -338,6 +338,9 @@ static void ReleaseMusicSource(MusicSource_t *source)
 /* Закрывает поток и публикует только целый файл с верным заголовком */
 static void Stop(void)
 {
+    // Один блок ещё может находиться в очереди вывода.
+    if (speech_reply_pcm && !state.error && position < total)
+        SpeechGateway_ReplyInterrupted(position > BLOCK ? position - BLOCK : 0);
     music_beat = (MusicBeat_t){0};
     state.music_beat_ms = 0;
     state.music_period_ms = 0;
@@ -890,7 +893,7 @@ static void StartSpeech(bool wake, bool announce)
 /* Выход со страницы освобождает временную фразу. */
 static void CancelSpeech(void)
 {
-    if (state.speech_sent)
+    if (state.speech_sent && !state.speech_reply)
         SpeechGateway_Cancel(state.speech_request);
     if (state.mode == AUDIO_SPEECH || state.speech_playing || state.speech_reply)
         Stop();

@@ -55,6 +55,8 @@ bool SpeechGateway_Music(const char *url, const char *ca_pem, const char *key, u
 /* Отмечает отмену текущей отправки, сохраняя занятый слот до закрытия клиента. */
 void SpeechGateway_Cancel(uint32_t request);
 /* Следующая отправка начинает диалог без контекста прежнего экрана. */
+void SpeechGateway_ReplyInterrupted(unsigned played_frames);
+bool SpeechGateway_HasInterruptedReply(void);
 void SpeechGateway_EndConversation(void);
 /* Имя из настроек публикуется для следующих запросов диалога. */
 void SpeechGateway_SetName(const char *name);

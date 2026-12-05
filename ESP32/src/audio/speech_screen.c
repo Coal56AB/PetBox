@@ -89,6 +89,7 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     lv_label_set_long_mode(answer_label.object, LV_LABEL_LONG_WRAP);
 
     caption.object = Ui_Label(overlay, 278, 224, "");
+    Ui_ThemeStyle(caption.object, UI_TONE_TEXT, LV_PART_MAIN);
     capture_label.object = Ui_Button(overlay, 180, PRIMARY_Y, PRIMARY_WIDTH, "");
     lv_obj_add_event_cb(lv_obj_get_parent(capture_label.object), Capture, LV_EVENT_CLICKED, NULL);
     lv_obj_t *play_label = Ui_Button(overlay, 111, READY_Y, 62, "");
@@ -132,23 +133,18 @@ static void Visible(lv_obj_t *object, bool visible)
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
 
-void SpeechScreen_Show(SpeechStatus_t status, unsigned milliseconds, bool playing, bool can_send,
+void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
     bool replying, const char *answer, SpeechMessageKind_t kind, bool conversation,
     unsigned microphone_level, unsigned playback_level)
 {
-    static const char *const labels[] = { // Подпись по состоянию сессии
-        [SPEECH_STATUS_IDLE] = "",
-        [SPEECH_STATUS_READY] = "Фраза",
+    static const char *const labels[] = { // Ошибки и подтверждения доставки
         [SPEECH_STATUS_EMPTY] = "Не услышал",
         [SPEECH_STATUS_BUSY] = "Занято",
         [SPEECH_STATUS_INTERRUPTED] = "Прервано",
-        [SPEECH_STATUS_SENDING] = "Отправляю",
         [SPEECH_STATUS_ERROR] = "Ошибка",
-        [SPEECH_STATUS_APPLIED] = "Принято",
         [SPEECH_STATUS_UNKNOWN] = "Не распознано",
         [SPEECH_STATUS_GATEWAY_ERROR] = "Голос недоступен",
         [SPEECH_STATUS_OFFLINE] = "Нет Wi-Fi",
-        [SPEECH_STATUS_SYNC_TIME] = "Сверка времени",
         [SPEECH_STATUS_TIMEOUT] = "Нет ответа",
         [SPEECH_STATUS_DRAFT_SAVED] = "В очереди",
         [SPEECH_STATUS_DRAFT_SENT] = "Отправлено",
@@ -166,7 +162,8 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned milliseconds, bool playin
     } else if (!answering)
         Ui_Text(&answer_label, "");
 
-    bool ring_visible = conversation || listening;
+    bool ring_visible = conversation || listening || replying ||
+        status == SPEECH_STATUS_SENDING || status == SPEECH_STATUS_SYNC_TIME;
     bool ring_opening = ring_visible && lv_obj_has_flag(listen_ring, LV_OBJ_FLAG_HIDDEN);
     Visible(listen_ring, ring_visible);
     if (ring_visible && (ring_opening || lv_tick_elaps(listen_ring_tick) >= LISTEN_RING_UPDATE_MS)) {
@@ -185,16 +182,8 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned milliseconds, bool playin
     }
     unsigned index = (unsigned)status;
     const char *title = index < sizeof(labels) / sizeof(*labels) && labels[index] ? labels[index] : "";
-    bool routine = conversation && (status == SPEECH_STATUS_EMPTY || status == SPEECH_STATUS_APPLIED || ready);
-    if (listening)
-        title = "Говорите";
-    else if (!conversation && !can_send && status == SPEECH_STATUS_IDLE)
-        title = "Нажмите и говорите";
-    Visible(caption.object, !answering && !routine && *title);
-    if (ready)
-        Ui_Text(&caption, "%s  %u,%u с", title, milliseconds / 1000, milliseconds / 100 % 10);
-    else
-        Ui_Text(&caption, "%s", title);
+    Visible(caption.object, *title && !(conversation && status == SPEECH_STATUS_EMPTY));
+    Ui_Text(&caption, "%s", title);
 
     lv_obj_t *capture = lv_obj_get_parent(capture_label.object);
     lv_obj_set_x(capture, can_send ? 69 : ready ? 157 : 180 - PRIMARY_WIDTH / 2);

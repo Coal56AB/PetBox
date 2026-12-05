@@ -686,6 +686,70 @@ class VoiceGatewayTest(unittest.TestCase):
         self.handler.reply.assert_called_once_with("запусти таймер".encode(), "text/plain; charset=utf-8", "message")
         generate.assert_not_called()
 
+    def test_interrupted_pcm_resumes_from_heard_frames_and_preserves_history(self):
+        pcm = bytes(range(128)) * 4
+        self.wav = gateway.pcm_wav(pcm)
+        self.handler.body.return_value = self.wav
+        self.handler.headers[gateway.REPLY_HEADER] = "pcm16"
+        self.handler.reply.side_effect = ConnectionResetError("speaker interrupted")
+        with self.assertRaises(ConnectionResetError):
+            self.request("расскажи сказку", "new", answer="Сказка.")
+        token = self.handler.reply.call_args.kwargs["conversation"]
+        self.handler.reply.side_effect = None
+        self.assertEqual(self.handler.server.conversations.resume(token)[1], (("расскажи сказку", "Сказка."),))
+
+        self.handler.headers[gateway.REPLY_PLAYED_HEADER] = "5"
+        returned, history, reply = self.request("Продолжай!", token)
+        self.assertEqual(returned, token)
+        self.assertIsNone(history)
+        self.assertEqual(reply, (pcm[10:], gateway.REPLY_PCM_MEDIA, "message", "ANSWER Сказка.".encode()))
+
+        self.handler.headers.replace_header(gateway.REPLY_PLAYED_HEADER, "0")
+        _, history, reply = self.request("продолжи", token)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0], pcm[10:])
+        self.handler.headers.replace_header(gateway.REPLY_PLAYED_HEADER, "7")
+        _, history, reply = self.request("продолжай говорить", token)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0], pcm[24:])
+        self.assertEqual(self.handler.server.conversations.resume(token)[1], (("расскажи сказку", "Сказка."),))
+
+        self.handler.headers.replace_header(gateway.REPLY_PLAYED_HEADER, str(len(pcm)))
+        _, history, reply = self.request("продолжай", token)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0].decode(), "ANSWER Нет прерванного ответа.")
+        self.assertNotIn(token, self.handler.server.conversations.pcm_replies)
+
+    def test_continue_rejects_stale_and_non_pcm_resume_without_touching_music(self):
+        token = "b" * 32
+        self.handler.headers[gateway.REPLY_PLAYED_HEADER] = "10"
+        _, history, reply = self.request("продолжай", token, audio=False)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0].decode(), "ANSWER Нет прерванного ответа.")
+        _, history, reply = self.request("продолжи музыку", token)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0].decode(), "включи музыку")
+
+        self.handler.headers[gateway.REPLY_HEADER] = "pcm16"
+        self.handler.server.conversations.pcm_replies[token] = (0, b"x" * 100, "message", b"ANSWER test")
+        _, history, reply = self.request("продолжай", token, audio=False)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0].decode(), "ANSWER Нет прерванного ответа.")
+        self.assertNotIn(token, self.handler.server.conversations.pcm_replies)
+
+    def test_voice_resume_offset_is_single_bounded_nonnegative_decimal(self):
+        for invalid in ("-1", "3.5", "10000000"):
+            self.handler.headers[gateway.REPLY_PLAYED_HEADER] = invalid
+            with self.subTest(offset=invalid), self.assertRaises(gateway.RequestError) as error:
+                self.request("продолжай", "b" * 32)
+            self.assertEqual(str(error.exception), "invalid_reply_played")
+            del self.handler.headers[gateway.REPLY_PLAYED_HEADER]
+        self.handler.headers[gateway.REPLY_PLAYED_HEADER] = "1"
+        self.handler.headers[gateway.REPLY_PLAYED_HEADER] = "2"
+        with self.assertRaises(gateway.RequestError) as error:
+            self.request("продолжай", "b" * 32)
+        self.assertEqual(str(error.exception), "invalid_reply_played")
+
     def test_exact_music_phrases_return_distinct_player_commands(self):
         for alias, command in (
             ("включи музыку", "включи музыку"), ("продолжи музыку", "включи музыку"),

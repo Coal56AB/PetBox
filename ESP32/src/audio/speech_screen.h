@@ -11,7 +11,7 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
 void SpeechScreen_Visible(bool visible);
 /* Проверяет попадание в область прокручиваемого текста. */
 bool SpeechScreen_AnswerAt(int x, int y);
-/* Показывает состояние сессии и длительность фразы в мс. */
-void SpeechScreen_Show(SpeechStatus_t status, unsigned milliseconds, bool playing, bool can_send,
+/* Показывает кольцо, ответ и доступные действия сессии. */
+void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
     bool replying, const char *answer, SpeechMessageKind_t kind, bool conversation,
     unsigned microphone_level, unsigned playback_level);

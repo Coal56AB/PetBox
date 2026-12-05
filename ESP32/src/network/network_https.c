@@ -365,6 +365,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             snprintf(seconds, sizeof(seconds), "%u", payload->reply_limit_seconds);
             header = esp_http_client_set_header(client, "X-PetBox-Reply-Limit", seconds);
         }
+        if (header == ESP_OK && payload->voice && payload->voice->reply_played)
+            header = esp_http_client_set_header(client, "X-PetBox-Reply-Played", payload->voice->reply_played);
         if (header == ESP_OK && payload->voice && payload->voice->conversation)
             header = esp_http_client_set_header(client, voice_conversation_header, payload->voice->conversation);
         if (header == ESP_OK && payload->voice && payload->voice->local_info)

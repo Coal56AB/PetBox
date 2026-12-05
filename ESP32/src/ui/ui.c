@@ -2436,8 +2436,10 @@ void Ui_Update(void)
             pages[page] = (View_t){0};
             Build(page);
         }
-        if (page == SPEECH_PAGE)
+        if (page == SPEECH_PAGE) {
+            Visible(face_track.object, false);
             SpeechScreen_Visible(true);
+        }
         if (page == MESSAGE_HISTORY)
             MessageHistory_Enter();
         if (page != FACE) {
@@ -2587,7 +2589,7 @@ void Ui_Update(void)
             Pet_React(&app->pet, PET_IDLE, now, false);
         Face_Speech(true, talking, kind == SPEECH_MESSAGE_WISH, app->audio.speech_output_level);
         Face_Draw();
-        SpeechScreen_Show(App_SpeechStatus(app), app->audio.speech_ms, app->audio.speech_playing,
+        SpeechScreen_Show(App_SpeechStatus(app), app->audio.speech_playing,
             App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer, app->speech_kind, wake_speech,
             app->audio.voice_level, app->audio.speech_output_level);
     }

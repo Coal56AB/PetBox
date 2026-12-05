@@ -469,7 +469,7 @@ static void ClearSpeech(App_t *app, bool end_conversation, bool cue)
 {
     if (end_conversation)
         SpeechGateway_EndConversation();
-    if (app->speech_pending)
+    if (app->speech_pending && !app->audio.speech_reply)
         SpeechGateway_Cancel(app->speech_serial);
     app->speech_pending = false;
     app->voice_schedule_write = 0;
@@ -483,7 +483,11 @@ static void ClearSpeech(App_t *app, bool end_conversation, bool cue)
 
 void App_CancelSpeech(App_t *app)
 {
-    ClearSpeech(app, true, false);
+    if (app->audio.speech_reply) {
+        ClearSpeech(app, false, false);
+        app->speech_report = SPEECH_STATUS_ANSWER;
+    } else
+        ClearSpeech(app, !SpeechGateway_HasInterruptedReply(), false);
 }
 
 void App_FinishWakeSpeech(App_t *app, bool cue)
@@ -493,7 +497,7 @@ void App_FinishWakeSpeech(App_t *app, bool cue)
 
 void App_LeaveSpeech(App_t *app, bool cue)
 {
-    ClearSpeech(app, true, cue);
+    ClearSpeech(app, !app->audio.speech_reply && !SpeechGateway_HasInterruptedReply(), cue);
     app->message_composing = false;
     app->message_reply_to[0] = 0;
 }
