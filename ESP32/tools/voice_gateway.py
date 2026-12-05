@@ -579,9 +579,7 @@ def local_answer(transcript, facts):
         weekday = f"{WEEKDAYS[local_day.weekday()]}, " if transcript in WEEKDAY_QUESTIONS else ""
         return f"Сегодня {weekday}{local_day.day} {MONTHS[local_day.month - 1]} {local_day.year} года."
     if transcript in WEATHER_QUESTIONS:
-        answer = weather_answer(facts.get("свежий прогноз"))
-        place = facts.get("сохранённое место для прогноза")
-        return f"Место прогноза — {place}. {answer}" if place is not None else answer
+        return weather_answer(facts.get("свежий прогноз"))
     if transcript in PLACE_QUESTIONS:
         place = facts.get("сохранённое место для прогноза")
         if place is not None:
@@ -834,6 +832,7 @@ def generate_answer(endpoint, model, text, history=(), trace=None, facts=None, c
     )
     if about_forecast(text):
         instructions += (" Уличную погоду берёшь из прогноза Open-Meteo. Положение по GPS неизвестно. "
+                         "Называй город только по просьбе о месте или при уточнении, для какого города нужен прогноз. "
                          "Для названия города используй только поле «сохранённое место для прогноза». "
                          "При отсутствии поля город неизвестен. Координаты и прежние реплики не заменяют название.")
     if plan:
@@ -1465,8 +1464,9 @@ class SpeechHandler(BaseHTTPRequestHandler):
             if music_answer is None:
                 token, history = None, ()
         query = research_intent(transcript) if music_answer is None else None
-        facts = self.timed("location", local_facts, fact_headers, about_forecast(transcript) or
-                           bool(query and about_forecast(query)))
+        resolve_place = any(text and text not in WEATHER_QUESTIONS and about_forecast(text)
+                            for text in (transcript, query))
+        facts = self.timed("location", local_facts, fact_headers, resolve_place)
         if facts:
             self.trace_update(device_facts=facts)
         answer = music_answer

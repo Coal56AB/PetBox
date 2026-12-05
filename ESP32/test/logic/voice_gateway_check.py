@@ -1698,11 +1698,15 @@ class VoiceGatewayTest(unittest.TestCase):
 
     def test_weather_from_named_place_bypasses_model_for_reported_phrasing(self):
         self.handler.headers[gateway.LOCAL_PLACE_HEADER] = "59.96%2C%2030.16"
-        self.handler.headers[gateway.LOCAL_INFO_HEADER] = "09:28;25;2"
-        with patch.object(gateway, "reverse_weather_place", return_value="Санкт-Петербург, Россия"):
+        self.handler.headers[gateway.LOCAL_INFO_HEADER] = "09:05;-37;71"
+        with patch.object(gateway, "reverse_weather_place") as lookup:
             _, history, response = self.request("подскажешь погоду", audio=False)
+            lookup.assert_not_called()
         self.assertIsNone(history)
-        self.assertTrue(response[0].decode().startswith("ANSWER Место прогноза — Санкт-Петербург"))
+        self.assertEqual(response[0].decode(), "ANSWER Сейчас минус 3,7 градуса, снег.")
+        self.handler.headers.replace_header(gateway.LOCAL_PLACE_HEADER, quote("Санкт-Петербург"))
+        _, _, response = self.request("погода", audio=False)
+        self.assertEqual(response[0].decode(), "ANSWER Сейчас минус 3,7 градуса, снег.")
 
     def test_conversational_questions_use_local_time_date_and_saved_place(self):
         self.handler.headers[gateway.LOCAL_INFO_HEADER] = "13:25;25;2"
