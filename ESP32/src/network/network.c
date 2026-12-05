@@ -50,7 +50,7 @@ _Static_assert(sizeof(LegacyStation_t) == 97 && sizeof(StationList_t) == 289 &&
     NETWORK_HOME_SSID_BYTES == SSID_BYTES + 1, "Station storage layout");
 
 typedef enum {
-    COMMAND, IP_READY, DISCONNECTED, CREDENTIALS, TRAFFIC_WAKE, RESTART
+    COMMAND, IP_READY, AP_LEASE, DISCONNECTED, CREDENTIALS, TRAFFIC_WAKE, RESTART
 } MessageType_t;
 
 typedef struct {
@@ -62,6 +62,8 @@ static QueueHandle_t messages, snapshots, setup_snapshots;
 static atomic_bool overflow, credentials_pending, radio_active, speech_active;
 static NetworkStatus_t status;
 static NetworkSetupInfo_t setup_info;
+static bool setup_waiting_for_phone; // Домашняя сеть ждет открытия мастера на телефоне
+static unsigned setup_home_slot; // Сохраненная позиция для подключения после открытия мастера
 static nvs_handle_t settings;
 static StationList_t saved_stations;
 static bool legacy_stations;
@@ -94,6 +96,8 @@ static void WifiEvent(void *context, esp_event_base_t base, int32_t event, void 
         Post(DISCONNECTED, ((const wifi_event_sta_disconnected_t *)data)->reason);
     else if (base == IP_EVENT && event == IP_EVENT_STA_GOT_IP)
         Post(IP_READY, (uintptr_t)((const ip_event_got_ip_t *)data)->esp_netif);
+    else if (base == IP_EVENT && event == IP_EVENT_AP_STAIPASSIGNED)
+        Post(AP_LEASE, (uintptr_t)((const ip_event_ap_staipassigned_t *)data)->esp_netif);
 }
 
 static bool HasStation(unsigned slot)
@@ -179,7 +183,7 @@ static bool StationMatches(const HomeStation_t *home)
 }
 
 /* Общий цикл событий и TCP/IP создаются лишь при первом включении сети */
-static bool InitDriver(void)
+static bool InitDriver(bool setup)
 {
     if (!stack_ready) {
         if (esp_netif_init() != ESP_OK)
@@ -189,7 +193,7 @@ static bool InitDriver(void)
             return false;
         if (esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, WifiEvent, NULL) != ESP_OK)
             return false;
-        if (esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, WifiEvent, NULL) != ESP_OK) {
+        if (esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, WifiEvent, NULL) != ESP_OK) {
             esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, WifiEvent);
             return false;
         }
@@ -198,6 +202,9 @@ static bool InitDriver(void)
 
     if (!driver_ready) {
         wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
+        /* Двум клиентам портала хватает меньшего пула DMA, а стек HTTP остается во внутренней памяти. */
+        if (setup && config.static_rx_buf_num > 6)
+            config.static_rx_buf_num = 6;
         driver_ready = esp_wifi_init(&config) == ESP_OK;
     }
     return driver_ready;
@@ -229,7 +236,7 @@ static esp_err_t LoadStations(void)
         read = nvs_get_u8(settings, "flags", &list.flags);
         if (read == ESP_OK && (list.flags & CONFIGURED)) {
             wifi_config_t config = {0};
-            bool ready = InitDriver();
+            bool ready = InitDriver(false);
             bool loaded = ready && esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK &&
                 esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK && esp_wifi_get_config(WIFI_IF_STA, &config) == ESP_OK;
             if (loaded) {
@@ -284,6 +291,7 @@ static void HideSetup(void)
 static void EndSetup(void)
 {
     HideSetup();
+    setup_waiting_for_phone = false;
     SetupCaptiveDns_Stop();
     captive_dns_ready = false;
     SetupPortal_Stop();
@@ -311,7 +319,10 @@ static void UpdateWifiPower(void)
 {
     if (!driver_ready)
         return;
-    if (status.phase != NETWORK_ONLINE || (!atomic_load(&radio_active) && !atomic_load(&speech_active))) {
+    bool setup_radio = status.setup_active && access_point;
+    bool streaming = status.phase == NETWORK_ONLINE &&
+        (atomic_load(&radio_active) || atomic_load(&speech_active));
+    if (!setup_radio && !streaming) {
         RestoreWifiPower();
         return;
     }
@@ -408,7 +419,7 @@ static void Disconnect(void)
 
 static void StartStation(void)
 {
-    if (!InitDriver() || !(station = CreateNetif(false)) ||
+    if (!InitDriver(false) || !(station = CreateNetif(false)) ||
         esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_start() != ESP_OK) {
         Fail();
         return;
@@ -417,7 +428,7 @@ static void StartStation(void)
 }
 
 /* Временная сеть Wi-Fi использует общий радиоканал со станцией. */
-static esp_netif_t *StartSetupAp(void)
+static esp_netif_t *StartSetupAp(uint8_t channel)
 {
     access_point = CreateNetif(true);
     if (!access_point)
@@ -426,7 +437,8 @@ static esp_netif_t *StartSetupAp(void)
     /* Активное радио дает энтропию без вмешательства в измерительный АЦП */
     snprintf(setup_info.ssid, sizeof(setup_info.ssid), "PetBox-%04X", (unsigned)(esp_random() & 0xffff));
     memcpy(setup_info.key, "12345678", sizeof("12345678"));
-    wifi_config_t ap = { .ap = { .channel = 1, .authmode = WIFI_AUTH_WPA2_PSK, .max_connection = 2 } };
+    wifi_config_t ap = { .ap = { .channel = channel, .authmode = WIFI_AUTH_WPA2_PSK,
+        .pairwise_cipher = WIFI_CIPHER_TYPE_CCMP, .max_connection = 2 } };
     ap.ap.ssid_len = strlen(setup_info.ssid);
     memcpy(ap.ap.ssid, setup_info.ssid, ap.ap.ssid_len);
     memcpy(ap.ap.password, setup_info.key, sizeof(setup_info.key));
@@ -438,19 +450,28 @@ static esp_netif_t *StartSetupAp(void)
             esp_netif_dhcps_option(access_point, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
                 &enabled, sizeof(enabled));
     }
-    bool started = esp_wifi_stop() == ESP_OK && esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK &&
+    bool started = esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK &&
         esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK && esp_wifi_set_config(WIFI_IF_AP, &ap) == ESP_OK &&
+        esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20) == ESP_OK &&
         esp_wifi_start() == ESP_OK;
     mbedtls_platform_zeroize(&ap, sizeof(ap));
     return started ? access_point : NULL;
 }
 
-static void BeginSetup(bool over_usb)
+static void BeginSetup(bool over_usb, bool welcome)
 {
     if (status.setup_active || !settings)
         return;
     esp_netif_ip_info_t previous = {0};
-    unsigned preferred = status.phase == NETWORK_ONLINE ? active_slot : 0;
+    unsigned preferred = status.phase == NETWORK_ONLINE ? active_slot : NETWORK_HOME_SLOTS;
+    uint8_t channel = 1;
+    if (!over_usb && status.phase == NETWORK_ONLINE) {
+        wifi_second_chan_t secondary;
+        if (esp_wifi_get_channel(&channel, &secondary) != ESP_OK || !channel) {
+            channel = 1;
+            preferred = NETWORK_HOME_SLOTS;
+        }
+    }
     if (over_usb && station && status.phase == NETWORK_ONLINE)
         esp_netif_get_ip_info(station, &previous);
     status.setup_conflict = false;
@@ -460,16 +481,16 @@ static void BeginSetup(bool over_usb)
         status.setup_failed = true;
         return;
     }
-    if (!InitDriver() || !(station = CreateNetif(false)) ||
-        esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_start() != ESP_OK) {
+    if (!InitDriver(!over_usb) || !(station = CreateNetif(false)) ||
+        (over_usb && (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_start() != ESP_OK))) {
         Fail();
         status.setup_failed = true;
         return;
     }
 
     setup_info.usb = over_usb;
-    esp_netif_t *transport = over_usb ? UsbSetup_Start(&previous) : StartSetupAp();
-    bool started = transport && SetupPortal_Start(transport, &setup_info);
+    esp_netif_t *transport = over_usb ? UsbSetup_Start(&previous) : StartSetupAp(channel);
+    bool started = transport && SetupPortal_Start(transport, &setup_info, welcome);
     if (!started) {
         Fail();
         if (status.enabled)
@@ -484,7 +505,9 @@ static void BeginSetup(bool over_usb)
     status.phase = NETWORK_SETUP;
     SetupPortal_Visible(true);
     xQueueOverwrite(setup_snapshots, &setup_info);
-    if (status.enabled)
+    setup_waiting_for_phone = !over_usb && status.enabled;
+    setup_home_slot = preferred;
+    if (over_usb && status.enabled)
         ConnectFrom(preferred);
 }
 
@@ -508,6 +531,7 @@ static void ApplyCredentials(const PendingStation_t *pending)
     if (!status.setup_active || status.setup_connecting || Now() >= setup_until)
         return;
     setup_until = Now() + SETUP_MS;
+    setup_waiting_for_phone = false;
     status.setup_connecting = true;
     status.setup_failed = false;
     status.phase = NETWORK_SETUP;
@@ -555,7 +579,10 @@ static void CancelSetup(void)
         return;
     }
 
+    bool waiting_for_phone = setup_waiting_for_phone;
     EndSetup();
+    if (waiting_for_phone)
+        ConnectFrom(setup_home_slot);
 }
 
 static void Command(NetworkCommand_t command)
@@ -581,17 +608,27 @@ static void Command(NetworkCommand_t command)
         break;
     }
     case NETWORK_BEGIN_SETUP:
-        BeginSetup(false);
+        BeginSetup(false, false);
         break;
     case NETWORK_BEGIN_USB_SETUP:
-        BeginSetup(true);
+        BeginSetup(true, false);
+        break;
+    case NETWORK_BEGIN_WELCOME_SETUP:
+        BeginSetup(false, true);
+        break;
+    case NETWORK_SETUP_BROWSER_READY:
+        if (status.setup_active && setup_waiting_for_phone && setup_info.phone_connected &&
+            setup_home_slot < NETWORK_HOME_SLOTS) {
+            setup_waiting_for_phone = false;
+            ConnectFrom(setup_home_slot);
+        }
         break;
     case NETWORK_CANCEL_SETUP:
         CancelSetup();
         break;
     case NETWORK_FORGET: {
         bool forgotten = ForgetStations();
-        bool ready = !status.configured && InitDriver();
+        bool ready = !status.configured && InitDriver(false);
         bool stopped = StopRadio(ready);
         status.phase = forgotten && ready && stopped ? NETWORK_NEEDS_SETUP : NETWORK_ERROR;
         break;
@@ -608,6 +645,13 @@ static void HandleMessage(Message_t message)
     }
     if (message.type == TRAFFIC_WAKE)
         return;
+    if (message.type == AP_LEASE) {
+        if (status.setup_active && access_point == (esp_netif_t *)message.value) {
+            setup_info.phone_connected = true;
+            xQueueOverwrite(setup_snapshots, &setup_info);
+        }
+        return;
+    }
     if (message.type == DISCONNECTED) {
         bool expected = local_disconnect && message.value == WIFI_REASON_ASSOC_LEAVE;
         local_disconnect = false;
@@ -683,6 +727,11 @@ static void PollCaptiveDns(void)
 {
     if (!status.setup_active || !access_point)
         return;
+    wifi_sta_list_t clients;
+    if (setup_info.phone_connected && esp_wifi_ap_get_sta_list(&clients) == ESP_OK && !clients.num) {
+        setup_info.phone_connected = false;
+        xQueueOverwrite(setup_snapshots, &setup_info);
+    }
     if (!captive_dns_ready && esp_netif_is_netif_up(access_point)) {
         esp_netif_ip_info_t address;
         captive_dns_ready = esp_netif_get_ip_info(access_point, &address) == ESP_OK &&

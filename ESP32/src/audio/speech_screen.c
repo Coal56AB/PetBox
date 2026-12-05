@@ -88,7 +88,7 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     answer_label.object = Ui_Label(answer_panel, 17, 164, "");
     lv_label_set_long_mode(answer_label.object, LV_LABEL_LONG_WRAP);
 
-    caption.object = Ui_Label(overlay, 278, 202, "");
+    caption.object = Ui_Label(overlay, 278, 224, "");
     capture_label.object = Ui_Button(overlay, 180, PRIMARY_Y, PRIMARY_WIDTH, "");
     lv_obj_add_event_cb(lv_obj_get_parent(capture_label.object), Capture, LV_EVENT_CLICKED, NULL);
     lv_obj_t *play_label = Ui_Button(overlay, 111, READY_Y, 62, "");
@@ -139,13 +139,14 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned milliseconds, bool playin
     static const char *const labels[] = { // Подпись по состоянию сессии
         [SPEECH_STATUS_IDLE] = "",
         [SPEECH_STATUS_READY] = "Фраза",
-        [SPEECH_STATUS_EMPTY] = "Тишина",
+        [SPEECH_STATUS_EMPTY] = "Не услышал",
         [SPEECH_STATUS_BUSY] = "Занято",
         [SPEECH_STATUS_INTERRUPTED] = "Прервано",
+        [SPEECH_STATUS_SENDING] = "Отправляю",
         [SPEECH_STATUS_ERROR] = "Ошибка",
         [SPEECH_STATUS_APPLIED] = "Принято",
         [SPEECH_STATUS_UNKNOWN] = "Не распознано",
-        [SPEECH_STATUS_GATEWAY_ERROR] = "Ошибка шлюза",
+        [SPEECH_STATUS_GATEWAY_ERROR] = "Голос недоступен",
         [SPEECH_STATUS_OFFLINE] = "Нет Wi-Fi",
         [SPEECH_STATUS_SYNC_TIME] = "Сверка времени",
         [SPEECH_STATUS_TIMEOUT] = "Нет ответа",
@@ -185,7 +186,11 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned milliseconds, bool playin
     unsigned index = (unsigned)status;
     const char *title = index < sizeof(labels) / sizeof(*labels) && labels[index] ? labels[index] : "";
     bool routine = conversation && (status == SPEECH_STATUS_EMPTY || status == SPEECH_STATUS_APPLIED || ready);
-    Visible(caption.object, !answering && !listening && !routine && *title);
+    if (listening)
+        title = "Говорите";
+    else if (!conversation && !can_send && status == SPEECH_STATUS_IDLE)
+        title = "Нажмите и говорите";
+    Visible(caption.object, !answering && !routine && *title);
     if (ready)
         Ui_Text(&caption, "%s  %u,%u с", title, milliseconds / 1000, milliseconds / 100 % 10);
     else
@@ -199,7 +204,7 @@ void SpeechScreen_Show(SpeechStatus_t status, unsigned milliseconds, bool playin
     lv_obj_set_width(capture, can_send ? 90 : PRIMARY_WIDTH);
     lv_obj_set_height(capture, action_height);
     Ui_Text(&capture_label, "%s", replying ? "Стоп" : listening || status == SPEECH_STATUS_SENDING ?
-        "Отмена" : ready || can_send ? "Заново" : "Запись");
+        "Отмена" : ready || can_send ? "Заново" : "Начать");
     Visible(replay.button, ready);
     Visible(lv_obj_get_parent(kind_label.object), can_send);
     Visible(send_button, can_send);

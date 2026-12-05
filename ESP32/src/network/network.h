@@ -9,7 +9,7 @@ enum { NETWORK_HOME_SLOTS = 3, NETWORK_HOME_SSID_BYTES = 33 }; // Число с�
 
 typedef enum {
     NETWORK_ENABLE, NETWORK_DISABLE, NETWORK_BEGIN_SETUP, NETWORK_CANCEL_SETUP, NETWORK_FORGET,
-    NETWORK_BEGIN_USB_SETUP
+    NETWORK_BEGIN_USB_SETUP, NETWORK_BEGIN_WELCOME_SETUP, NETWORK_SETUP_BROWSER_READY
 } NetworkCommand_t;
 
 typedef enum {
@@ -33,6 +33,7 @@ typedef struct {
 typedef struct {
     bool usb;        // Режим настройки по USB
     bool named;      // Временный интерфейс публикует локальное имя
+    bool phone_connected; // К временной сети присоединился клиент
     char ssid[20];   // Имя временной точки, байты UTF-8 по позиции
     char key[13];    // Ключ временной точки, символы ASCII по позиции
     char host[NETWORK_SETUP_HOST_BYTES]; // Адрес страницы, пустая строка без серверного режима

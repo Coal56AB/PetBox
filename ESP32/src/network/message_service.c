@@ -17,6 +17,7 @@
 #include "network_clock.h"
 #include "network_https.h"
 #include "nvs.h"
+#include "mbedtls/platform_util.h"
 
 enum { URL_BYTES = 256, SECRET_BYTES = 97, ARCHIVE_BODY_BYTES = 1024, RETRY_MS = 5000,
     SYNC_MS = 60000, PAIR_SYNC_MS = 5000, PAIR_ACTIVE_SYNC_MS = 30000,
@@ -449,6 +450,16 @@ static void MessageTask(void *context)
         }
         vTaskDelay(pdMS_TO_TICKS(160));
     }
+}
+
+bool MessageService_ConfigValid(const char *json)
+{
+    MessageConfig_t *config = heap_caps_calloc(1, sizeof(*config), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    bool valid = config && json && ParseConfig(json, config);
+    if (config)
+        mbedtls_platform_zeroize(config, sizeof(*config));
+    free(config);
+    return valid;
 }
 
 bool MessageService_Configure(const char *json, const char *ca_pem)

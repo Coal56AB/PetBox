@@ -39,6 +39,7 @@ static const gpio_num_t boot_pin = GPIO_NUM_0;
 enum { WELCOME_INACTIVE, WELCOME_PENDING, WELCOME_WRITE };
 enum { WELCOME_WRITE_ATTEMPTS = 3, WELCOME_RETRY_US = 1000000 };
 static atomic_uint welcome;
+static atomic_bool welcome_restart; // После сохранения применяются подключения
 static const char welcome_key[] = "welcome_ks";
 
 /* Только отсутствие ключа подтверждает, что знакомство еще не отмечено. */
@@ -158,6 +159,13 @@ static void ServiceTask(void *context)
             sensors.storage_error = !StoreSettings(&board_settings);
             sensors.settings_write = change.serial;
         }
+#ifdef PETBOX_FACE_GIFT
+        if (atomic_load_explicit(&welcome, memory_order_relaxed) == WELCOME_INACTIVE &&
+            atomic_exchange_explicit(&welcome_restart, false, memory_order_relaxed)) {
+            OtaBoot_PrepareRestart();
+            esp_restart();
+        }
+#endif
         RestoreRequest_t restore;
         if (restores && xQueueReceive(restores, &restore, 0)) {
             if (StoreSettings(&restore.settings)) {
@@ -229,12 +237,15 @@ bool Services_WelcomePending(void)
 #endif
 }
 
-void Services_FinishWelcome(void)
+void Services_FinishWelcome(bool restart)
 {
 #ifdef PETBOX_FACE_GIFT
     unsigned pending = WELCOME_PENDING;
     atomic_compare_exchange_strong_explicit(&welcome, &pending, WELCOME_WRITE,
         memory_order_relaxed, memory_order_relaxed);
+    atomic_store_explicit(&welcome_restart, restart, memory_order_relaxed);
+#else
+    (void)restart;
 #endif
 }
 

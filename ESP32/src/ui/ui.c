@@ -16,7 +16,7 @@
 #include "audio/speech_screen.h"
 #include "message_history.h"
 #include "network/message_service.h"
-#include "network/hosted_music.h"
+#include "network/setup_portal.h"
 #include "audio/tracks_screen.h"
 #include "network/network.h"
 #include "network/network_screen.h"
@@ -66,13 +66,11 @@ static SoundBearing_t ring_projection = BEARING_UNKNOWN;
 static int64_t startup_profile_until_ms;
 #ifdef PETBOX_FACE_GIFT
 static bool welcome_active; // Пользователь выполняет шаги знакомства
-static bool welcome_name_saved; // Пользователь подтвердил имя на этом проходе
-static bool welcome_clock_saved; // Пользователь подтвердил время на этом проходе
-static bool welcome_voice_answered; // Голосовой сервис ответил на пробный вопрос
-static uint32_t welcome_voice_serial; // Номер последнего запроса перед пробой
+static bool welcome_restart; // Новые подключения применяются после перезапуска
+static bool welcome_close_setup; // Сетевой задаче еще нужна команда закрытия
+static int64_t welcome_setup_until; // Ожидаемый срок запуска точки, мс
 static WelcomeStep_t welcome_step; // Текущий шаг знакомства
-static bool welcome_needs_marker; // После первого знакомства нужна отметка в NVS
-static uint32_t first_name_write; // Номер ожидаемой записи имени в NVS
+static lv_obj_t *practice_hint; // Подсказка поверх часов во время практики
 static lv_obj_t *settings_welcome; // Повтор знакомства в дополнительных настройках
 #endif
 
@@ -82,85 +80,57 @@ static Page_t page, target;
 static void StartWelcome(void)
 {
     welcome_active = true;
-    welcome_name_saved = false;
-    welcome_clock_saved = false;
-    welcome_voice_answered = false;
+    welcome_restart = false;
+    welcome_setup_until = 0;
     welcome_step = WELCOME_START;
     target = WELCOME_PAGE;
 }
 
-/* Отметка относится ко всему знакомству. */
-static void FinishWelcome(void)
+/* Команда запускает временную сеть, а повтор доступен после отказа. */
+static void StartWelcomeSetup(void)
 {
-    if (welcome_needs_marker)
-        Services_FinishWelcome();
-    welcome_needs_marker = false;
-    welcome_active = false;
-    target = FACE;
+    if (Network_Request(NETWORK_BEGIN_WELCOME_SETUP))
+        welcome_setup_until = App_Now() + 5000;
 }
 
-/* Порядок знакомства использует существующие экраны настройки. */
-static Page_t WelcomeSetupPage(void)
+/* Практика начинается после закрытия настроек из браузера или явного пропуска. */
+static void PracticeWelcome(void)
 {
-    switch (welcome_step) {
-    case WELCOME_NAME: return PET_NAME_PAGE;
-    case WELCOME_WIFI: return NETWORK_SETUP_PAGE;
-    case WELCOME_CLOCK: return EDITOR;
-    case WELCOME_VOICE: return SPEECH_PAGE;
-    case WELCOME_MESSAGES: return MESSAGE_HISTORY;
-    default: return WELCOME_PAGE;
+    if (welcome_step == WELCOME_NETWORK) {
+        welcome_restart = SetupPortal_RestartNeeded();
+        welcome_close_setup = true;
     }
+    WelcomeScreen_CloseQr();
+    welcome_step = WELCOME_PRACTICE;
 }
 
-/* На домашнем экране ничего не меняется до подтверждения шагов. */
-static bool WelcomeReady(void)
-{
-    NetworkStatus_t network;
-    switch (welcome_step) {
-    case WELCOME_NAME: return welcome_name_saved;
-    case WELCOME_WIFI:
-        Network_Status(&network);
-        return network.configured && network.enabled;
-    case WELCOME_CLOCK: return welcome_clock_saved && app->sensors.clock_valid && app->sensors.clock_result >= 0;
-    case WELCOME_VOICE: return welcome_voice_answered;
-    case WELCOME_MUSIC: return app->audio.music_service_selected;
-    case WELCOME_MESSAGES: {
-        MessagePairState_t pair = MessageService_PairState();
-        return pair == MESSAGE_PAIR_ACTIVE || pair == MESSAGE_PAIR_OFFLINE_ACTIVE;
-    }
-    default: return false;
-    }
-}
-
-/* Код содержит текущий адрес веб-плеера и не включает учетные данные. */
-static bool WelcomeMusicPortal(bool show)
-{
-    char url[RADIO_URL_BYTES]; // Адрес владельца по позиции байта
-    if (!HostedMusic_PortalUrl(url, sizeof(url)))
-        return false;
-    if (show)
-        WelcomeScreen_MusicQr(url);
-    return true;
-}
-
-/* Дальше доступно после настройки, пропуск подтверждается отдельно. */
+/* Кнопка завершает настройку и при необходимости применяет подключения. */
 static void ChooseWelcome(WelcomeAction_t action)
 {
     if (screen_loading || touch.skip_click || target != WELCOME_PAGE)
         return;
-    if (action == WELCOME_OPEN) {
-        if (welcome_step == WELCOME_MUSIC)
-            WelcomeMusicPortal(true);
-        else {
-            if (welcome_step == WELCOME_VOICE)
-                welcome_voice_serial = app->speech_serial;
-            target = WelcomeSetupPage();
-        }
+    if (action == WELCOME_SKIP) {
+        if (welcome_step == WELCOME_START || welcome_step == WELCOME_NETWORK)
+            PracticeWelcome();
+        else if (welcome_step == WELCOME_PRACTICE)
+            welcome_step = WELCOME_DONE;
     }
-    else if (welcome_step == WELCOME_DONE)
-        FinishWelcome();
-    else
-        ++welcome_step;
+    else if (action == WELCOME_NEXT && welcome_step == WELCOME_DONE) {
+        Services_FinishWelcome(welcome_restart);
+        welcome_active = false;
+        target = FACE;
+    }
+    else if (action == WELCOME_OPEN && welcome_step == WELCOME_START) {
+        welcome_step = WELCOME_NETWORK;
+        StartWelcomeSetup();
+    }
+    else if (action == WELCOME_OPEN && welcome_step == WELCOME_NETWORK) {
+        NetworkSetupInfo_t info;
+        if (Network_SetupInfo(&info) && !info.usb)
+            WelcomeScreen_WifiQr(&info);
+        else
+            StartWelcomeSetup();
+    }
 }
 #endif
 static Page_t last_utility = CLOCK, prefs_owner = CLOCK;
@@ -525,14 +495,7 @@ static void Click(lv_event_t *event)
             editor.tm_sec = 0;
             if (!write_date || Services_SetClock(editor)) {
                 App_ClockZone(app, editor_zone, editor_auto, editor_by_city);
-#ifdef PETBOX_FACE_GIFT
-                if (welcome_active && welcome_step == WELCOME_CLOCK) {
-                    welcome_clock_saved = true;
-                    target = WELCOME_PAGE;
-                }
-                else
-#endif
-                    CloseClockEditor();
+                CloseClockEditor();
                 setting_clock = write_date;
             }
         }
@@ -775,32 +738,13 @@ static bool DeleteHistoryEntry(const char *id)
 
 static bool NameInputAllowed(void)
 {
-#ifdef PETBOX_FACE_GIFT
-    if (first_name_write)
-        return false;
-#endif
     return !screen_loading && !touch.skip_click && target == PET_NAME_PAGE;
 }
 
 static bool SavePetName(const char *name)
 {
-    uint32_t written;
-#ifdef PETBOX_FACE_GIFT
-    bool unchanged = !strcmp(app->settings.pet_name, name);
-#endif
-    if (!NameInputAllowed() || !App_SetPetName(app, name, &written))
+    if (!NameInputAllowed() || !App_SetPetName(app, name, NULL))
         return false;
-#ifdef PETBOX_FACE_GIFT
-    if (welcome_active) {
-        if (unchanged && !app->sensors.storage_error) {
-            welcome_name_saved = true;
-            target = WELCOME_PAGE;
-            return true;
-        }
-        first_name_write = written ? written : Services_Save(&app->settings);
-        return first_name_write != 0;
-    }
-#endif
     target = SETTINGS;
     return true;
 }
@@ -1114,6 +1058,11 @@ static void Build(Page_t id)
         lv_obj_t *mode = lv_obj_get_parent(view->value.object);
         lv_obj_set_height(mode, 30);
         lv_obj_set_y(mode, 39);
+        lv_obj_align(view->value.object, LV_ALIGN_CENTER, -8, 0);
+        lv_obj_t *chevron = lv_label_create(mode);
+        lv_label_set_text_static(chevron, LV_SYMBOL_DOWN);
+        lv_obj_set_style_text_font(chevron, LV_FONT_DEFAULT, LV_PART_MAIN);
+        lv_obj_align(chevron, LV_ALIGN_RIGHT_MID, -13, 0);
         view->detail.object = Ui_Label(view->root, 193, 270, "");
         timer_minus = lv_obj_get_parent(Button(view, 77, 233, 54, "-", LESS));
         timer_plus = lv_obj_get_parent(Button(view, 283, 233, 54, "+", MORE));
@@ -1142,10 +1091,10 @@ static void Build(Page_t id)
 #endif
     }
     else if (id == PLAYER) {
-        view->value.object = Ui_Label(view->root, 66, 244, "");
-        lv_obj_set_height(view->value.object, 28);
+        view->value.object = Ui_Label(view->root, 60, 244, "");
+        lv_obj_set_height(view->value.object, 2 * petbox_font.line_height);
         lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_DOT);
-        view->detail.object = Ui_Label(view->root, 102, 244, "");
+        view->detail.object = Ui_Label(view->root, 108, 244, "");
         Ui_ThemeStyle(view->detail.object, UI_TONE_MUTED, LV_PART_MAIN);
         enum { PLAYER_LEFT = 101, PLAYER_RIGHT = 259, SEEK_Y = 148, TRANSPORT_Y = 213, CONTROL_WIDTH = 70 };
         lv_obj_t *note = Ui_Label(view->root, SEEK_Y, 80, LV_SYMBOL_AUDIO);
@@ -1502,8 +1451,7 @@ void Ui_Init(App_t *device)
     AlarmScreen_BuildNotice(pages[FACE].root, device);
     AlarmScreen_BuildReminder(lv_layer_top());
 #ifdef PETBOX_FACE_GIFT
-    welcome_needs_marker = Services_WelcomePending();
-    if (welcome_needs_marker)
+    if (Services_WelcomePending())
         StartWelcome();
 #endif
     startup_profile_until_ms = App_Now() + 4000;
@@ -1564,6 +1512,21 @@ void Ui_Touch(bool down, int x, int y)
         abs(y - touch.origin_y) > abs(x - touch.origin_x);
     if (touch.skip_click && (down || released) && !note_scroll)
         lv_indev_wait_release(lv_indev_get_act());
+
+#ifdef PETBOX_FACE_GIFT
+    if (welcome_active && page == WELCOME_PAGE) {
+        if (welcome_step == WELCOME_PRACTICE && action == TOUCH_SWIPE_RIGHT)
+            target = CLOCK;
+        return;
+    }
+    if (welcome_active && page == CLOCK) {
+        if (action == TOUCH_SWIPE_LEFT) {
+            welcome_step = WELCOME_DONE;
+            target = WELCOME_PAGE;
+        }
+        return;
+    }
+#endif
 
     /* Удержание на экране утилиты открывает ее параметры. */
     if (down && touch.down && !touch.skip_click &&
@@ -1636,13 +1599,6 @@ void Ui_Touch(bool down, int x, int y)
             target = SETTINGS;
         return;
     }
-#ifdef PETBOX_FACE_GIFT
-    if (welcome_active && (page == WELCOME_PAGE || page == WelcomeSetupPage())) {
-        if (page != WELCOME_PAGE && action == TOUCH_SWIPE_RIGHT)
-            target = WELCOME_PAGE;
-        return;
-    }
-#endif
     if (action == TOUCH_SWIPE_RIGHT && (page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE || page == MESSAGE_HISTORY)) {
         target = CONNECTIONS;
         return;
@@ -1762,7 +1718,7 @@ static void Refresh(View_t *view, int64_t now)
         "Четверг", "Пятница", "Суббота" };
     static const char *const settings[SET_COUNT] = { [SET_LIGHT] = "Яркость", [SET_VOLUME] = "Громкость",
         [SET_SOUNDS] = "Звуки питомца", [SET_SENSE] = "Чувствительность", [SET_SLEEP] = "Сон через",
-        [SET_EMPTY_MV] = "Батарея 0%", [SET_FULL_MV] = "Батарея 100%", [SET_MIC_FLIP] = "Стороны звука",
+        [SET_EMPTY_MV] = "Батарея 0%", [SET_FULL_MV] = "Батарея 100%", [SET_MIC_FLIP] = "Лево и право",
         [SET_DETAIL] = "Больше деталей", [SET_DND] = "Не беспокоить", [SET_TEMPERAMENT] = "Характер" };
     static const char *const temperament[TEMPERAMENT_COUNT] = { "Спокойный", "Обычный", "Живой" };
     struct tm *date = &app->sensors.date;
@@ -1786,8 +1742,12 @@ static void Refresh(View_t *view, int64_t now)
     case CLOCK: {
         uint16_t flags = app->settings.utility_flags;
         unsigned period_ms = 1000 * clock_period_seconds[(flags & UTILITY_CLOCK_PERIOD_MASK) >> UTILITY_CLOCK_PERIOD_SHIFT];
-        bool slideshow = (flags & UTILITY_CLOCK_SLIDESHOW) != 0;
-        bool force_weather = !slideshow && (flags & UTILITY_CLOCK_WEATHER_FOCUS) != 0;
+        bool practice = false;
+#ifdef PETBOX_FACE_GIFT
+        practice = welcome_active;
+#endif
+        bool slideshow = !practice && (flags & UTILITY_CLOCK_SLIDESHOW) != 0;
+        bool force_weather = !practice && !slideshow && (flags & UTILITY_CLOCK_WEATHER_FOCUS) != 0;
         if (!touch.down)
             clock_weather_target = slideshow ? ((now - clock_slide_started_ms) / period_ms) % 2 : force_weather;
         ClockAnimation_t animation = slideshow ? ClockAnimation(flags) : CLOCK_ANIMATION_CUT;
@@ -1800,11 +1760,11 @@ static void Refresh(View_t *view, int64_t now)
             if (lv_obj_get_style_opa(clock_details[index], LV_PART_MAIN) != opacity)
                 lv_obj_set_style_opa(clock_details[index], opacity, LV_PART_MAIN);
         }
-        Visible(clock_power.object, !clock_weather_focus && Setting_Value(&app->settings, SET_DETAIL));
+        Visible(clock_power.object, !practice && !clock_weather_focus && Setting_Value(&app->settings, SET_DETAIL));
         Visible(view->value.object, !clock_weather_focus);
         Visible(view->detail.object, !clock_weather_focus);
-        Visible(lv_obj_get_parent(view->action.object), !clock_weather_focus || !app->sensors.clock_valid);
-        Visible(clock_alarm_button, !clock_weather_focus);
+        Visible(lv_obj_get_parent(view->action.object), !practice && (!clock_weather_focus || !app->sensors.clock_valid));
+        Visible(clock_alarm_button, !practice && !clock_weather_focus);
         Ui_Text(&clock_power, "%s", battery_text);
         Ui_Text(&view->value, "%s", app->sensors.clock_valid ? "" : "Время неизвестно");
         if (app->sensors.clock_valid)
@@ -1822,7 +1782,7 @@ static void Refresh(View_t *view, int64_t now)
         break;
     case TIMER: {
         static const char *const modes[TIMER_MODE_COUNT] = { "Таймер", "Секундомер", "Помодоро" };
-        Ui_Text(&view->value, "%s >", modes[timer_view]);
+        Ui_Text(&view->value, "%s", modes[timer_view]);
         bool adjust = timer_view == TIMER_COUNTDOWN ||
             (timer_view == TIMER_POMODORO && app->pomodoro.state == POMODORO_READY);
         Visible(timer_minus, adjust);
@@ -2013,7 +1973,7 @@ static void Refresh(View_t *view, int64_t now)
         if (app->sensors.battery.mode == BAT_CONNECTED)
             Ui_Text(&view->value, "%d%%", app->sensors.battery.percent);
         else
-            Ui_Text(&view->value, "%s", app->sensors.battery.mode == BAT_USB_ONLY ? "USB" : "—");
+            Ui_Text(&view->value, "%s", app->sensors.battery.mode == BAT_USB_ONLY ? "USB" : "-");
         Ui_Text(&device_version, "ПО %s", esp_app_get_description()->version);
         if (!lv_obj_has_state(view->root, LV_STATE_USER_1)) {
             Ui_Text(&view->detail, "Карта SD %s", app->audio.card ? "подключена" : "не вставлена");
@@ -2073,18 +2033,13 @@ void Ui_Update(void)
     bool ringing = app->alarms.ringing != 0;
     bool wake_finished = false; // Естественный возврат сохраняет короткий разговор
 #ifdef PETBOX_FACE_GIFT
-    if (first_name_write && app->sensors.settings_write == first_name_write) {
-        first_name_write = 0;
-        if (!app->sensors.storage_error && welcome_active) {
-            welcome_name_saved = true;
-            if (target == PET_NAME_PAGE)
-                target = WELCOME_PAGE;
-        }
+    if (welcome_close_setup && Network_Request(NETWORK_CANCEL_SETUP))
+        welcome_close_setup = false;
+    if (welcome_active && welcome_step == WELCOME_NETWORK && SetupPortal_Completed()) {
+        NetworkSetupInfo_t info;
+        if (Network_SetupInfo(&info) && !info.usb)
+            PracticeWelcome();
     }
-    if (welcome_active && welcome_step == WELCOME_VOICE && page == SPEECH_PAGE &&
-        app->speech_serial != welcome_voice_serial &&
-        (app->speech_report == SPEECH_STATUS_ANSWER || app->speech_report == SPEECH_STATUS_APPLIED))
-        welcome_voice_answered = true;
     if (welcome_active && !ringing && !app->finished && target == FACE)
         target = WELCOME_PAGE;
 #endif
@@ -2117,11 +2072,7 @@ void Ui_Update(void)
             [VOICE_VIEW_WEATHER] = WEATHER_PAGE
         };
         if (target == SPEECH_PAGE && !app->message_composing) {
-#ifdef PETBOX_FACE_GIFT
-            target = welcome_active && welcome_step == WELCOME_VOICE ? WELCOME_PAGE : voice_pages[app->voice_view];
-#else
             target = voice_pages[app->voice_view];
-#endif
             wake_finished = true;
         }
         app->voice_view = VOICE_VIEW_NONE;
@@ -2290,6 +2241,16 @@ void Ui_Update(void)
             screen_loading = false;
         next_frame = 0;
     }
+#ifdef PETBOX_FACE_GIFT
+    if (page == CLOCK) {
+        if (welcome_active && !practice_hint) {
+            practice_hint = Ui_Label(pages[CLOCK].root, 287, 224, "Смахните влево");
+            Ui_ThemeStyle(practice_hint, UI_TONE_MUTED, LV_PART_MAIN);
+        }
+        if (practice_hint)
+            Visible(practice_hint, welcome_active);
+    }
+#endif
     if (page == GAME_PLAY && !screen_loading)
         GameScreen_Update(now);
     bool show_sleep_clock = Ui_FaceVisible() && app->pet.mood == PET_SLEEP && !ringing && !app->finished &&
@@ -2324,11 +2285,9 @@ void Ui_Update(void)
     }
 #ifdef PETBOX_FACE_GIFT
     else if (page == WELCOME_PAGE) {
-        bool can_open = welcome_step == WELCOME_MUSIC ? WelcomeMusicPortal(false) :
-            welcome_step == WELCOME_VOICE ? app->audio.speech_gateway :
-            welcome_step == WELCOME_MESSAGES ? MessageService_PairState() != MESSAGE_PAIR_UNCONFIGURED :
-            WelcomeSetupPage() != WELCOME_PAGE;
-        WelcomeScreen_Show(welcome_step, WelcomeReady(), can_open);
+        NetworkSetupInfo_t info;
+        bool connected = welcome_step == WELCOME_NETWORK && Network_SetupInfo(&info) && !info.usb;
+        WelcomeScreen_Show(welcome_step, connected ? &info : NULL, now < welcome_setup_until, welcome_restart);
     }
 #endif
     else if (page == NETWORK_PAGE)

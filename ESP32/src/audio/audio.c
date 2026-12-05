@@ -19,6 +19,7 @@
 #include "network/speech_gateway.h"
 #include "app/messages.h"
 #include "app/message_archive.h"
+#include "network/service_profile.h"
 #include "message_storage.h"
 #include "message_outbox.h"
 #include "network/message_service.h"
@@ -2236,14 +2237,13 @@ static char *ReadServiceConfig(const char *path, size_t limit)
 /* Ключ устройства содержит ASCII и допускает завершающий перевод строки. */
 static char *ReadServiceKey(const char *path)
 {
-    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
     char *key = ReadServiceConfig(path, 130);
     if (!key)
         return NULL;
     size_t length = strlen(key);
     while (length && (key[length - 1] == '\r' || key[length - 1] == '\n'))
         key[--length] = 0;
-    if (length >= 32 && length <= 128 && strspn(key, alphabet) == length)
+    if (ServiceProfile_KeyValid(key))
         return key;
     heap_caps_free(key);
     return NULL;
@@ -2252,6 +2252,15 @@ static char *ReadServiceKey(const char *path)
 /* Пара и ее CA остаются на карте и не попадают в общий образ. */
 static void LoadMessageConfig(void)
 {
+    ServiceProfile_t profile;
+    if (ServiceProfile_Load(SERVICE_PROFILE_MESSAGES, &profile)) {
+        if (mkdir("/sd/PETBOX", 0777) == 0 || errno == EEXIST) {
+            if (mkdir(message_directory, 0777) == 0 || errno == EEXIST)
+                MessageService_Configure(profile.address, profile.ca);
+        }
+        ServiceProfile_Free(&profile);
+        return;
+    }
     char *config = ReadServiceConfig("/sd/PETBOX/MESSAGES/PAIR.JSON", 2048);
     if (!config)
         return;
@@ -2276,6 +2285,17 @@ static void LoadRemoteSettingsConfig(void)
 /* Адрес, сертификат и ключ голосового шлюза читаются один раз с карты владельца. */
 static void LoadSpeechConfig(void)
 {
+    ServiceProfile_t profile;
+    if (ServiceProfile_Load(SERVICE_PROFILE_VOICE, &profile)) {
+        strlcpy(speech_url, profile.address, sizeof(speech_url));
+        speech_key = profile.key;
+        speech_ca = profile.ca;
+        profile.key = NULL;
+        profile.ca = NULL;
+        ServiceProfile_Free(&profile);
+        state.speech_gateway = true;
+        return;
+    }
     FILE *config = fopen("/sd/VOICE.URL", "rb");
     if (!config)
         return;
@@ -2300,6 +2320,14 @@ static void LoadSpeechConfig(void)
 /* Одноразово читает адрес и отдельный секрет устройства с карты. */
 static void LoadHostedMusicConfig(void)
 {
+    ServiceProfile_t profile;
+    if (ServiceProfile_Load(SERVICE_PROFILE_MUSIC, &profile)) {
+        state.music_service_configured = HostedMusic_Start(profile.address, profile.key, profile.ca);
+        if (state.music_service_configured)
+            profile.ca = NULL;
+        ServiceProfile_Free(&profile);
+        return;
+    }
     FILE *file = fopen("/sd/MUSIC.URL", "rb");
     if (!file)
         return;
@@ -2328,10 +2356,10 @@ static void AudioTask(void *context)
         tracks = heap_caps_calloc(MAX_TRACKS, PATH_BYTES, MALLOC_CAP_SPIRAM);
         recordings = heap_caps_calloc(1, sizeof(*recordings), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         ScanCard();
-        LoadSpeechConfig();
     }
     else
         memory = heap_caps_malloc(RAM_SECONDS * RATE * sizeof(*memory), MALLOC_CAP_SPIRAM);
+    LoadSpeechConfig();
     CopyTrackTitle(0, state.title);
     state.card_checked = true;
     PublishAudio();
@@ -2344,8 +2372,7 @@ static void AudioTask(void *context)
         vTaskDelete(NULL);
         return;
     }
-    if (state.card)
-        LoadHostedMusicConfig();
+    LoadHostedMusicConfig();
 
     unsigned ring_frame = 0;
     bool wake_ready = state.speech_gateway && WakeWord_Init(); // Модель нужна только с настроенным шлюзом

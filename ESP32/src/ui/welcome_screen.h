@@ -1,17 +1,13 @@
 #pragma once
 
 #include "lvgl.h"
+#include "network/network.h"
 
-typedef enum {
-    WELCOME_START, WELCOME_NAME, WELCOME_WIFI, WELCOME_CLOCK, WELCOME_VOICE,
-    WELCOME_MUSIC, WELCOME_MESSAGES, WELCOME_DONE
-} WelcomeStep_t;
-
+typedef enum { WELCOME_START, WELCOME_NETWORK, WELCOME_PRACTICE, WELCOME_DONE } WelcomeStep_t;
 typedef enum { WELCOME_OPEN, WELCOME_NEXT, WELCOME_SKIP } WelcomeAction_t;
 
-/* Добавляет шаг настройки с отдельными действиями продолжения и пропуска. */
+/* Экран ведет от подключения телефона к короткой практике. */
 void WelcomeScreen_Build(lv_obj_t *screen, void (*choose)(WelcomeAction_t action));
-/* Показывает текущий шаг и состояние уже сохраненных данных. */
-void WelcomeScreen_Show(WelcomeStep_t step, bool ready, bool can_open);
-/* Открывает адрес веб-плеера для сканирования телефоном. */
-void WelcomeScreen_MusicQr(const char *url);
+void WelcomeScreen_Show(WelcomeStep_t step, const NetworkSetupInfo_t *info, bool starting, bool restart);
+void WelcomeScreen_WifiQr(const NetworkSetupInfo_t *info);
+void WelcomeScreen_CloseQr(void);

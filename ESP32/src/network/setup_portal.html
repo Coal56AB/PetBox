@@ -231,6 +231,34 @@
             .setting-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
             .pet-settings { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
         }
+        .service-list { display: grid; gap: .55rem; }
+        .service-item { padding: .7rem .8rem; border: 1px solid var(--line); border-radius: 12px; }
+        .service-item summary { min-height: 28px; cursor: pointer; font-weight: 650; }
+        .service-item form { margin-top: .65rem; }
+        .service-item input, .service-item textarea { font: inherit; }
+        .service-item textarea {
+            box-sizing: border-box; display: block; width: 100%; min-height: 88px;
+            padding: .55rem .68rem; background: var(--input); color: var(--text);
+            border: 1px solid var(--line); border-radius: 10px; resize: vertical;
+        }
+        .service-item label > :is(input, textarea) { margin-top: .2rem; }
+        .service-ready { display: block; margin: .15rem 0 0 1rem; color: var(--mint); font-weight: 500; font-size: .79rem; }
+        .service-link:not([hidden]) { display: block; margin-top: .75rem; color: var(--mint); }
+        .wizard { max-width: 35rem; margin-inline: auto; }
+        .wizard header.hero, .wizard .columns, .wizard > .settings-panel,
+        .wizard > .device-state, .wizard > .attribution { display: none; }
+        .wizard .wizard-head { margin: 0 0 1.15rem; }
+        .wizard-head h1 { margin: .25rem 0 0; font-size: clamp(1.7rem, 5vw, 2.4rem); line-height: 1.13; }
+        .wizard-head p { margin: 0; color: var(--muted); font-size: .9rem; }
+        .wizard-nav:not([hidden]) {
+            position: sticky; bottom: 0; z-index: 1;
+            display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .9rem;
+            padding: .6rem 0 max(.6rem, env(safe-area-inset-bottom)); background: var(--page);
+        }
+        .wizard-nav button { flex: 1 1 6rem; padding: 0 .65rem; }
+        .wizard :is(#home-ip, #home-ip-label, #wifi-slots, #saved-place) { display: none; }
+        .wizard .pet-name-form { display: grid; }
+        .wizard #wizard-current .head { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     </style>
 </head>
 <body>
@@ -347,6 +375,55 @@
         </div>
         <p class="note" id="settings-note" role="status"></p>
     </section>
+    <section class="panel settings-panel" id="service-panel" aria-labelledby="service-title">
+        <header class="head"><h2 id="service-title">Сервисы</h2></header>
+        <div class="service-list">
+            <details class="service-item" name="petbox-services" data-service="voice">
+                <summary>Голос <span class="service-ready"></span></summary>
+                <form>
+                    <p class="note">Возьмите адрес и ключ у владельца голосового помощника.</p>
+                    <label>Адрес голосового помощника<input name="address" type="url" required maxlength="255" placeholder="https://" autocomplete="off"></label>
+                    <label>Ключ колонки<input name="key" type="password" maxlength="128" autocomplete="new-password"></label>
+                    <button class="primary" type="submit">Сохранить</button>
+                </form>
+            </details>
+            <details class="service-item" name="petbox-services" data-service="music">
+                <summary>Яндекс Музыка и VK Музыка <span class="service-ready"></span></summary>
+                <form>
+                    <p class="note">Возьмите адрес и ключ у владельца веб-плеера. Войти в аккаунт можно после сохранения.</p>
+                    <label>Адрес веб-плеера<input name="address" type="url" required maxlength="255" placeholder="https://" autocomplete="off"></label>
+                    <label>Ключ колонки<input name="key" type="password" required maxlength="128" autocomplete="new-password"></label>
+                    <button class="primary" type="submit">Сохранить</button>
+                </form>
+                <a class="service-link" id="service-music-link" hidden target="_blank" rel="noopener noreferrer">Открыть веб-плеер для входа</a>
+                <p class="note" id="service-music-help" hidden>Если страница не открывается, подключитесь к домашней сети после настройки.</p>
+            </details>
+            <details class="service-item" name="petbox-services" data-service="messages">
+                <summary>Личные сообщения <span class="service-ready"></span></summary>
+                <form>
+                    <p class="note">Попросите владельца сервера сообщений прислать приглашение для этой колонки.</p>
+                    <label>Приглашение для колонки<textarea name="address" required maxlength="2048" spellcheck="false" autocomplete="off"></textarea></label>
+                    <button class="primary" type="submit">Сохранить</button>
+                </form>
+                <p class="note">После настройки подтвердите пару на обеих колонках.</p>
+            </details>
+        </div>
+        <button type="button" class="secondary save" id="apply-services" hidden>Применить и перезапустить</button>
+        <p class="note" id="services-note" role="status"></p>
+    </section>
+    <div id="wizard-route" hidden>
+        <div class="wizard-head">
+            <p id="wizard-progress"></p>
+            <h1 id="wizard-title"></h1>
+        </div>
+        <div id="wizard-current"></div>
+        <nav class="wizard-nav" aria-label="Шаги настройки">
+            <button type="button" class="secondary" id="wizard-back">Назад</button>
+            <button type="button" class="secondary" id="wizard-skip">Пропустить</button>
+            <button type="button" class="primary" id="wizard-next">Дальше</button>
+        </nav>
+        <p class="note" id="wizard-note" role="status"></p>
+    </div>
     <details class="panel settings-panel alarm-panel">
         <summary>Будильники</summary>
         <form id="alarm">
@@ -407,6 +484,17 @@
 <script src="/theme.js"></script>
 <script>
     const element = id => document.getElementById(id);
+    const wizard = location.pathname === '/setup';
+    const services = [...document.querySelectorAll('[data-service]')];
+    const servicePanel = element('service-panel');
+    const serviceTypes = ['voice', 'music', 'messages'];
+    let wizardStep = 0;
+    let wizardDone = false;
+    let wizardSending = false;
+    let savedName = false;
+    let savedCity = false;
+    let pendingMusicPortal;
+    let serviceSending = false;
     const wifi = element('wifi');
     const wifiSlots = element('wifi-slots');
     const wifiNames = [...wifiSlots.querySelectorAll('span')];
@@ -598,7 +686,78 @@
         }
     });
 
+    function configureWizard() {
+        if (!wizard) return [];
+        const main = document.querySelector('main');
+        main.classList.add('wizard');
+        const name = document.createElement('section');
+        name.className = 'panel';
+        name.append(element('pet-name-form'), element('settings-note'));
+        const done = document.createElement('section');
+        done.className = 'panel';
+        const text = document.createElement('p');
+        text.textContent = 'Дальше колонка подскажет, как открыть музыку и другие функции.';
+        done.append(text);
+        const steps = [element('wifi').closest('section'), name, element('place').closest('section'), servicePanel, done];
+        for (const step of steps) step.hidden = true;
+        element('wizard-current').append(...steps);
+        element('wizard-route').hidden = false;
+        return steps;
+    }
+
+    function showWizard() {
+        if (!wizard) return;
+        const titles = ['Подключите Wi-Fi', 'Назовите колонку', 'Выберите город', 'Подключите сервисы', 'Всё готово'];
+        for (const [index, panel] of wizardPanels.entries()) panel.hidden = index !== wizardStep;
+        element('wizard-progress').textContent = wizardDone ? '' : (wizardStep + 1) + ' из ' + titles.length;
+        element('wizard-title').textContent = wizardDone ? 'Настройка завершена' : titles[wizardStep];
+        element('wizard-back').hidden = wizardStep === 0;
+        const completed = [latest.online, savedName, savedCity || !!latest.place, !!latest.services?.pending ||
+            serviceTypes.some(kind => latest.services?.[kind]), true][wizardStep];
+        element('wizard-skip').hidden = completed || wizardStep === titles.length - 1;
+        element('wizard-next').hidden = !completed;
+        element('wizard-next').textContent = wizardStep === titles.length - 1 ? 'Готово' : 'Дальше';
+        element('wizard-next').disabled = wizardSending || !portalAvailable || serviceSending;
+        element('wizard-skip').disabled = wizardSending || !portalAvailable || serviceSending;
+        element('wizard-back').disabled = wizardSending || serviceSending;
+        element('wizard-next').closest('nav').hidden = wizardDone;
+    }
+
+    function moveWizard(delta) {
+        wizardStep += delta;
+        note('wizard-note', '');
+        showWizard();
+        element('wizard-title').tabIndex = -1;
+        element('wizard-title').focus();
+    }
+
+    function showServices() {
+        const state = latest.services;
+        for (const [index, row] of services.entries()) {
+            const pending = state?.pending & (1 << index);
+            row.querySelector('.service-ready').textContent = pending ? 'Сохранено' :
+                state?.[row.dataset.service] ? 'Настроено · изменить' : 'Подключить';
+            row.querySelector('button').disabled = !state || !portalAvailable || serviceSending ||
+                (row.dataset.service === 'messages' && latest.card === false);
+        }
+        const form = services[2].querySelector('form');
+        form.hidden = latest.card === false;
+        const reason = services[2].querySelector('.note');
+        reason.textContent = form.hidden ? 'Для сообщений нужна карта памяти в колонке.' :
+            'После настройки подтвердите пару на обеих колонках.';
+        const link = element('service-music-link');
+        const musicPortal = pendingMusicPortal || state?.musicPortal;
+        link.hidden = element('service-music-help').hidden = !musicPortal;
+        if (typeof musicPortal === 'string' && musicPortal.startsWith('https://')) link.href = musicPortal;
+        else link.removeAttribute('href');
+        const apply = element('apply-services');
+        apply.hidden = wizard || !state?.pending;
+        apply.disabled = !portalAvailable || serviceSending;
+    }
+
     function controls() {
+        showServices();
+        showWizard();
         const ready = portalAvailable && (latest.usb || (latest.online && latest.searchReady !== false));
         const wifiBusy = !portalAvailable || connecting || !!latest.connecting;
         element('connect').disabled = wifiSlots.disabled = wifiSsid.disabled = wifiPassword.disabled =
@@ -927,6 +1086,7 @@
         const name = petName.value;
         if (await saveSetting('petName', name)) {
             latest.petName = name;
+            savedName = true;
             nameDrafted = false;
             controls();
         }
@@ -1118,6 +1278,7 @@
             placeDrafted = false;
             showSavedPlace(latest);
             note('place-note', 'Место сохранено', 'success');
+            savedCity = true;
             results.replaceChildren();
             selected = undefined;
             save.hidden = true;
@@ -1128,6 +1289,95 @@
             controls();
         }
     });
+
+    for (const row of services) {
+        const form = row.querySelector('form');
+        const trust = document.createElement('details');
+        const heading = document.createElement('summary');
+        heading.textContent = 'Сертификат сервера';
+        const label = document.createElement('label');
+        label.textContent = 'Если его выдал владелец сервера';
+        const field = document.createElement('textarea');
+        field.name = 'ca';
+        field.maxLength = 8192;
+        field.spellcheck = false;
+        label.append(field);
+        trust.append(heading, label);
+        form.insertBefore(trust, form.querySelector('button'));
+        const feedback = document.createElement('p');
+        feedback.id = 'service-note-' + row.dataset.service;
+        feedback.className = 'note';
+        feedback.setAttribute('role', 'status');
+        form.append(feedback);
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            const kind = row.dataset.service;
+            const data = Object.fromEntries(new FormData(form));
+            data.address = data.address.trim();
+            let portal;
+            serviceSending = true;
+            controls();
+            note(feedback.id, 'Сохранение');
+            try {
+                if (kind === 'music') {
+                    const url = new URL(data.address);
+                    const resource = '/device/selection';
+                    if (!url.pathname.endsWith(resource)) url.pathname = url.pathname.replace(/\/$/, '') + resource;
+                    data.address = url.href;
+                    url.pathname = url.pathname.slice(0, -resource.length) + '/';
+                    portal = url.href;
+                }
+                await request('/api/service?' + kind,
+                    new Blob([JSON.stringify(data)], {type: 'application/octet-stream'}));
+                if (portal) pendingMusicPortal = portal;
+                form.reset();
+                note(feedback.id, 'Сервис запустится после перезапуска колонки.', 'success');
+                await readState();
+            } catch (error) {
+                note(feedback.id, error.code === 'storage' ? 'Не хватает места для сохранения профиля' : error.message, 'error');
+            } finally {
+                serviceSending = false;
+                controls();
+            }
+        });
+    }
+
+    element('apply-services').addEventListener('click', async () => {
+        serviceSending = true;
+        controls();
+        try {
+            await request('/api/setup', {action: 'restart'});
+            note('services-note', 'Колонка перезапускается', 'success');
+        } catch (error) {
+            note('services-note', error.message, 'error');
+            serviceSending = false;
+            controls();
+        }
+    });
+
+    const wizardPanels = configureWizard();
+    if (wizard) {
+        element('wizard-back').addEventListener('click', () => moveWizard(-1));
+        element('wizard-skip').addEventListener('click', () => moveWizard(1));
+        element('wizard-next').addEventListener('click', async () => {
+            if (wizardStep < wizardPanels.length - 1) {
+                moveWizard(1);
+                return;
+            }
+            wizardSending = true;
+            showWizard();
+            try {
+                await request('/api/setup', {action: 'complete'});
+                wizardDone = true;
+                note('wizard-note', 'Дальше следуйте подсказкам на экране колонки.', 'success');
+            } catch (error) {
+                note('wizard-note', 'Связь потеряна. Подключитесь к колонке и повторите.', 'error');
+            } finally {
+                wizardSending = false;
+                showWizard();
+            }
+        });
+    }
 
     controls();
     poll();

@@ -15,9 +15,12 @@
 #include "lwip/sockets.h"
 #include "mbedtls/platform_util.h"
 #include "mdns.h"
+#include "hosted_music.h"
+#include "message_service.h"
 #include "network_clock.h"
 #include "ota_update.h"
 #include "setup_captive_dns.h"
+#include "service_profile.h"
 #include "sensors/services.h"
 #include "weather_places.h"
 #include "weather_service.h"
@@ -29,10 +32,14 @@ extern const char portal_theme_js[] asm("_binary_portal_theme_js_start");
 
 static httpd_handle_t server;
 static atomic_bool visible;
+static atomic_bool completed; // Пользователь закончил браузерную настройку
+static bool browser_ready; // Первый снимок отправлен браузеру в текущем сеансе
+static atomic_uint staged_services; // Бит по ServiceProfileKind_t, профиль ждет запуска
 static esp_netif_ip_info_t local;
 static esp_netif_t *portal_transport;
 static char portal_host[NETWORK_SETUP_HOST_BYTES]; // Адрес из заголовка Host
 static bool portal_wifi, portal_mdns;
+static bool portal_welcome; // Обычный адрес ведет в мастер текущего сеанса
 
 /* Два семейства сокетов lwIP представляют тот же IPv4-адрес. */
 static bool SocketIpv4(const struct sockaddr_storage *endpoint, uint32_t *address)
@@ -109,6 +116,11 @@ static esp_err_t ShowPage(httpd_req_t *request)
 {
     if (!Allow(request))
         return ESP_FAIL;
+    if (portal_welcome && strcmp(request->uri, "/setup")) {
+        httpd_resp_set_status(request, "302 Found");
+        httpd_resp_set_hdr(request, "Location", "/setup");
+        return httpd_resp_sendstr(request, "PetBox");
+    }
     httpd_resp_set_type(request, "text/html; charset=utf-8");
     httpd_resp_set_hdr(request, "Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline'; "
         "style-src 'unsafe-inline'; connect-src 'self' https://photon.komoot.io; img-src data:; "
@@ -135,8 +147,8 @@ static esp_err_t CaptiveProbe(httpd_req_t *request)
     if (httpd_req_get_hdr_value_str(request, "Host", host, sizeof(host)) != ESP_OK ||
             !SetupCaptiveDns_IsProbeHost(host))
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, NULL);
-    char url[NETWORK_SETUP_HOST_BYTES + sizeof("http:///")]; // Локальный URL по позиции символа
-    snprintf(url, sizeof(url), "http://%s/", portal_host);
+    char url[NETWORK_SETUP_HOST_BYTES + sizeof("http:///setup")]; // Локальный URL по позиции символа
+    snprintf(url, sizeof(url), "http://%s/%s", portal_host, portal_welcome ? "setup" : "");
     httpd_resp_set_status(request, "302 Found");
     httpd_resp_set_hdr(request, "Location", url);
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
@@ -289,6 +301,19 @@ static bool AddUpdate(cJSON *root)
         (update.failure == OTA_FAILURE_NONE || cJSON_AddStringToObject(item, "failure", failures[update.failure]));
 }
 
+/* Снимок показывает готовность и отложенные изменения без ключей. */
+static bool AddServices(cJSON *root, const AudioStatus_t *audio)
+{
+    char music_portal[256]; // Адрес страницы входа по позиции байта
+    bool has_portal = HostedMusic_PortalUrl(music_portal, sizeof(music_portal));
+    cJSON *item = cJSON_AddObjectToObject(root, "services");
+    return item && cJSON_AddBoolToObject(item, "voice", audio->speech_gateway) &&
+        cJSON_AddBoolToObject(item, "music", audio->music_service_configured) &&
+        cJSON_AddBoolToObject(item, "messages", MessageService_CopyPair(NULL, NULL)) &&
+        cJSON_AddNumberToObject(item, "pending", atomic_load(&staged_services)) &&
+        (!has_portal || cJSON_AddStringToObject(item, "musicPortal", music_portal));
+}
+
 static esp_err_t ShowState(httpd_req_t *request)
 {
     if (!Allow(request))
@@ -310,7 +335,8 @@ static esp_err_t ShowState(httpd_req_t *request)
     uint32_t serial;
     bool online = network.phase == NETWORK_ONLINE;
     NetworkSetupInfo_t setup;
-    bool usb = Network_SetupInfo(&setup) && setup.usb;
+    bool setup_known = Network_SetupInfo(&setup);
+    bool usb = setup_known && setup.usb;
     cJSON *root = cJSON_CreateObject();
     bool ok = root && cJSON_AddBoolToObject(root, "online", online) &&
         cJSON_AddBoolToObject(root, "usb", usb) &&
@@ -328,11 +354,17 @@ static esp_err_t ShowState(httpd_req_t *request)
     if (ok && weather.configured)
         ok = cJSON_AddNumberToObject(root, "latitude", weather.latitude_cdeg) &&
             cJSON_AddNumberToObject(root, "longitude", weather.longitude_cdeg);
-    ok = ok && AddSettings(root) && AddMusic(root, &audio) && AddDiagnostics(root, sensors.battery_mv) && AddUpdate(root);
-    char body[1276 + 6 * AUDIO_TRACK_TITLE_BYTES + 768 + NETWORK_HOME_SLOTS * (6 * 32 + 3) + 18];
+    ok = ok && AddSettings(root) && AddMusic(root, &audio) && AddDiagnostics(root, sensors.battery_mv) &&
+        AddUpdate(root) && AddServices(root, &audio);
+    char body[1276 + 6 * AUDIO_TRACK_TITLE_BYTES + 1088 + NETWORK_HOME_SLOTS * (6 * 32 + 3) + 18];
     ok = ok && cJSON_PrintPreallocated(root, body, sizeof(body), false);
     cJSON_Delete(root);
-    return ok ? Json(request, "200 OK", body) : Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
+    if (!ok)
+        return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
+    esp_err_t sent = Json(request, "200 OK", body);
+    if (sent == ESP_OK && !browser_ready && setup_known && !usb && setup.phone_connected)
+        browser_ready = Network_Request(NETWORK_SETUP_BROWSER_READY);
+    return sent;
 }
 
 static int Hex(unsigned char byte)
@@ -430,6 +462,63 @@ static esp_err_t InvalidForm(httpd_req_t *request)
 {
     Json(request, "400 Bad Request", "{\"error\":\"form\"}");
     return ESP_FAIL;
+}
+
+/* Цель однозначно задает тип профиля, тело содержит только его собственные данные. */
+static esp_err_t SetService(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+    char query[24], type[40];
+    if (httpd_req_get_url_query_str(request, query, sizeof(query)) != ESP_OK ||
+        httpd_req_get_hdr_value_str(request, "Content-Type", type, sizeof(type)) != ESP_OK ||
+        strcmp(type, "application/octet-stream") || !request->content_len ||
+        request->content_len >= SERVICE_PROFILE_BODY_BYTES)
+        return InvalidForm(request);
+    ServiceProfileKind_t kind;
+    if (!strcmp(query, "voice"))
+        kind = SERVICE_PROFILE_VOICE;
+    else if (!strcmp(query, "music"))
+        kind = SERVICE_PROFILE_MUSIC;
+    else if (!strcmp(query, "messages"))
+        kind = SERVICE_PROFILE_MESSAGES;
+    else
+        return InvalidForm(request);
+    char *body = heap_caps_malloc(request->content_len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!body)
+        return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
+    ServiceProfileResult_t result = SERVICE_PROFILE_INVALID;
+    if (ReceiveBody(request, body) && !memchr(body, '\0', request->content_len)) {
+        body[request->content_len] = '\0';
+        result = ServiceProfile_Save(kind, body);
+    }
+    mbedtls_platform_zeroize(body, request->content_len + 1);
+    heap_caps_free(body);
+    if (result == SERVICE_PROFILE_STORAGE)
+        return Json(request, "507 Insufficient Storage", "{\"error\":\"storage\"}");
+    if (result != SERVICE_PROFILE_OK)
+        return InvalidForm(request);
+    atomic_fetch_or(&staged_services, 1u << kind);
+    return Json(request, "200 OK", "{\"saved\":true}");
+}
+
+/* Завершение мастера передается экрану, обычная страница применяет профиль перезапуском. */
+static esp_err_t FinishSetup(httpd_req_t *request)
+{
+    if (!Allow(request))
+        return ESP_FAIL;
+    char form[FORM_BYTES], action[12];
+    if (!ReceiveForm(request, form) || !Field(form, "action", action, sizeof(action)))
+        return InvalidForm(request);
+    bool finish = !strcmp(action, "complete");
+    if (!finish && (strcmp(action, "restart") || !SetupPortal_RestartNeeded()))
+        return InvalidForm(request);
+    esp_err_t reply = Json(request, "200 OK", "{\"saved\":true}");
+    if (finish)
+        atomic_store(&completed, true);
+    else if (reply == ESP_OK)
+        Network_Restart();
+    return reply;
 }
 
 static bool UnsignedValue(const char *text, uint32_t *value)
@@ -664,12 +753,15 @@ static esp_err_t SetWeather(httpd_req_t *request)
     return Json(request, "202 Accepted", body);
 }
 
-bool SetupPortal_Start(esp_netif_t *transport, NetworkSetupInfo_t *info)
+bool SetupPortal_Start(esp_netif_t *transport, NetworkSetupInfo_t *info, bool welcome)
 {
     if (server || esp_netif_get_ip_info(transport, &local) != ESP_OK || !local.ip.addr)
         return false;
+    atomic_store(&completed, false);
+    browser_ready = false;
     portal_transport = transport;
     portal_wifi = !info->usb;
+    portal_welcome = welcome;
     snprintf(portal_host, sizeof(portal_host), IPSTR, IP2STR(&local.ip));
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -682,6 +774,9 @@ bool SetupPortal_Start(esp_netif_t *transport, NetworkSetupInfo_t *info)
     config.lru_purge_enable = true;
     static const httpd_uri_t routes[] = {
         { .uri = "/", .method = HTTP_GET, .handler = ShowPage },
+        { .uri = "/setup", .method = HTTP_GET, .handler = ShowPage },
+        { .uri = "/api/service", .method = HTTP_POST, .handler = SetService },
+        { .uri = "/api/setup", .method = HTTP_POST, .handler = FinishSetup },
         { .uri = "/theme.js", .method = HTTP_GET, .handler = ShowTheme },
         { .uri = "/generate_204", .method = HTTP_GET, .handler = CaptiveProbe },
         { .uri = "/gen_204", .method = HTTP_GET, .handler = CaptiveProbe },
@@ -738,4 +833,15 @@ void SetupPortal_Stop(void)
         mdns_free();
         portal_mdns = false;
     }
+}
+
+
+bool SetupPortal_Completed(void)
+{
+    return atomic_load(&completed);
+}
+
+bool SetupPortal_RestartNeeded(void)
+{
+    return atomic_load(&staged_services) != 0;
 }

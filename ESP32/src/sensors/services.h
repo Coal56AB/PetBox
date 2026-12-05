@@ -23,7 +23,7 @@ bool Services_LoadSettings(Settings_t *settings);
 /* Сообщает о первом знакомстве в подарочной сборке после чтения NVS. */
 bool Services_WelcomePending(void);
 /* Отмечает завершение или пропуск знакомства, запись выполняет задача периферии. */
-void Services_FinishWelcome(void);
+void Services_FinishWelcome(bool restart);
 /* Готовит опрос кнопки и периферии */
 bool Services_Init(Board_t *board);
 /* Возвращает очередной распознанный жест BOOT */

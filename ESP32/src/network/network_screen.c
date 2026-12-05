@@ -28,7 +28,8 @@ static Label_t wifi_status, toggle_label, forget_label;
 static uint32_t forget_started_ms;
 static bool forget_armed;
 
-static lv_obj_t *ap_button, *usb_button, *close_button, *boot_hint;
+static lv_obj_t *ap_button, *usb_button, *close_button;
+
 static lv_obj_t *pair_button, *pair_back, *pair_retry;
 static Label_t pair_text;
 static bool pair_visible;
@@ -433,7 +434,6 @@ void NetworkSetupScreen_Build(lv_obj_t *screen)
     }
     close_button = lv_obj_get_parent(Ui_Button(screen, 180, 317, 146, "Закрыть"));
     lv_obj_add_event_cb(close_button, ClickSetup, LV_EVENT_CLICKED, NULL);
-    boot_hint = Ui_Label(screen, 265, 240, "Прошивка\nBOOT + RST");
     pair_button = lv_obj_get_parent(Ui_Button(screen, 180, 249, 218, "Код доступа"));
     lv_obj_add_event_cb(pair_button, ClickPair, LV_EVENT_CLICKED, NULL);
     lv_obj_add_flag(pair_button, LV_OBJ_FLAG_HIDDEN);
@@ -468,7 +468,6 @@ void NetworkSetupScreen_Refresh(void)
         lv_obj_add_flag(ap_button, LV_OBJ_FLAG_HIDDEN);
         if (usb_button)
             lv_obj_add_flag(usb_button, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(boot_hint, LV_OBJ_FLAG_HIDDEN);
         if (setup_closing)
             lv_obj_add_flag(close_button, LV_OBJ_FLAG_HIDDEN);
         else
@@ -513,7 +512,6 @@ void NetworkSetupScreen_Refresh(void)
         lv_obj_add_flag(ap_button, LV_OBJ_FLAG_HIDDEN);
         if (usb_button)
             lv_obj_add_flag(usb_button, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(boot_hint, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(close_button, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_y(setup_status.object, 89 - 13);
         Ui_Text(&setup_status, "Код доступа");
@@ -531,11 +529,7 @@ void NetworkSetupScreen_Refresh(void)
     lv_obj_clear_flag(ap_button, LV_OBJ_FLAG_HIDDEN);
     if (usb_button)
         lv_obj_clear_flag(usb_button, LV_OBJ_FLAG_HIDDEN);
-    if (pair != REMOTE_PAIR_DISABLED && status.phase == NETWORK_ONLINE) {
+    if (pair != REMOTE_PAIR_DISABLED && status.phase == NETWORK_ONLINE)
         lv_obj_clear_flag(pair_button, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(boot_hint, LV_OBJ_FLAG_HIDDEN);
-    }
-    else
-        lv_obj_clear_flag(boot_hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(close_button, LV_OBJ_FLAG_HIDDEN);
 }
