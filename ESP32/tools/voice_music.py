@@ -20,6 +20,7 @@ SOURCE_START = re.compile(
     r"(?:включи(?:ть)?|запусти(?:ть)?|поставь|проиграй|воспроизведи|давай послушаем|хочу послушать) "
     r"(?:мне )?(.+?)(?: пожалуйста)?"
 )
+MUSIC_LIBRARY = "MUSIC_READ_LIBRARY"
 FIND_STEPS = {"MUSIC_FIND_TRACK": "track", "MUSIC_FIND_PLAYLIST": "playlist"}
 MUSIC_ACTION_BREAK = re.compile(
     r"[,;]|\s+(?:и|затем|потом)\s+(?=(?:пожалуйста )?(?:"
@@ -66,7 +67,7 @@ TITLE_TRANSLITERATION = str.maketrans(dict(zip(
 )))
 ORDER_INTENT = re.compile(r"\b(?:повтор\w*|перемеша\w*|случайн\w*|вразнобой|по кругу|один раз)\b")
 INTENT = re.compile(
-    r"\b(?:музык\w*|трек\w*|песн\w*|мелоди\w*|композици\w*|плейлист\w*|"
+    r"\b(?:музык\w*|трек\w*|песн\w*|мелоди\w*|композици\w*|плейлист\w*|медиатек\w*|исполнител\w*|"
     r"повтор\w*|перемеша\w*|случайн\w* порядок|послушать)\b"
 )
 VOLUME_INTENT = re.compile(r"\b(?:громкост\w*|громче|погромче|тише|потише|звук)\b")
@@ -363,8 +364,10 @@ def model_instructions(background):
     )
 
 
-def model_format(background):
+def model_format(background, read_library=False):
     actions = [action for action in PLAN_ACTIONS if not background or action not in FOREGROUND_STEPS]
+    if read_library:
+        actions.append(MUSIC_LIBRARY)
     return {"type": "json_schema", "json_schema": {"name": "voice_plan", "strict": True, "schema": {
         "type": "object", "additionalProperties": False, "required": ["steps", "answer"],
         "properties": {"steps": {"type": "array", "maxItems": PLAN_MAX_STEPS, "items": {
@@ -388,7 +391,7 @@ def model_result(result):
         if not isinstance(step, dict) or step.keys() not in ({"action", "index"}, {"action", "index", "query"}):
             raise ValueError("invalid_voice_step")
         action, index = step["action"], step["index"]
-        if not isinstance(action, str) or action not in PLAN_ACTIONS or type(index) is not int:
+        if not isinstance(action, str) or action not in (*PLAN_ACTIONS, MUSIC_LIBRARY) or type(index) is not int:
             raise ValueError("invalid_voice_step")
         lower, upper = STEP_ARGUMENTS.get(action, (0, 0))
         if not lower <= index <= upper:
