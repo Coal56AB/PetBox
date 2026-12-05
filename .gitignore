@@ -9,3 +9,8 @@ sdkconfig.petbox_ota
 sdkconfig.petbox_gift
 sdkconfig.old
 __pycache__/
+.learn_data/
+History/
+Project Logs for */
+Project Outputs for */
+__Previews/
