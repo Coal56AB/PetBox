@@ -486,8 +486,6 @@
     const element = id => document.getElementById(id);
     const wizard = location.pathname === '/setup';
     const services = [...document.querySelectorAll('[data-service]')];
-    const servicePanel = element('service-panel');
-    const serviceTypes = ['voice', 'music', 'messages'];
     let wizardStep = 0;
     let wizardDone = false;
     let wizardSending = false;
@@ -698,7 +696,7 @@
         const text = document.createElement('p');
         text.textContent = 'Дальше колонка подскажет, как открыть музыку и другие функции.';
         done.append(text);
-        const steps = [element('wifi').closest('section'), name, element('place').closest('section'), servicePanel, done];
+        const steps = [element('wifi').closest('section'), name, element('place').closest('section'), done];
         for (const step of steps) step.hidden = true;
         element('wizard-current').append(...steps);
         element('wizard-route').hidden = false;
@@ -707,13 +705,12 @@
 
     function showWizard() {
         if (!wizard) return;
-        const titles = ['Подключите Wi-Fi', 'Назовите колонку', 'Выберите город', 'Подключите сервисы', 'Всё готово'];
+        const titles = ['Подключите Wi-Fi', 'Назовите колонку', 'Выберите город', 'Всё готово'];
         for (const [index, panel] of wizardPanels.entries()) panel.hidden = index !== wizardStep;
         element('wizard-progress').textContent = wizardDone ? '' : (wizardStep + 1) + ' из ' + titles.length;
         element('wizard-title').textContent = wizardDone ? 'Настройка завершена' : titles[wizardStep];
         element('wizard-back').hidden = wizardStep === 0;
-        const completed = [latest.online, savedName, savedCity || !!latest.place, !!latest.services?.pending ||
-            serviceTypes.some(kind => latest.services?.[kind]), true][wizardStep];
+        const completed = [latest.online, savedName, savedCity || !!latest.place, true][wizardStep];
         element('wizard-skip').hidden = completed || wizardStep === titles.length - 1;
         element('wizard-next').hidden = !completed;
         element('wizard-next').textContent = wizardStep === titles.length - 1 ? 'Готово' : 'Дальше';
