@@ -25,7 +25,10 @@ def artist_query_forms(query):
 
 
 def artist_search_spelling(query):
-    stem = min(artist_query_forms(normalize(query)), key=len)
+    name = normalize(query)
+    if re.fullmatch(r"[а-я]{3,} ?икс", name):
+        return name.removesuffix("икс").strip().translate(TRANSLITERATION) + " x"
+    stem = min(artist_query_forms(name), key=len)
     if len(stem) < 7 or not any(char in RUSSIAN for char in stem):
         return None
     return stem.translate(TRANSLITERATION)
@@ -33,6 +36,7 @@ def artist_search_spelling(query):
 
 def _phonetic(text):
     text = text.translate(TRANSLITERATION)
+    text = re.sub(r"^([a-z]{3,}) ?(?:iks|ics|x)$", r" x", text)
     return text.replace("ph", "f").replace("ck", "k").replace("y", "i").replace("z", "s")
 
 

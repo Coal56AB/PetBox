@@ -880,6 +880,21 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertIsNone(gateway.direct_command("можешь включить яндекс музыку", legacy))
         self.assertIsNone(command_from_model(start, legacy, "включи яндекс музыку"))
 
+    def test_music_spelling_uses_model_and_checks_catalog_before_confirmation(self):
+        context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+        self.handler.body.return_value = self.wav + context
+        token = "b" * 32
+        lookup = Mock()
+        lookup.resolve.side_effect = [None, token]
+        self.handler.server.music_lookup = lookup
+        decision = VoiceDecision((VoiceStep("MUSIC_FIND_TRACK", 0, "Asper X"),), "")
+        conversation, _, reply = self.request("включи аспер икс", "new", audio=False, answer=decision)
+        self.assertEqual(reply[0].decode(), "ANSWER Ты про Asper X?")
+        self.assertEqual([call.args for call in lookup.resolve.call_args_list], [("аспер икс",), ("Asper X",)])
+        _, _, reply = self.request("да", conversation)
+        self.assertEqual(reply[0], ("MUSIC FIND " + token).encode())
+
     def test_voice_lookup_prefers_yandex_and_keeps_followup(self):
         context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
         self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
@@ -890,7 +905,7 @@ class VoiceGatewayTest(unittest.TestCase):
         self.handler.server.music_lookup = lookup
         conversation, history, reply = self.request("включи утренний мотив", "new", audio=False)
         self.assertIsNotNone(conversation)
-        self.assertIsNone(history)
+        self.assertIsNotNone(history)
         self.assertEqual(reply[0].decode(), "ANSWER " + gateway.MUSIC_CLARIFY)
         _, history, reply = self.request("исполнитель север", conversation)
         self.assertIsNone(history)
@@ -966,7 +981,7 @@ class VoiceGatewayTest(unittest.TestCase):
                                  ("пирокинезис", gateway.MUSIC_CLARIFY_AGAIN),
                                  ("тезиса", gateway.MUSIC_NOT_FOUND)):
             conversation, history, _ = self.request(phrase, conversation, audio=False)
-            self.assertIsNone(history)
+            self.assertIsNotNone(history)
             self.assertEqual(self.handler.server.conversations.resume(conversation)[1][-1][1], expected)
         history = (("включи прикинезиса", gateway.MUSIC_CLARIFY),)
         self.assertIsNone(gateway.music_followup_query("да", history))
@@ -1018,7 +1033,7 @@ class VoiceGatewayTest(unittest.TestCase):
 
         conversation, history, reply = self.request(
             "включи плейлист поликинезиса на повторе", "new", audio=False)
-        self.assertIsNone(history)
+        self.assertIsNotNone(history)
         self.assertEqual(reply[0].decode(), "ANSWER " + gateway.PLAYLIST_CLARIFY)
         lookup.resolve.assert_called_with("поликинезиса", kind="playlist")
 

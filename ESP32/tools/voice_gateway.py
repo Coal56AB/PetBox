@@ -29,7 +29,7 @@ from message_server import (
 from voice_cloud import CloudVoice, GroqTranscription, ResponseSocket
 from voice_llm import LlmPool
 from voice_monitor import VoiceMonitor, start_monitor
-from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, FALLBACK_HINTS, MusicQuery, allows_action, command_from_model,
+from voice_music import (CONTEXT_BYTES, CONTEXT_HEADER, FALLBACK_HINTS, MusicQuery, VoiceDecision, allows_action, command_from_model,
                          compound_music_request,
                          corroborates_command, direct_command, direct_device_command, fallback_words, is_action_request,
                          is_music_request, model_format, model_instructions, model_result, music_lookup_query, normalize_device_text,
@@ -51,7 +51,7 @@ MUSIC_CONFIRM_REFERENCE = re.compile(
     r"он самый|она самая|это (?:он|она|тот самый|та самая)|именно(?: он| она)?)"
 )
 MUSIC_DECLINE = {"нет", "не он", "не она", "отмена"}
-MUSIC_FILLER = re.compile(r"(?:[аэемух]{1,6}|ну|эмм*|хм+|ой|вот|это)")
+MUSIC_FILLER = re.compile(r"(?:[аэемух]{1,6}|ну|эмм*|хм+|ой|вот|это|говорю)")
 CAPABILITY_QUESTION = re.compile(r"\b(?:что (?:ты )?(?:умеешь|можешь)|какие (?:у тебя )?возможности)\b")
 
 
@@ -154,10 +154,11 @@ def music_followup_query(text, history, suggested=False):
             re.match(r"(?:что|кто|как|зачем|почему|можно|можешь|нет|отмена|забудь|привет|спасибо)\b", text)):
         return None
     text = text.removeprefix("это ")
-    if query.kind == "playlist":
+    if text == "плейлист":
+        return None
+    if text.startswith("плейлист "):
         text = text.removeprefix("плейлист ").strip()
-        if text == "плейлист":
-            return None
+        query = MusicQuery(query.text, "playlist")
     if text.startswith("исполнитель "):
         artist = text.removeprefix("исполнитель ").strip()
         text = f"{query.text} {artist}" if artist else ""
@@ -818,7 +819,7 @@ def fit_answer(answer, maximum):
 
 
 def generate_answer(endpoint, model, text, history=(), trace=None, facts=None, catalog=None, *, cloud=None, llm=None,
-                    name="esp", plan=False, background=False):
+                    name="esp", plan=False, background=False, music_spelling=None):
     plan = plan or catalog is not None
     instructions = (
         "Ты дружелюбный голосовой питомец PetBox. Говори по-русски живо и просто. "
@@ -837,6 +838,18 @@ def generate_answer(endpoint, model, text, history=(), trace=None, facts=None, c
                          "При отсутствии поля город неизвестен. Координаты и прежние реплики не заменяют название.")
     if plan:
         instructions += model_instructions(background)
+    if music_spelling is not None:
+        instructions = (
+            "Ты восстанавливаешь написание музыкальных названий из распознанной русской речи. "
+            "Пользователь просит включить музыку. Предложи исходное написание названия, "
+            "учитывая, что распознавание может склеить слова, а буквы могут быть произнесены вслух. "
+            "Если русское «икс» звучит в конце латинского названия, проверь вариант с отдельной буквой X, даже если распознавание склеило её с предыдущим словом. Например, «диджейикс» может означать DJ X. "
+            "Каталог будет проверен отдельно. Верни JSON steps и answer. "
+            "Предложи один шаг с index 0, исправленным написанием в query и тем же видом поиска: "
+            "MUSIC_FIND_PLAYLIST для плейлиста либо MUSIC_FIND_TRACK для песни или исполнителя. "
+            "Оставь answer пустым. Если варианта нет, верни пустой steps и короткую просьбу уточнить в answer. "
+            "Данные запроса поиска: " + json.dumps(music_spelling, ensure_ascii=False)
+        )
     if catalog is not None:
         music = {"playing": catalog["playing"], "order": catalog["order"]}
         if catalog.get("source", "LOCAL") == "LOCAL":
@@ -1398,6 +1411,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
                 music_command = pending_command
             elif pending_command and confirmation in MUSIC_DECLINE:
                 music_answer = "Хорошо."
+            elif history and history[-1][1] in MUSIC_CLARIFICATIONS and music_confirmation(confirmation):
+                remembered_text, music_answer = history[-1]
             elif lookup_query is None:
                 lookup_query = music_followup_query(transcript, history, suggested=bool(pending_command))
                 if lookup_query:
@@ -1409,6 +1424,21 @@ class SpeechHandler(BaseHTTPRequestHandler):
                 command_suffix = ";MUSIC ORDER REPEAT" if repeat_playlist else ""
                 try:
                     result = resolve_music(lookup_query)
+                    if result is None:
+                        decision = self.timed("model", generate_answer, self.server.llama_endpoint,
+                                              self.server.llama_model, transcript, history[-2:],
+                                              trace=self.trace, plan=True, music_spelling=lookup_query._asdict(),
+                                              **model_options)
+                        if isinstance(decision, VoiceDecision) and len(decision.steps) == 1:
+                            action, _, title = decision.steps[0]
+                            expected = "MUSIC_FIND_PLAYLIST" if lookup_query.kind == "playlist" else "MUSIC_FIND_TRACK"
+                            if action == expected and title and normalize_device_text(title) != lookup_query.text:
+                                result = resolve_music(MusicQuery(title.strip(), lookup_query.kind))
+                                if isinstance(result, str):
+                                    self.server.conversations.remember_music_suggestion(
+                                        token, command_prefix + result + command_suffix)
+                                    music_answer = f"Ты про {title.strip()}?"
+                                    result = None
                 except RequestError as error:
                     self.trace_update(error=str(error))
                     music_answer = "Поиск музыки сейчас недоступен. Попробуй чуть позже."
@@ -1419,7 +1449,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
                         music_answer = result.question()
                     elif isinstance(result, str):
                         music_command = command_prefix + result + command_suffix
-                    else:
+                    elif music_answer is None:
                         previous = history[-1][1] if history else ""
                         if lookup_query.kind == "playlist":
                             clarify, again, missing = PLAYLIST_CLARIFY, PLAYLIST_CLARIFY_AGAIN, PLAYLIST_NOT_FOUND
