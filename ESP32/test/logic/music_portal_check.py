@@ -66,6 +66,8 @@ class Client:
         return SimpleNamespace(tracks=[SimpleNamespace(track_id="18:3", track=None)])
 
     def search(self, text, type_, page, **_):
+        if type_ == "artist":
+            return SimpleNamespace(artists=None)
         assert type_ == "track"
         if text != "Зимнее солнце" or page > 1:
             return SimpleNamespace(tracks=None)
@@ -471,6 +473,158 @@ class MusicPortalTest(unittest.TestCase):
                 self.assertNotIn("playlist", selection)
                 self.assertEqual(selection["title"], "17:3")
                 self.assertEqual(self.request(server, playlist, auth="device")[1]["selected"], 0)
+
+    def test_voice_resolves_before_device_plays_and_rejects_reuse(self):
+        resolve = "/api/yandex/resolve"
+        play = "/device/play"
+        saved = [
+            {"id": "41:3", "title": "Пепел и дым", "artist": "Асия"},
+            {"id": "42:3", "title": "Тёплый дождь", "artist": "Асия"},
+            {"id": "43:3", "title": "Снег", "artist": "Один"},
+            {"id": "44:3", "title": "Снег", "artist": "Другой"},
+        ]
+        remote = [
+            {"id": "51:7", "title": "Привет", "artist": "Похожие имена"},
+            {"id": "52:7", "title": "Ночь", "artist": "Моя группа"},
+        ]
+        with portal(self.provider) as server:
+            self.connect(server)
+            with (patch.object(self.provider, "library", return_value={"tracks": saved, "playlists": []}),
+                  patch.object(self.provider, "search", return_value={"tracks": remote}) as search,
+                  patch.object(server, "_resolve_track", return_value={
+                      "url": "https://cdn.example/track.mp3", "title": "Песня"}) as selected):
+                self.assertEqual(self.request(server, resolve, {"query": "Асия"}, auth="device")[0], 401)
+                self.assertEqual(self.request(server, resolve, {"query": 42})[0], 400)
+                self.assertEqual(self.request(server, resolve, {"query": "-"})[0], 400)
+                self.assertEqual(self.request(server, resolve, {"query": "Снег"}), (200, {"state": "ambiguous"}))
+                for query, title in (("Асия", "Пепел и дым"), ("АСИЯ - Теплый дождь", "Тёплый дождь"),
+                                     ("ТЁПЛЫЙ ДОЖДЬ «Асия»", "Тёплый дождь")):
+                    status, result = self.request(server, resolve, {"query": query})
+                    self.assertEqual(status, 200)
+                    self.assertEqual(result["state"], "ready")
+                    self.assertEqual(result["title"], title)
+                    self.assertRegex(result["ticket"], r"^[0-9a-f]{32}$")
+                search.assert_not_called()
+                self.assertEqual(self.request(server, resolve, {"query": "Превет"}), (200, {"state": "missing"}))
+                status, result = self.request(server, resolve, {"query": "Моя группа Ночь"})
+                self.assertEqual(status, 200)
+                self.assertEqual(result["state"], "ready")
+                search.assert_called_with("Моя группа Ночь", 0)
+                selected.assert_not_called()
+                self.assertEqual(self.request(server, "/device/selection", auth="device")[0], 204)
+
+                command = {"provider": "yandex", "ticket": result["ticket"]}
+                self.assertEqual(self.request(server, play, command)[0], 401)
+                status, receipt = self.request(server, play, command, auth="device")
+                self.assertEqual(status, 202)
+                self.assertIn("command", receipt)
+                self.wait_for_selection(server)
+                selected.assert_called_once_with("52:7", "yandex")
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    status, result = self.request(server, play, command, auth="device")
+                    if status != 409:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual((status, result), (404, {"error": "ticket_not_found"}))
+
+    def test_voice_artist_search_falls_back_to_first_available_exact_artist_track(self):
+        resolve = "/api/yandex/resolve"
+        artist = SimpleNamespace(id=81, name="Кино")
+        related = SimpleNamespace(id=82, name="Кино и другое")
+        same_name = SimpleNamespace(id=83, name="КИНО!")
+        unavailable, preferred, wrong_artist = self.client.tracks(["92:3", "93:3", "94:3"])
+        unavailable.artists = [artist]
+        unavailable.available = False
+        preferred.artists = [artist]
+        preferred.available = True
+        wrong_artist.artists = [related]
+        wrong_artist.available = True
+        with portal(self.provider) as server:
+            self.connect(server)
+            track_search = self.client.search
+            results = [related, artist, artist]
+
+            def search(query, *, type_, page, **options):
+                if type_ == "artist":
+                    self.assertTrue(options["nocorrect"])
+                    return SimpleNamespace(artists=SimpleNamespace(results=results))
+                if query == "Кино":
+                    namesake = self.client.tracks(["95:3", "96:3"])
+                    for item in namesake:
+                        item.title = query
+                    return SimpleNamespace(tracks=SimpleNamespace(results=namesake, per_page=20, total=2))
+                return track_search(query, type_=type_, page=page, **options)
+
+            with (patch.object(self.client, "search", side_effect=search) as find,
+                  patch.object(self.client, "artists_tracks", create=True, return_value=SimpleNamespace(
+                      tracks=[unavailable, wrong_artist, preferred])) as load):
+                status, result = self.request(server, resolve, {"query": "Кино"})
+                self.assertEqual(status, 200)
+                self.assertEqual((result["state"], result["artist"]), ("ready", "Кино"))
+                self.assertIn("ticket", result)
+                self.assertEqual(server.resolve_tickets[result["ticket"]][1], "93:3")
+                self.assertEqual([call.kwargs["type_"] for call in find.call_args_list], ["track", "artist"])
+                load.assert_called_once_with("81", page=0, page_size=20, timeout=8)
+                self.assertEqual(self.request(server, "/device/selection", auth="device")[0], 204)
+
+                results.append(same_name)
+                self.assertEqual(self.request(server, resolve, {"query": "Кино"}),
+                                 (200, {"state": "ambiguous"}))
+                self.assertEqual(load.call_count, 1)
+                results[:] = [related]
+                self.assertEqual(self.request(server, resolve, {"query": "Кино"}),
+                                 (200, {"state": "ambiguous"}))
+                self.assertEqual(load.call_count, 1)
+
+    def test_voice_artist_phonetics_suggest_ambiguous_spelling_without_playing(self):
+        resolve = "/api/yandex/resolve"
+        tracks = [{"id": "41:3", "title": "Песня", "artist": "pyrokinesis"}]
+        with portal(self.provider) as server:
+            self.connect(server)
+            with (patch.object(self.provider, "library", return_value={"tracks": tracks, "playlists": []}),
+                  patch.object(self.provider, "search", return_value={"tracks": []}) as search,
+                  patch.object(server, "_resolve_track") as play):
+                for phrase in ("пирокинезис", "пирокинезиса", "pyrokinesis"):
+                    self.assertEqual(self.request(server, resolve, {"query": phrase})[1]["state"], "ready")
+                for phrase in ("прикинезиса", "пирекине́зиса"):
+                    status, result = self.request(server, resolve, {"query": phrase})
+                    self.assertEqual(status, 200)
+                    self.assertEqual((result["state"], result["artist"]), ("suggestion", "pyrokinesis"))
+                    self.assertRegex(result["ticket"], r"^[a-f0-9]{32}$")
+                search.assert_not_called()
+                self.assertEqual(self.request(server, resolve, {"query": "тезиса"}), (200, {"state": "missing"}))
+                play.assert_not_called()
+                self.assertEqual(self.request(server, "/device/selection", auth="device")[0], 204)
+
+    def test_voice_artist_search_queries_transliterated_stem(self):
+        resolve = "/api/yandex/resolve"
+        artist = SimpleNamespace(id=81, name="pyrokinesis")
+        track = self.client.tracks(["92:3"])[0]
+        track.artists = [artist]
+        track.available = True
+        with portal(self.provider) as server:
+            self.connect(server)
+            track_search = self.client.search
+            names = [artist]
+
+            def search(query, *, type_, page, **options):
+                if type_ == "artist":
+                    results = names if query == "prikinezis" else []
+                    return SimpleNamespace(artists=SimpleNamespace(results=results))
+                return track_search(query, type_=type_, page=page, **options)
+
+            with (patch.object(self.client, "search", side_effect=search) as find,
+                  patch.object(self.client, "artists_tracks", create=True,
+                               return_value=SimpleNamespace(tracks=[track])) as load):
+                self.assertEqual(self.request(server, resolve, {"query": "прикинезиса"})[1]["state"],
+                                 "suggestion")
+                self.assertEqual([call.args[0] for call in find.call_args_list],
+                                 ["прикинезиса", "прикинезиса", "prikinezis"])
+                names.append(SimpleNamespace(id=82, name="Pyrokinesis"))
+                self.assertEqual(self.request(server, resolve, {"query": "прикинезиса"}),
+                                 (200, {"state": "ambiguous"}))
+                self.assertEqual(load.call_count, 1)
 
     def test_device_seeks_only_seekable_selection(self):
         with portal(self.provider) as server:

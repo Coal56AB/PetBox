@@ -11,6 +11,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from music_cover import cover_url
+from music_resolve import artist_match_rank, artist_search_spelling, normalize
 
 PLAYBACK_METADATA_COUNT = 256
 PLAYBACK_METADATA_SECONDS = 300
@@ -241,6 +242,43 @@ class YandexMusic:
                 self._remember_metadata(entries)
                 return {"playlists": [], "tracks": [track_metadata(item) for item in entries],
                         "next": page + 1 if more else None}
+            except self.errors:
+                raise MusicError(502, "yandex_search_failed") from None
+
+    def search_artist_track(self, query):
+        name = normalize(query)
+        with self.lock:
+            try:
+                client = self._client()
+                spelling = artist_search_spelling(query)
+                artists = {}
+                for term in (query, spelling) if spelling else (query,):
+                    result = client.search(term, nocorrect=True, type_="artist", page=0, timeout=8)
+                    found = result.artists if result is not None else None
+                    entries = (found.results or []) if found is not None else []
+                    for item in entries:
+                        if item.id is not None and item.name:
+                            rank = artist_match_rank(name, item.name)
+                            if rank is not None:
+                                key = str(item.id)
+                                artists[key] = min(rank, artists.get(key, rank))
+                    if 0 in artists.values():
+                        break
+                if not artists:
+                    return "missing", None
+                best = min(artists.values())
+                matches = [artist_id for artist_id, rank in artists.items() if rank == best]
+                if len(matches) != 1:
+                    return "ambiguous", None
+                artist_id = matches[0]
+                listing = client.artists_tracks(artist_id, page=0, page_size=20, timeout=8)
+                tracks = listing.tracks if listing is not None else []
+                track = next((item for item in tracks if item.available is not False and
+                              any(str(artist.id) == artist_id for artist in item.artists)), None)
+                if track is None:
+                    return "missing", None
+                self._remember_metadata((track,))
+                return ("ready" if best == 0 else "suggestion"), track_metadata(track)
             except self.errors:
                 raise MusicError(502, "yandex_search_failed") from None
 

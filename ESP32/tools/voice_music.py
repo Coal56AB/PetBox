@@ -179,7 +179,7 @@ def unpack_context(body, size):
 
 def parse_context(context):
     state, separator, names = context.partition(b"\n")
-    if not separator or not re.fullmatch(rb"[1-9][0-9]{0,9};[0-9]{1,2};[0-3];[01](?:;[0-2];[1357])?", state):
+    if not separator or not re.fullmatch(rb"[1-9][0-9]{0,9};[0-9]{1,2};[0-3];[01](?:;[0-2];[1357](?:;1)?)?", state):
         raise ValueError("music_context_state")
     generation, selected, order, playing, *source_state = map(int, state.split(b";"))
     names = names.split(b"\0")
@@ -189,10 +189,12 @@ def parse_context(context):
     catalog = {"generation": generation, "selected": selected, "order": ORDERS[order],
                "playing": bool(playing), "tracks": [name.decode("utf-8") for name in names]}
     if source_state:
-        origin, available = source_state
+        origin, available, *capabilities = source_state
         catalog["source"] = MUSIC_SOURCES[origin]
         catalog["available_sources"] = [source for index, source in enumerate(MUSIC_SOURCES)
                                         if available & (1 << index)]
+        if capabilities:
+            catalog["find"] = True
     return catalog
 
 
@@ -217,6 +219,26 @@ def requested_music_start(text):
             if re.fullmatch(rf"(?:{service}[ .-]*музыку|музыку (?:из |в |на )?{service})", request[1]):
                 return source
     return None
+
+
+def music_lookup_query(text):
+    normalized = normalize_device_text(text)
+    if not allows_action(normalized) or requested_music_start(normalized):
+        return None
+    if any(source != "YANDEX" for source in named_music_sources(normalized)):
+        return None
+    request = SOURCE_START.fullmatch(normalized)
+    if not request or track_number(normalized, 33) is not None:
+        return None
+    target = request[1]
+    target = re.sub(r"(?:^| )(?:из|в|на) яндекс(?:а)?[ .-]*музык(?:е|и|у|а)(?: |$)", " ", target)
+    target = re.sub(r"^(?:песню|трек|композицию|мелодию|исполнителя|группу)(?: |$)", "", target.strip())
+    if (not target or target in ("музыку", "песню", "трек", "музычку", "плеер", "проигрыватель", "звук",
+                                 "свет", "экран", "подсветку", "таймер", "будильник", "диктофон",
+                                 "что нибудь", "что-нибудь", "что то", "что-то", "радио") or
+            re.search(r"[,;]|\b(?:потом|громкост\w*|повтор\w*|следующ\w*|предыдущ\w*)\b", target)):
+        return None
+    return target if len(target) <= 120 else None
 
 
 def is_music_request(text, background):
@@ -529,7 +551,7 @@ def track_number(text, count):
     return digits.index(phrase) + 1 if phrase in digits else None
 
 
-def direct_command(text, catalog):
+def direct_command(text, catalog, *, allow_title=True):
     source = requested_music_start(text)
     if source is not None:
         return source_start_command(source, catalog)
@@ -539,11 +561,16 @@ def direct_command(text, catalog):
     order = ORDER_PHRASES.get(text)
     if order:
         return f"MUSIC ORDER {order}"
-    if catalog.get("source", "LOCAL") != "LOCAL":
+    explicit_local = named_music_sources(text) == ["LOCAL"]
+    if catalog.get("source", "LOCAL") != "LOCAL" and not explicit_local:
         return None
+    if explicit_local:
+        text = re.sub(r"(?:^| )(?:с карты|из локального списка)(?: |$)", " ", text).strip()
     position = track_number(text, len(catalog["tracks"]))
     if position is not None:
         return f"MUSIC SELECT {catalog['generation']} {position - 1}" if 1 <= position <= len(catalog["tracks"]) else None
+    if not allow_title:
+        return None
     request = TITLE_REQUEST.fullmatch(text)
     if request:
         target = normalized_title(request[1])

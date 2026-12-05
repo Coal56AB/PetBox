@@ -898,14 +898,17 @@ static SpeechStatus_t ApplyVoiceMusic(App_t *app, VoiceMusicAction_t action)
     if (app->alarms.ringing || app->audio.mode == AUDIO_RECORD || app->audio.mode == AUDIO_REPLAY ||
         app->audio.mode == AUDIO_SPEECH)
         return SPEECH_STATUS_BUSY;
-    if (action.kind == VOICE_MUSIC_START_SOURCE) {
+    if (action.kind == VOICE_MUSIC_START_SOURCE || action.kind == VOICE_MUSIC_FIND) {
+        bool found = action.kind == VOICE_MUSIC_FIND;
+        MusicOrigin_t origin = found ? MUSIC_ORIGIN_YANDEX : action.origin;
         bool connected;
-        if (action.origin != MUSIC_ORIGIN_LOCAL && (!app->audio.music_service_configured ||
-            (HostedMusic_Account(action.origin, &connected) && !connected)))
+        if (origin != MUSIC_ORIGIN_LOCAL && (!app->audio.music_service_configured ||
+            (HostedMusic_Account(origin, &connected) && !connected)))
             return SPEECH_STATUS_BUSY;
-        if (!Audio_Command(AUDIO_MUSIC_START_SOURCE, action.origin))
+        bool queued = found ? Audio_PlayFoundTrack(action.ticket) : Audio_Command(AUDIO_MUSIC_START_SOURCE, origin);
+        if (!queued)
             return SPEECH_STATUS_BUSY;
-        App_RememberMusicOrigin(app, action.origin);
+        App_RememberMusicOrigin(app, origin);
         return SPEECH_STATUS_APPLIED;
     }
     if (app->audio.music_origin != MUSIC_ORIGIN_LOCAL || action.generation != app->audio.track_generation ||

@@ -25,12 +25,13 @@ typedef struct {
     char *response; // Общий буфер ответа по позиции байта, принадлежит сетевому потоку
 } MusicSettings_t;
 
-typedef enum { HOSTED_TRACKS, HOSTED_PLAY_INDEX, HOSTED_PLAY_STEP, HOSTED_PLAY_SEEK, HOSTED_SHUFFLE } HostedMusicCommandKind_t;
+typedef enum { HOSTED_TRACKS, HOSTED_PLAY_INDEX, HOSTED_PLAY_STEP, HOSTED_PLAY_SEEK, HOSTED_SHUFFLE, HOSTED_PLAY_FOUND } HostedMusicCommandKind_t;
 typedef struct {
     HostedMusicCommandKind_t kind; // Запрос страницы или выбор композиции
     int64_t number; // Номер строки или трека, шаг смены либо позиция в секундах
     unsigned playlist; // Ноль для избранного либо номер плейлиста от 1
     MusicOrigin_t origin; // Источник при отправке запроса
+    char found[MUSIC_TICKET_BYTES]; // Разрешение запуска найденного трека по позиции байта
 } HostedMusicCommand_t;
 typedef struct {
     AudioTrackPage_t page; // Последняя полученная страница
@@ -207,6 +208,8 @@ static bool PlayTrack(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
     int length;
     if (command.kind == HOSTED_SHUFFLE)
         length = snprintf(body, sizeof(body), "{\"shuffle\":true,\"provider\":\"%s\"}", ProviderName(command.origin));
+    else if (command.kind == HOSTED_PLAY_FOUND)
+        length = snprintf(body, sizeof(body), "{\"provider\":\"yandex\",\"ticket\":\"%s\"}", command.found);
     else if (command.playlist)
         length = snprintf(body, sizeof(body), "{\"%s\":%" PRId64 ",\"provider\":\"%s\",\"playlist\":%u}",
             field, command.number, ProviderName(command.origin), command.playlist);
@@ -436,20 +439,20 @@ bool HostedMusic_CopyCover(uint64_t revision, void *pixels)
     return ready;
 }
 
-static bool SendCommand(HostedMusicCommandKind_t kind, int64_t number, unsigned playlist)
+static bool SendCommand(HostedMusicCommand_t command)
 {
-    MusicOrigin_t origin = atomic_load(&selected_origin);
-    if (!atomic_load(&active_settings) || !commands || origin == MUSIC_ORIGIN_LOCAL)
+    command.origin = atomic_load(&selected_origin);
+    if (!atomic_load(&active_settings) || !commands || command.origin == MUSIC_ORIGIN_LOCAL ||
+        (command.kind == HOSTED_PLAY_FOUND && command.origin != MUSIC_ORIGIN_YANDEX))
         return false;
-    if (kind != HOSTED_TRACKS) {
+    if (command.kind != HOSTED_TRACKS) {
         unsigned previous = atomic_load(&status_snapshot);
         if (previous == HOSTED_MUSIC_PENDING ||
             !atomic_compare_exchange_strong(&status_snapshot, &previous, HOSTED_MUSIC_PENDING))
             return false;
     }
-    HostedMusicCommand_t command = { .kind = kind, .number = number, .playlist = playlist, .origin = origin };
     if (xQueueSend(commands, &command, 0) != pdTRUE) {
-        if (kind != HOSTED_TRACKS)
+        if (command.kind != HOSTED_TRACKS)
             atomic_store(&status_snapshot, HOSTED_MUSIC_FAILED);
         return false;
     }
@@ -460,28 +463,38 @@ static bool SendCommand(HostedMusicCommandKind_t kind, int64_t number, unsigned 
 bool HostedMusic_RequestTracks(unsigned first, unsigned playlist)
 {
     return first >= 1 && first <= HOSTED_MUSIC_TRACK_LIMIT && atomic_load(&active_settings) && tracks &&
-        playlist <= HOSTED_MUSIC_PLAYLISTS && SendCommand(HOSTED_TRACKS, first, playlist);
+        playlist <= HOSTED_MUSIC_PLAYLISTS && SendCommand((HostedMusicCommand_t){ .kind = HOSTED_TRACKS, .number = first, .playlist = playlist });
 }
 
 bool HostedMusic_PlayIndex(unsigned index, unsigned playlist)
 {
     return index >= 1 && index <= HOSTED_MUSIC_TRACK_LIMIT && playlist <= HOSTED_MUSIC_TRACK_LIMIT &&
-        SendCommand(HOSTED_PLAY_INDEX, index, playlist);
+        SendCommand((HostedMusicCommand_t){ .kind = HOSTED_PLAY_INDEX, .number = index, .playlist = playlist });
+}
+
+bool HostedMusic_PlayFound(const char *ticket)
+{
+    size_t length = strspn(ticket, "0123456789abcdef");
+    if (length != MUSIC_TICKET_BYTES - 1 || ticket[length])
+        return false;
+    HostedMusicCommand_t command = { .kind = HOSTED_PLAY_FOUND };
+    memcpy(command.found, ticket, sizeof(command.found));
+    return SendCommand(command);
 }
 
 bool HostedMusic_Step(int step)
 {
-    return step >= -1 && step <= 1 && SendCommand(HOSTED_PLAY_STEP, step, 0);
+    return step >= -1 && step <= 1 && SendCommand((HostedMusicCommand_t){ .kind = HOSTED_PLAY_STEP, .number = step });
 }
 
 bool HostedMusic_Seek(uint32_t seconds)
 {
-    return SendCommand(HOSTED_PLAY_SEEK, seconds, 0);
+    return SendCommand((HostedMusicCommand_t){ .kind = HOSTED_PLAY_SEEK, .number = seconds });
 }
 
 bool HostedMusic_Shuffle(void)
 {
-    return SendCommand(HOSTED_SHUFFLE, 0, 0);
+    return SendCommand((HostedMusicCommand_t){ .kind = HOSTED_SHUFFLE });
 }
 
 bool HostedMusic_CopyTracks(AudioTrackPage_t *page, unsigned *selected, unsigned playlist)

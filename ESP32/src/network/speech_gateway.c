@@ -367,7 +367,7 @@ static size_t PackCatalog(AudioMusicCatalog_t *catalog, char *wire, size_t capac
         if (HostedMusic_Account(origin, &connected) && connected)
             available |= 1u << origin;
     }
-    int header = snprintf(wire, capacity, "%" PRIu32 ";%u;%u;%u;%u;%u\n",
+    int header = snprintf(wire, capacity, "%" PRIu32 ";%u;%u;%u;%u;%u;1\n",
         catalog->generation, catalog->selected, (unsigned)catalog->order, (unsigned)catalog->playing,
         (unsigned)catalog->origin, available);
     if (header < 0 || (size_t)header >= capacity)

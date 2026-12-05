@@ -35,6 +35,7 @@ bool HostedMusic_CopyCover(uint64_t revision, void *pixels);
 /* Ноль обозначает избранное, HOSTED_MUSIC_PLAYLISTS обозначает каталог плейлистов. */
 bool HostedMusic_RequestTracks(unsigned first, unsigned playlist);
 bool HostedMusic_PlayIndex(unsigned index, unsigned playlist);
+bool HostedMusic_PlayFound(const char *ticket);
 bool HostedMusic_Step(int step);
 bool HostedMusic_Seek(uint32_t seconds);
 bool HostedMusic_Shuffle(void);

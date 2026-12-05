@@ -70,7 +70,10 @@ typedef struct {
     uint32_t track_generation; // Поколение списка для голосового выбора композиции
     uint32_t wake_request;    // Номер потенциальной потоковой отправки
     uint32_t message_attempt; // Номер попытки проигрывания вложения
-    char message_audio[MESSAGE_ID_BYTES]; // ID вложения по позиции байта
+    union {
+        char message_audio[MESSAGE_ID_BYTES]; // ID вложения по позиции байта
+        char music_ticket[MUSIC_TICKET_BYTES]; // Разрешение поиска по позиции байта
+    };
     char message_id[MESSAGE_ID_BYTES]; // ID сообщения по позиции байта
 } Request_t;
 
@@ -1562,6 +1565,12 @@ static void Command(Request_t request)
                 ToggleMusic();
         }
         return;
+    case AUDIO_MUSIC_FIND:
+        if (!PlaybackBlocked()) {
+            SelectMusicOrigin(MUSIC_ORIGIN_YANDEX);
+            HostedMusic_PlayFound(request.music_ticket);
+        }
+        return;
     case AUDIO_SPEECH_START:
     case AUDIO_SPEECH_WAKE:
         StartSpeech(request.command == AUDIO_SPEECH_WAKE, request.command == AUDIO_SPEECH_WAKE && request.value);
@@ -2907,6 +2916,13 @@ bool Audio_MusicCatalog(AudioMusicCatalog_t *catalog)
         *catalog = *music_catalog;
     xSemaphoreGive(music_catalog_lock);
     return ready;
+}
+
+bool Audio_PlayFoundTrack(const char *ticket)
+{
+    Request_t request = { .command = AUDIO_MUSIC_FIND };
+    strlcpy(request.music_ticket, ticket, sizeof(request.music_ticket));
+    return requests && xQueueSend(requests, &request, 0) == pdTRUE;
 }
 
 bool Audio_PlayTrack(uint32_t generation, unsigned index)

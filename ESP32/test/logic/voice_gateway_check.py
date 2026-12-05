@@ -13,7 +13,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import quote
 import wave
 
@@ -803,6 +803,7 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertIsNone(gateway.direct_command("включи вк музыку", catalog))
         self.assertIsNone(gateway.direct_command("у тебя есть яндекс музыка", catalog))
         self.assertIsNone(gateway.direct_command("включи первый трек", catalog))
+        self.assertEqual(gateway.direct_command("включи первый трек с карты", catalog), "MUSIC SELECT 23 0")
         start = VoiceDecision((VoiceStep("MUSIC_START_YANDEX", 0),), "")
         play = VoiceDecision((VoiceStep("MUSIC_PLAY", 0),), "")
         select = VoiceDecision((VoiceStep("SELECT", 0),), "")
@@ -814,6 +815,141 @@ class VoiceGatewayTest(unittest.TestCase):
         legacy = gateway.parse_context("23;0;0;0\nУтренний мотив\0".encode())
         self.assertIsNone(gateway.direct_command("можешь включить яндекс музыку", legacy))
         self.assertIsNone(command_from_model(start, legacy, "включи яндекс музыку"))
+
+    def test_voice_lookup_prefers_yandex_and_keeps_followup(self):
+        context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+        self.handler.body.return_value = self.wav + context
+        token = "a" * 32
+        lookup = Mock()
+        lookup.resolve.side_effect = [None, token]
+        self.handler.server.music_lookup = lookup
+        conversation, history, reply = self.request("включи утренний мотив", "new", audio=False)
+        self.assertIsNotNone(conversation)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0].decode(), "ANSWER " + gateway.MUSIC_CLARIFY)
+        _, history, reply = self.request("исполнитель север", conversation)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0], ("MUSIC FIND " + token).encode())
+        self.assertEqual([call.args for call in lookup.resolve.call_args_list],
+                         [("утренний мотив",), ("утренний мотив север",)])
+
+    def test_voice_lookup_accepts_replacement_title_after_clarification(self):
+        context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+        self.handler.body.return_value = self.wav + context
+        token = "b" * 32
+        lookup = Mock()
+        lookup.resolve.side_effect = [None, token]
+        self.handler.server.music_lookup = lookup
+        conversation, _, _ = self.request("включи перикинезиса", "new", audio=False)
+        _, _, reply = self.request("Кино", conversation)
+        self.assertEqual(reply[0], ("MUSIC FIND " + token).encode())
+        self.assertEqual([call.args for call in lookup.resolve.call_args_list],
+                         [("перикинезиса",), ("кино",)])
+
+    def test_voice_lookup_suggests_artist_and_confirms_once(self):
+        context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+        self.handler.body.return_value = self.wav + context
+        token = "b" * 32
+        lookup = Mock()
+        lookup.resolve.return_value = gateway.MusicSuggestion("pyrokinesis", "Название", token)
+        self.handler.server.music_lookup = lookup
+        conversation, history, reply = self.request("включи прикинезиса", "new", audio=False)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0].decode(), "ANSWER Ты про pyrokinesis?")
+        _, history, reply = self.request("да", conversation)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0], ("MUSIC FIND " + token).encode())
+        _, _, reply = self.request("ага", conversation, audio=False)
+        self.assertFalse(reply[0].startswith(b"MUSIC FIND "))
+        self.assertNotIn(token.encode(), reply[0])
+        lookup.resolve.assert_called_once_with("прикинезиса")
+
+    def test_voice_lookup_decline_replacement_and_expired_confirmation(self):
+        context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+        self.handler.body.return_value = self.wav + context
+        token = "b" * 32
+        lookup = Mock()
+        lookup.resolve.return_value = gateway.MusicSuggestion("pyrokinesis", "Название", token)
+        self.handler.server.music_lookup = lookup
+        conversation, _, _ = self.request("включи прикинезиса", "new", audio=False)
+        _, _, reply = self.request("нет", conversation, audio=False)
+        self.assertEqual(reply[0].decode(), "ANSWER Хорошо.")
+        conversation, _, _ = self.request("включи прикинезиса", conversation, audio=False)
+        lookup.resolve.return_value = "c" * 32
+        _, _, reply = self.request("Кино", conversation)
+        self.assertEqual(reply[0], ("MUSIC FIND " + "c" * 32).encode())
+        self.assertEqual(lookup.resolve.call_args.args, ("кино",))
+        self.handler.server.conversations.music_suggestions[conversation] = (0, token)
+        _, _, reply = self.request("верно", conversation, audio=False)
+        self.assertFalse(reply[0].startswith(b"MUSIC FIND "))
+
+    def test_voice_lookup_stops_repeating_missing_song_question(self):
+        context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+        self.handler.body.return_value = self.wav + context
+        self.handler.server.music_lookup = Mock()
+        self.handler.server.music_lookup.resolve.return_value = None
+        conversation = "new"
+        for phrase, expected in (("включи прикинезиса", gateway.MUSIC_CLARIFY),
+                                 ("пирокинезис", gateway.MUSIC_CLARIFY_AGAIN),
+                                 ("тезиса", gateway.MUSIC_NOT_FOUND)):
+            conversation, history, _ = self.request(phrase, conversation, audio=False)
+            self.assertIsNone(history)
+            self.assertEqual(self.handler.server.conversations.resume(conversation)[1][-1][1], expected)
+
+    def test_voice_lookup_ignores_background_and_old_catalog(self):
+        lookup = Mock()
+        self.handler.server.music_lookup = lookup
+        self.music_context()
+        self.assertEqual(self.request("включи северный ветер")[2][0], b"MUSIC SELECT 23 1")
+        context = "23;0;0;1;1;3;1\nУтренний мотив\0".encode()
+        self.handler.headers.replace_header(gateway.CONTEXT_HEADER, str(len(context)))
+        self.handler.body.return_value = self.wav + context
+        self.handler.headers[gateway.VOICE_MODE_HEADER] = "music"
+        self.request("включи утренний мотив", answer=VoiceDecision((), "Какую песню?"))
+        lookup.resolve.assert_not_called()
+
+    def test_capability_question_gets_music_facts(self):
+        context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+        self.handler.body.return_value = self.wav + context
+        self.handler.server.music_lookup = Mock()
+        with patch.object(gateway, "recognize", return_value="что ты умеешь"), \
+                patch.object(gateway, "generate_answer", return_value=VoiceDecision((), "Ответ")) as model, \
+                patch.object(gateway, "synthesize", return_value=(self.wav, 10)):
+            self.handler.speech()
+        self.assertTrue(model.call_args.kwargs["catalog"]["find"])
+        self.assertEqual(model.call_args.kwargs["catalog"]["available_sources"], ["LOCAL", "YANDEX"])
+        self.handler.server.music_lookup.resolve.assert_not_called()
+
+    def test_music_lookup_validates_ready_ticket(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "music.json").write_text(json.dumps({"owner": "secret-" + "x" * 32}), encoding="utf-8")
+            lookup = gateway.MusicLookup({"url": "https://127.0.0.1:9444/api/yandex/resolve",
+                                          "credentials_file": "music.json"}, path)
+        lookup.opener = MagicMock()
+        response = lookup.opener.open.return_value.__enter__.return_value
+        token = "f" * 32
+        response.read.return_value = json.dumps({"state": "ready", "ticket": token}).encode()
+        self.assertEqual(lookup.resolve("тест"), token)
+        request = lookup.opener.open.call_args.args[0]
+        self.assertTrue(request.get_header("Authorization").startswith("Basic "))
+        self.assertEqual(json.loads(request.data), {"query": "тест"})
+        response.read.return_value = b'{"state":"ready","ticket":"not-a-ticket"}'
+        with self.assertRaises(gateway.RequestError):
+            lookup.resolve("тест")
+        response.read.return_value = json.dumps({"state": "suggestion", "artist": "pyrokinesis",
+                                                 "title": "Песня", "ticket": token}).encode()
+        self.assertEqual(lookup.resolve("тест"), gateway.MusicSuggestion("pyrokinesis", "Песня", token))
+        response.read.return_value = json.dumps({"state": "suggestion", "artist": "Имя\nДругое",
+                                                 "title": "Песня", "ticket": token}).encode()
+        with self.assertRaises(gateway.RequestError):
+            lookup.resolve("тест")
 
     def test_music_catalog_selects_generation_and_index(self):
         self.music_context()
