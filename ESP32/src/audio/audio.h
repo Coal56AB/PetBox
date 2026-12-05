@@ -23,8 +23,8 @@ typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUD
     AUDIO_SPEECH_START, AUDIO_SPEECH_WAKE, AUDIO_SPEECH_CANCEL, AUDIO_SPEECH_REPLAY, AUDIO_SPEECH_SEND, AUDIO_SPEECH_REPLY,
     AUDIO_PERSONAL_TOGGLE, AUDIO_PERSONAL_STOP, AUDIO_MESSAGE_PLAY, AUDIO_MESSAGE_STOP, AUDIO_MESSAGE_DRAFT,
     AUDIO_MESSAGE_EVENT, AUDIO_DIALOGUE_PURR, AUDIO_TRACK_PLAY, AUDIO_MUSIC_ORDER_SET, AUDIO_MUSIC_SOURCE,
+    AUDIO_MUSIC_SHUFFLE_TOGGLE, AUDIO_MUSIC_REPEAT_NEXT,
     AUDIO_MUSIC_PLAY, AUDIO_MUSIC_PAUSE } AudioCommand_t;
-typedef enum { MUSIC_ORIGIN_LOCAL, MUSIC_ORIGIN_SERVICE } MusicOrigin_t;
 
 typedef enum {
     AUDIO_MESSAGE_IDLE, AUDIO_MESSAGE_PLAYING, AUDIO_MESSAGE_FINISHED, AUDIO_MESSAGE_INTERRUPTED, AUDIO_MESSAGE_ERROR
@@ -101,6 +101,7 @@ typedef struct {
     bool card;                // Файловая система SD доступна
     bool card_checked;        // Проверка microSD завершена
     bool saved;               // Последняя запись доступна
+    int64_t music_beat_ms; // Расчетный выход удара на динамик, мс
     uint32_t music_elapsed_s; // Позиция композиции, секунды
     uint32_t music_duration_s; // Длительность композиции, секунды, ноль если неизвестна
     bool music_paused;        // Позиция выбранной композиции сохранена
@@ -111,6 +112,7 @@ typedef struct {
     bool music_service_configured; // Запущен клиент веб-плеера
     uint64_t music_cover_revision; // Номер команды с обложкой либо ноль
     bool music_service_selected; // Есть доступный выбор веб-плеера
+    bool music_shuffle;       // Случайный порядок треков
     PlayOrder_t play_order;   // Порядок автоматического воспроизведения
     unsigned track_number;    // Порядковый номер композиции выбранного источника
     unsigned track_total;     // Число доступных композиций выбранного источника

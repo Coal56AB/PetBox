@@ -134,7 +134,16 @@ void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms, unsigned level)
     case PET_LISTEN: eye = 30; tilt = 5; smile = 3; break;
     case PET_TALK: mouth = 12 + 6 * sinf(t * 17); break;
     case PET_LOUD: width = 24; eye = 14; tilt = -12; mouth = 17; lift = 5 * sinf(beat * 24); break;
-    case PET_DANCE: lift = sinf(beat * 9) * (6 + level * 0.16f); smile = 15; break;
+    case PET_DANCE: {
+        /* Подъем начинается с ударом и уступает следующему движению за 200 мс. */
+        int64_t elapsed = now_ms - pet->music_beat_ms;
+        if (pet->music_beat_ms && elapsed >= 0 && elapsed < 200) {
+            float pulse = elapsed < 40 ? elapsed / 40.0f : (200 - elapsed) / 160.0f;
+            lift = -(14 + 0.1f * fminf(level, 30)) * pulse;
+        }
+        smile = 15;
+        break;
+    }
     default: break;
     }
     /* Короткий моргательный цикл не требует отдельного таймера */
@@ -149,7 +158,10 @@ void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms, unsigned level)
     face->smile += (smile - face->smile) * mix;
     face->tilt += (tilt - face->tilt) * mix;
     face->blush += (blush - face->blush) * mix;
-    face->lift += (lift + 2.5f * sinf(t * 1.8f) - face->lift) * mix;
+    if (pet->mood == PET_DANCE)
+        face->lift = lift;
+    else
+        face->lift += (lift + 2.5f * sinf(t * 1.8f) - face->lift) * mix;
     face->x += (pet->gaze_x - face->x) * mix;
     face->y += (pet->gaze_y - face->y) * mix;
 }

@@ -4,6 +4,7 @@
 #include "id3.h"
 #include "mp3_source.h"
 #include "radio_playback.h"
+#include "music_beat.h"
 #include "network/hosted_music.h"
 #include "speech_segment.h"
 #if defined(PETBOX_FACE_GIFT) && defined(PETBOX_MUSIC_VOICE)
@@ -101,6 +102,7 @@ static AudioMusicCatalog_t *music_catalog; // Названия и состоян
 static uint32_t track_generation = 1; // Поколение списка в текущем сеансе
 static Codec_t codec;
 static AudioStatus_t state;
+static MusicBeat_t music_beat; // Детектор ударов текущей композиции
 static bool hosted_resume_pending; // Команда пуска ждет обновленного адреса
 static HostedMusicSelection_t hosted_selection; // Последний выбор веб-плеера в текущем сеансе
 static int volume, sensitivity;
@@ -332,6 +334,8 @@ static void ReleaseMusicSource(MusicSource_t *source)
 /* Закрывает поток и публикует только целый файл с верным заголовком */
 static void Stop(void)
 {
+    music_beat = (MusicBeat_t){0};
+    state.music_beat_ms = 0;
     if (streaming_speech) {
         SpeechGateway_Cancel(streaming_speech);
         streaming_speech = 0;
@@ -1086,7 +1090,7 @@ static void StartSelectedMusic(void)
         state.error = !StartTrack(tracks[selected - 1]);
     else
         StartTone(SOUND_MELODY);
-    if (!state.error && !music.radio && state.play_order == PLAY_ORDER_SHUFFLE)
+    if (!state.error && !music.radio && state.music_shuffle)
         shuffled_tracks |= UINT64_C(1) << selected;
 }
 
@@ -1145,7 +1149,7 @@ static void ToggleMusic(void)
         state.mode = AUDIO_MUSIC;
         paused_music = (MusicPause_t){0};
     }
-    else if (state.music_origin == MUSIC_ORIGIN_SERVICE)
+    else if (state.music_origin != MUSIC_ORIGIN_LOCAL)
         StartHostedSelection();
     else
         StartSelectedMusic();
@@ -1172,10 +1176,13 @@ static void StopMusic(void)
 /* Выбор источника сбрасывает позицию прежнего трека и оставляет новое воспроизведение на усмотрение владельца. */
 static void SelectMusicOrigin(MusicOrigin_t origin)
 {
-    if ((origin != MUSIC_ORIGIN_LOCAL && origin != MUSIC_ORIGIN_SERVICE) || state.music_origin == origin)
+    if ((unsigned)origin >= MUSIC_ORIGIN_COUNT || state.music_origin == origin)
         return;
     StopMusic();
     state.music_origin = origin;
+    HostedMusic_SetOrigin(origin);
+    if (origin != hosted_selection.origin)
+        hosted_selection = (HostedMusicSelection_t){0};
     if (origin == MUSIC_ORIGIN_LOCAL)
         CopyTrackTitle(selected, state.title);
     else
@@ -1185,16 +1192,19 @@ static void SelectMusicOrigin(MusicOrigin_t origin)
 /* Сетевой выбор ждёт освобождения тракта и открывает выбранный веб-плеером трек. */
 static void PollHostedMusic(void)
 {
+    if (hosted_resume_pending && HostedMusic_Status() == HOSTED_MUSIC_FAILED)
+        hosted_resume_pending = false;
     HostedMusicSelection_t command;
     if ((!AudioIdle() && state.mode != AUDIO_MUSIC) || !HostedMusic_Take(&command) ||
         Now() - command.received_us > HOSTED_SELECTION_MAX_US)
         return;
     bool keep_idle = command.preserve_state && state.mode != AUDIO_MUSIC && !hosted_resume_pending;
-    bool paused = state.music_origin == MUSIC_ORIGIN_SERVICE && state.music_paused;
+    bool paused = state.music_origin == command.origin && state.music_paused;
     StopMusic();
     pending_held = SOUND_NONE;
     hosted_selection = command;
-    state.music_origin = MUSIC_ORIGIN_SERVICE;
+    state.music_origin = command.origin;
+    HostedMusic_SetOrigin(command.origin);
     strlcpy(state.title, hosted_selection.title, sizeof(state.title));
     if (keep_idle)
         state.music_paused = paused;
@@ -1206,7 +1216,7 @@ static void PollHostedMusic(void)
 static void SeekMusic(int seconds)
 {
     bool paused = state.music_paused;
-    if (state.music_origin == MUSIC_ORIGIN_SERVICE) {
+    if (state.music_origin != MUSIC_ORIGIN_LOCAL) {
         if (seconds && hosted_selection.seekable && (paused || state.mode == AUDIO_MUSIC)) {
             int64_t seek = (int64_t)state.music_elapsed_s + seconds; // Позиция с учетом сетевого смещения, секунды
             uint32_t limit = hosted_selection.duration_s ? hosted_selection.duration_s - 1 : UINT32_MAX;
@@ -1258,16 +1268,21 @@ static void SelectMusic(unsigned index)
     CopyTrackTitle(selected, state.title);
 }
 
+static unsigned ShuffleMusic(void);
+
 /* Переключение сохраняет режим плеера и сбрасывает позицию выбранного трека. */
 static void NavigateMusic(bool previous)
 {
-    if (state.music_origin == MUSIC_ORIGIN_SERVICE) {
+    if (state.music_origin != MUSIC_ORIGIN_LOCAL) {
         uint64_t frames = state.music_paused ? paused_music.position :
             state.mode == AUDIO_MUSIC ? position : 0;
         if (state.music_paused || state.mode == AUDIO_MUSIC)
             frames += (uint64_t)hosted_selection.position_s * RATE;
         bool restart = previous && frames > 5 * RATE;
-        HostedMusic_Step(restart ? 0 : previous ? -1 : 1);
+        if (!previous && state.music_shuffle)
+            HostedMusic_Shuffle();
+        else
+            HostedMusic_Step(restart ? 0 : previous ? -1 : 1);
         return;
     }
 
@@ -1286,6 +1301,8 @@ static void NavigateMusic(bool previous)
     bool restart = previous && frames > 5 * RATE;
     unsigned next = previous ? (selected ? selected - 1 : track_count) :
         (selected + 1) % (track_count + 1);
+    if (!previous && state.music_shuffle)
+        next = ShuffleMusic();
     if (!restart && next == selected)
         return;
 
@@ -1339,7 +1356,7 @@ static unsigned ShuffleMusic(void)
     return (unsigned)__builtin_ctzll(available);
 }
 
-/* Только штатный конец локальной композиции запускает следующий источник. */
+/* Штатный конец композиции применяет выбранный порядок воспроизведения. */
 static void FinishPlayback(bool error)
 {
     if (state.message_status == AUDIO_MESSAGE_PLAYING) {
@@ -1349,7 +1366,9 @@ static void FinishPlayback(bool error)
         }
         state.message_status = error ? AUDIO_MESSAGE_ERROR : AUDIO_MESSAGE_FINISHED;
     }
-    bool advance = !error && state.mode == AUDIO_MUSIC && !music.radio && state.play_order != PLAY_ORDER_SINGLE;
+    bool advance = !error && state.mode == AUDIO_MUSIC && state.play_order != PLAY_ORDER_SINGLE;
+    bool hosted = music.radio && state.music_origin != MUSIC_ORIGIN_LOCAL;
+    advance = advance && (!music.radio || hosted);
     bool wink = pending_wink && !error && !PlaybackBlocked() &&
         atomic_load_explicit(&pet_on_face, memory_order_relaxed) &&
         atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
@@ -1361,7 +1380,13 @@ static void FinishPlayback(bool error)
     }
     if (!advance)
         return;
-    if (state.play_order == PLAY_ORDER_SHUFFLE)
+    bool repeat_track = state.play_order == PLAY_ORDER_REPEAT;
+    if (hosted) {
+        hosted_resume_pending = state.music_shuffle && !repeat_track ?
+            HostedMusic_Shuffle() : HostedMusic_Step(repeat_track ? 0 : 1);
+        return;
+    }
+    if (state.music_shuffle && !repeat_track)
         SelectMusic(ShuffleMusic());
     else if (state.play_order == PLAY_ORDER_REPEAT_ALL)
         SelectMusic(NextLocalTrack());
@@ -1458,10 +1483,11 @@ static bool DialoguePurrAllowed(void)
 /* Графика и голос используют один порядок и один цикл случайного выбора. */
 static void SetMusicOrder(PlayOrder_t order)
 {
-    if (order == state.play_order || (unsigned)order >= PLAY_ORDER_COUNT)
+    if ((unsigned)order >= PLAY_ORDER_COUNT)
         return;
-    state.play_order = order;
-    shuffled_tracks = order == PLAY_ORDER_SHUFFLE && state.mode == AUDIO_MUSIC && !music.radio ?
+    state.music_shuffle = order == PLAY_ORDER_SHUFFLE;
+    state.play_order = state.music_shuffle ? PLAY_ORDER_REPEAT_ALL : order;
+    shuffled_tracks = state.music_shuffle && state.mode == AUDIO_MUSIC && !music.radio ?
         UINT64_C(1) << selected : 0;
 }
 
@@ -1502,7 +1528,20 @@ static void Command(Request_t request)
             SelectMusic((unsigned)request.value - 1);
         return;
     case AUDIO_MUSIC_ORDER_NEXT:
-        SetMusicOrder((state.play_order + 1) % PLAY_ORDER_COUNT);
+        SetMusicOrder(((state.music_shuffle ? PLAY_ORDER_SHUFFLE : state.play_order) + 1) % PLAY_ORDER_COUNT);
+        return;
+    case AUDIO_MUSIC_SHUFFLE_TOGGLE:
+        state.music_shuffle = !state.music_shuffle;
+        shuffled_tracks = state.music_shuffle && state.mode == AUDIO_MUSIC && !music.radio ?
+            UINT64_C(1) << selected : 0;
+        return;
+    case AUDIO_MUSIC_REPEAT_NEXT:
+        if (state.play_order == PLAY_ORDER_SINGLE)
+            state.play_order = PLAY_ORDER_REPEAT_ALL;
+        else if (state.play_order == PLAY_ORDER_REPEAT_ALL)
+            state.play_order = PLAY_ORDER_REPEAT;
+        else
+            state.play_order = PLAY_ORDER_SINGLE;
         return;
     case AUDIO_MUSIC_ORDER_SET:
         SetMusicOrder(request.value);
@@ -2010,6 +2049,12 @@ static void PlayBlock(void)
     AcousticBlock_t measured = Acoustics_Measure(mono, BLOCK);
     Analyze(measured, false);
     state.error = !WritePlayback(mono, track_fade) || failed;
+    if (state.mode == AUDIO_MUSIC && !state.error &&
+        MusicBeat_Update(&music_beat, mono, count, Now() / 1000)) {
+        /* Заполненный дескриптор звучит в следующем обороте TX DMA. */
+        const unsigned lead_ms = (CODEC_DMA_WINDOW_FRAMES - BLOCK) * 1000 / RATE;
+        state.music_beat_ms = music_beat.last_ms + lead_ms;
+    }
     if (state.speech_reply || state.speech_playing || state.message_status == AUDIO_MESSAGE_PLAYING)
         state.speech_output_level = state.error ? 0 : measured.peak * volume / 32768;
     if (ended || state.error)
@@ -2110,7 +2155,7 @@ static void PublishAudio(void)
     state.giggle_sustained = volume && ((voice.pcm && voice.loop && !voice.ending && sound == SOUND_GIGGLE) ||
         (!dialogue_purr_output && Codec_OutputPending(&codec)));
     const MusicSource_t *source = state.music_paused ? &paused_music.source : &music;
-    bool service = state.music_origin == MUSIC_ORIGIN_SERVICE;
+    bool service = state.music_origin != MUSIC_ORIGIN_LOCAL;
     state.music_seekable = service ?
         hosted_selection.seekable && (state.music_paused || state.mode == AUDIO_MUSIC) :
         (paused_music.active || state.mode == AUDIO_MUSIC) &&
@@ -2128,7 +2173,7 @@ static void PublishAudio(void)
             elapsed = state.music_paused ? paused_music.position : position;
             if (!source->radio)
                 duration = state.music_paused ? paused_music.total : total;
-            else if (state.music_origin == MUSIC_ORIGIN_SERVICE)
+            else if (state.music_origin != MUSIC_ORIGIN_LOCAL)
                 duration = (uint64_t)hosted_selection.duration_s * RATE;
         }
     }

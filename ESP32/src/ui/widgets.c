@@ -231,6 +231,39 @@ void Ui_DigitalTime(lv_draw_ctx_t *ctx, int center_x, int top, unsigned first, u
     Ui_DigitalTimeScaled(ctx, center_x, top, first, second, 100);
 }
 
+/* Рисует ломаные стрелки в пределах пиктограммы. */
+static void DrawMusicMode(lv_draw_ctx_t *ctx, int x, int y, TransportGlyph_t glyph, lv_color_t color)
+{
+    static const lv_point_t shuffle[][2] = {
+        {{-10,-6},{-6,-6}}, {{-6,-6},{6,6}}, {{6,6},{10,6}},
+        {{-10,6},{-6,6}}, {{-6,6},{-2,2}}, {{2,-2},{6,-6}}, {{6,-6},{10,-6}},
+        {{7,-9},{10,-6}}, {{7,-3},{10,-6}}, {{7,3},{10,6}}, {{7,9},{10,6}}
+    }; // Отрезки перемешивания
+    static const lv_point_t repeat[][2] = {
+        {{-10,1},{-10,-6}}, {{-10,-6},{10,-6}}, {{7,-9},{10,-6}}, {{7,-3},{10,-6}},
+        {{10,-1},{10,6}}, {{10,6},{-10,6}}, {{-7,3},{-10,6}}, {{-7,9},{-10,6}}
+    }; // Отрезки повтора
+    const lv_point_t (*segments)[2] = glyph == TRANSPORT_SHUFFLE ? shuffle : repeat;
+    unsigned count = glyph == TRANSPORT_SHUFFLE ? sizeof(shuffle) / sizeof(*shuffle) :
+        sizeof(repeat) / sizeof(*repeat);
+    lv_draw_line_dsc_t pen;
+    lv_draw_line_dsc_init(&pen);
+    pen.color = color;
+    pen.width = 2;
+    pen.round_start = pen.round_end = 1;
+    for (unsigned index = 0; index < count; ++index) {
+        lv_point_t from = { x + segments[index][0].x, y + segments[index][0].y };
+        lv_point_t to = { x + segments[index][1].x, y + segments[index][1].y };
+        lv_draw_line(ctx, &pen, &from, &to);
+    }
+    if (glyph == TRANSPORT_REPEAT_ONE) {
+        lv_point_t top = { x, y - 2 }, bottom = { x, y + 2 };
+        lv_point_t flag = { x - 2, y - 1 };
+        lv_draw_line(ctx, &pen, &flag, &top);
+        lv_draw_line(ctx, &pen, &top, &bottom);
+    }
+}
+
 /* Геометрия знака независима от шрифта и размера подписи */
 static void DrawTransport(lv_event_t *event)
 {
@@ -244,7 +277,21 @@ static void DrawTransport(lv_event_t *event)
     lv_obj_t *label = lv_obj_get_child(control->button, 0);
     fill.bg_color = lv_obj_has_state(control->button, LV_STATE_DISABLED) ?
         Ui_ThemeTone(UI_TONE_LINE) : lv_obj_get_style_text_color(label, LV_PART_MAIN);
-    if (control->glyph == TRANSPORT_PLAY) {
+    if (control->glyph >= TRANSPORT_SHUFFLE) {
+        bool active = lv_obj_has_state(control->button, LV_STATE_CHECKED);
+        bool pressed = lv_obj_has_state(control->button, LV_STATE_PRESSED);
+        lv_color_t background = Ui_ThemeTone(pressed ? UI_TONE_ACTIVE : UI_TONE_SCREEN);
+        lv_color_t color = active ? Ui_ThemeTone(UI_TONE_ACCENT) :
+            lv_color_mix(Ui_ThemeTone(UI_TONE_MUTED), background, LV_OPA_50);
+        DrawMusicMode(ctx, x, y - 2, control->glyph, color);
+        if (active) {
+            fill.bg_color = color;
+            fill.radius = LV_RADIUS_CIRCLE;
+            lv_area_t dot = { x - 2, y + 11, x + 2, y + 15 };
+            lv_draw_rect(ctx, &fill, &dot);
+        }
+    }
+    else if (control->glyph == TRANSPORT_PLAY) {
         lv_point_t points[3] = {{x - 7, y - 10}, {x + 10, y}, {x - 7, y + 10}};
         lv_draw_triangle(ctx, &fill, points);
     }

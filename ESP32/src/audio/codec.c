@@ -11,8 +11,8 @@
 #include <string.h>
 
 enum { SAMPLE_RATE_HZ = 16000, FRAME_BYTES = 8, BLOCK_BYTES = CODEC_BLOCK_FRAMES * FRAME_BYTES,
-    DMA_WINDOW_FRAMES = 6 * 240, IO_TIMEOUT_MS = 60, TX_MATCHABLE = 1,
-    DMA_WINDOW_US = DMA_WINDOW_FRAMES * 1000000 / SAMPLE_RATE_HZ,
+    IO_TIMEOUT_MS = 60, TX_MATCHABLE = 1,
+    DMA_WINDOW_US = CODEC_DMA_WINDOW_FRAMES * 1000000 / SAMPLE_RATE_HZ,
     DMA_BLOCK_US = CODEC_BLOCK_FRAMES * 1000000 / SAMPLE_RATE_HZ };
 enum { ECHO_RX_SIZE = 16, ECHO_TX_SIZE = 8, ECHO_JITTER_US = 2500 };
 enum { MIC_GAIN_NORMAL_DB = 30, MIC_GAIN_MUSIC_DB = 12, MIC_GAIN_RETRY_US = 200000 };
@@ -381,7 +381,7 @@ esp_err_t Codec_Init(Codec_t *codec, i2c_master_bus_handle_t bus)
     channel.auto_clear_after_cb = true;
     /* Один вызов занимает весь дескриптор, общий запас DMA сохраняется */
     channel.dma_frame_num = CODEC_BLOCK_FRAMES;
-    channel.dma_desc_num = DMA_WINDOW_FRAMES / CODEC_BLOCK_FRAMES;
+    channel.dma_desc_num = CODEC_DMA_WINDOW_FRAMES / CODEC_BLOCK_FRAMES;
     i2s_std_config_t format = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE_HZ),
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = { .mclk = 2, .bclk = 48, .ws = 38, .dout = 47, .din = 39 } };

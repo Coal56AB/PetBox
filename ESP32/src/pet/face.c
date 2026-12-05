@@ -580,6 +580,7 @@ void Face_Draw(void)
         for (unsigned side = 0; side < 2; ++side)
             SetVisible(menu_hints[side], !speech_active);
     Pet_t face_pet = app->pet;
+    face_pet.music_beat_ms = app->audio.music_beat_ms;
     if (speech_active && face_pet.touch_expression == PET_TOUCH_NONE)
         face_pet.mood = PET_IDLE;
     Pet_Animate(&face_pet, &pose, now_ms, app->audio.level);

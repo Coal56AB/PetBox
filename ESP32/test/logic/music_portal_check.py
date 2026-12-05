@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from music_portal import MusicPortal, basic
 from music_cover import fetch_cover
 from music_vk import track_cover_url as vk_cover_url
-from music_yandex import YandexMusic
+from music_yandex import MusicError, YandexMusic
 
 
 class Client:
@@ -147,6 +147,20 @@ class MusicPortalTest(unittest.TestCase):
         self.provider.next_poll = 0
         self.assertEqual(self.request(server, "/api/yandex/status"), (200, {"state": "connected", "account": "owner-music"}))
 
+    def test_playback_metadata_reuses_loaded_catalog(self):
+        with portal(self.provider) as server:
+            self.connect(server)
+            self.provider.library(limit=1)
+            with patch.object(self.client, "tracks", wraps=self.client.tracks) as query:
+                self.assertEqual(self.provider.playback_metadata("17:3")["duration_s"], 185)
+                query.assert_not_called()
+                self.assertEqual(self.provider.playback_metadata("18:3")["duration_s"], 185)
+                query.assert_called_once_with(["18:3"], timeout=8)
+            self.provider.disconnect()
+            with self.assertRaises(MusicError) as error:
+                self.provider.playback_metadata("17:3")
+            self.assertEqual(error.exception.status, 401)
+
     def test_owner_oauth_library_queue_and_device_get(self):
         with portal(self.provider) as server:
             self.assertEqual(self.request(server, "/api/yandex/library")[0], 401)
@@ -223,7 +237,14 @@ class MusicPortalTest(unittest.TestCase):
             self.assertEqual(self.request(server, path, auth="device"), (200, image))
             self.assertEqual(self.request(server, path, auth="device"), (200, image))
             load.assert_called_once_with(source)
+            status, queued = self.request(server, "/api/yandex/play", {"id": "17:3"})
+            self.assertEqual(status, 200)
+            self.assertEqual(self.request(server, path, auth="device")[0], 404)
+            path = f"/device/cover?revision={queued['revision']}"
+            self.assertEqual(self.request(server, path, auth="device"), (200, image))
+            load.assert_called_once_with(source)
             load.return_value = None
+            self.client.cover_uri = "avatars.yandex.net/get-music-content/43/%%"
             status, queued = self.request(server, "/api/yandex/play", {"id": "18:3"})
             self.assertEqual(status, 200)
             self.assertEqual(self.request(server, path, auth="device")[0], 404)
@@ -231,6 +252,39 @@ class MusicPortalTest(unittest.TestCase):
             self.assertEqual(self.request(server, path, auth="device")[0], 404)
             self.assertEqual(self.request(server, path, auth="device")[0], 404)
             self.assertEqual(load.call_count, 2)
+
+    def test_device_cover_revision_survives_seek_until_track_changes(self):
+        source = "https://avatars.yandex.net/get-music-content/42/200x200"
+        image = b"\x00\xf8" * (96 * 96)
+        path = "/device/selection?provider=yandex"
+        with portal(self.provider) as server, patch("music_portal.fetch_cover", return_value=image) as load:
+            track = {"url": "https://cdn.example/track.mp3", "title": "Песня",
+                     "cover_url": source, "seekable": True}
+            with patch.object(server, "_resolve_track", return_value=track):
+                initial = server.select("17:3")
+            first = self.request(server, path, auth="device")[1]
+            cover = f"/device/cover?revision={initial['revision']}"
+            self.assertEqual(first["cover_revision"], initial["revision"])
+            self.assertEqual(self.request(server, cover, auth="device"), (200, image))
+
+            with patch.object(server, "_seek_track", return_value=track):
+                sought = server.select("17:3", position_s=10)
+            self.assertNotEqual(initial["revision"], sought["revision"])
+            selection = self.request(server, path, auth="device")[1]
+            self.assertEqual(selection["cover_revision"], first["cover_revision"])
+            renewed = f"/device/cover?revision={sought['revision']}"
+            self.assertEqual(self.request(server, cover, auth="device"), (200, image))
+            self.assertEqual(self.request(server, renewed, auth="device"), (200, image))
+            legacy = self.request(server, "/device/selection", auth="device")[1]
+            self.assertNotIn("cover_revision", legacy)
+            load.assert_called_once_with(source)
+
+            with patch.object(server, "_resolve_track", return_value=track):
+                switched = server.select("18:3")
+            selection = self.request(server, path, auth="device")[1]
+            self.assertEqual(selection["cover_revision"], switched["revision"])
+            self.assertEqual(self.request(server, cover, auth="device")[0], 404)
+            self.assertEqual(self.request(server, renewed, auth="device")[0], 404)
 
     def test_vk_only_uses_track_and_album_art(self):
         cdn = "https://sun9-1.vkuserphoto.ru/impg/album.jpg"
@@ -310,6 +364,113 @@ class MusicPortalTest(unittest.TestCase):
                 self.assertEqual(self.request(server, play, {"step": step}, auth="device")[0], 202)
                 self.wait_for_selection(server, browser["revision"])
                 self.assertEqual(self.request(server, tracks, auth="device")[1]["selected"], index)
+
+    def test_explicit_device_provider_and_command_status(self):
+        with portal(self.provider) as server:
+            self.connect(server)
+            self.client.preview = False
+            providers = "/device/providers"
+            play = "/device/play"
+            server.providers["vk"] = SimpleNamespace(session=None)
+            self.assertEqual(self.request(server, providers)[0], 401)
+            self.assertEqual(self.request(server, providers, auth="device"),
+                             (200, {"yandex": True, "vk": False}))
+            self.assertEqual(self.request(server, "/device/tracks?provider=vk", auth="device"),
+                             (401, {"error": "provider_login_required"}))
+            self.assertEqual(self.request(server, play, {"index": 1, "provider": "vk"}, auth="device"),
+                             (401, {"error": "provider_login_required"}))
+
+            def submit(**body):
+                status, receipt = self.request(server, play, dict(body, provider="yandex"),
+                                               auth="device")
+                self.assertEqual(status, 202)
+                return f"{play}?command={receipt['command']}"
+
+            def completion(path):
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    status, result = self.request(server, path, auth="device")
+                    self.assertEqual(status, 200)
+                    if result["state"] != "pending":
+                        return result
+                    time.sleep(0.01)
+                self.fail("device command did not complete")
+
+            command = submit(index=1)
+            self.assertEqual(self.request(server, command)[0], 401)
+            selection = self.wait_for_selection(server)
+            self.assertEqual(completion(command), {"state": "ready", "revision": selection["revision"]})
+            selected = self.request(server, "/device/selection?provider=all", auth="device")[1]
+            self.assertEqual(selected["provider"], "yandex")
+            self.assertEqual(self.request(server, "/device/selection?provider=vk", auth="device")[0], 204)
+            self.assertEqual(completion(submit(index=99)), {"state": "error", "error": "track_not_found"})
+            self.assertEqual(self.request(server, play, {"shuffle": True}, auth="device")[0], 400)
+            shuffled = completion(submit(shuffle=True))
+            self.assertEqual(shuffled["state"], "ready")
+            selection = self.wait_for_selection(server, selection["revision"])
+            self.assertEqual(shuffled["revision"], selection["revision"])
+            self.assertTrue(selection["preserve_state"])
+            self.assertEqual(self.request(server, "/device/tracks?provider=yandex", auth="device")[1]["selected"], 2)
+
+    def test_device_playlist_commands_stay_in_selected_list(self):
+        playlist = "/device/playlists?provider=yandex"
+        tracks = "/device/tracks?provider=yandex"
+        play = "/device/play"
+        listing = SimpleNamespace(tracks=[SimpleNamespace(track_id="90:3", track=None),
+                                          SimpleNamespace(track_id="91:3", track=None)])
+        with portal(self.provider) as server, patch.object(self.client, "users_playlists", return_value=listing):
+            self.connect(server)
+            self.client.preview = False
+            self.assertEqual(self.request(server, playlist)[0], 401)
+            self.assertEqual(self.request(server, playlist, auth="device"),
+                             (200, {"first": 1, "total": 1, "selected": 0, "titles": ["Моя музыка"]}))
+            self.assertEqual(self.request(server, tracks + "&playlist=0", auth="device")[0], 400)
+            self.assertEqual(self.request(server, tracks + "&playlist=2", auth="device")[0], 404)
+            self.assertEqual(self.request(server, tracks + "&playlist=1", auth="device")[1]["total"], 2)
+
+            def select(previous, **command):
+                status, receipt = self.request(server, play, dict(command, provider="yandex"), auth="device")
+                self.assertEqual(status, 202)
+                path = f"{play}?command={receipt['command']}"
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    result = self.request(server, path, auth="device")[1]
+                    if result["state"] != "pending":
+                        self.assertEqual(result["state"], "ready")
+                        break
+                    time.sleep(0.01)
+                selection = self.request(server, f"/device/selection?provider=yandex&after={previous}",
+                                         auth="device")[1]
+                self.assertEqual(selection["revision"], result["revision"])
+                return selection
+
+            with patch.object(server, "_resolve_track", side_effect=lambda *args: {
+                    "url": "https://cdn.example/track.mp3", "title": args[0], "seekable": True}):
+                selection = select(0, index=1, playlist=1)
+                self.assertEqual(selection["playlist"], 1)
+                self.assertEqual(selection["title"], "90:3")
+                self.assertEqual(self.request(server, playlist, auth="device")[1]["selected"], 1)
+                self.assertEqual(self.request(server, tracks, auth="device")[1]["selected"], 0)
+                selection = select(selection["revision"], step=1)
+                self.assertEqual(selection["title"], "91:3")
+                selection = select(selection["revision"], step=0)
+                self.assertEqual(selection["title"], "91:3")
+                with patch.object(server, "_seek_track", return_value={
+                        "url": "https://cdn.example/track.mp3", "title": "91:3", "seekable": True}):
+                    selection = select(selection["revision"], seek=10)
+                self.assertEqual(selection["playlist"], 1)
+                self.assertEqual(selection["position_s"], 10)
+                selection = select(selection["revision"], shuffle=True)
+                self.assertEqual(selection["title"], "90:3")
+                self.assertEqual(self.request(server, tracks + "&playlist=1", auth="device")[1]["selected"], 1)
+                with patch.object(server, "_catalog", return_value=[("90:3", "90:3")]):
+                    selection = select(selection["revision"], step=1)
+                    self.assertEqual(selection["title"], "90:3")
+                    self.assertEqual(selection["playlist"], 1)
+                selection = select(selection["revision"], index=1)
+                self.assertNotIn("playlist", selection)
+                self.assertEqual(selection["title"], "17:3")
+                self.assertEqual(self.request(server, playlist, auth="device")[1]["selected"], 0)
 
     def test_device_seeks_only_seekable_selection(self):
         with portal(self.provider) as server:

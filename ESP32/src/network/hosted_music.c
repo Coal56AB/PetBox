@@ -15,8 +15,8 @@
 #include "freertos/task.h"
 #include "network_https.h"
 
-enum { URL_BYTES = 256, KEY_BYTES = 129, RESPONSE_BYTES = 2048, COMMAND_BODY_BYTES = 32, COMMAND_QUEUE_SIZE = 6,
-    POLL_MS = 5000, RETRY_MS = 30000, ACTIVE_POLL_MS = 1000, ACTIVE_WAIT_MS = 90000 };
+enum { URL_BYTES = 256, KEY_BYTES = 129, RESPONSE_BYTES = 2048, COMMAND_BODY_BYTES = 96, COMMAND_QUEUE_SIZE = 6,
+    POLL_MS = 5000, RETRY_MS = 30000, ACTIVE_POLL_MS = 300, COMMAND_STATUS_MS = 1200, ACTIVE_WAIT_MS = 90000, ACCOUNTS_POLL_MS = 30000 };
 
 typedef struct {
     char url[URL_BYTES]; // Адрес управляющего HTTPS-ресурса по позиции байта
@@ -25,14 +25,18 @@ typedef struct {
     char *response; // Общий буфер ответа по позиции байта, принадлежит сетевому потоку
 } MusicSettings_t;
 
-typedef enum { HOSTED_TRACKS, HOSTED_PLAY_INDEX, HOSTED_PLAY_STEP, HOSTED_PLAY_SEEK } HostedMusicCommandKind_t;
+typedef enum { HOSTED_TRACKS, HOSTED_PLAY_INDEX, HOSTED_PLAY_STEP, HOSTED_PLAY_SEEK, HOSTED_SHUFFLE } HostedMusicCommandKind_t;
 typedef struct {
     HostedMusicCommandKind_t kind; // Запрос страницы или выбор композиции
     int64_t number; // Номер строки или трека, шаг смены либо позиция в секундах
+    unsigned playlist; // Ноль для избранного либо номер плейлиста от 1
+    MusicOrigin_t origin; // Источник при отправке запроса
 } HostedMusicCommand_t;
 typedef struct {
     AudioTrackPage_t page; // Последняя полученная страница
     unsigned selected; // Номер выбранной композиции от 1 либо ноль
+    unsigned playlist; // Плейлист либо обозначение каталога плейлистов
+    MusicOrigin_t origin; // Сервис, которому принадлежит страница
 } HostedMusicTracks_t;
 
 static QueueHandle_t selections;
@@ -42,8 +46,16 @@ static TaskHandle_t music_task; // Владелец запросов плеер�
 static _Atomic(const MusicSettings_t *) active_settings; // Опубликованный профиль на весь сеанс
 static SemaphoreHandle_t cover_lock; // Графика копирует последний полученный снимок
 static char *cover_pixels; // Пиксели RGB565 по порядку строк в PSRAM
-static uint64_t cover_revision; // Номер команды, которой принадлежит снимок
+static uint64_t cover_revision; // Версия полученной обложки
 static const char selection_path[] = "/device/selection"; // Суффикс управляющего ресурса
+static atomic_uint selected_origin; // Фильтр сетевых команд по выбранному источнику
+static atomic_uint status_snapshot; // Состояние команды для графического потока
+static atomic_uint accounts; // Биты известных состояний сверху, подключенных снизу
+
+static const char *ProviderName(MusicOrigin_t origin)
+{
+    return origin == MUSIC_ORIGIN_VK ? "vk" : origin == MUSIC_ORIGIN_YANDEX ? "yandex" : "all";
+}
 
 /* Соседние маршруты используют тот же префикс портала и те же учетные данные. */
 static size_t PortalRootLength(const MusicSettings_t *settings)
@@ -76,8 +88,15 @@ static bool ParseSelection(char *body, uint64_t *after, HostedMusicSelection_t *
         double start = cJSON_IsNumber(position) ? position->valuedouble : 0;
         selection->position_s = start >= 0 && start <= UINT32_MAX && start == (uint32_t)start ? (uint32_t)start : 0;
         selection->seekable = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "seekable"));
+        const cJSON *provider = cJSON_GetObjectItemCaseSensitive(root, "provider");
+        selection->origin = cJSON_IsString(provider) && !strcmp(provider->valuestring, "vk") ?
+            MUSIC_ORIGIN_VK : MUSIC_ORIGIN_YANDEX;
         const cJSON *cover = cJSON_GetObjectItemCaseSensitive(root, "has_cover");
-        selection->cover_revision = cJSON_IsTrue(cover) ? (uint64_t)id : 0;
+        const cJSON *cover_id = cJSON_GetObjectItemCaseSensitive(root, "cover_revision");
+        double image = cJSON_IsNumber(cover_id) ? cover_id->valuedouble : id;
+        if (!(image >= 1 && image <= id && image == (double)(uint64_t)image))
+            image = id;
+        selection->cover_revision = cJSON_IsTrue(cover) ? (uint64_t)image : 0;
         selection->preserve_state = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "preserve_state"));
         selection->received_us = esp_timer_get_time();
         *after = (uint64_t)id;
@@ -90,9 +109,9 @@ static bool ParseSelection(char *body, uint64_t *after, HostedMusicSelection_t *
 static void FetchCover(const MusicSettings_t *settings, const NetworkHttpsAuth_t *auth, uint64_t revision)
 {
     size_t root_length = PortalRootLength(settings);
-    if (!cover_lock || !revision || !root_length)
+    if (!cover_lock || !revision || !root_length || cover_revision == revision)
         return;
-    char url[URL_BYTES + 24]; // Адрес обложки с номером команды по позиции байта
+    char url[URL_BYTES + 24]; // Адрес с версией обложки по позиции байта
     int url_length = snprintf(url, sizeof(url), "%.*s/device/cover?revision=%" PRIu64,
         (int)root_length, settings->url, revision);
     if (url_length < 0 || (size_t)url_length >= sizeof(url))
@@ -148,23 +167,31 @@ static bool ParseTracks(char *body, unsigned first, HostedMusicTracks_t *result)
     return valid;
 }
 
-static void FetchTracks(const MusicSettings_t *settings, const NetworkHttpsAuth_t *auth, unsigned first)
+static void FetchTracks(const MusicSettings_t *settings, const NetworkHttpsAuth_t *auth,
+    unsigned first, MusicOrigin_t origin, unsigned playlist)
 {
     size_t root_length = PortalRootLength(settings);
     if (!root_length)
         return;
-    char url[URL_BYTES + 24]; // Адрес страницы с номером первой строки по позиции байта
+    char url[URL_BYTES + 64]; // Адрес страницы с номером первой строки и сервисом по позиции байта
     char *body = settings->response;
     size_t received;
     int status;
-    snprintf(url, sizeof(url), "%.*s/device/tracks?first=%u", (int)root_length, settings->url, first);
-    HostedMusicTracks_t result = {0};
-    if (NetworkHttps_GetAuth(url, auth, body, RESPONSE_BYTES, &received, &status) == NETWORK_HTTPS_OK &&
-        status == 200 && strlen(body) == received && ParseTracks(body, first, &result))
+    const char *route = playlist == HOSTED_MUSIC_PLAYLISTS ? "playlists" : "tracks";
+    int size = snprintf(url, sizeof(url), "%.*s/device/%s?first=%u&provider=%s",
+        (int)root_length, settings->url, route, first, ProviderName(origin));
+    if (playlist && playlist != HOSTED_MUSIC_PLAYLISTS)
+        snprintf(url + size, sizeof(url) - size, "&playlist=%u", playlist);
+    HostedMusicTracks_t result = { .origin = origin, .playlist = playlist, .page.first = first };
+    if (NetworkHttps_GetAuth(url, auth, body, RESPONSE_BYTES, &received, &status) != NETWORK_HTTPS_OK)
+        return;
+    if (status == 401 || status == 404 ||
+        (status == 200 && strlen(body) == received && ParseTracks(body, first, &result)))
         xQueueOverwrite(tracks, &result);
 }
 
-static bool PlayTrack(const MusicSettings_t *settings, const NetworkHttpsAuth_t *auth, HostedMusicCommand_t command)
+static bool PlayTrack(const MusicSettings_t *settings, const NetworkHttpsAuth_t *auth,
+    HostedMusicCommand_t command, unsigned *ticket)
 {
     size_t root_length = PortalRootLength(settings);
     if (!root_length)
@@ -177,27 +204,86 @@ static bool PlayTrack(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
     snprintf(url, sizeof(url), "%.*s/device/play", (int)root_length, settings->url);
     const char *field = command.kind == HOSTED_PLAY_INDEX ? "index" :
         command.kind == HOSTED_PLAY_STEP ? "step" : "seek";
-    int length = snprintf(body, sizeof(body), "{\"%s\":%" PRId64 "}", field, command.number);
+    int length;
+    if (command.kind == HOSTED_SHUFFLE)
+        length = snprintf(body, sizeof(body), "{\"shuffle\":true,\"provider\":\"%s\"}", ProviderName(command.origin));
+    else if (command.playlist)
+        length = snprintf(body, sizeof(body), "{\"%s\":%" PRId64 ",\"provider\":\"%s\",\"playlist\":%u}",
+            field, command.number, ProviderName(command.origin), command.playlist);
+    else
+        length = snprintf(body, sizeof(body), "{\"%s\":%" PRId64 ",\"provider\":\"%s\"}",
+            field, command.number, ProviderName(command.origin));
+    if (length < 0 || (size_t)length >= sizeof(body))
+        return false;
     NetworkHttpsPayload_t payload = {
         .content_type = "application/json", .data = body, .data_size = (size_t)length
     };
-    return NetworkHttps_SendAuth(url, false, auth, &payload, reply, sizeof(reply), &received, &status) ==
-        NETWORK_HTTPS_OK && status >= 200 && status < 300;
+    if (NetworkHttps_SendAuth(url, false, auth, &payload, reply, sizeof(reply), &received, &status) !=
+        NETWORK_HTTPS_OK || status != 202)
+        return false;
+    cJSON *root = cJSON_ParseWithOpts(reply, NULL, true);
+    *ticket = 0;
+    TrackNumber(cJSON_GetObjectItemCaseSensitive(root, "command"), UINT32_MAX, ticket);
+    cJSON_Delete(root);
+    return true;
+}
+
+static bool CommandFailed(const MusicSettings_t *settings, const NetworkHttpsAuth_t *auth, unsigned ticket)
+{
+    char url[URL_BYTES + 24]; // Адрес проверки команды по позиции байта
+    snprintf(url, sizeof(url), "%.*s/device/play?command=%u", (int)PortalRootLength(settings), settings->url, ticket);
+    size_t received;
+    int status;
+    if (NetworkHttps_GetAuth(url, auth, settings->response, RESPONSE_BYTES, &received, &status) != NETWORK_HTTPS_OK)
+        return false;
+    cJSON *reply = status == 200 ? cJSON_ParseWithOpts(settings->response, NULL, true) : NULL;
+    const cJSON *state = cJSON_GetObjectItemCaseSensitive(reply, "state");
+    bool failed = status == 404 || (cJSON_IsString(state) && !strcmp(state->valuestring, "error"));
+    cJSON_Delete(reply);
+    return failed;
+}
+
+static void FetchAccounts(const MusicSettings_t *settings, const NetworkHttpsAuth_t *auth)
+{
+    size_t length = PortalRootLength(settings);
+    if (!length)
+        return;
+    char url[URL_BYTES]; // Адрес состояния аккаунтов по позиции байта
+    snprintf(url, sizeof(url), "%.*s/device/providers", (int)length, settings->url);
+    size_t received;
+    int status;
+    if (NetworkHttps_GetAuth(url, auth, settings->response, RESPONSE_BYTES, &received, &status) != NETWORK_HTTPS_OK ||
+        status != 200)
+        return;
+    cJSON *root = cJSON_ParseWithOpts(settings->response, NULL, true);
+    unsigned mask = 0; // Биты состояния для каждого сервиса
+    for (MusicOrigin_t origin = MUSIC_ORIGIN_YANDEX; origin < MUSIC_ORIGIN_COUNT; ++origin) {
+        const cJSON *account = cJSON_GetObjectItemCaseSensitive(root, ProviderName(origin));
+        if (cJSON_IsBool(account))
+            mask |= (1u << (origin + MUSIC_ORIGIN_COUNT)) | (cJSON_IsTrue(account) ? 1u << origin : 0);
+    }
+    atomic_store(&accounts, mask);
+    cJSON_Delete(root);
 }
 
 /* Команда попадает в аудиозадачу до обращения за обложкой. */
 static NetworkHttpsResult_t PollSelection(const MusicSettings_t *settings, const NetworkHttpsAuth_t *auth,
-    uint64_t *after)
+    uint64_t *after, MusicOrigin_t origin)
 {
-    char url[URL_BYTES + 24]; // Адрес с десятичной меткой принятой команды
+    char url[URL_BYTES + 40]; // Адрес с отметкой команды и выбранным сервисом по позиции байта
     char *body = settings->response;
     size_t received;
     int status;
-    snprintf(url, sizeof(url), "%s?after=%" PRIu64, settings->url, *after);
+    snprintf(url, sizeof(url), "%s?after=%" PRIu64 "&provider=%s", settings->url, *after, ProviderName(origin));
     NetworkHttpsResult_t result = NetworkHttps_GetAuth(url, auth, body, RESPONSE_BYTES, &received, &status);
+    if (result == NETWORK_HTTPS_OK && status == 400 && origin != MUSIC_ORIGIN_VK) {
+        snprintf(url, sizeof(url), "%s?after=%" PRIu64, settings->url, *after);
+        result = NetworkHttps_GetAuth(url, auth, body, RESPONSE_BYTES, &received, &status);
+    }
     if (result == NETWORK_HTTPS_OK && status == 200 && strlen(body) == received) {
         HostedMusicSelection_t selection;
-        if (ParseSelection(body, after, &selection)) {
+        if (origin == atomic_load(&selected_origin) && ParseSelection(body, after, &selection) &&
+            (origin == MUSIC_ORIGIN_LOCAL || origin == selection.origin)) {
             // Частный корень действует только для того же HTTPS-сервера и порта.
             size_t origin = 8 + strcspn(settings->url + 8, "/");
             bool same_origin = !strncmp(selection.url, settings->url, origin) &&
@@ -216,27 +302,57 @@ static void PollMusic(void *argument)
     const MusicSettings_t *settings = argument;
     const NetworkHttpsAuth_t auth = { .username = "petbox", .password = settings->key, .ca_pem = settings->ca };
     uint64_t after = 0; // Номер последней опубликованной команды
-    int64_t poll_at = 0, active_until = 0; // Сроки следующего и учащенного опроса, мкс
+    int64_t poll_at = 0, active_until = 0, accounts_at = 0; // Сроки опроса, мкс
+    int64_t status_at = 0; // Срок следующей проверки ошибки команды, мкс
+    unsigned ticket = 0; // Номер принятой сервером команды
+    MusicOrigin_t last_origin = MUSIC_ORIGIN_COUNT;
     for (;;) {
+        MusicOrigin_t origin = atomic_load(&selected_origin);
+        if (origin != last_origin) {
+            active_until = 0;
+            ticket = 0;
+            accounts_at = poll_at = 0;
+            last_origin = origin;
+        }
         HostedMusicCommand_t command;
-        if (commands && xQueueReceive(commands, &command, 0) == pdTRUE) {
+        if (commands && xQueueReceive(commands, &command, 0) == pdTRUE && command.origin == origin) {
             if (command.kind == HOSTED_TRACKS)
-                FetchTracks(settings, &auth, command.number);
-            else if (PlayTrack(settings, &auth, command)) {
-                poll_at = 0;
+                FetchTracks(settings, &auth, command.number, origin, command.playlist);
+            else if (PlayTrack(settings, &auth, command, &ticket)) {
+                poll_at = status_at = 0;
                 active_until = esp_timer_get_time() + ACTIVE_WAIT_MS * 1000LL;
-            }
+            } else if (origin == atomic_load(&selected_origin))
+                atomic_store(&status_snapshot, HOSTED_MUSIC_FAILED);
         }
         if (esp_timer_get_time() >= poll_at) {
             uint64_t previous = after;
-            NetworkHttpsResult_t result = PollSelection(settings, &auth, &after);
+            NetworkHttpsResult_t result = PollSelection(settings, &auth, &after, origin);
             if (after != previous && active_until) {
                 HostedMusicTracks_t current;
                 active_until = 0;
-                if (tracks && xQueuePeek(tracks, &current, 0) == pdTRUE && !uxQueueMessagesWaiting(commands))
-                    FetchTracks(settings, &auth, current.page.first);
+                if (origin == atomic_load(&selected_origin))
+                    atomic_store(&status_snapshot, HOSTED_MUSIC_IDLE);
+                if (tracks && xQueuePeek(tracks, &current, 0) == pdTRUE && current.origin == origin &&
+                    !uxQueueMessagesWaiting(commands))
+                    FetchTracks(settings, &auth, current.page.first, origin, current.playlist);
+            } else if (active_until) {
+                int64_t now = esp_timer_get_time();
+                bool failed = now >= active_until;
+                if (!failed && ticket && now >= status_at) {
+                    failed = CommandFailed(settings, &auth, ticket);
+                    status_at = esp_timer_get_time() + COMMAND_STATUS_MS * 1000LL;
+                }
+                if (failed) {
+                    active_until = 0;
+                    if (origin == atomic_load(&selected_origin))
+                        atomic_store(&status_snapshot, HOSTED_MUSIC_FAILED);
+                }
             }
             int64_t now = esp_timer_get_time();
+            if (!active_until && result == NETWORK_HTTPS_OK && now >= accounts_at) {
+                FetchAccounts(settings, &auth);
+                accounts_at = esp_timer_get_time() + ACCOUNTS_POLL_MS * 1000LL;
+            }
             bool ready = result == NETWORK_HTTPS_OK || result == NETWORK_HTTPS_OFFLINE ||
                 result == NETWORK_HTTPS_CLOCK_UNAVAILABLE;
             unsigned interval = now < active_until && ready ? ACTIVE_POLL_MS : ready ? POLL_MS : RETRY_MS;
@@ -320,42 +436,85 @@ bool HostedMusic_CopyCover(uint64_t revision, void *pixels)
     return ready;
 }
 
-static bool SendCommand(HostedMusicCommandKind_t kind, int64_t number)
+static bool SendCommand(HostedMusicCommandKind_t kind, int64_t number, unsigned playlist)
 {
-    HostedMusicCommand_t command = {kind, number};
-    if (!atomic_load(&active_settings) || !commands || xQueueSend(commands, &command, 0) != pdTRUE)
+    MusicOrigin_t origin = atomic_load(&selected_origin);
+    if (!atomic_load(&active_settings) || !commands || origin == MUSIC_ORIGIN_LOCAL)
         return false;
+    if (kind != HOSTED_TRACKS) {
+        unsigned previous = atomic_load(&status_snapshot);
+        if (previous == HOSTED_MUSIC_PENDING ||
+            !atomic_compare_exchange_strong(&status_snapshot, &previous, HOSTED_MUSIC_PENDING))
+            return false;
+    }
+    HostedMusicCommand_t command = { .kind = kind, .number = number, .playlist = playlist, .origin = origin };
+    if (xQueueSend(commands, &command, 0) != pdTRUE) {
+        if (kind != HOSTED_TRACKS)
+            atomic_store(&status_snapshot, HOSTED_MUSIC_FAILED);
+        return false;
+    }
     xTaskNotifyGive(music_task);
     return true;
 }
 
-bool HostedMusic_RequestTracks(unsigned first)
+bool HostedMusic_RequestTracks(unsigned first, unsigned playlist)
 {
     return first >= 1 && first <= HOSTED_MUSIC_TRACK_LIMIT && atomic_load(&active_settings) && tracks &&
-        SendCommand(HOSTED_TRACKS, first);
+        playlist <= HOSTED_MUSIC_PLAYLISTS && SendCommand(HOSTED_TRACKS, first, playlist);
 }
 
-bool HostedMusic_PlayIndex(unsigned index)
+bool HostedMusic_PlayIndex(unsigned index, unsigned playlist)
 {
-    return index >= 1 && index <= HOSTED_MUSIC_TRACK_LIMIT && SendCommand(HOSTED_PLAY_INDEX, index);
+    return index >= 1 && index <= HOSTED_MUSIC_TRACK_LIMIT && playlist <= HOSTED_MUSIC_TRACK_LIMIT &&
+        SendCommand(HOSTED_PLAY_INDEX, index, playlist);
 }
 
 bool HostedMusic_Step(int step)
 {
-    return step >= -1 && step <= 1 && SendCommand(HOSTED_PLAY_STEP, step);
+    return step >= -1 && step <= 1 && SendCommand(HOSTED_PLAY_STEP, step, 0);
 }
 
 bool HostedMusic_Seek(uint32_t seconds)
 {
-    return SendCommand(HOSTED_PLAY_SEEK, seconds);
+    return SendCommand(HOSTED_PLAY_SEEK, seconds, 0);
 }
 
-bool HostedMusic_CopyTracks(AudioTrackPage_t *page, unsigned *selected)
+bool HostedMusic_Shuffle(void)
+{
+    return SendCommand(HOSTED_SHUFFLE, 0, 0);
+}
+
+bool HostedMusic_CopyTracks(AudioTrackPage_t *page, unsigned *selected, unsigned playlist)
 {
     HostedMusicTracks_t result;
-    if (!page || !selected || !atomic_load(&active_settings) || !tracks || xQueuePeek(tracks, &result, 0) != pdTRUE)
+    if (!page || !selected || !atomic_load(&active_settings) || !tracks ||
+        xQueuePeek(tracks, &result, 0) != pdTRUE || result.origin != atomic_load(&selected_origin) ||
+        result.playlist != playlist)
         return false;
     *page = result.page;
     *selected = result.selected;
     return true;
+}
+
+void HostedMusic_SetOrigin(MusicOrigin_t origin)
+{
+    if ((unsigned)origin >= MUSIC_ORIGIN_COUNT || atomic_exchange(&selected_origin, origin) == origin)
+        return;
+    atomic_store(&status_snapshot, HOSTED_MUSIC_IDLE);
+    if (atomic_load(&active_settings))
+        xTaskNotifyGive(music_task);
+}
+
+HostedMusicStatus_t HostedMusic_Status(void)
+{
+    return atomic_load(&status_snapshot);
+}
+
+bool HostedMusic_Account(MusicOrigin_t origin, bool *connected)
+{
+    if (!connected || origin <= MUSIC_ORIGIN_LOCAL || origin >= MUSIC_ORIGIN_COUNT)
+        return false;
+    unsigned mask = atomic_load(&accounts);
+    *connected = (mask & (1u << origin)) != 0;
+    return (mask & (1u << (origin + MUSIC_ORIGIN_COUNT))) != 0;
 }

@@ -1,5 +1,6 @@
 """Авторизация Яндекса, медиатека и разрешение полного MP3 для плеера."""
 
+from collections import OrderedDict
 import json
 import os
 import re
@@ -10,6 +11,9 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from music_cover import cover_url
+
+PLAYBACK_METADATA_COUNT = 256
+PLAYBACK_METADATA_SECONDS = 300
 
 
 class MusicError(Exception):
@@ -90,6 +94,8 @@ class YandexMusic:
         self.errors = (*errors, OSError, ValueError)
         self.refresher = refresher
         self.lock = threading.Lock()
+        self.metadata_lock = threading.Lock()
+        self.metadata = OrderedDict()
         self.code = None
         self.client = None
         self.account = None
@@ -125,6 +131,8 @@ class YandexMusic:
         self.client = client
         self.account = client.me.account.login
         self.code = None
+        with self.metadata_lock:
+            self.metadata.clear()
 
     def _save(self, access, refresh, expires):
         if not access or not refresh or expires <= 0:
@@ -195,6 +203,8 @@ class YandexMusic:
         with self.lock:
             self.path.unlink(missing_ok=True)
             self.code = self.session = self.client = self.account = None
+            with self.metadata_lock:
+                self.metadata.clear()
 
     def library(self, playlist=None, offset=0, limit=50):
         if (playlist is not None and not playlist.isascii()) or not 0 <= offset <= 100000 or not 1 <= limit <= 100:
@@ -214,6 +224,7 @@ class YandexMusic:
                 missing = [item.track_id for item in page if item.track is None]
                 details = {str(item.track_id): item for item in client.tracks(missing, timeout=8)} if missing else {}
                 tracks = [item.track or details.get(str(item.track_id)) for item in page]
+                self._remember_metadata(item for item in tracks if item is not None)
                 return {"playlists": [{"id": str(item.kind), "title": item.title} for item in playlists],
                         "tracks": [track_metadata(item) for item in tracks if item is not None],
                         "next": offset + limit if offset + limit < len(entries) else None}
@@ -227,10 +238,49 @@ class YandexMusic:
                 found = result.tracks if result is not None else None
                 entries = (found.results or []) if found is not None else []
                 more = bool(entries and found.per_page > 0 and (page + 1) * found.per_page < found.total)
+                self._remember_metadata(entries)
                 return {"playlists": [], "tracks": [track_metadata(item) for item in entries],
                         "next": page + 1 if more else None}
             except self.errors:
                 raise MusicError(502, "yandex_search_failed") from None
+
+    @staticmethod
+    def _track_playback_metadata(track):
+        milliseconds = track.duration_ms
+        duration = (milliseconds + 999) // 1000 if milliseconds else 0
+        return dict(track_metadata(track), duration_s=duration, cover_url=track_cover_url(track))
+
+    def _remember_metadata(self, tracks):
+        expires = time.monotonic() + PLAYBACK_METADATA_SECONDS
+        with self.metadata_lock:
+            for track in tracks:
+                track_id = str(track.track_id)
+                self.metadata[track_id] = expires, self._track_playback_metadata(track)
+                self.metadata.move_to_end(track_id)
+            while len(self.metadata) > PLAYBACK_METADATA_COUNT:
+                self.metadata.popitem(last=False)
+
+    def cached_playback_metadata(self, track_id):
+        # Список уже содержит длительность и обложку, повторного запроса для этих песен нет.
+        with self.metadata_lock:
+            entry = self.metadata.get(track_id)
+            if entry is not None and time.monotonic() < entry[0]:
+                return dict(entry[1])
+        return None
+
+    def playback_metadata(self, track_id):
+        metadata = self.cached_playback_metadata(track_id)
+        if metadata is not None:
+            return metadata
+        with self.lock:
+            try:
+                tracks = self._client().tracks([track_id], timeout=8)
+            except self.errors:
+                raise MusicError(502, "yandex_track_unavailable") from None
+            if not tracks:
+                raise MusicError(404, "track_not_found")
+            self._remember_metadata(tracks)
+            return self._track_playback_metadata(tracks[0])
 
     def stream(self, track_id):
         if not isinstance(track_id, str) or not re.fullmatch(r"[0-9]{1,14}(?::[0-9]{1,14})?", track_id):

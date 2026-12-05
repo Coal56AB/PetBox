@@ -5,7 +5,7 @@
 #include "esp_codec_dev.h"
 #include <stdatomic.h>
 
-enum { CODEC_BLOCK_FRAMES = 160 };
+enum { CODEC_BLOCK_FRAMES = 160, CODEC_DMA_WINDOW_FRAMES = 6 * 240 };
 typedef struct CodecEcho CodecEcho_t;
 
 typedef struct {

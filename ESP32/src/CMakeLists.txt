@@ -11,7 +11,7 @@ idf_component_register(
          "games/games.c" "games/game_screen.c"
          "input/button.c" "input/gesture.c"
          "sensors/services.c" "sensors/battery.c" "board/board.c"
-         "audio/audio.c" "audio/acoustics.c" "audio/codec.c" "audio/wav.c" "audio/pet_voice.c"
+         "audio/audio.c" "audio/acoustics.c" "audio/music_beat.c" "audio/codec.c" "audio/wav.c" "audio/pet_voice.c"
          "audio/recordings.c" "audio/recordings_screen.c"
          "audio/speech_segment.c" "audio/speech_screen.c"
          "audio/mp3_source.c" "audio/mp3_index.c" "audio/id3.c" "audio/wav_source.c" "audio/src16.c" "audio/tracks_screen.c"
