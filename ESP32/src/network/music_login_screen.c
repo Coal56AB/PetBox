@@ -8,6 +8,7 @@
 
 static lv_obj_t *chooser, *details, *brand, *provider_name, *frame, *code, *retry, *disconnect;
 static lv_obj_t *keypad, *keypad_caption;
+static lv_obj_t *checking_spinner; // Индикатор появляется только при проверке кода
 static Label_t message, instruction, retry_label;
 static MusicOrigin_t provider;
 static HostedMusicLoginStatus_t rendered;
@@ -146,8 +147,26 @@ static void SetFadeProgress(void *object, int32_t progress)
     lv_obj_set_style_opa(details, LV_MAX(0, 2 * progress - LV_OPA_COVER), 0);
 }
 
+static void SetChecking(bool visible)
+{
+    if (visible && !checking_spinner) {
+        checking_spinner = lv_spinner_create(details, 900, 85);
+        lv_obj_set_size(checking_spinner, 46, 46);
+        lv_obj_align(checking_spinner, LV_ALIGN_CENTER, 0, -22);
+        lv_obj_set_style_arc_width(checking_spinner, 4, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(checking_spinner, 4, LV_PART_INDICATOR);
+        MediaStyle(checking_spinner, MEDIA_SELECTED, LV_STYLE_ARC_COLOR, LV_PART_MAIN);
+        MediaStyle(checking_spinner, MEDIA_ACCENT, LV_STYLE_ARC_COLOR, LV_PART_INDICATOR);
+        lv_obj_clear_flag(checking_spinner, LV_OBJ_FLAG_CLICKABLE);
+    } else if (!visible && checking_spinner) {
+        lv_obj_del(checking_spinner);
+        checking_spinner = NULL;
+    }
+}
+
 static void HideDetails(void)
 {
+    SetChecking(false);
     ClearDigits();
     if (keypad) {
         DrawDigits(false);
@@ -315,17 +334,18 @@ void MusicLoginScreen_Refresh(void)
         status = HOSTED_LOGIN_FAILED;
     bool waiting = status == HOSTED_LOGIN_WAITING;
     bool editing = status == HOSTED_LOGIN_CODE_REQUIRED || status == HOSTED_LOGIN_CODE_WRONG;
-    bool showing_keypad = editing || status == HOSTED_LOGIN_CODE_SUBMITTING;
+    bool checking = status == HOSTED_LOGIN_CODE_SUBMITTING;
+    SetChecking(checking);
     Show(frame, waiting);
-    Show(message.object, !showing_keypad);
-    Show(instruction.object, !showing_keypad);
-    if (showing_keypad) {
+    Show(message.object, !editing);
+    Show(instruction.object, !editing && !checking);
+    if (editing) {
         if (!keypad)
             BuildKeypad();
         ClearDigits();
-        DrawDigits(editing);
-        lv_label_set_text_static(keypad_caption, status == HOSTED_LOGIN_CODE_WRONG ? "Неверный код" :
-            editing ? "Введите код с телефона" : "Проверяю код");
+        DrawDigits(true);
+        lv_label_set_text_static(keypad_caption, status == HOSTED_LOGIN_CODE_WRONG ?
+            "Неверный код" : "Введите код с телефона");
         Show(keypad, true);
         Show(retry, false);
         Show(disconnect, false);
@@ -336,10 +356,13 @@ void MusicLoginScreen_Refresh(void)
         DrawDigits(false);
         Show(keypad, false);
     }
-    lv_obj_set_y(message.object, (waiting ? 300 : 160) - 13);
+    lv_obj_set_y(message.object, (waiting ? 300 : checking ? 208 : 160) - 13);
     lv_obj_set_y(instruction.object, (waiting ? 323 : 191) - 13);
     const char *caption = "Готовлю QR", *hint = "", *action = NULL;
     switch (status) {
+    case HOSTED_LOGIN_CODE_SUBMITTING:
+        caption = "Проверяю код";
+        break;
     case HOSTED_LOGIN_IDLE:
         caption = "Сервисы недоступны";
         hint = "Проверьте подключение";
