@@ -20,13 +20,15 @@ static int battery_charge = -1, battery_voltage_mv = -1;
 typedef struct {
     lv_draw_ctx_t *ctx;     // Контекст текущей полосы отрисовки
     lv_point_t origin;      // Начало экрана во время перехода, пиксели
+    lv_opa_t opacity;       // Общая непрозрачность экрана
 } Surface_t;
 
 static Surface_t Surface(lv_event_t *event)
 {
     lv_area_t box;
-    lv_obj_get_coords(lv_event_get_target(event), &box);
-    return (Surface_t){ lv_event_get_draw_ctx(event), {box.x1, box.y1} };
+    lv_obj_t *screen = lv_event_get_target(event);
+    lv_obj_get_coords(screen, &box);
+    return (Surface_t){ lv_event_get_draw_ctx(event), {box.x1, box.y1}, LV_OPA_COVER };
 }
 
 static void Panel(Surface_t s, int x, int y, int w, int h, int radius, UiTone_t tone)
@@ -34,6 +36,7 @@ static void Panel(Surface_t s, int x, int y, int w, int h, int radius, UiTone_t 
     lv_draw_rect_dsc_t rect;
     lv_draw_rect_dsc_init(&rect);
     rect.bg_color = Ui_ThemeTone(tone);
+    rect.bg_opa = s.opacity;
     rect.radius = radius;
     lv_area_t area = { s.origin.x + x, s.origin.y + y, s.origin.x + x + w - 1, s.origin.y + y + h - 1 };
     lv_draw_rect(s.ctx, &rect, &area);
@@ -191,6 +194,7 @@ static void DrawBatteryVoltage(Surface_t s, lv_obj_t *screen, const lv_area_t *i
         snprintf(text, sizeof(text), "%.2f В", battery_voltage_mv / 1000.0);
     lv_draw_label_dsc_t label;
     lv_draw_label_dsc_init(&label);
+    label.opa = s.opacity;
     label.font = lv_obj_get_style_text_font(screen, 0);
     label.align = LV_TEXT_ALIGN_CENTER;
     int center_y = (inner->y1 + inner->y2 + 1) / 2;
@@ -220,6 +224,8 @@ static void DrawDevice(lv_event_t *event)
 {
     Surface_t s = Surface(event);
     lv_obj_t *screen = lv_event_get_target(event);
+    /* Ручная отрисовка батареи и шкал участвует в общем появлении экрана. */
+    s.opacity = lv_obj_get_style_opa_recursive(screen, LV_PART_MAIN);
     bool detailed = lv_obj_has_state(screen, LV_STATE_USER_1);
     int x = detailed ? 102 : 70, y = detailed ? 82 : 108;
     int width = detailed ? 100 : 156, height = detailed ? 44 : 74;

@@ -54,7 +54,7 @@ typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALAR
     OPEN_PET, OPEN_SOUND, OPEN_CONNECTION, OPEN_DEVICE, OPEN_DND, OPEN_SOUNDS, OPEN_SLEEP, OPEN_CHARACTER,
     OPEN_CLOCK_MODES, SELECT_CLOCK_TIME, SELECT_CLOCK_WEATHER, SELECT_CLOCK_ALTERNATE, CYCLE_PLAYER_SOURCE,
     TOGGLE_PLAYER_BACKDROP, GO_MUSIC_LOGIN, GO_REMOTE_ACCESS } Action_t;
-typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
+typedef enum { DATE_DAY, DATE_MONTH, DATE_YEAR, DATE_HOUR, DATE_MINUTE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *root;         // Постоянный экран
     lv_obj_t *screen;       // Отдельная оболочка перемещаемой вкладки
@@ -207,7 +207,9 @@ static bool measuring, short_sample;
 static const char *const pace_names[PACE_COUNT] = {
     [PACE_FOLLOW] = "Веду пальцем", [PACE_STROKE] = "Глажу", [PACE_TICKLE] = "Смешу"
 };
-static DateField_t date_field;
+static lv_obj_t *date_wheels[DATE_FIELDS]; // День, месяц, год, часы, минуты
+static lv_obj_t *date_panel, *zone_panel;
+static bool editor_show_zone;
 static struct tm editor;
 static int editor_zone;        // Смещение UTC в четвертях часа
 static bool editor_auto, editor_by_city, editor_time_changed;
@@ -318,32 +320,30 @@ static Page_t NextUtility(Page_t id, int step)
     return order[(index + (step > 0 ? 1u : 2u)) % 3u];
 }
 
-/* Календарное поле остается в допустимом диапазоне после изменения месяца */
-static void EditDate(int step)
+/* Число дней в колесе следует за выбранным месяцем и годом. */
+static void SetDateDays(void)
 {
-    if (date_field == DATE_ZONE) {
-        if (!editor_by_city)
-            editor_zone = LV_CLAMP(-CLOCK_ZONE_ZERO, editor_zone + step, CLOCK_ZONE_MAX - CLOCK_ZONE_ZERO);
-        return;
-    }
+    int days = Board_MonthDays(editor.tm_year + 1900, editor.tm_mon + 1);
+    editor.tm_mday = LV_MIN(editor.tm_mday, days);
+    if (lv_roller_get_option_cnt(date_wheels[DATE_DAY]) != days)
+        ValueWheel_SetRange(date_wheels[DATE_DAY], 1, days, false);
+    lv_roller_set_selected(date_wheels[DATE_DAY], editor.tm_mday - 1, LV_ANIM_OFF);
+}
 
+/* Выбранная строка меняет черновик до общего применения настроек. */
+static void DateWheelChanged(lv_event_t *event)
+{
+    DateField_t field = (DateField_t)(uintptr_t)lv_event_get_user_data(event);
+    unsigned value = lv_roller_get_selected(date_wheels[field]);
     editor_time_changed = true;
-    int year = editor.tm_year + 1900, month = editor.tm_mon + 1;
-    switch (date_field) {
-    case DATE_YEAR: editor.tm_year = 100 + (editor.tm_year - 100 + step + 100) % 100; break;
-    case DATE_MONTH: editor.tm_mon = (editor.tm_mon + step + 12) % 12; break;
-    case DATE_DAY: {
-        int days = Board_MonthDays(year, month);
-        editor.tm_mday = 1 + (editor.tm_mday - 1 + step + days) % days;
-        break;
-    }
-    case DATE_HOUR: editor.tm_hour = (editor.tm_hour + step + 24) % 24; break;
-    case DATE_MINUTE: editor.tm_min = (editor.tm_min + step + 60) % 60; break;
+    switch (field) {
+    case DATE_DAY: editor.tm_mday = value + 1; break;
+    case DATE_MONTH: editor.tm_mon = value; SetDateDays(); break;
+    case DATE_YEAR: editor.tm_year = 100 + value; SetDateDays(); break;
+    case DATE_HOUR: editor.tm_hour = value; break;
+    case DATE_MINUTE: editor.tm_min = value; break;
     default: break;
     }
-    int days = Board_MonthDays(editor.tm_year + 1900, editor.tm_mon + 1);
-    if (editor.tm_mday > days)
-        editor.tm_mday = days;
 }
 
 static void RefreshUtilityPrefs(void);
@@ -455,12 +455,14 @@ static void CloseClockEditor(void)
     target = page == EDITOR ? SETTINGS_DEVICE : CLOCK;
 }
 
-/* Редактор меняет поле при коротком касании и удержании */
+/* Ручное смещение UTC меняется при коротком касании и удержании. */
 static void DateStep(lv_event_t *event)
 {
-    if (page == EDITOR && target == page && !screen_loading && !touch.skip_click && !touch.blocked) {
+    if (page == EDITOR && target == page && editor_show_zone && !editor_by_city &&
+        !screen_loading && !touch.skip_click && !touch.blocked) {
         Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
-        EditDate(action == LESS ? -1 : 1);
+        editor_zone = LV_CLAMP(-CLOCK_ZONE_ZERO, editor_zone + (action == LESS ? -1 : 1),
+            CLOCK_ZONE_MAX - CLOCK_ZONE_ZERO);
     }
 }
 
@@ -672,7 +674,7 @@ static void Click(lv_event_t *event)
     }
     else if (page == EDITOR) {
         if (action == NEXT)
-            date_field = (date_field + 1) % DATE_FIELDS;
+            editor_show_zone = !editor_show_zone;
         else if (action == CLOCK_AUTO)
             editor_auto = !editor_auto;
         else if (action == CLOCK_ZONE_CITY || action == CLOCK_ZONE_MANUAL)
@@ -704,14 +706,7 @@ static void Click(lv_event_t *event)
 static lv_obj_t *Button(View_t *view, int x, int y, int width, const char *caption, Action_t action)
 {
     lv_obj_t *label = Ui_Button(view->root, x, y, width, caption);
-    lv_obj_t *button = lv_obj_get_parent(label);
-    if (view == &pages[EDITOR] && (action == LESS || action == MORE)) {
-        lv_obj_add_event_cb(button, DateStep, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)action);
-        lv_obj_add_event_cb(button, DateStep, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)action);
-        lv_obj_add_event_cb(button, DateStep, LV_EVENT_LONG_PRESSED_REPEAT, (void *)(intptr_t)action);
-    }
-    else
-        lv_obj_add_event_cb(button, Click, LV_EVENT_CLICKED, (void *)(intptr_t)action);
+    lv_obj_add_event_cb(lv_obj_get_parent(label), Click, LV_EVENT_CLICKED, (void *)(intptr_t)action);
     return label;
 }
 
@@ -1886,6 +1881,72 @@ static void BuildClockIntervals(View_t *view)
     DesignLabel(done, 66, 22, 126, "Готово", &petbox_ui_title_font, MEDIA_ON_ACCENT);
 }
 
+static lv_obj_t *ClockZoneStep(int x, int y, const char *text, Action_t action)
+{
+    lv_obj_t *button = MediaShape(zone_panel, x - 22, y - 20, 44, 40, 20, MEDIA_SURFACE);
+    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+    DesignLabel(button, 22, 20, 38, text, &petbox_ui_title_font, MEDIA_TEXT);
+    lv_obj_add_event_cb(button, DateStep, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)action);
+    lv_obj_add_event_cb(button, DateStep, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)action);
+    lv_obj_add_event_cb(button, DateStep, LV_EVENT_LONG_PRESSED_REPEAT, (void *)(intptr_t)action);
+    return button;
+}
+
+static lv_obj_t *ClockZoneSegment(lv_obj_t *root, int x, const char *text, Action_t action)
+{
+    lv_obj_t *button = DesignClick(root, x, 3, 104, 32, 16, MEDIA_SURFACE, action);
+    MediaStyle(button, MEDIA_SELECTED, LV_STYLE_BG_COLOR, LV_STATE_CHECKED);
+    DesignLabel(button, 52, 16, 100, text, &petbox_ui_font, MEDIA_TEXT);
+    return button;
+}
+
+static void BuildClockEditor(View_t *view)
+{
+    enum { DATE_Y = 109, TIME_Y = 207, WHEEL_HEIGHT = 96 };
+    static const struct {
+        int x, y, width;          // Центр и ширина колеса, пиксели
+        unsigned minimum, count; // Первое значение и число строк
+    } wheels[DATE_FIELDS] = {
+        [DATE_DAY] = {90, DATE_Y, 68, 1, 31}, [DATE_MONTH] = {166, DATE_Y, 68, 1, 12},
+        [DATE_YEAR] = {260, DATE_Y, 106, 2000, 100},
+        [DATE_HOUR] = {132, TIME_Y, 78, 0, 24}, [DATE_MINUTE] = {228, TIME_Y, 78, 0, 60},
+    };
+    date_panel = MediaShape(view->root, 0, 0, 360, 360, 0, MEDIA_BACKGROUND);
+    DesignLabel(date_panel, 180, 44, 192, "Дата и время", &petbox_ui_title_font, MEDIA_TEXT);
+    for (unsigned index = 0; index < DATE_FIELDS; ++index) {
+        int x = wheels[index].x, y = wheels[index].y, width = wheels[index].width;
+        MediaShape(date_panel, x - width / 2, y - 22, width, 44, 20, MEDIA_SELECTED);
+        lv_obj_t *wheel = date_wheels[index] = ValueWheel_Create(date_panel, wheels[index].minimum,
+            wheels[index].count, x, y, false);
+        lv_obj_set_size(wheel, width, WHEEL_HEIGHT);
+        lv_obj_set_pos(wheel, x - width / 2, y - WHEEL_HEIGHT / 2);
+        lv_obj_add_event_cb(wheel, DateWheelChanged, LV_EVENT_VALUE_CHANGED, (void *)(uintptr_t)index);
+    }
+    DesignLabel(date_panel, 128, DATE_Y, 8, ".", &petbox_ui_font, MEDIA_MUTED);
+    DesignLabel(date_panel, 205, DATE_Y, 8, ".", &petbox_ui_font, MEDIA_MUTED);
+    DesignLabel(date_panel, 180, TIME_Y, 12, ":", &petbox_ui_title_font, MEDIA_TEXT);
+    lv_obj_t *zone = DesignClick(date_panel, 100, 256, 160, 30, 15, MEDIA_SURFACE, NEXT);
+    DesignLabel(zone, 80, 15, 154, "Часовой пояс", &petbox_ui_font, MEDIA_TEXT);
+
+    zone_panel = MediaShape(view->root, 0, 0, 360, 360, 0, MEDIA_BACKGROUND);
+    DesignLabel(zone_panel, 180, 54, 210, "Часовой пояс", &petbox_ui_title_font, MEDIA_TEXT);
+    lv_obj_t *segments = MediaShape(zone_panel, 72, 87, 216, 38, 19, MEDIA_SURFACE);
+    clock_city_button = ClockZoneSegment(segments, 3, "По городу", CLOCK_ZONE_CITY);
+    clock_manual_button = ClockZoneSegment(segments, 109, "Вручную", CLOCK_ZONE_MANUAL);
+    view->value.object = DesignLabel(zone_panel, 180, 159, 148, "", &petbox_ui_title_font, MEDIA_TEXT);
+    view->detail.object = DesignLabel(zone_panel, 180, 193, 196, "", &petbox_ui_font, MEDIA_MUTED);
+    clock_minus = ClockZoneStep(77, 159, "-", LESS);
+    clock_plus = ClockZoneStep(283, 159, "+", MORE);
+    View_t zone_view = { .root = zone_panel };
+    clock_auto_button = DesignSettingSwitch(&zone_view, 226, "Автовремя", CLOCK_AUTO);
+    lv_obj_t *back = DesignClick(zone_panel, 91, 251, 178, 34, 17, MEDIA_BACKGROUND, NEXT);
+    DesignLabel(back, 89, 17, 174, "К дате и времени", &petbox_ui_font, MEDIA_MUTED);
+    lv_obj_add_flag(zone_panel, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *apply = DesignClick(view->root, 101, 293, 158, 42, 21, MEDIA_ACCENT, ACTION);
+    DesignLabel(apply, 79, 21, 148, "Применить", &petbox_ui_title_font, MEDIA_ON_ACCENT);
+}
+
 /* Статические страницы появляются при первом входе и затем используются повторно */
 static void Build(Page_t id)
 {
@@ -1989,7 +2050,7 @@ static void Build(Page_t id)
         return;
     }
     static const char *const titles[] = { [TIMER] = "Таймер", [RECORDER] = "Диктофон",
-        [SETTINGS] = "Настройки", [CONNECTIONS] = "Подключение", [EDITOR] = "Дата и время", [DIAGNOSTICS] = "Устройство" };
+        [SETTINGS] = "Настройки", [CONNECTIONS] = "Подключение", [DIAGNOSTICS] = "Устройство" };
     if (id == PALETTE) {
         BuildPalette(view);
         return;
@@ -2104,6 +2165,10 @@ static void Build(Page_t id)
     }
     if (id == CLOCK_INTERVAL_PAGE) {
         BuildClockIntervals(view);
+        return;
+    }
+    if (id == EDITOR) {
+        BuildClockEditor(view);
         return;
     }
     if (id == TIMER) {
@@ -2290,18 +2355,6 @@ static void Build(Page_t id)
         lv_obj_set_height(lv_obj_get_parent(device_details), 36);
         lv_obj_set_height(lv_obj_get_parent(device_backup), 36);
         lv_obj_add_flag(device_personal, LV_OBJ_FLAG_HIDDEN);
-    }
-    else if (id == EDITOR) {
-        view->value.object = Ui_Label(view->root, 94, 270, "");
-        view->detail.object = Ui_Label(view->root, 137, 304, "");
-        clock_minus = lv_obj_get_parent(Button(view, 81, 197, 58, "-", LESS));
-        clock_plus = lv_obj_get_parent(Button(view, 279, 197, 58, "+", MORE));
-        Button(view, 180, 197, 124, "Поле", NEXT);
-        lv_obj_t *done = Button(view, 180, 251, 175, "Готово", ACTION);
-        Ui_ThemeStyle(lv_obj_get_parent(done), UI_TONE_ACCENT, LV_PART_MAIN);
-        clock_auto_button = lv_obj_get_parent(Button(view, 180, 300, 150, "Автовремя", CLOCK_AUTO));
-        clock_city_button = lv_obj_get_parent(Button(view, 106, 146, 132, "По городу", CLOCK_ZONE_CITY));
-        clock_manual_button = lv_obj_get_parent(Button(view, 254, 146, 132, "Вручную", CLOCK_ZONE_MANUAL));
     }
 }
 
@@ -3004,6 +3057,12 @@ void Ui_Touch(bool down, int x, int y)
         touch.origin_y >= 123 && touch.origin_y <= 239 &&
         ((touch.origin_x >= 87 && touch.origin_x <= 165) ||
             (touch.origin_x >= 195 && touch.origin_x <= 273));
+    bool date_drag = false;
+    if (!horizontal && page == EDITOR && !editor_show_zone) {
+        lv_point_t origin = { .x = touch.origin_x, .y = touch.origin_y };
+        for (unsigned index = 0; index < DATE_FIELDS; ++index)
+            date_drag |= lv_obj_hit_test(date_wheels[index], &origin);
+    }
     bool tracks_drag = page == TRACKS_PAGE && TracksScreen_DragAt(touch.origin_x, touch.origin_y, horizontal);
     if (started && page == TRACKS_PAGE)
         TracksScreen_PointerDown(x, y);
@@ -3019,9 +3078,11 @@ void Ui_Touch(bool down, int x, int y)
     bool timer_drag = !horizontal && page == TIMER && timer_view == TIMER_COUNTDOWN && !app->running &&
         !app->finished && touch.origin_y >= 136 && touch.origin_y <= 246 &&
         touch.origin_x >= 89 && touch.origin_x <= 271;
-    if (touch.skip_click && (down || released) && !note_scroll && !alarm_drag && !slider_drag && !timer_drag && !interval_drag && !tracks_drag)
+    if (touch.skip_click && (down || released) && !note_scroll && !alarm_drag && !slider_drag &&
+        !timer_drag && !interval_drag && !date_drag && !tracks_drag)
         lv_indev_wait_release(lv_indev_get_act());
-    if ((alarm_drag || slider_drag || timer_drag || interval_drag || tracks_drag) && (touch.skip_click || action == TOUCH_SWIPE_RIGHT))
+    if ((alarm_drag || slider_drag || timer_drag || interval_drag || date_drag || tracks_drag) &&
+        (touch.skip_click || action == TOUCH_SWIPE_RIGHT))
         return;
 
     if (welcome_active && page == WELCOME_PAGE) {
@@ -3144,6 +3205,10 @@ void Ui_Touch(bool down, int x, int y)
             target = CLOCK;
         return;
     }
+    if (action == TOUCH_SWIPE_RIGHT && page == EDITOR && editor_show_zone) {
+        editor_show_zone = false;
+        return;
+    }
     if (action == TOUCH_SWIPE_RIGHT && (page == SOUND_LOCATOR || page == EDITOR ||
         page == PET_NAME_PAGE || page == NIGHT_PAGE || page == DIAGNOSTICS || page == SETTINGS)) {
         target = page == EDITOR || page == DIAGNOSTICS ? SETTINGS_DEVICE :
@@ -3208,22 +3273,12 @@ static void ClockChoice(lv_obj_t *button, bool selected)
 
 static void RefreshClockEditor(View_t *view)
 {
-    static const char *const fields[] = { "Год", "Месяц", "День", "Часы", "Минуты" };
-    bool zone_field = date_field == DATE_ZONE;
-    Visible(clock_city_button, zone_field);
-    Visible(clock_manual_button, zone_field);
-    Visible(clock_auto_button, zone_field);
-    Visible(clock_minus, !zone_field || !editor_by_city);
-    Visible(clock_plus, !zone_field || !editor_by_city);
-    lv_obj_set_y(view->value.object, (zone_field ? 79 : 94) - 13);
-    lv_obj_set_y(view->detail.object, (zone_field ? 105 : 137) - 13);
-    if (!zone_field) {
-        Ui_Text(&view->value, "%02d.%02d.%04d  %02d:%02d", editor.tm_mday, editor.tm_mon + 1,
-            editor.tm_year + 1900, editor.tm_hour, editor.tm_min);
-        Ui_Text(&view->detail, "%s", fields[date_field]);
+    Visible(date_panel, !editor_show_zone);
+    Visible(zone_panel, editor_show_zone);
+    if (!editor_show_zone)
         return;
-    }
-
+    Visible(clock_minus, !editor_by_city);
+    Visible(clock_plus, !editor_by_city);
     int city_seconds;
     bool city_known = editor_by_city && App_ClockCityOffset(&city_seconds);
     int offset_seconds = city_known ? city_seconds : editor_zone * CLOCK_ZONE_STEP_MIN * 60;
@@ -3232,7 +3287,7 @@ static void RefreshClockEditor(View_t *view)
     Ui_Text(&view->detail, editor_by_city && !city_known ? "Резерв" : "");
     ClockChoice(clock_city_button, editor_by_city);
     ClockChoice(clock_manual_button, !editor_by_city);
-    ClockChoice(clock_auto_button, editor_auto);
+    RefreshSettingSwitch(clock_auto_button, editor_auto);
 }
 
 /* Измененные значения служебного экрана используют постоянные строки */
@@ -3964,7 +4019,12 @@ void Ui_Update(void)
             editor_auto = Setting_ClockAuto(&app->settings);
             editor_by_city = Setting_ClockZoneByCity(&app->settings);
             editor_time_changed = false;
-            date_field = DATE_YEAR;
+            editor_show_zone = false;
+            SetDateDays();
+            lv_roller_set_selected(date_wheels[DATE_MONTH], editor.tm_mon, LV_ANIM_OFF);
+            lv_roller_set_selected(date_wheels[DATE_YEAR], editor.tm_year - 100, LV_ANIM_OFF);
+            lv_roller_set_selected(date_wheels[DATE_HOUR], editor.tm_hour, LV_ANIM_OFF);
+            lv_roller_set_selected(date_wheels[DATE_MINUTE], editor.tm_min, LV_ANIM_OFF);
         }
         if (PageScreen(page) == previous_screen)
             screen_loading = false;

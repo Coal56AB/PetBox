@@ -9,7 +9,7 @@
 LV_FONT_DECLARE(lv_font_montserrat_20);
 LV_FONT_DECLARE(lv_font_montserrat_38);
 
-enum { DIGIT_COUNT = 10, OPTION_LIMIT = 1000, LINE_SPACE = 13, SMALL_ZOOM = 135 };
+enum { DIGIT_COUNT = 10, OPTION_LIMIT = 10000, OPTION_BYTES = 5, LINE_SPACE = 13, SMALL_ZOOM = 135 };
 
 typedef struct {
     lv_img_dsc_t image; // Сглаженная маска цифры в исходном размере
@@ -71,12 +71,12 @@ static int RowStep(void)
     return lv_font_montserrat_20.line_height + LINE_SPACE;
 }
 
-static void DrawNumber(lv_draw_ctx_t *draw, int x, int y, unsigned value, int distance, int step)
+static void DrawNumber(lv_draw_ctx_t *draw, int x, int y, unsigned value, int distance, int step, lv_opa_t opacity)
 {
-    unsigned indices[] = { value / 100, value / 10 % 10, value % 10 }; // Сотни, десятки, единицы
-    unsigned first = value < 100;
+    unsigned indices[] = { value / 1000, value / 100 % 10, value / 10 % 10, value % 10 }; // Цифры от тысяч до единиц
+    unsigned first = (value < 1000) + (value < 100);
     unsigned width = 0;
-    for (unsigned place = first; place < 3; ++place)
+    for (unsigned place = first; place < 4; ++place)
         width += digits[indices[place]].glyph.adv_w;
 
     unsigned emphasis = distance < step ? 255 * (step - distance) / step : 0;
@@ -87,11 +87,11 @@ static void DrawNumber(lv_draw_ctx_t *draw, int x, int y, unsigned value, int di
     draw_style.antialias = 1;
     draw_style.recolor = lv_color_mix(MediaTone(MEDIA_TEXT), MediaTone(MEDIA_MUTED), emphasis);
     draw_style.recolor_opa = LV_OPA_COVER;
-    draw_style.opa = LV_OPA_70 + (255 - LV_OPA_70) * emphasis / 255;
+    draw_style.opa = (LV_OPA_70 + (255 - LV_OPA_70) * emphasis / 255) * opacity / 255;
     int left = x - (int)(width * zoom + 256) / 512;
     int baseline = y + (lv_font_montserrat_38.line_height / 2 - lv_font_montserrat_38.base_line) * (int)zoom / 256;
 
-    for (unsigned place = first; place < 3; ++place) {
+    for (unsigned place = first; place < 4; ++place) {
         const WheelDigit_t *digit = &digits[indices[place]];
         const lv_font_glyph_dsc_t *glyph = &digit->glyph;
         int glyph_x = left + glyph->ofs_x * (int)zoom / 256;
@@ -107,10 +107,11 @@ static void DrawWheel(lv_obj_t *wheel, const WheelState_t *state, lv_draw_ctx_t 
     const lv_roller_t *roller = (const lv_roller_t *)wheel;
     unsigned count = lv_roller_get_option_cnt(wheel);
     int step = RowStep();
-    int x = wheel->coords.x1 + VALUE_WHEEL_WIDTH / 2;
-    int y = wheel->coords.y1 + VALUE_WHEEL_HEIGHT / 2;
+    int x = wheel->coords.x1 + lv_area_get_width(&wheel->coords) / 2;
+    int y = wheel->coords.y1 + lv_area_get_height(&wheel->coords) / 2;
     int first_y = FirstCenter(wheel);
     int row = LV_MAX(0, (y - step - first_y) / step);
+    lv_opa_t opacity = lv_obj_get_style_opa_recursive(wheel, LV_PART_MAIN);
 
     /* На покое видна одна соседняя строка с каждой стороны. Дальние края растворяются при движении. */
     lv_draw_mask_fade_param_t top, bottom;
@@ -122,7 +123,7 @@ static void DrawWheel(lv_obj_t *wheel, const WheelState_t *state, lv_draw_ctx_t 
         int row_y = first_y + row * step;
         if (row_y > y + step + 14)
             break;
-        DrawNumber(draw, x, row_y, state->minimum + row % count, abs(y - row_y), step);
+        DrawNumber(draw, x, row_y, state->minimum + row % count, abs(y - row_y), step, opacity);
     }
     lv_draw_mask_remove_id(bottom_mask);
     lv_draw_mask_remove_id(top_mask);
@@ -141,7 +142,7 @@ static void WheelEvent(lv_event_t *event)
         if (!state->tracking)
             return;
         const lv_roller_t *roller = (const lv_roller_t *)wheel;
-        int center = wheel->coords.y1 + VALUE_WHEEL_HEIGHT / 2 - FirstCenter(wheel);
+        int center = wheel->coords.y1 + lv_area_get_height(&wheel->coords) / 2 - FirstCenter(wheel);
         int next = LV_CLAMP(0, (center + RowStep() / 2) / RowStep(), roller->option_cnt - 1);
         int remaining = next - state->last_index;
         int count = lv_roller_get_option_cnt(wheel);
@@ -153,14 +154,14 @@ static void WheelEvent(lv_event_t *event)
         for (int step = 0; tick_callback && step < abs(remaining); ++step)
             tick_callback();
     } else if (code == LV_EVENT_PRESSED) {
-        int center = wheel->coords.y1 + VALUE_WHEEL_HEIGHT / 2 - FirstCenter(wheel);
+        int center = wheel->coords.y1 + lv_area_get_height(&wheel->coords) / 2 - FirstCenter(wheel);
         const lv_roller_t *roller = (const lv_roller_t *)wheel;
         state->last_index = LV_CLAMP(0, (center + RowStep() / 2) / RowStep(), roller->option_cnt - 1);
         state->tracking = true;
         state->released = false;
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         const lv_roller_t *roller = (const lv_roller_t *)wheel;
-        int center = wheel->coords.y1 + VALUE_WHEEL_HEIGHT / 2 - FirstCenter(wheel);
+        int center = wheel->coords.y1 + lv_area_get_height(&wheel->coords) / 2 - FirstCenter(wheel);
         state->released = true;
         if (center == roller->sel_opt_id * RowStep())
             state->tracking = false;
@@ -174,21 +175,33 @@ void ValueWheel_SetTickCallback(void (*tick)(void))
     tick_callback = tick;
 }
 
+bool ValueWheel_SetRange(lv_obj_t *wheel, uint16_t minimum, uint16_t count, bool infinite)
+{
+    if (!count || (unsigned)minimum + count > OPTION_LIMIT)
+        return false;
+    char *options = lv_mem_alloc(count * OPTION_BYTES);
+    if (!options)
+        return false;
+    char *line = options;
+    for (unsigned index = 0; index < count; ++index)
+        line += snprintf(line, OPTION_BYTES + 1, "%02u%s", minimum + index, index + 1 < count ? "\n" : "");
+
+    WheelState_t *state = lv_obj_get_user_data(wheel);
+    if (state)
+        *state = (WheelState_t){ .minimum = minimum };
+    lv_roller_set_options(wheel, options, infinite ? LV_ROLLER_MODE_INFINITE : LV_ROLLER_MODE_NORMAL);
+    lv_mem_free(options);
+    return true;
+}
+
 lv_obj_t *ValueWheel_Create(lv_obj_t *parent, uint16_t minimum, uint16_t count,
                            lv_coord_t x, lv_coord_t y, bool infinite)
 {
-    if (!count || (unsigned)minimum + count > OPTION_LIMIT)
-        return NULL;
-    char *options = lv_mem_alloc(count * 4);
-    if (!options)
-        return NULL;
-    char *line = options;
-    for (unsigned index = 0; index < count; ++index)
-        line += snprintf(line, 5, "%02u%s", minimum + index, index + 1 < count ? "\n" : "");
-
     lv_obj_t *wheel = lv_roller_create(parent);
-    lv_roller_set_options(wheel, options, infinite ? LV_ROLLER_MODE_INFINITE : LV_ROLLER_MODE_NORMAL);
-    lv_mem_free(options);
+    if (!ValueWheel_SetRange(wheel, minimum, count, infinite)) {
+        lv_obj_del(wheel);
+        return NULL;
+    }
     lv_obj_set_style_bg_opa(wheel, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(wheel, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(wheel, 0, LV_PART_MAIN);
@@ -203,6 +216,7 @@ lv_obj_t *ValueWheel_Create(lv_obj_t *parent, uint16_t minimum, uint16_t count,
     WheelState_t *state = PrepareDigits() ? lv_mem_alloc(sizeof(*state)) : NULL;
     if (state) {
         *state = (WheelState_t){ .minimum = minimum };
+        lv_obj_set_user_data(wheel, state);
         lv_obj_set_style_text_opa(wheel, LV_OPA_TRANSP, LV_PART_MAIN);
         lv_obj_set_style_text_opa(wheel, LV_OPA_TRANSP, LV_PART_SELECTED);
         lv_obj_add_event_cb(wheel, WheelEvent, LV_EVENT_ALL, state);
