@@ -17,3 +17,7 @@ void TracksScreen_Show(unsigned total, unsigned selected, const char *(*title)(u
 void TracksScreen_ScrollTo(unsigned number);
 /* Вертикальный контакт внутри области прокрутки принадлежит списку. */
 bool TracksScreen_DragAt(int x, int y, bool horizontal);
+/* Касание останавливает инерцию. Скорость отпускания задана в пикселях/с. */
+void TracksScreen_PointerDown(int x, int y);
+void TracksScreen_Fling(int speed);
+void TracksScreen_StopFling(void);

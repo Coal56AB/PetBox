@@ -1545,19 +1545,7 @@ static void CarouselDragSettled(lv_anim_t *animation)
 
 static bool CarouselFastRelease(const TouchGesture_t *trace, int direction, uint32_t now)
 {
-    TracePoint_t last = trace->points[trace->newest];
-    if (now - last.time_ms >= CAROUSEL_SPEED_WINDOW_MS)
-        return false;
-    for (unsigned offset = 1; offset < trace->count; ++offset) {
-        unsigned index = (trace->newest + TRACE_POINTS - offset) % TRACE_POINTS;
-        TracePoint_t earlier = trace->points[index];
-        uint32_t elapsed = last.time_ms - earlier.time_ms;
-        if (elapsed < CAROUSEL_SPEED_WINDOW_MS / 2 && offset + 1 < trace->count)
-            continue;
-        return elapsed && elapsed <= 2 * CAROUSEL_SPEED_WINDOW_MS &&
-            (last.y - earlier.y) * direction * 1000 >= (int)elapsed * CAROUSEL_FLING_PX_S;
-    }
-    return false;
+    return Gesture_ReleaseSpeedY(trace, now, CAROUSEL_SPEED_WINDOW_MS) * direction >= CAROUSEL_FLING_PX_S;
 }
 
 static void Refresh(Page_t id, int64_t now);
@@ -2876,6 +2864,12 @@ void Ui_Touch(bool down, int x, int y)
         ((touch.origin_x >= 87 && touch.origin_x <= 165) ||
             (touch.origin_x >= 195 && touch.origin_x <= 273));
     bool tracks_drag = page == TRACKS_PAGE && TracksScreen_DragAt(touch.origin_x, touch.origin_y, horizontal);
+    if (started && page == TRACKS_PAGE)
+        TracksScreen_PointerDown(x, y);
+    if (released && tracks_drag && touch.skip_click) {
+        enum { TRACKS_SPEED_WINDOW_MS = 90 }; // Последние отсчёты вертикального свайпа, мс
+        TracksScreen_Fling(Gesture_ReleaseSpeedY(&touch, (uint32_t)now, TRACKS_SPEED_WINDOW_MS));
+    }
     bool alarm_drag = page == ALARMS && AlarmScreen_DragAt(touch.origin_x, touch.origin_y, horizontal);
     bool slider_drag = horizontal && (page == SETTINGS_SOUND || page == SETTINGS_DEVICE || page == PLAYER_SOUND) &&
         touch.origin_y >= 143 && touch.origin_y <= 190 && touch.origin_x >= 55 && touch.origin_x <= 305;
@@ -3690,6 +3684,8 @@ void Ui_Update(void)
         FaceTransitionBackgroundReset();
         if (page == PLAYER)
             PlayerSeekCancel();
+        if (page == TRACKS_PAGE)
+            TracksScreen_StopFling();
         if (page == NETWORK_PAGE)
             NetworkScreen_Leave();
         if (page == NETWORK_SETUP_PAGE)

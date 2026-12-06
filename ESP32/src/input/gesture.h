@@ -49,3 +49,5 @@ TouchAction_t Gesture_SampleDialogue(TouchGesture_t *gesture, bool down, int x, 
 
 /* Средняя путевая скорость замера, пиксели/с. Короткий или неподвижный контакт дает 0 */
 uint16_t Gesture_MeasuredSpeed(const TouchGesture_t *gesture);
+/* Скорость по вертикали перед отпусканием, пиксели/с. Пауза даёт ноль. */
+int Gesture_ReleaseSpeedY(const TouchGesture_t *gesture, uint32_t now_ms, uint32_t window_ms);

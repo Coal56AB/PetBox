@@ -118,10 +118,12 @@ class VKAPI:
             raise MusicError(400, "invalid_track")
         track = self._request("/stream", track_id=track_id)
         url = track.get("url")
-        if not self._valid_rows([track], ("id", "title", "artist")) or track["id"] != track_id or not media_url(url):
+        explicit_mp3 = track.get("hls") is False
+        if (not self._valid_rows([track], ("id", "title", "artist")) or track["id"] != track_id or
+                not media_url(url, web_mp3=explicit_mp3)):
             raise MusicError(404, "vk_track_unavailable")
         path = urlsplit(url).path.lower()
-        if path.endswith(".mp3") and len(url) <= 511:
+        if (path.endswith(".mp3") or (path == "/" and explicit_mp3)) and len(url) <= 511:
             return {key: value for key, value in track.items() if key != "hls"}
         if path.endswith(".m3u8"):
             return dict(track, hls=True)

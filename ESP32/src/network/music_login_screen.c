@@ -9,6 +9,7 @@
 static lv_obj_t *chooser, *details, *brand, *provider_name, *frame, *code, *retry, *disconnect;
 static lv_obj_t *keypad, *keypad_caption;
 static lv_obj_t *checking_spinner; // Индикатор появляется только при проверке кода
+static lv_obj_t *waiting_dots; // Индикатор активного ожидания на экране QR
 static Label_t message, instruction, retry_label;
 static MusicOrigin_t provider;
 static HostedMusicLoginStatus_t rendered;
@@ -20,6 +21,7 @@ static char rendered_url[HOSTED_MUSIC_LOGIN_URL_BYTES]; // Последняя с
 enum {
     LOGIN_QR_FRAME = 220, LOGIN_QR_SIZE = 196, // Белая область и QR, пикс.
     LOGIN_FADE_MS = 180, // Длительность перехода, мс
+    WAIT_DOT_MS = 500, WAIT_DOT_STEPS = 3, // Время фазы, мс, и количество фаз
     LOGIN_DIGITS = 6, // Длина кода VK, цифр
     KEY_DELETE = 10, KEY_SEND, KEY_COUNT,
 };
@@ -164,9 +166,33 @@ static void SetChecking(bool visible)
     }
 }
 
+static void SetDots(void *object, int32_t step)
+{
+    static const char *const dots[WAIT_DOT_STEPS] = { ".", "..", "..." }; // Точки по фазе ожидания
+    lv_label_set_text_static(object, dots[step / WAIT_DOT_MS]);
+}
+
+static void SetQrWaiting(bool visible)
+{
+    if (visible && lv_obj_has_flag(waiting_dots, LV_OBJ_FLAG_HIDDEN)) {
+        lv_anim_t animation;
+        lv_anim_init(&animation);
+        lv_anim_set_var(&animation, waiting_dots);
+        lv_anim_set_exec_cb(&animation, SetDots);
+        lv_anim_set_values(&animation, 0, WAIT_DOT_STEPS * WAIT_DOT_MS - 1);
+        lv_anim_set_time(&animation, WAIT_DOT_STEPS * WAIT_DOT_MS);
+        lv_anim_set_repeat_count(&animation, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_start(&animation);
+    } else if (!visible) {
+        lv_anim_del(waiting_dots, SetDots);
+    }
+    Show(waiting_dots, visible);
+}
+
 static void HideDetails(void)
 {
     SetChecking(false);
+    SetQrWaiting(false);
     ClearDigits();
     if (keypad) {
         DrawDigits(false);
@@ -293,8 +319,11 @@ void MusicLoginScreen_Build(lv_obj_t *screen)
     lv_obj_clear_flag(frame, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     message.object = Ui_Label(details, 160, 270, "");
     instruction.object = Ui_Label(details, 191, 270, "");
+    waiting_dots = Ui_Label(details, 335, 72, ".");
     MediaLabel(message.object, &petbox_ui_font, MEDIA_TEXT);
     MediaLabel(instruction.object, &petbox_ui_font, MEDIA_MUTED);
+    MediaLabel(waiting_dots, &petbox_ui_title_font, MEDIA_MUTED);
+    Show(waiting_dots, false);
     retry_label.object = Ui_Button(details, 180, 246, 176, "");
     retry = lv_obj_get_parent(retry_label.object);
     lv_obj_add_event_cb(retry, Begin, LV_EVENT_CLICKED, NULL);
@@ -336,6 +365,7 @@ void MusicLoginScreen_Refresh(void)
     bool editing = status == HOSTED_LOGIN_CODE_REQUIRED || status == HOSTED_LOGIN_CODE_WRONG;
     bool checking = status == HOSTED_LOGIN_CODE_SUBMITTING;
     SetChecking(checking);
+    SetQrWaiting(waiting);
     Show(frame, waiting);
     Show(message.object, !editing);
     Show(instruction.object, !editing && !checking);
@@ -369,7 +399,7 @@ void MusicLoginScreen_Refresh(void)
         action = "Повторить";
         break;
     case HOSTED_LOGIN_WAITING:
-        caption = "Войдите на телефоне";
+        caption = "Сканируйте и подождите";
         hint = "Жду подтверждения";
         break;
     case HOSTED_LOGIN_CONNECTED:

@@ -328,6 +328,22 @@ TouchAction_t Gesture_SampleDialogue(TouchGesture_t *gesture, bool down, int x, 
     return Sample(gesture, true, false, down, x, y, eye, now_ms);
 }
 
+int Gesture_ReleaseSpeedY(const TouchGesture_t *gesture, uint32_t now_ms, uint32_t window_ms)
+{
+    TracePoint_t last = gesture->points[gesture->newest];
+    if (now_ms - last.time_ms >= window_ms)
+        return 0;
+    for (unsigned offset = 1; offset < gesture->count; ++offset) {
+        unsigned index = (gesture->newest + TRACE_POINTS - offset) % TRACE_POINTS;
+        TracePoint_t earlier = gesture->points[index];
+        uint32_t elapsed = last.time_ms - earlier.time_ms;
+        if (elapsed < window_ms / 2 && offset + 1 < gesture->count)
+            continue;
+        return elapsed && elapsed <= 2 * window_ms ? (last.y - earlier.y) * 1000 / (int)elapsed : 0;
+    }
+    return 0;
+}
+
 uint16_t Gesture_MeasuredSpeed(const TouchGesture_t *gesture)
 {
     if (gesture->steps < 3 || gesture->travel < 36 || gesture->travel_ms < 60)

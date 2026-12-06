@@ -21,13 +21,17 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def media_url(url):
+def media_url(url, *, web_mp3=False):
     if not https_url(url, 2048):
         return False
     try:
         parts = urlsplit(url)
-        return (parts.port in (None, 443) and parts.hostname.endswith(".vkuseraudio.ru") and
-                not any(key.casefold() in {"access_token", "oauth_token"} for key, _ in parse_qsl(parts.query)))
+        names = {key.casefold() for key, _ in parse_qsl(parts.query)}
+        known_cdn = parts.hostname.endswith(".vkuseraudio.ru")
+        if web_mp3 and parts.path == "/" and re.fullmatch(r"vd[0-9]+\.okcdn\.ru", parts.hostname):
+            known_cdn = {"sig", "expires", "id"} <= names and len(url) <= 511
+        return (parts.port in (None, 443) and known_cdn and
+                not names.intersection({"access_token", "oauth_token"}))
     except ValueError:
         return False
 

@@ -18,6 +18,7 @@ QR = "https://id.vk.com/qr/fixture"
 TRACK = {"id": "42_12", "title": "Композиция", "artist": "Автор"}
 PLAYLIST = {"id": "42_16", "title": "Плейлист"}
 STREAM = "https://cs1.vkuseraudio.ru/fixture.mp3"
+WEB_STREAM = "https://vd742.okcdn.ru/?id=fixture&expires=1234&sig=signature"
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -63,7 +64,7 @@ class Fixture(BaseHTTPRequestHandler):
         elif route.path == "/library":
             return self._reply({"tracks": [TRACK], "playlists": [PLAYLIST], "next": None})
         elif route.path == "/stream" and query.get("track_id") == [TRACK["id"]]:
-            return self._reply(dict(TRACK, url=STREAM))
+            return self._reply(dict(TRACK, **getattr(self.server, "stream", {"url": STREAM})))
         return self._reply({"error": "not_found"}, 404)
 
 
@@ -127,6 +128,20 @@ class VKAPITest(unittest.TestCase):
                        "http://user@127.0.0.1:8090", "http://127.0.0.1:8090?x=y"):
             with self.subTest(origin=origin), self.assertRaises(ValueError):
                 VKAPI(origin, TOKEN)
+
+    def test_signed_web_mp3_without_extension(self):
+        with serve(ThreadingHTTPServer(("127.0.0.1", 0), Fixture)) as service:
+            service.login = {"state": "connected"}
+            service.calls = []
+            vk = VKAPI(f"http://127.0.0.1:{service.server_port}", TOKEN)
+            service.stream = {"url": WEB_STREAM, "hls": False}
+            self.assertEqual(vk.stream(TRACK["id"]), dict(TRACK, url=WEB_STREAM))
+            for url, hls in ((WEB_STREAM, True), (WEB_STREAM.replace("vd742.", "other."), False),
+                             (WEB_STREAM.replace("sig=", "token="), False),
+                             (WEB_STREAM + "&access_token=secret", False)):
+                with self.subTest(url=url, hls=hls), self.assertRaises(music_portal_check.MusicError):
+                    service.stream = {"url": url, "hls": hls}
+                    vk.stream(TRACK["id"])
 
     def test_device_submits_vk_code_and_keeps_attempt_on_wrong_code(self):
         with serve(ThreadingHTTPServer(("127.0.0.1", 0), Fixture)) as service:

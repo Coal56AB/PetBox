@@ -13,6 +13,7 @@ enum { TAB_STRIP_WIDTH = 242, TAB_HEIGHT = 40,
 enum { ROW_STEP = 45, ROW_HEIGHT = 39, SPACIOUS_STEP = 57, SPACIOUS_HEIGHT = 50,
     TRACK_ROW_COUNT = (LIST_HEIGHT + ROW_STEP - 1) / ROW_STEP + 1 };
 enum { SCROLL_X = 311, SCROLL_Y = 137 };
+enum { FLING_MIN_PX_S = 480, FLING_MAX_PX_S = 5800, FLING_MIN_MS = 320, FLING_MAX_MS = 1400 };
 
 typedef struct {
     lv_obj_t *button, *icon; // Переиспользуемые карточка и значок
@@ -36,6 +37,7 @@ static unsigned first_visible, last_visible; // Предыдущая видим�
 static int last_scroll; // Предыдущее вертикальное смещение, пиксели
 static TracksView_t current_view;
 static int32_t list_x; // Положение общего списка по горизонтали, пиксели
+static bool brake_touch; // Первое касание гасит инерцию без выбора строки
 
 static void PlaceList(void *object, int32_t x)
 {
@@ -52,7 +54,7 @@ static void Select(lv_event_t *event)
         row->pressed = available ? row->number : 0;
         return;
     }
-    if (!list_x && available && row->number == row->pressed && select_track)
+    if (!brake_touch && !list_x && available && row->number == row->pressed && select_track)
         select_track(row->number);
 }
 
@@ -134,8 +136,9 @@ void TracksScreen_Build(lv_obj_t *root, void (*visible)(unsigned first, unsigned
     lv_obj_remove_style_all(track_scroll);
     lv_obj_set_pos(track_scroll, TRACK_X, 0);
     lv_obj_set_size(track_scroll, TRACK_WIDTH, LIST_HEIGHT);
-    lv_obj_add_flag(track_scroll, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_MOMENTUM | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_clear_flag(track_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+    lv_obj_add_flag(track_scroll, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(track_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_CHAIN_VER |
+        LV_OBJ_FLAG_SCROLL_MOMENTUM);
     lv_obj_set_scroll_dir(track_scroll, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(track_scroll, LV_SCROLLBAR_MODE_OFF);
     list_spacer = lv_obj_create(track_scroll);
@@ -181,6 +184,7 @@ void TracksScreen_Build(lv_obj_t *root, void (*visible)(unsigned first, unsigned
 /* Вкладки уступают строку названию открытого плейлиста. */
 void TracksScreen_View(TracksView_t view, const char *name, bool animate)
 {
+    TracksScreen_StopFling();
     bool tabs = view == TRACKS_SAVED || view == TRACKS_PLAYLISTS;
     bool previous_tabs = current_view == TRACKS_SAVED || current_view == TRACKS_PLAYLISTS;
     Visible(tab_strip, tabs);
@@ -382,4 +386,46 @@ void TracksScreen_ScrollTo(unsigned number)
 bool TracksScreen_DragAt(int x, int y, bool horizontal)
 {
     return !horizontal && x >= TRACK_X && x < TRACK_X + TRACK_WIDTH && y >= LIST_TOP && y < LIST_BOTTOM;
+}
+
+static void PlaceFling(void *object, int32_t offset)
+{
+    lv_obj_scroll_to_y(object, offset, LV_ANIM_OFF);
+}
+
+void TracksScreen_StopFling(void)
+{
+    lv_anim_del(track_scroll, PlaceFling);
+    brake_touch = false;
+}
+
+void TracksScreen_PointerDown(int x, int y)
+{
+    bool moving = lv_anim_del(track_scroll, PlaceFling);
+    brake_touch = moving && TracksScreen_DragAt(x, y, false);
+}
+
+/* Дальность затухания зависит от скорости пальца перед отпусканием. */
+void TracksScreen_Fling(int speed)
+{
+    int velocity = LV_CLAMP(-FLING_MAX_PX_S, speed, FLING_MAX_PX_S);
+    int magnitude = LV_ABS(velocity);
+    if (magnitude < FLING_MIN_PX_S || list_x)
+        return;
+    int start = lv_obj_get_scroll_y(track_scroll);
+    int duration = LV_CLAMP(FLING_MIN_MS, magnitude * 3 / 5, FLING_MAX_MS);
+    int distance = -velocity * duration / 3000;
+    int end = LV_MAX(0, ContentHeight() - LIST_HEIGHT);
+    int target = LV_CLAMP(0, start + distance, end);
+    if (target == start)
+        return;
+    duration = LV_MAX(1, duration * LV_ABS(target - start) / LV_ABS(distance));
+    lv_anim_t movement;
+    lv_anim_init(&movement);
+    lv_anim_set_var(&movement, track_scroll);
+    lv_anim_set_exec_cb(&movement, PlaceFling);
+    lv_anim_set_values(&movement, start, target);
+    lv_anim_set_time(&movement, duration);
+    lv_anim_set_path_cb(&movement, lv_anim_path_ease_out);
+    lv_anim_start(&movement);
 }
