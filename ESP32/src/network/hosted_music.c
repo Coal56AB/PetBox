@@ -20,7 +20,8 @@ enum { URL_BYTES = 256, KEY_BYTES = 129, RESPONSE_BYTES = 2048, COMMAND_BODY_BYT
     POLL_MS = 5000, RETRY_MS = 30000, ACTIVE_POLL_MS = 300, COMMAND_STATUS_MS = 1200, ACTIVE_WAIT_MS = 90000, ACCOUNTS_POLL_MS = 30000 };
 enum { COVER_TRIES = 3, COVER_BUSY_MS = 250, COVER_RETRY_MS = 1500 };
 enum { LOGIN_POLL_MS = 5000, LOGIN_RESPONSE_MS = 10000, LOGIN_MAX_SECONDS = 900, LOGIN_ORIGIN_BITS = 2,
-    LOGIN_ORIGIN_MASK = (1u << LOGIN_ORIGIN_BITS) - 1 };
+    LOGIN_ORIGIN_MASK = (1u << LOGIN_ORIGIN_BITS) - 1, LOGIN_DISCONNECT = 1u << LOGIN_ORIGIN_BITS,
+    LOGIN_REQUEST_MASK = LOGIN_ORIGIN_MASK | LOGIN_DISCONNECT };
 _Static_assert(MUSIC_ORIGIN_COUNT - 1 <= LOGIN_ORIGIN_MASK, "Music origin must fit login request");
 
 typedef struct {
@@ -407,6 +408,8 @@ static unsigned ParseLogin(const char *body, HostedMusicLogin_t *login)
     const char *name = cJSON_IsString(state) ? state->valuestring : "";
     if (!strcmp(name, "connected")) {
         login->status = HOSTED_LOGIN_CONNECTED;
+    } else if (!strcmp(name, "disconnected")) {
+        login->status = HOSTED_LOGIN_DISCONNECTED;
     } else if (!strcmp(name, "expired")) {
         login->status = HOSTED_LOGIN_EXPIRED;
     } else if (!strcmp(name, "unavailable")) {
@@ -420,7 +423,7 @@ static unsigned ParseLogin(const char *body, HostedMusicLogin_t *login)
             login->status = HOSTED_LOGIN_EXPIRED;
         } else if (cJSON_IsString(url) && !strncmp(url->valuestring, "https://", 8) &&
             strlen(url->valuestring) < sizeof(login->url) && RadioStream_ValidUrl(url->valuestring) &&
-            cJSON_IsString(code) && code->valuestring[0] && strlen(code->valuestring) < sizeof(login->code) &&
+            cJSON_IsString(code) && strlen(code->valuestring) < sizeof(login->code) &&
             strspn(code->valuestring, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789- ") ==
                 strlen(code->valuestring) &&
             remaining >= 1 && remaining <= LOGIN_MAX_SECONDS && remaining == (unsigned)remaining) {
@@ -447,6 +450,7 @@ static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
     if (start)
         *poll = (HostedMusicLoginPoll_t){ .request = request };
     MusicOrigin_t origin = request & LOGIN_ORIGIN_MASK;
+    bool disconnect = (request & LOGIN_DISCONNECT) != 0;
     int64_t now = esp_timer_get_time();
     if (origin == MUSIC_ORIGIN_LOCAL || (!start && (!poll->next_at || now < poll->next_at)))
         return;
@@ -457,8 +461,9 @@ static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
     } else {
         char url[URL_BYTES + 32]; // Адрес запуска или опроса входа по позиции байта
         char body[COMMAND_BODY_BYTES]; // Имя поставщика в запросе по позиции байта
-        int length = snprintf(url, sizeof(url), "%.*s/device/login%s%s", (int)PortalRootLength(settings),
-            settings->url, start ? "" : "?provider=", start ? "" : ProviderName(origin));
+        int length = snprintf(url, sizeof(url), "%.*s/device/%s%s%s", (int)PortalRootLength(settings),
+            settings->url, disconnect ? "disconnect" : "login", start ? "" : "?provider=",
+            start ? "" : ProviderName(origin));
         int body_length = snprintf(body, sizeof(body), "{\"provider\":\"%s\"}", ProviderName(origin));
         NetworkHttpsPayload_t payload = {
             .content_type = "application/json", .data = body, .data_size = (size_t)body_length,
@@ -496,6 +501,10 @@ static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
         poll->next_at = 0;
     if (login.status == HOSTED_LOGIN_CONNECTED)
         atomic_fetch_or(&accounts, (1u << origin) | (1u << (origin + MUSIC_ORIGIN_COUNT)));
+    else if (login.status == HOSTED_LOGIN_DISCONNECTED) {
+        atomic_fetch_and(&accounts, ~(1u << origin));
+        atomic_fetch_or(&accounts, 1u << (origin + MUSIC_ORIGIN_COUNT));
+    }
     xQueueOverwrite(login_snapshot, &login);
 }
 
@@ -829,10 +838,10 @@ bool HostedMusic_Account(MusicOrigin_t origin, bool *connected)
 }
 
 /* Новый запрос делает предыдущий снимок недоступным до сетевого ответа. */
-static void SetLoginRequest(MusicOrigin_t origin)
+static void SetLoginRequest(MusicOrigin_t origin, bool disconnect)
 {
-    unsigned next = (atomic_load(&login_request) & ~LOGIN_ORIGIN_MASK) + (1u << LOGIN_ORIGIN_BITS);
-    atomic_store(&login_request, next | origin);
+    unsigned next = (atomic_load(&login_request) & ~LOGIN_REQUEST_MASK) + LOGIN_REQUEST_MASK + 1u;
+    atomic_store(&login_request, next | origin | (disconnect ? LOGIN_DISCONNECT : 0));
     xTaskNotifyGive(music_task);
 }
 
@@ -841,7 +850,16 @@ bool HostedMusic_LoginStart(MusicOrigin_t origin)
     if (origin <= MUSIC_ORIGIN_LOCAL || origin >= MUSIC_ORIGIN_COUNT || !atomic_load(&active_settings) ||
         !login_snapshot)
         return false;
-    SetLoginRequest(origin);
+    SetLoginRequest(origin, false);
+    return true;
+}
+
+bool HostedMusic_Disconnect(MusicOrigin_t origin)
+{
+    if (origin <= MUSIC_ORIGIN_LOCAL || origin >= MUSIC_ORIGIN_COUNT || !atomic_load(&active_settings) ||
+        !login_snapshot)
+        return false;
+    SetLoginRequest(origin, true);
     return true;
 }
 
@@ -869,5 +887,5 @@ HostedMusicLoginStatus_t HostedMusic_LoginCopy(char *url, size_t capacity, char 
 void HostedMusic_LoginCancel(void)
 {
     if (atomic_load(&active_settings) && (atomic_load(&login_request) & LOGIN_ORIGIN_MASK))
-        SetLoginRequest(MUSIC_ORIGIN_LOCAL);
+        SetLoginRequest(MUSIC_ORIGIN_LOCAL, false);
 }

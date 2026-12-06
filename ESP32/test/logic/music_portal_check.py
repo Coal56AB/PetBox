@@ -17,7 +17,7 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from music_portal import MusicPortal, basic
 from music_cover import fetch_cover
-from music_vk import track_cover_url as vk_cover_url
+from music_vk import VKMusic, track_cover_url as vk_cover_url
 from music_yandex import MusicError, YandexMusic
 
 
@@ -218,6 +218,40 @@ class MusicPortalTest(unittest.TestCase):
             self.assertEqual(self.request(server, vk, auth="device"), (200, {"state": "unavailable"}))
             server.providers["vk"] = SimpleNamespace(status=lambda: {"state": "connected", "account": "owner-vk"})
             self.assertEqual(self.request(server, vk, auth="device"), (200, {"state": "connected"}))
+
+    def test_device_disconnect_for_both_providers(self):
+        vk_path = self.path.with_name("vk.json")
+        vk_path.write_text(json.dumps({"token": "test-token", "owner": 42, "account": "owner-vk"}),
+                           encoding="utf-8")
+        last_track = self.path.with_suffix(".last-track")
+        path = "/device/disconnect"
+        yandex = {"provider": "yandex"}
+        vk = {"provider": "vk"}
+        with portal(self.provider, last_track) as server:
+            server.providers["vk"] = VKMusic(vk_path)
+            self.connect(server)
+            self.client.preview = False
+            self.assertEqual(self.request(server, "/api/yandex/play", {"id": "17:3"})[0], 200)
+            self.assertTrue(last_track.exists())
+            self.assertEqual(self.request(server, path, yandex, auth=None)[0], 401)
+            self.assertEqual(self.request(server, path, yandex)[0], 401)
+            self.assertEqual(self.request(server, path + "?provider=yandex", yandex, auth="device")[0], 400)
+            self.assertEqual(self.request(server, path, {"provider": "all"}, auth="device")[0], 400)
+            self.assertEqual(self.request(server, path + "?provider=yandex", auth="device")[0], 404)
+            self.assertTrue(self.path.exists())
+
+            disconnected = (200, {"state": "disconnected"})
+            self.assertEqual(self.request(server, path, vk, auth="device"), disconnected)
+            self.assertFalse(vk_path.exists())
+            providers = "/device/providers"
+            self.assertEqual(self.request(server, providers, auth="device"), (200, {"yandex": True, "vk": False}))
+            self.assertEqual(self.request(server, "/device/selection", auth="device")[0], 200)
+            self.assertEqual(self.request(server, path, yandex, auth="device"), disconnected)
+            self.assertFalse(self.path.exists())
+            self.assertIsNone(json.loads(last_track.read_text(encoding="utf-8")))
+            self.assertEqual(self.request(server, "/device/selection", auth="device")[0], 204)
+            self.assertEqual(self.request(server, path, yandex, auth="device"), disconnected)
+            self.assertEqual(self.request(server, providers, auth="device"), (200, {"yandex": False, "vk": False}))
 
     def test_yandex_restores_track_after_restart_without_opening_stream(self):
         state = self.path.with_suffix(".last-track")

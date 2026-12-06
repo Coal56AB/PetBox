@@ -238,6 +238,10 @@ class MusicPortal(BoundedHttpServer):
         return {name: bool(getattr(self.providers.get(name), "session", None))
                 for name in ("yandex", "vk")}
 
+    def device_disconnect(self, provider):
+        self.disconnect(self._device_provider(provider))
+        return {"state": "disconnected"}
+
     def device_login(self, name, begin):
         source = self.providers.get(name)
         if source is None:
@@ -638,7 +642,7 @@ class MusicHandler(BaseHTTPRequestHandler):
         if not post and media and not route.query:
             return self._audio(self.server.relay_source(media[1], self.client_address[0]))
         device = route.path in ("/device/selection", "/device/cover", "/device/tracks", "/device/play",
-                                "/device/providers", "/device/playlists", "/device/login")
+                                "/device/providers", "/device/playlists", "/device/login", "/device/disconnect")
         if not self._authorized(device):
             return
         if not post and route.path == "/device/cover":
@@ -654,7 +658,7 @@ class MusicHandler(BaseHTTPRequestHandler):
             selection = self.server.device_selection(argument(query, "after", MAX_REVISION, 0),
                                                      self.client_address[0], provider)
             self._json(selection) if selection is not None else self._send(204)
-        elif route.path == "/device/login":
+        elif route.path == "/device/login" or (post and route.path == "/device/disconnect"):
             if post:
                 body = self._body()
                 if route.query or set(body) != {"provider"}:
@@ -665,7 +669,10 @@ class MusicHandler(BaseHTTPRequestHandler):
                 provider = self._provider(query.get("provider", [None])[0])
             if provider is None:
                 raise MusicError(400, "invalid_provider")
-            self._json(self.server.device_login(provider, begin=post))
+            if route.path == "/device/disconnect":
+                self._json(self.server.device_disconnect(provider))
+            else:
+                self._json(self.server.device_login(provider, begin=post))
         elif not post and route.path == "/device/providers" and not route.query:
             self._json(self.server.device_providers())
         elif not post and route.path == "/device/playlists":
