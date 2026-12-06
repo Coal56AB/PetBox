@@ -125,6 +125,7 @@ static struct {
     unsigned playlist;                  // Номер плейлиста либо избранное при нуле
 } last_track[MUSIC_ORIGIN_COUNT]; // Метаданные по источнику музыки
 static int volume, sensitivity;
+static atomic_uint preview_volume; // Процент плюс один, ноль без нового уровня
 static unsigned selected, track_count, record_number, last_number;
 static uint64_t shuffled_tracks; // Бит номера трека от 0, прозвучавшего в цикле
 static char (*tracks)[PATH_BYTES];
@@ -2738,6 +2739,9 @@ static void AudioTask(void *context)
             if (quiet_until < after)
                 quiet_until = after;
         }
+        unsigned level = atomic_exchange(&preview_volume, 0);
+        if (level)
+            volume = level - 1;
         Request_t request;
         while (xQueueReceive(requests, &request, 0))
             Command(request);
@@ -2960,6 +2964,12 @@ bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity, Mus
 }
 
 /* Команда ограничена емкостью очереди, вызывающая задача не ждет */
+void Audio_PreviewVolume(unsigned percent)
+{
+    if (percent <= 100)
+        atomic_store(&preview_volume, percent + 1);
+}
+
 bool Audio_Command(AudioCommand_t command, int value)
 {
     if (command == AUDIO_PERSONAL_STOP && requests) {

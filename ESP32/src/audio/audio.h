@@ -128,6 +128,7 @@ typedef enum { AUDIO_WAKE_QUIET, AUDIO_WAKE_STOP_MUSIC, AUDIO_WAKE_PAUSE_MUSIC }
 /* Открывает очередь и запускает рабочего владельца кодеков */
 bool Audio_Init(Board_t *board, int volume, int sensitivity, MusicOrigin_t origin);
 /* Передает команду без ожидания файловой системы */
+void Audio_PreviewVolume(unsigned percent);
 bool Audio_Command(AudioCommand_t command, int value);
 /* Передает номер фразы и выбор типа одним сообщением очереди. */
 bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind);

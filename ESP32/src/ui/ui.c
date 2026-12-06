@@ -264,6 +264,7 @@ static Label_t clock_preview_value, clock_preview_temp, clock_mode_value, clock_
 static lv_obj_t *clock_option_rows[3];
 static Label_t clock_city, clock_condition, clock_apparent;
 static lv_obj_t *sound_slider, *light_slider, *music_slider;
+static lv_obj_t *volume_drag; // Регулятор, который уже изменил громкость в текущем жесте
 static Label_t player_source_value; // Название текущего сервиса
 static lv_obj_t *player_source_icon; // Знак сервиса перед названием
 static lv_obj_t *player_backdrop_switch; // Переключатель фона из обложки
@@ -345,6 +346,27 @@ static void EditDate(int step)
 static void RefreshUtilityPrefs(void);
 static void Visible(lv_obj_t *object, bool visible);
 
+enum {
+    VOLUME_LEVEL_MAX = 10, // Последнее положение регулятора
+    VOLUME_LEVEL_STEP = 10, // Процентов на одно положение
+};
+
+/* Нулевой уровень соответствует выключенному звуку. */
+static unsigned VolumeLevel(unsigned percent)
+{
+    return percent ? LV_MAX(1, (percent + VOLUME_LEVEL_STEP / 2) / VOLUME_LEVEL_STEP) : 0;
+}
+
+/* Кнопка меняет положение общей шкалы на один шаг. */
+static void AdjustVolumeLevel(int step)
+{
+    int current = Setting_Value(&app->settings, SET_VOLUME);
+    int level = (int)VolumeLevel(current);
+    int next = LV_CLAMP(0, level + step, VOLUME_LEVEL_MAX);
+    if (level != next)
+        App_Adjust(app, SET_VOLUME, next * VOLUME_LEVEL_STEP - current);
+}
+
 /* Общая страница использует параметры открытой утилиты. */
 static void ChangeUtilityPrefs(Action_t action)
 {
@@ -374,7 +396,7 @@ static void ChangeUtilityPrefs(Action_t action)
     uint16_t *flags = &app->settings.utility_flags;
     if (prefs_owner == PLAYER) {
         if (action == LESS || action == MORE)
-            App_Adjust(app, SET_VOLUME, action == LESS ? -5 : 5);
+            AdjustVolumeLevel(action == LESS ? -1 : 1);
         else if (action >= MUSIC_LOCAL && action <= MUSIC_VK)
             App_SelectMusicOrigin(app, (MusicOrigin_t)(action - MUSIC_LOCAL));
     }
@@ -625,7 +647,10 @@ static void Click(lv_event_t *event)
                 amount = 10;
             if (setting_field == SET_DETAIL || setting_field == SET_DND || setting_field == SET_TEMPERAMENT)
                 amount = 1;
-            App_Adjust(app, setting_field, step * amount);
+            if (setting_field == SET_VOLUME)
+                AdjustVolumeLevel(step);
+            else
+                App_Adjust(app, setting_field, step * amount);
             if (setting_field == SET_DETAIL) {
                 device_expanded = false;
                 ApplyUtilityStyle(page);
@@ -1683,17 +1708,40 @@ static void BuildClockOptions(View_t *view, bool modes)
         "Место для погоды", CLOCK_WEATHER_LOCATION)));
 }
 
-/* Регуляторы сохраняют общий параметр после отпускания. */
+/* Яркость применяется после отпускания. */
 static void SliderChange(lv_event_t *event)
 {
     lv_obj_t *slider = lv_event_get_target(event);
-    Setting_t field = (Setting_t)(intptr_t)lv_event_get_user_data(event);
-    int delta = lv_slider_get_value(slider) - (int)Setting_Value(&app->settings, field);
+    int delta = lv_slider_get_value(slider) - (int)Setting_Value(&app->settings, SET_LIGHT);
+    if (delta)
+        App_Adjust(app, SET_LIGHT, delta);
+    next_frame = 0;
+}
+
+/* Итог жеста сохраняется при отпускании или при уходе с экрана. */
+static void FinishVolumeDrag(void)
+{
+    int percent = lv_slider_get_value(volume_drag) * VOLUME_LEVEL_STEP;
+    volume_drag = NULL;
+    int delta = percent - (int)Setting_Value(&app->settings, SET_VOLUME);
     if (delta) {
-        App_Adjust(app, field, delta);
-        if (field == SET_VOLUME)
-            Audio_Command(AUDIO_NOTICE, Setting_Value(&app->settings, SET_VOLUME));
+        App_Adjust(app, SET_VOLUME, delta);
+        Audio_Command(AUDIO_NOTICE, percent);
     }
+}
+
+/* Звук меняется на ходу. */
+static void VolumeSliderChange(lv_event_t *event)
+{
+    lv_obj_t *slider = lv_event_get_target(event);
+    if (lv_event_get_code(event) == LV_EVENT_VALUE_CHANGED) {
+        if (screen_loading)
+            return;
+        volume_drag = slider;
+        Audio_PreviewVolume(lv_slider_get_value(slider) * VOLUME_LEVEL_STEP);
+    }
+    else if (volume_drag == slider)
+        FinishVolumeDrag();
     next_frame = 0;
 }
 
@@ -1717,8 +1765,15 @@ static lv_obj_t *BuildLevel(View_t *view, Setting_t field, Label_t *value, int y
     lv_obj_set_style_bg_opa(slider, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(slider, LV_OPA_COVER, LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(slider, LV_OPA_COVER, LV_PART_KNOB);
-    lv_slider_set_range(slider, Setting_Min(field), Setting_Max(field));
-    lv_obj_add_event_cb(slider, SliderChange, LV_EVENT_RELEASED, (void *)(intptr_t)field);
+    if (field == SET_VOLUME) {
+        lv_slider_set_range(slider, 0, VOLUME_LEVEL_MAX);
+        lv_obj_add_event_cb(slider, VolumeSliderChange, LV_EVENT_VALUE_CHANGED, NULL);
+        lv_obj_add_event_cb(slider, VolumeSliderChange, LV_EVENT_RELEASED, NULL);
+        lv_obj_add_event_cb(slider, VolumeSliderChange, LV_EVENT_PRESS_LOST, NULL);
+    } else {
+        lv_slider_set_range(slider, Setting_Min(field), Setting_Max(field));
+        lv_obj_add_event_cb(slider, SliderChange, LV_EVENT_RELEASED, NULL);
+    }
     return slider;
 }
 
@@ -1755,11 +1810,15 @@ static Label_t DesignPetOption(View_t *view, int x, const char *caption, Action_
 
 static void RefreshLevel(lv_obj_t *slider, Label_t *value, Setting_t field)
 {
-    unsigned current = lv_obj_has_state(slider, LV_STATE_PRESSED) ?
-        (unsigned)lv_slider_get_value(slider) : Setting_Value(&app->settings, field);
-    if (!lv_obj_has_state(slider, LV_STATE_PRESSED))
+    bool pressed = lv_obj_has_state(slider, LV_STATE_PRESSED);
+    unsigned current = Setting_Value(&app->settings, field);
+    if (field == SET_VOLUME)
+        current = VolumeLevel(current);
+    if (pressed)
+        current = lv_slider_get_value(slider);
+    else
         lv_slider_set_value(slider, current, LV_ANIM_OFF);
-    Ui_Text(value, "%u%%", current);
+    Ui_Text(value, field == SET_VOLUME ? "%u" : "%u%%", current);
 }
 
 /* Входы в настройки размещены на двух широких хордах круга. */
@@ -2391,7 +2450,7 @@ static void RefreshMusicPrefs(void)
     Ui_Text(&music_source_status, "%s", audio->music_origin == MUSIC_ORIGIN_LOCAL ? "" :
         !audio->music_service_configured || (known && !connected) ? "Аккаунт не подключен" : "");
     unsigned volume = Setting_Value(&app->settings, SET_VOLUME);
-    Ui_Text(&prefs_value, "Звук %u%%", volume);
+    Ui_Text(&prefs_value, "Звук %u", VolumeLevel(volume));
 }
 
 /* Образцы и переключатели показывают текущее значение параметра. */
@@ -2881,8 +2940,11 @@ void Ui_Touch(bool down, int x, int y)
         TracksScreen_Fling(Gesture_ReleaseSpeedY(&touch, (uint32_t)now, TRACKS_SPEED_WINDOW_MS));
     }
     bool alarm_drag = page == ALARMS && AlarmScreen_DragAt(touch.origin_x, touch.origin_y, horizontal);
-    bool slider_drag = horizontal && (page == SETTINGS_SOUND || page == SETTINGS_DEVICE || page == PLAYER_SOUND) &&
-        touch.origin_y >= 143 && touch.origin_y <= 190 && touch.origin_x >= 55 && touch.origin_x <= 305;
+    /* Захват громкости сохраняется при паузе и при уходе пальца выше или ниже шкалы. */
+    lv_obj_t *volume_slider = page == SETTINGS_SOUND ? sound_slider : page == PLAYER_SOUND ? music_slider : NULL;
+    bool slider_drag = (volume_slider && lv_slider_is_dragged(volume_slider)) ||
+        (horizontal && page == SETTINGS_DEVICE &&
+            touch.origin_y >= 143 && touch.origin_y <= 190 && touch.origin_x >= 55 && touch.origin_x <= 305);
     bool timer_drag = !horizontal && page == TIMER && timer_view == TIMER_COUNTDOWN && !app->running &&
         !app->finished && touch.origin_y >= 136 && touch.origin_y <= 246 &&
         touch.origin_x >= 89 && touch.origin_x <= 271;
@@ -3440,6 +3502,8 @@ static void Refresh(Page_t id, int64_t now)
             Ui_Text(&view->detail, "%s", app->settings.dnd ? "Вкл." : "Выкл.");
         else if (setting_field == SET_TEMPERAMENT)
             Ui_Text(&view->detail, "%s", temperament[app->settings.temperament]);
+        else if (setting_field == SET_VOLUME)
+            Ui_Text(&view->detail, "%u", VolumeLevel(Setting_Value(&app->settings, SET_VOLUME)));
         else
             Ui_Text(&view->detail, "%u %s", Setting_Value(&app->settings, setting_field), setting_field == SET_SLEEP ? "мин" : "%");
         if (setting_field == SET_SENSE && app->settings.values[SET_SENSE] && gate) {
@@ -3729,6 +3793,8 @@ void Ui_Update(void)
             App_Audio(app, AUDIO_PERSONAL_STOP);
         if (page == ALARMS)
             Audio_AlarmPreview(0);
+        if (volume_drag)
+            FinishVolumeDrag();
         screen_loading = true;
         Gesture_Reset(&touch, true);
         App_ReleaseTouch(app, now, true);
