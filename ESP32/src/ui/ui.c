@@ -229,13 +229,15 @@ static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по Mem
 static lv_obj_t *device_details, *device_backup, *device_personal;
 static lv_obj_t *player_repeat_one;
 static Label_t player_elapsed, player_duration;
-enum { PLAYER_SEEK_IDLE_MS = 1000, PLAYER_SEEK_FADE_IN_MS = 140, PLAYER_SEEK_FADE_OUT_MS = 180,
+enum { PLAYER_SEEK_IDLE_MS = 1000, PLAYER_SEEK_CONFIRM_MS = 2000, PLAYER_SEEK_FADE_IN_MS = 140, PLAYER_SEEK_FADE_OUT_MS = 180,
     PLAYER_SEEK_STEP_FADE_MS = 100, PLAYER_SEEK_CUE_WIDTH = 70, PLAYER_SEEK_STEP_S = 10 };
 static lv_obj_t *player_seek_cue; // Сторона и накопленный шаг перемотки
 static lv_obj_t *player_seek_previous_cue; // Предыдущее число на время перехода
 static struct {
     int seconds; // Суммарная перемотка, с
-    int64_t until_ms; // Момент завершения серии, мс
+    int64_t until_ms; // Срок завершения серии или ожидания первого снимка, мс
+    unsigned position_s; // Позиция отправленной перемотки, с
+    bool applying; // Шкала показывает позицию до подтверждения аудиозадачей
     MusicOrigin_t origin; // Источник трека на первом касании серии
     unsigned number; // Номер композиции в локальном списке
     uint64_t cover; // Версия обложки выбранного трека
@@ -256,6 +258,7 @@ static int64_t clock_morph_started;
 static int design_weather_code = -1, design_weather_morph_scale;
 static lv_obj_t *timer_primary_icon, *timer_secondary_icon, *timer_badge, *timer_tab_track;
 static lv_obj_t *player_action_icon;
+static lv_obj_t *player_loading;
 static lv_obj_t *settings_switch[2];
 static Label_t pet_character_value, pet_sleep_value;
 static lv_obj_t *clock_intervals[2]; // 0: clock, 1: weather
@@ -2184,6 +2187,8 @@ static void Build(Page_t id)
             &petbox_ui_title_font, MEDIA_TEXT);
         Visible(player_seek_previous_cue, false);
         player_control = DesignTransport(view->root, 180, 255, 60, &play_icon, true, ACTION);
+        /* При первом запуске кнопка может быть недоступна, кольцо остаётся контрастным. */
+        lv_obj_set_style_opa(player_control.button, LV_OPA_COVER, LV_STATE_DISABLED | LV_STATE_USER_1);
         player_action_icon = lv_obj_get_child(player_control.button, 0);
         player_previous = DesignTransport(view->root, 116, 255, 50, &prev_icon, false, PREVIOUS);
         player_next = DesignTransport(view->root, 244, 255, 50, &next_icon, false, NEXT);
@@ -2329,6 +2334,18 @@ static const char *SplitTrackTitle(const char *source, char artist[AUDIO_TRACK_T
     return separator + 3;
 }
 
+/* На сплошной белой кнопке дуги используют тот же чёрный цвет, что и значок. */
+static void PlayerLoadingBackdrop(bool visible)
+{
+    const lv_style_selector_t parts[] = {LV_PART_MAIN, LV_PART_INDICATOR}; // Дорожка и движущаяся дуга
+    for (unsigned index = 0; index < sizeof(parts) / sizeof(*parts); ++index) {
+        if (visible)
+            lv_obj_set_style_arc_color(player_loading, lv_color_black(), parts[index]);
+        else
+            lv_obj_remove_local_style_prop(player_loading, LV_STYLE_ARC_COLOR, parts[index]);
+    }
+}
+
 /* На затемнённом фоне сохраняется читаемость подписей и акцентов. */
 static void PlayerBackdropStyle(bool visible)
 {
@@ -2369,6 +2386,8 @@ static void PlayerBackdropStyle(bool visible)
         lv_obj_remove_local_style_prop(player_action_icon, LV_STYLE_IMG_RECOLOR, LV_PART_MAIN);
         lv_obj_remove_local_style_prop(player_repeat_one, LV_STYLE_IMG_RECOLOR, LV_PART_MAIN);
     }
+    if (player_loading)
+        PlayerLoadingBackdrop(visible);
 }
 
 /* Новая композиция сразу скрывает прежнюю обложку до получения своей. */
@@ -2421,6 +2440,30 @@ static void PlayerTime(Label_t *label, unsigned seconds)
         Ui_Text(label, "%u:%02u:%02u", seconds / 3600, seconds / 60 % 60, seconds % 60);
     else
         Ui_Text(label, "%u:%02u", seconds / 60, seconds % 60);
+}
+
+/* Кольцо занимает место значка и вращается только во время ожидания. */
+static void PlayerLoading(bool waiting)
+{
+    if (waiting && !player_loading) {
+        player_loading = lv_spinner_create(player_control.button, 900, 85);
+        lv_obj_set_size(player_loading, 26, 26);
+        lv_obj_center(player_loading);
+        lv_obj_clear_flag(player_loading, LV_OBJ_FLAG_CLICKABLE);
+        MediaStyle(player_loading, MEDIA_ON_ACCENT, LV_STYLE_ARC_COLOR, LV_PART_MAIN);
+        MediaStyle(player_loading, MEDIA_ON_ACCENT, LV_STYLE_ARC_COLOR, LV_PART_INDICATOR);
+        if (player_backdrop_enabled)
+            PlayerLoadingBackdrop(true);
+        lv_obj_set_style_arc_opa(player_loading, LV_OPA_20, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(player_loading, 3, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(player_loading, 3, LV_PART_INDICATOR);
+        lv_obj_add_state(player_control.button, LV_STATE_USER_1);
+    } else if (!waiting && player_loading) {
+        lv_obj_del(player_loading);
+        player_loading = NULL;
+        lv_obj_clear_state(player_control.button, LV_STATE_USER_1);
+    }
+    Visible(player_action_icon, !waiting);
 }
 
 /* Активный режим меняет яркость пиктограммы. */
@@ -2726,13 +2769,20 @@ static void PlayerSeekCueBlendDone(lv_anim_t *animation)
     Visible(player_seek_previous_cue, false);
 }
 
-static void PlayerSeekCancel(void)
+static void PlayerSeekCueHide(void)
 {
-    player_seek.seconds = 0;
     lv_anim_del(player_seek_cue, PlayerSeekCueOpacity);
     lv_anim_del(player_seek_cue, PlayerSeekCueBlend);
     Visible(player_seek_cue, false);
     Visible(player_seek_previous_cue, false);
+}
+
+static void PlayerSeekCancel(void)
+{
+    player_seek.seconds = 0;
+    player_seek.until_ms = 0;
+    player_seek.applying = false;
+    PlayerSeekCueHide();
 }
 
 static bool PlayerSeekSameTrack(void)
@@ -2740,6 +2790,14 @@ static bool PlayerSeekSameTrack(void)
     const AudioStatus_t *audio = &app->audio;
     return player_seek.origin == audio->music_origin && player_seek.number == audio->track_number &&
         player_seek.cover == audio->music_cover_revision && !strcmp(player_seek.title, audio->title);
+}
+
+/* Граница сетевого трека оставляет время для открытия потока. */
+static unsigned PlayerSeekPosition(unsigned elapsed, unsigned duration, bool service)
+{
+    int64_t preview = (int64_t)elapsed + player_seek.seconds;
+    unsigned limit = duration ? duration - service : UINT_MAX;
+    return LV_CLAMP(0, preview, limit);
 }
 
 /* Новый шаг заменяет число коротким переходом и продлевает показ. */
@@ -2800,7 +2858,7 @@ static void PlayerSeekTap(int x, int y, int64_t now)
     int middle = display.x1 + radius;
     int bottom = display.y1 + lv_area_get_height(&display) / 2;
     bool left = first.x < middle;
-    if (touch.shifted || touch.skip_click || !app->audio.music_seekable ||
+    if (touch.shifted || touch.skip_click || player_seek.applying || !app->audio.music_seekable ||
         now - touch.start_ms >= TAP_BURST_INTERVAL_MS || left != (last.x < middle) ||
         first.y >= bottom || last.y >= bottom ||
         !_lv_area_is_point_on(&display, &first, radius) || !_lv_area_is_point_on(&display, &last, radius)) {
@@ -2808,9 +2866,8 @@ static void PlayerSeekTap(int x, int y, int64_t now)
         return;
     }
 
-    bool continued = player_seek.seconds && (player_seek.seconds < 0) == left &&
-        touch.start_ms < player_seek.until_ms && PlayerSeekSameTrack();
-    if (player_seek.seconds && !continued)
+    bool continued = player_seek.until_ms && touch.start_ms < player_seek.until_ms && PlayerSeekSameTrack();
+    if (player_seek.until_ms && !continued)
         PlayerSeekCancel();
     if (!continued && (!touch.tap_ms || touch.start_ms - touch.tap_ms >= PLAYER_SEEK_IDLE_MS ||
         left != (touch.tap_x < middle))) {
@@ -2825,10 +2882,15 @@ static void PlayerSeekTap(int x, int y, int64_t now)
         player_seek.cover = app->audio.music_cover_revision;
         strlcpy(player_seek.title, app->audio.title, sizeof(player_seek.title));
     }
+    bool replace_cue = continued && player_seek.seconds;
     if (abs(player_seek.seconds) <= INT_MAX - PLAYER_SEEK_STEP_S)
         player_seek.seconds += left ? -PLAYER_SEEK_STEP_S : PLAYER_SEEK_STEP_S;
     player_seek.until_ms = now + PLAYER_SEEK_IDLE_MS;
-    PlayerSeekCueShow(continued);
+    if (player_seek.seconds)
+        PlayerSeekCueShow(replace_cue);
+    else
+        PlayerSeekCueHide();
+    next_frame = 0;
 }
 
 /* Малый порог удерживает нажатие, а треть экрана подтверждает смену вкладки. */
@@ -3388,10 +3450,9 @@ static void Refresh(Page_t id, int64_t now)
             *track ? track : "Нет трека");
         HostedMusicStatus_t status = service ? HostedMusic_Status() : HOSTED_MUSIC_IDLE;
         const char *detail = artist;
+        bool waiting = false;
         if (!track_error) {
-            if (status == HOSTED_MUSIC_PENDING)
-                detail = "Загрузка";
-            else if (missing_account)
+            if (missing_account)
                 detail = "Нет аккаунта";
             else if (status == HOSTED_MUSIC_TRACK_UNAVAILABLE)
                 detail = "Трек недоступен";
@@ -3399,21 +3460,34 @@ static void Refresh(Page_t id, int64_t now)
                 detail = "Ошибка";
             else if (!app->audio.ready)
                 detail = "Нет звука";
+            else if (status == HOSTED_MUSIC_PENDING || app->audio.music_buffering ||
+                (app->audio.music_seeking && !app->audio.music_paused))
+                waiting = true;
             else if (service && !app->audio.music_service_selected)
                 detail = "Откройте треки";
-            else if (app->audio.music_seeking && !app->audio.music_paused)
-                detail = "Перемотка";
-            else if (app->audio.music_buffering)
-                detail = "Ожидание";
         }
+        PlayerLoading(waiting);
         RefreshScrollingText(&view->detail, detail);
         unsigned duration = app->audio.music_duration_s;
         unsigned elapsed = app->audio.music_elapsed_s;
+        if (player_seek.applying) {
+            bool reached = llabs((int64_t)elapsed - player_seek.position_s) <= 1;
+            if (!PlayerSeekSameTrack() || missing_account || track_error || app->audio.error ||
+                status == HOSTED_MUSIC_FAILED || status == HOSTED_MUSIC_TRACK_UNAVAILABLE ||
+                (!waiting && (reached || now >= player_seek.until_ms))) {
+                player_seek.applying = false;
+                player_seek.until_ms = 0;
+            }
+        }
         Visible(player_progress, duration > 0);
         Visible(player_elapsed.object, duration > 0);
         Visible(player_duration.object, duration > 0);
         if (duration) {
             unsigned position = LV_MIN(elapsed, duration);
+            if (player_seek.applying)
+                position = LV_MIN(player_seek.position_s, duration);
+            else if (player_seek.seconds && PlayerSeekSameTrack())
+                position = PlayerSeekPosition(elapsed, duration, service);
             lv_bar_set_value(player_progress, (1000ULL * position) / duration, LV_ANIM_OFF);
             PlayerTime(&player_elapsed, position);
             PlayerTime(&player_duration, duration);
@@ -3742,13 +3816,19 @@ void Ui_Update(void)
             PersonalScreen_Update(&(PersonalScreenSnapshot_t){0});
         target = DIAGNOSTICS;
     }
-    if (page == PLAYER && target == page && player_seek.seconds && !touch.down) {
+    if (page == PLAYER && target == page && player_seek.until_ms && !player_seek.applying && !touch.down) {
         if (!PlayerSeekSameTrack())
             PlayerSeekCancel();
         else if (now >= player_seek.until_ms) {
-            if (!App_SeekMusic(app, player_seek.seconds))
+            player_seek.position_s = PlayerSeekPosition(app->audio.music_elapsed_s, app->audio.music_duration_s,
+                app->audio.music_origin != MUSIC_ORIGIN_LOCAL);
+            if (player_seek.seconds && App_SeekMusic(app, player_seek.seconds)) {
+                player_seek.applying = true;
+                player_seek.until_ms = now + PLAYER_SEEK_CONFIRM_MS;
+                player_seek.seconds = 0;
+            } else
                 PlayerSeekCancel();
-            player_seek.seconds = 0;
+            next_frame = 0;
         }
     }
     if (target != page) {
@@ -3760,8 +3840,10 @@ void Ui_Update(void)
         bool carousel_commit = carousel_drag.settling && carousel_drag.commit && target == carousel_drag.next;
         CarouselDragReset();
         FaceTransitionBackgroundReset();
-        if (page == PLAYER)
+        if (page == PLAYER) {
             PlayerSeekCancel();
+            PlayerLoading(false);
+        }
         if (page == TRACKS_PAGE)
             TracksScreen_StopFling();
         if (page == NETWORK_PAGE)
