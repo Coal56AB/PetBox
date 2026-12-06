@@ -56,6 +56,7 @@ typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALAR
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *root;         // Постоянный экран
+    lv_obj_t *screen;       // Отдельная оболочка перемещаемой вкладки
     Label_t value, detail;  // Значение и пояснение
     Label_t action;         // Изменяемая подпись главной кнопки
 } View_t;
@@ -296,6 +297,11 @@ static Label_t free_memory[MEMORY_COUNT]; // Свободные КБ по Memory
 static bool IsUtility(Page_t id)
 {
     return id == CLOCK || id == PLAYER || id == SETTINGS_HOME;
+}
+
+static lv_obj_t *PageScreen(Page_t id)
+{
+    return pages[id].screen ? pages[id].screen : pages[id].root;
 }
 
 /* Кольцевой порядок дает доступ к настройкам и системе также от часов вниз */
@@ -682,7 +688,7 @@ static lv_obj_t *Button(View_t *view, int x, int y, int width, const char *capti
 /* LVGL пропускает опрос при анимации. Снимок сенсора учитывает палец на стыке экранов */
 static void ScreenLoaded(lv_event_t *event)
 {
-    if (lv_event_get_target(event) != pages[page].root)
+    if (lv_event_get_target(event) != PageScreen(page))
         return;
     int x, y;
     Gesture_Reset(&touch, Services_Touch(&x, &y, NULL));
@@ -1306,7 +1312,16 @@ static void DesignDigitsShow(lv_obj_t **digits, int y, unsigned a, unsigned b)
     DesignDigitsScale(digits, y, a, b, 256);
 }
 
-enum { CAROUSEL_TRANSITION_MS = 170 };
+enum { CAROUSEL_TRANSITION_MS = 170, CAROUSEL_HEIGHT = 360,
+    CAROUSEL_DRAG_SLOP = 14, CAROUSEL_COMMIT_PX = CAROUSEL_HEIGHT / 3,
+    CAROUSEL_FLING_MIN_PX = 46, CAROUSEL_FLING_PX_S = 580, CAROUSEL_SPEED_WINDOW_MS = 85 };
+static struct {
+    Page_t next; // Соседняя вкладка на экране текущей
+    int direction, distance; // Направление движения пальца и смещение, пиксели
+    bool active, settling, commit; // Контакт, доводка и переход
+    lv_obj_t *blend; // Неподвижный фон входящей вкладки
+    bool blend_image; // Фон входящей вкладки содержит непрозрачный растр
+} carousel_drag;
 static lv_obj_t *carousel_dots;
 static lv_obj_t *carousel_glow[3]; // Свечение по номеру экрана в карусели
 
@@ -1352,6 +1367,117 @@ static void CarouselDotsSelect(Page_t destination, bool animate)
         lv_anim_start(&fade);
     }
 }
+
+/* Позиции двух вкладок и яркость закреплённых точек связаны с одним смещением. */
+static void CarouselDragPosition(void *context, int32_t distance)
+{
+    (void)context;
+    carousel_drag.distance = distance;
+    int direction = carousel_drag.direction;
+    lv_obj_set_y(pages[page].root, direction * distance);
+    lv_obj_set_y(pages[carousel_drag.next].root, direction * (distance - CAROUSEL_HEIGHT));
+    unsigned opacity = LV_OPA_COVER * distance / CAROUSEL_HEIGHT;
+    if (carousel_drag.blend) {
+        if (carousel_drag.blend_image)
+            lv_obj_set_style_bg_img_opa(carousel_drag.blend, opacity, 0);
+        else
+            lv_obj_set_style_bg_opa(carousel_drag.blend, opacity, 0);
+    }
+    unsigned from = page == CLOCK ? 0u : page == PLAYER ? 1u : 2u;
+    unsigned to = carousel_drag.next == CLOCK ? 0u : carousel_drag.next == PLAYER ? 1u : 2u;
+    CarouselGlow(carousel_glow[from], LV_OPA_COVER - opacity);
+    CarouselGlow(carousel_glow[to], opacity);
+}
+
+static bool CarouselBackground(lv_obj_t *layer, lv_obj_t *root, lv_opa_t opacity)
+{
+    const void *image = lv_obj_get_style_bg_img_src(root, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(layer, lv_obj_get_style_bg_color(root, LV_PART_MAIN), 0);
+    lv_obj_set_style_bg_img_src(layer, image, 0);
+    lv_obj_set_style_bg_opa(layer, image ? LV_OPA_TRANSP : opacity, 0);
+    lv_obj_set_style_bg_img_opa(layer, opacity, 0);
+    return image != NULL;
+}
+
+/* Виджеты движутся поверх общего фона, который смешивается по всей площади экрана. */
+static void CarouselBlendBuild(void)
+{
+    lv_obj_t *screen = PageScreen(page);
+    lv_obj_t *current = pages[page].root;
+    lv_obj_t *adjacent = pages[carousel_drag.next].root;
+    if (!lv_obj_get_style_bg_img_src(current, 0) && !lv_obj_get_style_bg_img_src(adjacent, 0) &&
+            lv_obj_get_style_bg_color(current, 0).full == lv_obj_get_style_bg_color(adjacent, 0).full)
+        return;
+    CarouselBackground(screen, current, LV_OPA_COVER);
+    lv_obj_t *blend = lv_obj_create(screen);
+    lv_obj_remove_style_all(blend);
+    lv_obj_set_size(blend, 360, CAROUSEL_HEIGHT);
+    lv_obj_clear_flag(blend, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_move_to_index(blend, 0);
+    carousel_drag.blend = blend;
+    carousel_drag.blend_image = CarouselBackground(blend, adjacent, LV_OPA_TRANSP);
+    lv_obj_set_style_bg_opa(current, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_img_opa(current, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(adjacent, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_img_opa(adjacent, LV_OPA_TRANSP, 0);
+}
+
+/* Обе вкладки возвращаются в свои оболочки перед штатной сменой экрана. */
+static void CarouselDragReset(void)
+{
+    if (!carousel_drag.active)
+        return;
+    lv_anim_del(&carousel_drag, CarouselDragPosition);
+    Page_t adjacent = carousel_drag.next;
+    lv_obj_t *current_root = pages[page].root;
+    lv_obj_t *adjacent_root = pages[adjacent].root;
+    if (carousel_drag.blend) {
+        lv_obj_set_style_bg_opa(current_root, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_img_opa(current_root, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_opa(adjacent_root, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_img_opa(adjacent_root, LV_OPA_COVER, 0);
+        lv_obj_del(carousel_drag.blend);
+        carousel_drag.blend = NULL;
+        lv_obj_t *screen = PageScreen(page);
+        lv_obj_remove_local_style_prop(screen, LV_STYLE_BG_COLOR, 0);
+        lv_obj_remove_local_style_prop(screen, LV_STYLE_BG_IMG_SRC, 0);
+        lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+        lv_obj_remove_local_style_prop(screen, LV_STYLE_BG_IMG_OPA, 0);
+    }
+    lv_obj_set_parent(adjacent_root, PageScreen(adjacent));
+    lv_obj_set_y(adjacent_root, 0);
+    lv_obj_set_y(current_root, 0);
+    carousel_drag.active = carousel_drag.settling = carousel_drag.commit = false;
+    CarouselDotsSelect(page, false);
+}
+
+static void CarouselDragSettled(lv_anim_t *animation)
+{
+    (void)animation;
+    if (carousel_drag.commit)
+        target = carousel_drag.next;
+    else
+        CarouselDragReset();
+}
+
+static bool CarouselFastRelease(const TouchGesture_t *trace, int direction, uint32_t now)
+{
+    TracePoint_t last = trace->points[trace->newest];
+    if (now - last.time_ms >= CAROUSEL_SPEED_WINDOW_MS)
+        return false;
+    for (unsigned offset = 1; offset < trace->count; ++offset) {
+        unsigned index = (trace->newest + TRACE_POINTS - offset) % TRACE_POINTS;
+        TracePoint_t earlier = trace->points[index];
+        uint32_t elapsed = last.time_ms - earlier.time_ms;
+        if (elapsed < CAROUSEL_SPEED_WINDOW_MS / 2 && offset + 1 < trace->count)
+            continue;
+        return elapsed && elapsed <= 2 * CAROUSEL_SPEED_WINDOW_MS &&
+            (last.y - earlier.y) * direction * 1000 >= (int)elapsed * CAROUSEL_FLING_PX_S;
+    }
+    return false;
+}
+
+static void Refresh(Page_t id, int64_t now);
 
 static void WeatherShape(lv_draw_ctx_t *context, int x, int y, int width, int height,
                          int radius, uint32_t color, unsigned scale)
@@ -1633,8 +1759,14 @@ static void Build(Page_t id)
         SpeechScreen_Build(view->root, ToggleSpeechCapture, ToggleSpeechReplay, SendSpeechClip, ChangeSpeechKind);
         return;
     }
-    view->root = lv_obj_create(NULL);
-    lv_obj_add_event_cb(view->root, ScreenLoaded, LV_EVENT_SCREEN_LOADED, NULL);
+    if (IsUtility(id)) {
+        view->screen = lv_obj_create(NULL);
+        lv_obj_remove_style_all(view->screen);
+        Ui_ThemeStyle(view->screen, UI_TONE_SCREEN, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(view->screen, LV_OPA_COVER, 0);
+    }
+    view->root = lv_obj_create(view->screen);
+    lv_obj_add_event_cb(PageScreen(id), ScreenLoaded, LV_EVENT_SCREEN_LOADED, NULL);
     lv_obj_remove_style_all(view->root);
     Ui_ThemeStyle(view->root, UI_TONE_SCREEN, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(view->root, LV_OPA_COVER, 0);
@@ -1647,6 +1779,11 @@ static void Build(Page_t id)
         MediaStyle(view->root, MEDIA_BACKGROUND, LV_STYLE_BG_COLOR, 0);
         lv_obj_set_style_bg_opa(view->root, LV_OPA_COVER, 0);
         lv_obj_set_style_text_font(view->root, &petbox_ui_font, 0);
+    }
+    if (view->screen) {
+        lv_obj_set_size(view->root, 360, CAROUSEL_HEIGHT);
+        lv_obj_clear_flag(view->screen, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(view->root, LV_OBJ_FLAG_SCROLLABLE);
     }
     if (id == SETTINGS_HOME) {
         DesignLabel(view->root, 180, 52, 220, "Настройки", &petbox_ui_title_font, MEDIA_TEXT);
@@ -1972,9 +2109,9 @@ static void Build(Page_t id)
         connection_name.object = DesignLabel(view->root, 180, 106, 256, "", &petbox_ui_font, MEDIA_MUTED);
         lv_label_set_long_mode(connection_name.object, LV_LABEL_LONG_DOT);
         DesignTextButton(view->root, 180, 142, 228, "Wi-Fi", GO_NETWORK);
-        DesignTextButton(view->root, 180, 190, 228, "Локальные настройки", GO_NETWORK_SETUP);
+        DesignTextButton(view->root, 180, 190, 228, "Сервисы", GO_MUSIC_LOGIN);
         DesignTextButton(view->root, 180, 238, 228, "Удалённый доступ", GO_REMOTE_ACCESS);
-        DesignTextButton(view->root, 180, 286, 180, "Сервисы", GO_MUSIC_LOGIN);
+        DesignTextButton(view->root, 180, 286, 238, "Локальное подключение", GO_NETWORK_SETUP);
     }
     else if (id == DIAGNOSTICS) {
         UtilityArt_Attach(view->root, ART_DEVICE);
@@ -2537,6 +2674,50 @@ static void PlayerSeekTap(int x, int y, int64_t now)
     PlayerSeekCueShow(continued);
 }
 
+/* Малый порог удерживает нажатие, а треть экрана подтверждает смену вкладки. */
+static bool CarouselTouch(bool down, bool released, int x, int y, int64_t now)
+{
+    int dx = x - touch.origin_x;
+    int dy = y - touch.origin_y;
+    if (!carousel_drag.active) {
+        if (!down || !touch.down || abs(dy) < CAROUSEL_DRAG_SLOP || 2 * abs(dy) < 3 * abs(dx))
+            return false;
+        carousel_drag.direction = dy < 0 ? -1 : 1;
+        Page_t adjacent = NextUtility(page, -carousel_drag.direction);
+        carousel_drag.next = adjacent;
+        carousel_drag.active = true;
+        if (!pages[adjacent].root)
+            Build(adjacent);
+        ApplyUtilityStyle(adjacent);
+        Refresh(adjacent, now);
+        lv_obj_set_parent(pages[adjacent].root, PageScreen(page));
+        CarouselBlendBuild();
+        CarouselDotsSelect(page, false);
+        lv_indev_wait_release(lv_indev_get_act());
+    }
+
+    touch.skip_click = true;
+    int travel = dy * carousel_drag.direction;
+    int distance = LV_CLAMP(0, travel - CAROUSEL_DRAG_SLOP, CAROUSEL_HEIGHT);
+    CarouselDragPosition(NULL, distance);
+    if (!released)
+        return true;
+
+    carousel_drag.commit = travel >= CAROUSEL_COMMIT_PX ||
+        (travel >= CAROUSEL_FLING_MIN_PX && CarouselFastRelease(&touch, carousel_drag.direction, (uint32_t)now));
+    carousel_drag.settling = true;
+    lv_anim_t animation;
+    lv_anim_init(&animation);
+    lv_anim_set_var(&animation, &carousel_drag);
+    lv_anim_set_exec_cb(&animation, CarouselDragPosition);
+    lv_anim_set_ready_cb(&animation, CarouselDragSettled);
+    lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
+    lv_anim_set_values(&animation, distance, carousel_drag.commit ? CAROUSEL_HEIGHT : 0);
+    lv_anim_set_time(&animation, CAROUSEL_TRANSITION_MS);
+    lv_anim_start(&animation);
+    return true;
+}
+
 /* Владельцем всего контакта остается экран первого касания */
 void Ui_Touch(bool down, int x, int y)
 {
@@ -2550,7 +2731,7 @@ void Ui_Touch(bool down, int x, int y)
         face_control_touch = down;
         return;
     }
-    if (screen_loading || target != page || app->alarms.ringing)
+    if (screen_loading || carousel_drag.settling || target != page || app->alarms.ringing)
         return;
     if (sleep_clock_visible && down) {
         face_control_touch = true;
@@ -2573,6 +2754,8 @@ void Ui_Touch(bool down, int x, int y)
     EyeHit_t eye = face_touch && started ? Face_EyeAt(x, y) : EYE_OUTSIDE;
     TouchAction_t action = wake_face && face_touch ? Gesture_SampleDialogue(&touch, down, x, y, eye, now) :
         Gesture_Sample(&touch, face_touch, down, x, y, eye, now);
+    if (!welcome_active && IsUtility(page) && CarouselTouch(down, released, x, y, now))
+        return;
 
     if (page == PLAYER && released)
         PlayerSeekTap(x, y, now);
@@ -2733,14 +2916,8 @@ void Ui_Touch(bool down, int x, int y)
         target = FACE;
         return;
     }
-    if (!face_touch) {
-        if (released && IsUtility(page)) {
-            int dx = x - touch.origin_x, dy = y - touch.origin_y;
-            if (abs(dy) >= 55 && abs(dy) >= 2 * abs(dx) && touch.travel <= 1.4f * abs(dy))
-                target = NextUtility(page, dy < 0 ? 1 : -1);
-        }
+    if (!face_touch)
         return;
-    }
     /* Короткое касание лица открывает плеер во время музыки, в том числе между танцевальными движениями. */
     if (face && app->audio.mode == AUDIO_MUSIC &&
         (action == TOUCH_TAP || action == TOUCH_TAP_BURST || action == TOUCH_WINK_LEFT || action == TOUCH_WINK_RIGHT)) {
@@ -2821,8 +2998,9 @@ static void RefreshClockEditor(View_t *view)
 }
 
 /* Измененные значения служебного экрана используют постоянные строки */
-static void Refresh(View_t *view, int64_t now)
+static void Refresh(Page_t id, int64_t now)
 {
+    View_t *view = &pages[id];
     static const char *const settings[SET_COUNT] = { [SET_LIGHT] = "Яркость", [SET_VOLUME] = "Громкость",
         [SET_SOUNDS] = "Звуки питомца", [SET_SENSE] = "Чувствительность", [SET_SLEEP] = "Сон через",
         [SET_EMPTY_MV] = "Батарея 0%", [SET_FULL_MV] = "Батарея 100%", [SET_MIC_FLIP] = "Лево и право",
@@ -2838,7 +3016,7 @@ static void Refresh(View_t *view, int64_t now)
     else
         strlcpy(battery_text, "BAT неизвестно", sizeof(battery_text));
 
-    switch (page) {
+    switch (id) {
     case PACE_METER:
         Ui_Text(&view->value, "%s", pace_names[setting_field - SET_COUNT]);
         Ui_Text(&view->detail, "%s", measuring ? "Идет замер" : short_sample ? "Слишком короткий след" : "Проведите пальцем");
@@ -2931,7 +3109,7 @@ static void Refresh(View_t *view, int64_t now)
     case CLOCK_MODE_PAGE: {
         uint16_t flags = app->settings.utility_flags;
         unsigned mode = flags & UTILITY_CLOCK_SLIDESHOW ? 2 : flags & UTILITY_CLOCK_WEATHER_FOCUS ? 1 : 0;
-        if (page == CLOCK_MODE_PAGE) {
+        if (id == CLOCK_MODE_PAGE) {
             for (unsigned index = 0; index < 3; ++index) {
                 if (index == mode)
                     lv_obj_add_state(clock_option_rows[index], LV_STATE_CHECKED);
@@ -3407,6 +3585,9 @@ void Ui_Update(void)
     }
     if (target != page) {
         lv_obj_t *previous_root = pages[page].root;
+        lv_obj_t *previous_screen = PageScreen(page);
+        bool carousel_commit = carousel_drag.settling && carousel_drag.commit && target == carousel_drag.next;
+        CarouselDragReset();
         if (page == PLAYER)
             PlayerSeekCancel();
         if (page == NETWORK_PAGE)
@@ -3449,7 +3630,7 @@ void Ui_Update(void)
             transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
         else if (IsUtility(page) && IsUtility(target))
             transition = target == NextUtility(page, 1) ? LV_SCR_LOAD_ANIM_MOVE_TOP : LV_SCR_LOAD_ANIM_MOVE_BOTTOM;
-        CarouselDotsSelect(target, IsUtility(page) && IsUtility(target));
+        CarouselDotsSelect(target, !carousel_commit && IsUtility(page) && IsUtility(target));
         page = target;
         if (page == PLAYER || page == TRACKS_PAGE)
             player_activity_ms = now;
@@ -3516,8 +3697,10 @@ void Ui_Update(void)
             editor_time_changed = false;
             date_field = DATE_YEAR;
         }
-        if (pages[page].root != previous_root)
-            lv_scr_load_anim(pages[page].root, transition, CAROUSEL_TRANSITION_MS, 0, false);
+        if (carousel_commit)
+            lv_scr_load(PageScreen(page));
+        else if (PageScreen(page) != previous_screen)
+            lv_scr_load_anim(PageScreen(page), transition, CAROUSEL_TRANSITION_MS, 0, false);
         else
             screen_loading = false;
         next_frame = 0;
@@ -3637,7 +3820,7 @@ void Ui_Update(void)
             app->audio.voice_level, app->audio.speech_output_level, app->message_composing, app->audio.speech_ms);
     }
     else
-        Refresh(&pages[page], now);
+        Refresh(page, now);
     bool animated = page == SPEECH_PAGE || (page == CLOCK && clock_morph_started && now - clock_morph_started < 420);
     next_frame = now + (page == FACE ? 16 : animated ? 25 : page == DIAGNOSTICS ? 500 : 80);
 }
