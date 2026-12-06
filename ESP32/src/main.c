@@ -28,7 +28,7 @@ static void TouchSample(bool down, int x, int y)
 /* Сон приглушает подсветку лишь на открытом лице питомца */
 static unsigned BacklightLevel(int64_t now_ms)
 {
-    unsigned normal = app.settings.values[SET_LIGHT];
+    unsigned normal = Ui_BacklightLevel();
     if (!Ui_FaceVisible() || app.alarms.ringing || app.finished || now_ms < reveal_until_ms ||
         (!app.settings.dnd && now_ms < app.reminder_until_ms))
         return normal;

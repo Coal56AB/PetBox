@@ -45,21 +45,42 @@ static bool brake_touch; // Первое касание гасит инерци�
 
 static void RefreshRows(bool force, bool shifted);
 
-/* Заливка получает цвет по положению карточки без изменения стиля и прозрачности. */
+/* Цвет сближается с подложкой без изменения непрозрачности. */
+static lv_color_t FadeColor(lv_color_t source, lv_color_t background, unsigned fade)
+{
+    unsigned keep = 255 - fade; // Доля заливки от нуля до 255
+    unsigned red = (LV_COLOR_GET_R(source) * keep + LV_COLOR_GET_R(background) * fade + 127) / 255;
+    unsigned green = (LV_COLOR_GET_G(source) * keep + LV_COLOR_GET_G(background) * fade + 127) / 255;
+    unsigned blue = (LV_COLOR_GET_B(source) * keep + LV_COLOR_GET_B(background) * fade + 127) / 255;
+    /* В RGB565 со сменой порядка байтов макрос записывает зелёный канал двумя частями. */
+    lv_color_t fill = source;
+    LV_COLOR_SET_R(fill, red);
+    LV_COLOR_SET_G(fill, green);
+    LV_COLOR_SET_B(fill, blue);
+    return fill;
+}
+
+/* Заливка меняет яркость общими ступенями, без отдельного перехода зелёного канала. */
+static lv_color_t CardFill(lv_color_t source, unsigned fade)
+{
+    lv_color_t background = MediaTone(MEDIA_BACKGROUND);
+    int red_span = LV_ABS((int)LV_COLOR_GET_R(source) - (int)LV_COLOR_GET_R(background));
+    int blue_span = LV_ABS((int)LV_COLOR_GET_B(source) - (int)LV_COLOR_GET_B(background));
+    unsigned span = LV_MAX(red_span, blue_span);
+    unsigned step = (fade * span + 127) / 255;
+    if (!step)
+        return source;
+    return FadeColor(source, background, (step * 255 + span / 2) / span);
+}
+
+/* Заливка получает цвет по положению карточки без изменения стиля. */
 static void DrawTrackFill(lv_event_t *event)
 {
     const TrackRow_t *row = lv_event_get_user_data(event);
     lv_obj_draw_part_dsc_t *part = lv_event_get_draw_part_dsc(event);
     if (!row->fade || !part->rect_dsc || part->part != LV_PART_MAIN)
         return;
-    lv_color_t fill = part->rect_dsc->bg_color;
-    lv_color_t background = MediaTone(MEDIA_BACKGROUND);
-    unsigned fade = row->fade * 10; // Доля фона от нуля до 255
-    unsigned keep = 255 - fade; // Доля заливки от нуля до 255
-    LV_COLOR_SET_R(fill, (LV_COLOR_GET_R(fill) * keep + LV_COLOR_GET_R(background) * fade + 127) / 255);
-    LV_COLOR_SET_G(fill, (LV_COLOR_GET_G(fill) * keep + LV_COLOR_GET_G(background) * fade + 127) / 255);
-    LV_COLOR_SET_B(fill, (LV_COLOR_GET_B(fill) * keep + LV_COLOR_GET_B(background) * fade + 127) / 255);
-    part->rect_dsc->bg_color = fill;
+    part->rect_dsc->bg_color = CardFill(part->rect_dsc->bg_color, row->fade * 10);
 }
 
 static void PlaceList(void *object, int32_t x)
@@ -197,7 +218,6 @@ void TracksScreen_Build(lv_obj_t *root, void (*visible)(unsigned first, unsigned
         lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
         row->icon = MediaMask(button, 23, 19, &music_note_icon, MEDIA_MUTED);
         MediaStyle(button, MEDIA_SELECTED, LV_STYLE_BG_COLOR, LV_STATE_CHECKED);
-        MediaStyle(row->icon, MEDIA_ACCENT, LV_STYLE_IMG_RECOLOR, LV_STATE_CHECKED);
         lv_obj_t *label = lv_label_create(button);
         lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
         MediaLabel(label, &petbox_ui_font, MEDIA_TEXT);
@@ -351,9 +371,6 @@ static void BindRow(TrackRow_t *row, unsigned number, int step, int height, int 
     lv_obj_set_size(row->button, width, height);
     if (fade_changed)
         lv_obj_invalidate(row->button);
-    /* Текст и значок теряют контраст медленнее заливки. */
-    lv_obj_set_style_text_opa(row->title.object, LV_OPA_COVER - fade * 5, LV_PART_MAIN);
-    lv_obj_set_style_img_opa(row->icon, LV_OPA_COVER - fade * 5, LV_PART_MAIN);
     int text_width = width - TRACK_LABEL_X - TRACK_LABEL_PAD;
     lv_obj_set_width(row->title.object, text_width);
     const char *title = track_title ? track_title(number) : NULL;
@@ -366,14 +383,20 @@ static void BindRow(TrackRow_t *row, unsigned number, int step, int height, int 
     }
 
     lv_obj_clear_state(row->button, LV_STATE_DISABLED);
-    if (number == selected_track) {
+    bool selected = number == selected_track;
+    if (selected) {
         lv_obj_add_state(row->button, LV_STATE_CHECKED);
         lv_obj_add_state(row->icon, LV_STATE_CHECKED);
     } else {
         lv_obj_clear_state(row->button, LV_STATE_CHECKED);
         lv_obj_clear_state(row->icon, LV_STATE_CHECKED);
     }
-    const lv_img_dsc_t *icon = number == selected_track ? &levels_icon :
+    /* Текст и значок теряют контраст медленнее заливки. */
+    lv_color_t fill = CardFill(MediaTone(selected ? MEDIA_SELECTED : MEDIA_SURFACE), fade * 10);
+    lv_obj_set_style_text_color(row->title.object, FadeColor(MediaTone(MEDIA_TEXT), fill, fade * 5), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(row->icon, FadeColor(MediaTone(selected ? MEDIA_ACCENT : MEDIA_MUTED), fill, fade * 5),
+        LV_PART_MAIN);
+    const lv_img_dsc_t *icon = selected ? &levels_icon :
         current_view == TRACKS_PLAYLISTS ? &playlist_icon : &music_note_icon;
     if (lv_img_get_src(row->icon) != icon)
         lv_img_set_src(row->icon, icon);

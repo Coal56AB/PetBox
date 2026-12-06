@@ -269,6 +269,7 @@ static Label_t clock_preview_value, clock_preview_temp, clock_mode_value, clock_
 static lv_obj_t *clock_option_rows[3];
 static Label_t clock_city, clock_condition, clock_apparent;
 static lv_obj_t *sound_slider, *light_slider, *music_slider;
+static bool light_drag; // Ползунок яркости показывает предварительное значение
 static lv_obj_t *volume_drag; // Регулятор, который уже изменил громкость в текущем жесте
 static Label_t player_source_value; // Название текущего сервиса
 static lv_obj_t *player_source_icon; // Знак сервиса перед названием
@@ -1707,13 +1708,28 @@ static void BuildClockOptions(View_t *view, bool modes)
         "Место для погоды", CLOCK_WEATHER_LOCATION)));
 }
 
-/* Яркость применяется после отпускания. */
-static void SliderChange(lv_event_t *event)
+/* Итоговая яркость сохраняется один раз при завершении жеста. */
+static void FinishLightDrag(void)
 {
-    lv_obj_t *slider = lv_event_get_target(event);
-    int delta = lv_slider_get_value(slider) - (int)Setting_Value(&app->settings, SET_LIGHT);
+    int delta = lv_slider_get_value(light_slider) - (int)Setting_Value(&app->settings, SET_LIGHT);
+    light_drag = false;
     if (delta)
         App_Adjust(app, SET_LIGHT, delta);
+}
+
+unsigned Ui_BacklightLevel(void)
+{
+    return light_drag ? (unsigned)lv_slider_get_value(light_slider) : Setting_Value(&app->settings, SET_LIGHT);
+}
+
+static void LightSliderChange(lv_event_t *event)
+{
+    if (lv_event_get_code(event) == LV_EVENT_VALUE_CHANGED) {
+        if (screen_loading)
+            return;
+        light_drag = true;
+    } else if (light_drag)
+        FinishLightDrag();
     next_frame = 0;
 }
 
@@ -1772,7 +1788,9 @@ static lv_obj_t *BuildLevel(View_t *view, Setting_t field, Label_t *value, int y
         lv_obj_add_event_cb(slider, VolumeSliderChange, LV_EVENT_PRESS_LOST, NULL);
     } else {
         lv_slider_set_range(slider, Setting_Min(field), Setting_Max(field));
-        lv_obj_add_event_cb(slider, SliderChange, LV_EVENT_RELEASED, NULL);
+        lv_obj_add_event_cb(slider, LightSliderChange, LV_EVENT_VALUE_CHANGED, NULL);
+        lv_obj_add_event_cb(slider, LightSliderChange, LV_EVENT_RELEASED, NULL);
+        lv_obj_add_event_cb(slider, LightSliderChange, LV_EVENT_PRESS_LOST, NULL);
     }
     return slider;
 }
@@ -1900,6 +1918,12 @@ static lv_obj_t *ClockZoneSegment(lv_obj_t *root, int x, const char *text, Actio
     return button;
 }
 
+static void ClockEditorLink(lv_obj_t *root, const char *text)
+{
+    lv_obj_t *button = DesignClick(root, 91, 254, 178, 32, 16, MEDIA_SURFACE, NEXT);
+    DesignLabel(button, 89, 16, 174, text, &petbox_ui_font, MEDIA_TEXT);
+}
+
 static void BuildClockEditor(View_t *view)
 {
     enum { DATE_Y = 109, TIME_Y = 207, WHEEL_HEIGHT = 96 };
@@ -1925,8 +1949,7 @@ static void BuildClockEditor(View_t *view)
     DesignLabel(date_panel, 128, DATE_Y, 8, ".", &petbox_ui_font, MEDIA_MUTED);
     DesignLabel(date_panel, 205, DATE_Y, 8, ".", &petbox_ui_font, MEDIA_MUTED);
     DesignLabel(date_panel, 180, TIME_Y, 12, ":", &petbox_ui_title_font, MEDIA_TEXT);
-    lv_obj_t *zone = DesignClick(date_panel, 100, 256, 160, 30, 15, MEDIA_SURFACE, NEXT);
-    DesignLabel(zone, 80, 15, 154, "Часовой пояс", &petbox_ui_font, MEDIA_TEXT);
+    ClockEditorLink(date_panel, "Часовой пояс");
 
     zone_panel = MediaShape(view->root, 0, 0, 360, 360, 0, MEDIA_BACKGROUND);
     DesignLabel(zone_panel, 180, 54, 210, "Часовой пояс", &petbox_ui_title_font, MEDIA_TEXT);
@@ -1939,8 +1962,7 @@ static void BuildClockEditor(View_t *view)
     clock_plus = ClockZoneStep(283, 159, "+", MORE);
     View_t zone_view = { .root = zone_panel };
     clock_auto_button = DesignSettingSwitch(&zone_view, 226, "Автовремя", CLOCK_AUTO);
-    lv_obj_t *back = DesignClick(zone_panel, 91, 251, 178, 34, 17, MEDIA_BACKGROUND, NEXT);
-    DesignLabel(back, 89, 17, 174, "К дате и времени", &petbox_ui_font, MEDIA_MUTED);
+    ClockEditorLink(zone_panel, "Дата и время");
     lv_obj_add_flag(zone_panel, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *apply = DesignClick(view->root, 101, 293, 158, 42, 21, MEDIA_ACCENT, ACTION);
@@ -2232,12 +2254,14 @@ static void Build(Page_t id)
         lv_obj_add_flag(recorder_speech, LV_OBJ_FLAG_HIDDEN);
     }
     else if (id == PLAYER) {
-        /* Строки занимают широкие хорды около центра круглого дисплея. */
-        view->value.object = DesignLabel(view->root, 180, 166, 340, "", &petbox_ui_title_font, MEDIA_TEXT);
+        /* Строки и шкала используют широкую хорду с зазором до точек карусели. */
+        const int content_inset = 28; // Отступ текста и шкалы слева и справа, пиксели
+        const int content_width = 360 - 2 * content_inset; // Ширина текста и шкалы, пиксели
+        view->value.object = DesignLabel(view->root, 180, 166, content_width, "", &petbox_ui_title_font, MEDIA_TEXT);
         lv_obj_set_height(view->value.object, petbox_ui_title_font.line_height);
         lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_SCROLL);
         lv_obj_set_style_anim_speed(view->value.object, 20, LV_PART_MAIN);
-        view->detail.object = DesignLabel(view->root, 180, 192, 344, "", &petbox_ui_font, MEDIA_MUTED);
+        view->detail.object = DesignLabel(view->root, 180, 192, content_width, "", &petbox_ui_font, MEDIA_MUTED);
         lv_obj_set_height(view->detail.object, petbox_ui_font.line_height);
         lv_obj_set_style_anim_speed(view->detail.object, 20, LV_PART_MAIN);
 
@@ -2265,11 +2289,10 @@ static void Build(Page_t id)
         player_repeat_one = MediaMask(player_repeat.button, 24, 24, &repeat_one_mark, MEDIA_TEXT);
         Visible(player_repeat_one, false);
         /* Шкала выступает за крайние кнопки, время выровнено по её краям. */
-        const int progress_inset = 28; // Отступ шкалы слева и справа, пиксели
         const int time_width = 64; // Ширина подписи времени, пиксели
-        player_elapsed.object = DesignLabel(view->root, progress_inset + time_width / 2, 224, time_width,
+        player_elapsed.object = DesignLabel(view->root, content_inset + time_width / 2, 224, time_width,
             "", &petbox_ui_caption_font, MEDIA_MUTED);
-        player_duration.object = DesignLabel(view->root, 360 - progress_inset - time_width / 2, 224, time_width,
+        player_duration.object = DesignLabel(view->root, 360 - content_inset - time_width / 2, 224, time_width,
             "", &petbox_ui_caption_font, MEDIA_MUTED);
         lv_obj_set_style_text_align(player_elapsed.object, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_style_text_align(player_duration.object, LV_TEXT_ALIGN_RIGHT, 0);
@@ -2278,8 +2301,8 @@ static void Build(Page_t id)
 
         player_progress = lv_bar_create(view->root);
         lv_obj_remove_style_all(player_progress);
-        lv_obj_set_size(player_progress, 360 - 2 * progress_inset, 3);
-        lv_obj_set_pos(player_progress, progress_inset, 212);
+        lv_obj_set_size(player_progress, content_width, 3);
+        lv_obj_set_pos(player_progress, content_inset, 212);
         lv_obj_set_style_radius(player_progress, 2, LV_PART_MAIN);
         lv_obj_set_style_radius(player_progress, 2, LV_PART_INDICATOR);
         MediaStyle(player_progress, MEDIA_TRACK, LV_STYLE_BG_COLOR, LV_PART_MAIN);
@@ -3941,6 +3964,8 @@ void Ui_Update(void)
             Audio_AlarmPreview(0);
         if (volume_drag)
             FinishVolumeDrag();
+        if (light_drag)
+            FinishLightDrag();
         screen_loading = true;
         Gesture_Reset(&touch, true);
         App_ReleaseTouch(app, now, true);
