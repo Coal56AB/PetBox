@@ -18,7 +18,7 @@ from urllib.parse import quote
 import wave
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "Server" / "VoiceGateway"))
 import voice_gateway as gateway
 from voice_music import VoiceDecision, VoiceStep, command_from_model, model_result
 
@@ -678,6 +678,85 @@ class VoiceGatewayTest(unittest.TestCase):
         history = model.call_args[0][3] if model.called else None
         args, kwargs = self.handler.reply.call_args
         return kwargs.get("conversation"), history, args
+
+    def setup_music_planner(self):
+        context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+        self.handler.body.return_value = self.wav + context
+        self.handler.server.music_planner = True
+        lookup = Mock()
+        lookup.read_library.return_value = {"YANDEX": {
+            "tracks": [], "playlists": [{"id": "43", "title": "Утро"}, {"id": "44", "title": "Вечер"}],
+            "next": None,
+        }}
+        lookup.resolve.return_value = "b" * 32
+        self.handler.server.music_lookup = lookup
+        return lookup
+
+    @staticmethod
+    def model_plan(*steps, answer=""):
+        content = json.dumps({"steps": [{"action": action, "index": index, "query": query}
+                                        for action, index, query in steps], "answer": answer})
+        return json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+
+    def planner_speech(self, text, token):
+        if gateway.CONVERSATION_HEADER in self.handler.headers:
+            del self.handler.headers[gateway.CONVERSATION_HEADER]
+        self.handler.headers[gateway.CONVERSATION_HEADER] = token
+        self.handler.reply.reset_mock()
+        with patch.object(gateway, "recognize", return_value=text), \
+                patch.object(gateway, "synthesize", return_value=(self.wav, 10)):
+            gateway.SpeechHandler.speech(self.handler)
+        return self.handler.reply.call_args
+
+    def test_model_selects_real_playlist_and_uses_disk_history_in_next_plan(self):
+        lookup = self.setup_music_planner()
+        self.handler.headers[gateway.VOICE_STATE_HEADER] = "full"
+        read = self.model_plan(("MUSIC_READ_LIBRARY", 0, None))
+        first = self.model_plan(("VOLUME_SET", 18, None), ("MUSIC_PLAY_PLAYLIST_ID", 0, "43"))
+        second = self.model_plan(("MUSIC_PLAY_PLAYLIST_ID", 0, "44"), ("VOLUME_DOWN", 0, None))
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "dialogues.db"
+            self.handler.server.conversations = gateway.Conversations(gateway.VoiceHistory(database))
+            with patch.object(gateway, "local_completion", side_effect=[read, first, read, second]) as complete:
+                reply = self.planner_speech("любую подборку из моего яндекса", "new")
+                self.assertEqual(reply.args[0], b"PLAN VOLUME SET 18;MUSIC FIND " + b"b" * 32)
+                token = reply.kwargs["conversation"]
+                self.handler.server.conversations = gateway.Conversations(gateway.VoiceHistory(database))
+                reply = self.planner_speech("давай другую, и потише", token)
+                self.assertEqual(reply.kwargs["conversation"], token)
+                self.assertEqual(reply.args[0], b"PLAN MUSIC FIND " + b"b" * 32 + b";VOLUME DOWN")
+                previous = complete.call_args_list[2].args[1]["messages"]
+                self.assertIn("Утро (ID 43)", previous[-2]["content"])
+                self.assertNotIn("b" * 32, previous[-2]["content"])
+        self.assertEqual([call.args[0] for call in lookup.resolve.call_args_list], ["43", "44"])
+        self.assertEqual([call.kwargs["kind"] for call in lookup.resolve.call_args_list],
+                         ["playlist_id", "playlist_id"])
+
+    def test_music_tries_reserve_then_exact_fallback(self):
+        self.setup_music_planner()
+        reserve = Mock()
+        reserve.chat.side_effect = [self.model_plan(("MUSIC_PAUSE", 0, None)),
+                                    gateway.RequestError(503, "llm_unavailable")]
+        self.handler.server.llm_reserve = reserve
+        with patch.object(gateway, "local_completion",
+                          side_effect=gateway.RequestError(503, "model_unavailable")) as primary:
+            reply = self.planner_speech("дай музыке отдохнуть", "new")
+            self.assertEqual(reply.args[0], b"PLAN MUSIC PAUSE")
+            self.assertEqual(reserve.chat.call_args.args[0], primary.call_args.args[1])
+            reply = self.planner_speech("следующий трек", reply.kwargs["conversation"])
+            self.assertEqual(reply.args[0].decode(), "следующий трек")
+        self.assertEqual(primary.call_count, 2)
+        self.assertEqual(reserve.chat.call_count, 2)
+
+    def test_music_rejects_playlist_id_outside_catalog(self):
+        lookup = self.setup_music_planner()
+        read = self.model_plan(("MUSIC_READ_LIBRARY", 0, None))
+        unsafe = self.model_plan(("MUSIC_PLAY_PLAYLIST_ID", 0, "999"))
+        with patch.object(gateway, "local_completion", side_effect=[read, unsafe]):
+            reply = self.planner_speech("любой плейлист из яндекса", "new")
+        lookup.resolve.assert_not_called()
+        self.assertEqual(reply.args[1], "audio/wav")
 
     def test_exact_recognized_command_skips_model(self):
         with patch.object(gateway, "recognize", return_value="запусти таймер"), \

@@ -757,7 +757,8 @@ class MusicPortalTest(unittest.TestCase):
                    {"id": "91:3", "title": "Вторая", "artist": "Другой"}]
 
         def library(playlist, *_):
-            return {"playlists": lists, "tracks": {None: saved, "43": in_list, "44": saved}.get(playlist, [])}
+            tracks = {None: saved, "43": in_list, "44": saved, "46": in_list}.get(playlist, [])
+            return {"playlists": lists, "tracks": tracks}
 
         def command(server, **body):
             status, response = self.request(server, play, dict(body, provider="yandex"), auth="device")
@@ -797,6 +798,16 @@ class MusicPortalTest(unittest.TestCase):
                                  (200, "suggestion", "Ночные поездки"))
                 status, result = self.request(server, resolve, {"query": "PYROKINESIS", "kind": "playlist"})
                 self.assertEqual((status, result["state"]), (200, "ready"))
+                self.assertEqual(self.request(server, resolve, {"playlist_id": "46"}, auth="device")[0], 401)
+                for body in ({"playlist_id": 46}, {"playlist_id": "46", "query": "Дорога"}):
+                    self.assertEqual(self.request(server, resolve, body)[0], 400)
+                for playlist_id in ("42", "999"):
+                    self.assertEqual(self.request(server, resolve, {"playlist_id": playlist_id}),
+                                     (200, {"state": "missing"}))
+                status, result = self.request(server, resolve, {"playlist_id": "46"})
+                self.assertEqual((status, result["state"], result["playlist_title"], result["title"]),
+                                 (200, "ready", "ДОРОГА!", "Первая"))
+                exact = result["ticket"]
                 search.assert_not_called()
                 artist.assert_not_called()
                 select.assert_not_called()
@@ -811,6 +822,9 @@ class MusicPortalTest(unittest.TestCase):
                 command(server, step=-1)
                 selection = self.request(server, "/device/selection?provider=yandex", auth="device")[1]
                 self.assertEqual((selection["playlist"], selection["title"]), (2, "90:3"))
+                command(server, ticket=exact)
+                selection = self.request(server, "/device/selection?provider=yandex", auth="device")[1]
+                self.assertEqual((selection["playlist"], selection["title"]), (5, "90:3"))
 
     def test_device_seeks_only_seekable_selection(self):
         with portal(self.provider) as server:

@@ -309,7 +309,7 @@ class MusicPortal(BoundedHttpServer):
         return self._device_page(tracks, first, self._selected_index(tracks, track_id))
 
     def resolve_yandex(self, query, kind="track"):
-        normalized = normalize(query)
+        normalized = query if kind == "playlist_id" else normalize(query)
         if not normalized:
             raise MusicError(400, "invalid_query")
         with self.lock:
@@ -317,8 +317,8 @@ class MusicPortal(BoundedHttpServer):
             generation = self.yandex_generation
         playlist = None
         playlist_title = None
-        if kind == "playlist":
-            state, track, playlist, playlist_title = self._resolve_playlist(normalized)
+        if kind in ("playlist", "playlist_id"):
+            state, track, playlist, playlist_title = self._resolve_playlist(normalized, exact_id=kind == "playlist_id")
         else:
             state, track = self._resolve_track_query(query, normalized)
         if state not in ("ready", "suggestion"):
@@ -338,11 +338,16 @@ class MusicPortal(BoundedHttpServer):
             result["playlist_title"] = playlist_title
         return result
 
-    def _resolve_playlist(self, normalized):
+    def _resolve_playlist(self, query, *, exact_id=False):
         provider = "yandex"
         with self.catalog_lock:
             items = self._playlist_items(provider)
-            state, ordinal = match_playlist(normalized, items)
+            if exact_id:
+                ordinal = next((index for index, (playlist_id, _) in enumerate(items, 1)
+                                if playlist_id == query), None)
+                state = "ready" if ordinal is not None else "missing"
+            else:
+                state, ordinal = match_playlist(query, items)
             if ordinal is None:
                 return state, None, None, None
             playlist_id, title = items[ordinal - 1]
@@ -789,12 +794,18 @@ class MusicHandler(BaseHTTPRequestHandler):
             self._json(provider.library(*args, query=search) if name == "vk" else provider.library(*args))
         elif post and action == "resolve" and name == "yandex" and not query_string:
             body = self._body()
-            query = body.get("query")
-            kind = body.get("kind", "track")
-            if (set(body) - {"query", "kind"} or kind not in ("track", "playlist") or
-                    not isinstance(query, str) or not 0 < len(query.strip()) <= 160):
-                raise MusicError(400, "invalid_query")
-            self._json(self.server.resolve_yandex(query.strip(), kind))
+            if set(body) == {"playlist_id"}:
+                playlist_id = body["playlist_id"]
+                if not isinstance(playlist_id, str) or not re.fullmatch(r"[0-9]{1,20}", playlist_id):
+                    raise MusicError(400, "invalid_query")
+                self._json(self.server.resolve_yandex(playlist_id, "playlist_id"))
+            else:
+                query = body.get("query")
+                kind = body.get("kind", "track")
+                if (set(body) - {"query", "kind"} or kind not in ("track", "playlist") or
+                        not isinstance(query, str) or not 0 < len(query.strip()) <= 160):
+                    raise MusicError(400, "invalid_query")
+                self._json(self.server.resolve_yandex(query.strip(), kind))
         elif post and action == "login" and name == "yandex" and self._body() == {}:
             self._json(provider.begin_login())
         elif post and action == "import":

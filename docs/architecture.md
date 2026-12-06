@@ -174,7 +174,7 @@ USB CDC-NCM получает встроенный USB PHY на время сеа
 
 ### Локальный голосовой шлюз
 
-`ESP32/tools/voice_gateway.py` принимает `POST /speech`. Локальный профиль использует Vosk или GigaAM v3, локальный `llama-server` и установленный синтезатор. Точные штатные команды поступают в парсер PetBox. Остальной текст отправляется модели. Шлюз синтезирует ответ и передаёт PCM16 или WAV. При сбое синтеза он возвращает текст.
+`Server/VoiceGateway/voice_gateway.py` принимает `POST /speech`. Локальный профиль использует Vosk или GigaAM v3, локальный `llama-server` и установленный синтезатор. В открытом разговоре со снимком плеера модель составляет музыкальный план. Шлюз преобразует его в команды PetBox. При отказе моделей шлюз распознаёт базовые музыкальные команды. Шлюз синтезирует ответ и передаёт PCM16 или WAV. При сбое синтеза он возвращает текст.
 
 Первый вопрос передаёт `X-PetBox-Conversation: new`. Ответ модели передаёт в этом же заголовке случайный токен из 32 строчных шестнадцатеричных цифр. Следующий вопрос на той же странице и к тому же шлюзу возвращает токен, пока пользователь не отменит разговор или не выйдет со страницы. Остальные шлюзы продолжают отвечать по прежнему формату.
 
@@ -208,7 +208,7 @@ USB CDC-NCM получает встроенный USB PHY на время сеа
   "vosk_model": "vosk-model-small-ru-0.22",
   "llama_url": "http://127.0.0.1:1234/v1/chat/completions",
   "llama_model": "petbox",
-  "tts_command": ["python", "D:/PetBox/ESP32/tools/voice_sapi.py"]
+  "tts_command": ["python", "D:/PetBox/Server/VoiceGateway/voice_sapi.py"]
 }
 ```
 
@@ -225,7 +225,7 @@ USB CDC-NCM получает встроенный USB PHY на время сеа
   "stt_backend": "vosk",
   "vosk_model": "/srv/petbox/models/vosk-model-small-ru-0.22",
   "tts_backend": "command",
-  "tts_command": ["/srv/petbox/piper/bin/python", "/srv/petbox/ESP32/tools/voice_piper.py", "/srv/petbox/models/ru_RU-denis-medium.onnx"],
+  "tts_command": ["/srv/petbox/piper/bin/python", "/srv/petbox/Server/VoiceGateway/voice_piper.py", "/srv/petbox/models/ru_RU-denis-medium.onnx"],
   "llm_timeout": 5,
   "llm": [
     {"provider": "groq", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "qwen/qwen3.8-27b", "key_env": "GROQ_API_KEY", "free": true, "timeout": 1.8, "reasoning_effort": "none"},
@@ -259,7 +259,7 @@ USB CDC-NCM получает встроенный USB PHY на время сеа
 VK Музыка появляется при задании отдельного `--vk-session`. Владелец импортирует собственный токен с доступом к аудио API. Веб-плеер поддерживает аудиозаписи, личные плейлисты и поиск. Для HLS с AES-128 нужен FFmpeg (`--ffmpeg`) и HTTPS-адрес этого же плеера (`--media-origin`). Через один входящий адрес передаются как опрос выборов, так и аудиозапросы платы. Короткоживущий адрес HLS-реле выдаётся только после входа устройства. Плеер передаёт MP3 по мере преобразования. Для реле с частным сертификатом того же HTTPS-сервера плата использует `MUSIC.CRT`.
 
 ```text
-python ESP32/tools/voice_gateway.py voice-gateway.json
+python Server/VoiceGateway/voice_gateway.py voice-gateway.json
 ```
 
 Для приведённого адреса в корне карты Подарочной версии `VOICE.URL` содержит строку `https://192.168.1.20:8443/speech`. При частном центре сертификации рядом находится `VOICE.CRT` с доверенным сертификатом в PEM, до 8192 байт. Имя или IP-адрес в URL должен совпадать с серверным сертификатом. При отсутствии файла используются встроенные корни.

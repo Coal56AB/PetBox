@@ -33,6 +33,8 @@ curl -fLO "$voice_base/ru_RU-denis-medium.onnx"
 curl -fLO "$voice_base/ru_RU-denis-medium.onnx.json"
 ```
 
+Разместите в `/srv/petbox/app/Server` рабочую копию серверного репозитория на коммите, указанном в основном репозитории. Текущий URL субмодуля указывает на локальную копию Windows. Для автоматической инициализации субмодуля на VPS нужен доступный ему адрес серверного репозитория.
+
 Для местных учётных данных создавайте отдельные значения командой `openssl rand -hex 32`. Закрытые JSON-файлы принадлежат root и группе соответствующей службы, режим `0640`. Файл переменных окружения голосового шлюза принадлежит root, режим `0600`. Рабочий checkout, конфигурации и данные расположены отдельно. [Vosk](https://alphacephei.com/vosk/models) · [Piper](https://github.com/OHF-Voice/piper1-gpl)
 
 ## Сертификаты
@@ -83,12 +85,13 @@ systemctl kill -s HUP --kill-who=main mosquitto
 {
   "listen": {"host": "127.0.0.1", "port": 8443, "cert": "cert.pem", "key": "key.pem"},
   "device_key_env": "PETBOX_VOICE_KEY",
+  "history_file": "/var/lib/petbox-voice/history.sqlite3",
   "monitor_port": 8765,
   "monitor_audio": false,
   "stt_backend": "vosk",
   "vosk_model": "/srv/petbox/models/vosk-model-small-ru-0.22",
   "tts_backend": "command",
-  "tts_command": ["/srv/petbox/venv/bin/python", "/srv/petbox/app/ESP32/tools/voice_piper.py", "/srv/petbox/models/ru_RU-denis-medium.onnx"],
+  "tts_command": ["/srv/petbox/venv/bin/python", "/srv/petbox/app/Server/VoiceGateway/voice_piper.py", "/srv/petbox/models/ru_RU-denis-medium.onnx"],
   "allow_paid_llm": false,
   "llm_timeout": 5,
   "llm": [
@@ -224,9 +227,11 @@ Wants=network-online.target
 [Service]
 User=petbox-voice
 Group=petbox-voice
+StateDirectory=petbox-voice
+StateDirectoryMode=0700
 EnvironmentFile=/etc/petbox/voice/keys.env
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/srv/petbox/venv/bin/python -u /srv/petbox/app/ESP32/tools/voice_gateway.py /etc/petbox/voice/config.json
+ExecStart=/srv/petbox/venv/bin/python -u /srv/petbox/app/Server/VoiceGateway/voice_gateway.py /etc/petbox/voice/config.json
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes

@@ -17,7 +17,7 @@
   "stt_backend": "groq",
   "groq_stt": {"model": "whisper-large-v3-turbo", "key_env": "GROQ_API_KEY"},
   "tts_backend": "command",
-  "tts_command": ["/srv/petbox/venv/bin/python", "/srv/petbox/app/ESP32/tools/voice_piper.py", "/srv/petbox/models/ru_RU-denis-medium.onnx"],
+  "tts_command": ["/srv/petbox/venv/bin/python", "/srv/petbox/app/Server/VoiceGateway/voice_piper.py", "/srv/petbox/models/ru_RU-denis-medium.onnx"],
   "allow_paid_llm": false,
   "llm_timeout": 8,
   "llm": [
@@ -27,7 +27,7 @@
 }
 ```
 
-Запуск выполняет тот же интерпретатор, что и штатное развёртывание: python ESP32/tools/voice_gateway.py /путь/к/отдельному/config.json. Передайте процессу PETBOX_EXPERIMENT_KEY, GROQ_API_KEY и OPENROUTER_API_KEY через окружение. Ключ Groq должен принадлежать аккаунту Free. Признак free в JSON описывает политику маршрутизации, состояние аккаунта Groq шлюзу неизвестно. Для OpenRouter указаны бесплатная модель и нулевой предел цены.
+Запуск выполняет тот же интерпретатор, что и штатное развёртывание: python Server/VoiceGateway/voice_gateway.py /путь/к/отдельному/config.json. Передайте процессу PETBOX_EXPERIMENT_KEY, GROQ_API_KEY и OPENROUTER_API_KEY через окружение. Ключ Groq должен принадлежать аккаунту Free. Признак free в JSON описывает политику маршрутизации, состояние аккаунта Groq шлюзу неизвестно. Для OpenRouter указаны бесплатная модель и нулевой предел цены.
 
 Groq получает записанную реплику целиком. В этом профиле плата согласует штатный WAV-ввод до 20 секунд, распознавание начинается после записи. Для длинного входа с передачей во время записи выберите Vosk или GigaAM в отдельном JSON. Piper синтезирует весь ответ перед началом отправки. При ошибке синтеза шлюз выдаёт текст; при исчерпании всех языковых моделей выдаёт сообщение о недоступности.
 
