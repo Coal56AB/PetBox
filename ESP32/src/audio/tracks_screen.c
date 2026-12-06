@@ -7,12 +7,12 @@
 #include "tracks_assets.inc"
 
 enum { TRACK_WIDTH = 250, TRACK_TEXT_WIDTH = 194, TRACK_X = 55 };
-enum { TAB_STRIP_WIDTH = 242, TAB_HEIGHT = 40,
-    TAB_SLIDE_MS = 190, LIST_SLIDE_PX = 26, LIST_TOP = 135, LIST_BOTTOM = 360,
+enum { TITLE_Y = 35, TAB_TOP = 59, TAB_STRIP_WIDTH = 242, TAB_HEIGHT = 40,
+    TAB_SLIDE_MS = 190, LIST_SLIDE_PX = 26, LIST_TOP = TAB_TOP + TAB_HEIGHT + 9, LIST_BOTTOM = 360,
     LIST_HEIGHT = LIST_BOTTOM - LIST_TOP, LIST_READABLE_HEIGHT = 310 - LIST_TOP };
 enum { ROW_STEP = 45, ROW_HEIGHT = 39, SPACIOUS_STEP = 57, SPACIOUS_HEIGHT = 50,
     TRACK_ROW_COUNT = (LIST_HEIGHT + ROW_STEP - 1) / ROW_STEP + 1 };
-enum { SCROLL_X = 311, SCROLL_Y = 137 };
+enum { SCROLL_X = 311, SCROLL_Y = LIST_TOP + 2 };
 enum { FLING_MIN_PX_S = 480, FLING_MAX_PX_S = 5800, FLING_MIN_MS = 320, FLING_MAX_MS = 1400 };
 
 typedef struct {
@@ -108,11 +108,11 @@ void TracksScreen_Build(lv_obj_t *root, void (*visible)(unsigned first, unsigned
     change_tab = switch_tab;
     retry_page = retry;
     MediaColor(root, MEDIA_BACKGROUND);
-    MediaMask(root, 180, 53, &library_title, MEDIA_TEXT);
-    title_label.object = Ui_Label(root, 103, 226, "");
+    MediaMask(root, 180, TITLE_Y, &library_title, MEDIA_TEXT);
+    title_label.object = Ui_Label(root, TAB_TOP + TAB_HEIGHT / 2, 226, "");
     MediaLabel(title_label.object, &petbox_ui_font, MEDIA_MUTED);
     lv_label_set_long_mode(title_label.object, LV_LABEL_LONG_SCROLL);
-    tab_strip = MediaShape(root, 59, 83, TAB_STRIP_WIDTH, TAB_HEIGHT, 20, MEDIA_SURFACE);
+    tab_strip = MediaShape(root, 59, TAB_TOP, TAB_STRIP_WIDTH, TAB_HEIGHT, 20, MEDIA_SURFACE);
     saved_tab_button = MediaShape(tab_strip, 2, 2, 130, 36, 18, MEDIA_SELECTED);
     playlists_tab_button = MediaShape(tab_strip, 132, 2, 108, 36, 18, MEDIA_SELECTED);
     lv_obj_add_flag(saved_tab_button, LV_OBJ_FLAG_CLICKABLE);
@@ -150,7 +150,7 @@ void TracksScreen_Build(lv_obj_t *root, void (*visible)(unsigned first, unsigned
 
     status_label.object = Ui_Label(track_list, 180 - LIST_TOP, 238, "");
     MediaLabel(status_label.object, &petbox_ui_font, MEDIA_MUTED);
-    retry_button = MediaShape(track_list, 112, 78, 136, 42, 21, MEDIA_SELECTED);
+    retry_button = MediaShape(track_list, 112, 213 - LIST_TOP, 136, 42, 21, MEDIA_SELECTED);
     lv_obj_add_flag(retry_button, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(retry_button, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(retry_button, Retry, LV_EVENT_CLICKED, NULL);
