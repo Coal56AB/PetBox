@@ -34,6 +34,7 @@
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "lvgl.h"
+#include "src/draw/sw/lv_draw_sw_blend.h"
 #include "diagnostics/performance.h"
 
 LV_FONT_DECLARE(petbox_font);
@@ -274,7 +275,7 @@ static lv_obj_t *player_note, *player_cover; // Заглушка и обложк
 static lv_img_dsc_t player_cover_image; // Дескриптор и буфер принадлежат графическому потоку
 static uint64_t player_cover_revision; // Номер загруженной в буфер обложки
 
-static Label_t face_track; // Название текущего трека под лицом во время танца
+static Label_t face_track, face_artist; // Название и исполнитель трека во время танца
 typedef struct {
     unsigned total; // Число позиций
     uint32_t opened; // Момент получения первой страницы, мс
@@ -686,10 +687,13 @@ static lv_obj_t *Button(View_t *view, int x, int y, int width, const char *capti
 }
 
 /* LVGL пропускает опрос при анимации. Снимок сенсора учитывает палец на стыке экранов */
+static void FaceTransitionBackgroundReset(void);
+
 static void ScreenLoaded(lv_event_t *event)
 {
     if (lv_event_get_target(event) != PageScreen(page))
         return;
+    FaceTransitionBackgroundReset();
     int x, y;
     Gesture_Reset(&touch, Services_Touch(&x, &y, NULL));
     screen_loading = false;
@@ -1315,13 +1319,20 @@ static void DesignDigitsShow(lv_obj_t **digits, int y, unsigned a, unsigned b)
 enum { CAROUSEL_TRANSITION_MS = 170, CAROUSEL_HEIGHT = 360,
     CAROUSEL_DRAG_SLOP = 14, CAROUSEL_COMMIT_PX = CAROUSEL_HEIGHT / 3,
     CAROUSEL_FLING_MIN_PX = 46, CAROUSEL_FLING_PX_S = 580, CAROUSEL_SPEED_WINDOW_MS = 85 };
+typedef struct {
+    lv_color_t color; // Ровный цвет или запасной цвет при отсутствии растра
+    const lv_img_dsc_t *raster; // Общий фон плеера с повторяющимся рисунком строки
+} CarouselBackground_t;
+
 static struct {
     Page_t next; // Соседняя вкладка на экране текущей
     int direction, distance; // Направление движения пальца и смещение, пиксели
     bool active, settling, commit; // Контакт, доводка и переход
-    lv_obj_t *blend; // Неподвижный фон входящей вкладки
-    bool blend_image; // Фон входящей вкладки содержит непрозрачный растр
+    bool blend; // Экран рисует единый фон двух вкладок
+    lv_opa_t opacity; // Доля фона входящей вкладки
+    CarouselBackground_t backgrounds[2]; // Фоны по порядку от текущего к входящему
 } carousel_drag;
+static lv_obj_t *face_transition_roots[2]; // Прежний и входящий экран при сдвиге к питомцу
 static lv_obj_t *carousel_dots;
 static lv_obj_t *carousel_glow[3]; // Свечение по номеру экрана в карусели
 
@@ -1372,16 +1383,16 @@ static void CarouselDotsSelect(Page_t destination, bool animate)
 static void CarouselDragPosition(void *context, int32_t distance)
 {
     (void)context;
+    if (carousel_drag.distance == distance)
+        return;
     carousel_drag.distance = distance;
     int direction = carousel_drag.direction;
     lv_obj_set_y(pages[page].root, direction * distance);
     lv_obj_set_y(pages[carousel_drag.next].root, direction * (distance - CAROUSEL_HEIGHT));
     unsigned opacity = LV_OPA_COVER * distance / CAROUSEL_HEIGHT;
-    if (carousel_drag.blend) {
-        if (carousel_drag.blend_image)
-            lv_obj_set_style_bg_img_opa(carousel_drag.blend, opacity, 0);
-        else
-            lv_obj_set_style_bg_opa(carousel_drag.blend, opacity, 0);
+    if (carousel_drag.blend && carousel_drag.opacity != opacity) {
+        carousel_drag.opacity = opacity;
+        lv_obj_invalidate(PageScreen(page));
     }
     unsigned from = page == CLOCK ? 0u : page == PLAYER ? 1u : 2u;
     unsigned to = carousel_drag.next == CLOCK ? 0u : carousel_drag.next == PLAYER ? 1u : 2u;
@@ -1389,33 +1400,108 @@ static void CarouselDragPosition(void *context, int32_t distance)
     CarouselGlow(carousel_glow[to], opacity);
 }
 
-static bool CarouselBackground(lv_obj_t *layer, lv_obj_t *root, lv_opa_t opacity)
+static const lv_color_t *CarouselRow(const CarouselBackground_t *background, unsigned y)
 {
-    const void *image = lv_obj_get_style_bg_img_src(root, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(layer, lv_obj_get_style_bg_color(root, LV_PART_MAIN), 0);
-    lv_obj_set_style_bg_img_src(layer, image, 0);
-    lv_obj_set_style_bg_opa(layer, image ? LV_OPA_TRANSP : opacity, 0);
-    lv_obj_set_style_bg_img_opa(layer, opacity, 0);
-    return image != NULL;
+    const lv_img_dsc_t *raster = background->raster;
+    return raster ? (const lv_color_t *)raster->data + y * raster->header.w : NULL;
 }
 
-/* Виджеты движутся поверх общего фона, который смешивается по всей площади экрана. */
+/* Смешиваются четыре цвета строки из PSRAM, а в полосу дисплея поступают готовые цвета. */
+static void CarouselBackgroundDraw(lv_event_t *event)
+{
+    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
+    lv_area_t bounds, line;
+    lv_obj_get_coords(lv_event_get_target(event), &bounds);
+    if (!_lv_area_intersect(&line, &bounds, context->clip_area))
+        return;
+
+    const CarouselBackground_t *from = &carousel_drag.backgrounds[0];
+    const CarouselBackground_t *to = &carousel_drag.backgrounds[1];
+    lv_obj_t *incoming = lv_event_get_user_data(event);
+    lv_opa_t opacity = carousel_drag.opacity;
+    if (incoming) {
+        lv_area_t moving;
+        lv_obj_get_coords(incoming, &moving);
+        unsigned distance = CAROUSEL_HEIGHT - LV_MIN(abs(moving.x1), CAROUSEL_HEIGHT);
+        opacity = LV_OPA_COVER * distance / CAROUSEL_HEIGHT;
+    }
+    lv_draw_sw_blend_dsc_t draw = { .blend_area = &line, .opa = LV_OPA_COVER };
+    if (!from->raster && !to->raster) {
+        draw.color = lv_color_mix(to->color, from->color, opacity);
+        lv_draw_sw_blend(context, &draw);
+        return;
+    }
+
+    lv_color_t pixels[CAROUSEL_HEIGHT]; // Готовая строка по горизонтальной координате
+    unsigned width = lv_area_get_width(&line);
+    unsigned seed = LV_MIN(width, PLAYER_BACKDROP_REPEAT);
+    unsigned phase = (incoming ? line.x1 : line.x1 - bounds.x1) % PLAYER_BACKDROP_REPEAT;
+    int bottom = line.y2;
+    draw.src_buf = pixels;
+    for (int y = line.y1; y <= bottom; ++y) {
+        const lv_color_t *a = CarouselRow(from, y - bounds.y1);
+        const lv_color_t *b = CarouselRow(to, y - bounds.y1);
+        for (unsigned x = 0; x < seed; ++x) {
+            unsigned index = (x + phase) % PLAYER_BACKDROP_REPEAT;
+            pixels[x] = lv_color_mix(b ? b[index] : to->color, a ? a[index] : from->color, opacity);
+        }
+        for (unsigned filled = seed, count; filled < width; filled += count) {
+            count = LV_MIN(filled, width - filled);
+            memcpy(pixels + filled, pixels, count * sizeof(*pixels));
+        }
+        line.y1 = line.y2 = y;
+        lv_draw_sw_blend(context, &draw);
+    }
+}
+
+/* При горизонтальном сдвиге оба экрана рисуют видимую часть одного фона. */
+static void FaceTransitionBackgroundBegin(lv_obj_t *from, lv_obj_t *to)
+{
+    CarouselBackground_t background = { lv_obj_get_style_bg_color(from, 0), PlayerBackdrop_RasterSource(from) };
+    CarouselBackground_t destination = { lv_obj_get_style_bg_color(to, 0), PlayerBackdrop_RasterSource(to) };
+    if (!background.raster && !destination.raster && background.color.full == destination.color.full)
+        return;
+    carousel_drag.backgrounds[0] = background;
+    carousel_drag.backgrounds[1] = destination;
+    face_transition_roots[0] = from;
+    face_transition_roots[1] = to;
+    for (unsigned index = 0; index < 2; ++index) {
+        lv_obj_t *root = face_transition_roots[index];
+        lv_obj_add_event_cb(root, CarouselBackgroundDraw, LV_EVENT_DRAW_MAIN, to);
+        lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_img_opa(root, LV_OPA_TRANSP, 0);
+    }
+}
+
+static void FaceTransitionBackgroundReset(void)
+{
+    if (!face_transition_roots[0])
+        return;
+    for (unsigned index = 0; index < 2; ++index) {
+        lv_obj_t *root = face_transition_roots[index];
+        lv_obj_remove_event_cb(root, CarouselBackgroundDraw);
+        lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_img_opa(root, LV_OPA_COVER, 0);
+        face_transition_roots[index] = NULL;
+    }
+}
+
+/* Виджеты движутся поверх единственного непрозрачного смешанного фона. */
 static void CarouselBlendBuild(void)
 {
     lv_obj_t *screen = PageScreen(page);
     lv_obj_t *current = pages[page].root;
     lv_obj_t *adjacent = pages[carousel_drag.next].root;
-    if (!lv_obj_get_style_bg_img_src(current, 0) && !lv_obj_get_style_bg_img_src(adjacent, 0) &&
-            lv_obj_get_style_bg_color(current, 0).full == lv_obj_get_style_bg_color(adjacent, 0).full)
+    CarouselBackground_t from = { lv_obj_get_style_bg_color(current, 0), PlayerBackdrop_RasterSource(current) };
+    CarouselBackground_t to = { lv_obj_get_style_bg_color(adjacent, 0), PlayerBackdrop_RasterSource(adjacent) };
+    if (!from.raster && !to.raster && from.color.full == to.color.full)
         return;
-    CarouselBackground(screen, current, LV_OPA_COVER);
-    lv_obj_t *blend = lv_obj_create(screen);
-    lv_obj_remove_style_all(blend);
-    lv_obj_set_size(blend, 360, CAROUSEL_HEIGHT);
-    lv_obj_clear_flag(blend, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_move_to_index(blend, 0);
-    carousel_drag.blend = blend;
-    carousel_drag.blend_image = CarouselBackground(blend, adjacent, LV_OPA_TRANSP);
+    carousel_drag.backgrounds[0] = from;
+    carousel_drag.backgrounds[1] = to;
+    carousel_drag.opacity = LV_OPA_TRANSP;
+    carousel_drag.blend = true;
+    lv_obj_add_event_cb(screen, CarouselBackgroundDraw, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(current, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_img_opa(current, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(adjacent, LV_OPA_TRANSP, 0);
@@ -1436,13 +1522,10 @@ static void CarouselDragReset(void)
         lv_obj_set_style_bg_img_opa(current_root, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_opa(adjacent_root, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_img_opa(adjacent_root, LV_OPA_COVER, 0);
-        lv_obj_del(carousel_drag.blend);
-        carousel_drag.blend = NULL;
+        carousel_drag.blend = false;
         lv_obj_t *screen = PageScreen(page);
-        lv_obj_remove_local_style_prop(screen, LV_STYLE_BG_COLOR, 0);
-        lv_obj_remove_local_style_prop(screen, LV_STYLE_BG_IMG_SRC, 0);
+        lv_obj_remove_event_cb(screen, CarouselBackgroundDraw);
         lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
-        lv_obj_remove_local_style_prop(screen, LV_STYLE_BG_IMG_OPA, 0);
     }
     lv_obj_set_parent(adjacent_root, PageScreen(adjacent));
     lv_obj_set_y(adjacent_root, 0);
@@ -2162,7 +2245,7 @@ static void Visible(lv_obj_t *object, bool visible)
 }
 
 /* Название нового трека начинает прокрутку с первого символа и останавливается на краях. */
-static void RefreshPlayerTitle(Label_t *label, const char *title)
+static void RefreshScrollingTitle(Label_t *label, const char *title)
 {
     if (!strcmp(label->text, title))
         return;
@@ -2176,6 +2259,17 @@ static void RefreshPlayerTitle(Label_t *label, const char *title)
         lv_anim_set_playback_delay(scroll, 900);
         lv_anim_set_repeat_delay(scroll, 900);
     }
+}
+
+/* Источники передают исполнителя перед названием через разделитель. */
+static const char *SplitTrackTitle(const char *source, char artist[AUDIO_TRACK_TITLE_BYTES])
+{
+    const char *separator = strstr(source, " - ");
+    artist[0] = 0;
+    if (!separator || separator == source || !separator[3])
+        return source;
+    snprintf(artist, AUDIO_TRACK_TITLE_BYTES, "%.*s", (int)(separator - source), source);
+    return separator + 3;
 }
 
 /* На затемнённом фоне сохраняется читаемость подписей и акцентов. */
@@ -2520,10 +2614,16 @@ void Ui_Init(App_t *device)
     Build(FACE);
     Face_Build(pages[FACE].root, device);
     face_track.object = Ui_Label(pages[FACE].root, 281, 224, "");
-    lv_obj_set_height(face_track.object, 2 * petbox_font.line_height);
-    lv_label_set_long_mode(face_track.object, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(face_track.object, petbox_font.line_height);
+    lv_obj_set_style_anim_speed(face_track.object, 20, LV_PART_MAIN);
     Ui_ThemeStyle(face_track.object, UI_TONE_TEXT, LV_PART_MAIN);
     Visible(face_track.object, false);
+    face_artist.object = Ui_Label(pages[FACE].root, 307, 210, "");
+    lv_obj_set_style_text_font(face_artist.object, &petbox_ui_caption_font, LV_PART_MAIN);
+    lv_obj_set_height(face_artist.object, petbox_ui_caption_font.line_height);
+    lv_label_set_long_mode(face_artist.object, LV_LABEL_LONG_DOT);
+    Ui_ThemeStyle(face_artist.object, UI_TONE_MUTED, LV_PART_MAIN);
+    Visible(face_artist.object, false);
     ClockFace_BuildSleep(pages[FACE].root);
     Face_MessageControls(OpenFaceMessage, RepeatFaceMessage, StopFaceMessage, ReplyFaceMessage);
     AlarmScreen_BuildNotice(pages[FACE].root, device);
@@ -2686,6 +2786,7 @@ static bool CarouselTouch(bool down, bool released, int x, int y, int64_t now)
         Page_t adjacent = NextUtility(page, -carousel_drag.direction);
         carousel_drag.next = adjacent;
         carousel_drag.active = true;
+        carousel_drag.distance = -1;
         if (!pages[adjacent].root)
             Build(adjacent);
         ApplyUtilityStyle(adjacent);
@@ -3214,15 +3315,9 @@ static void Refresh(Page_t id, int64_t now)
         bool show_tracks = app->audio.ready && (!service || app->audio.music_service_configured);
         Visible(player_list, show_tracks);
 
-        char track[sizeof(app->audio.title)], artist[sizeof(app->audio.title)];
-        const char *separator = strstr(app->audio.title, " - ");
-        artist[0] = 0;
-        if (separator && separator != app->audio.title && separator[3]) {
-            snprintf(artist, sizeof(artist), "%.*s", (int)(separator - app->audio.title), app->audio.title);
-            snprintf(track, sizeof(track), "%s", separator + 3);
-        } else
-            snprintf(track, sizeof(track), "%s", app->audio.title);
-        RefreshPlayerTitle(&view->value, service && !app->audio.music_service_selected ? "Выберите трек" :
+        char artist[AUDIO_TRACK_TITLE_BYTES]; // Исполнитель по позиции байта UTF-8
+        const char *track = SplitTrackTitle(app->audio.title, artist);
+        RefreshScrollingTitle(&view->value, service && !app->audio.music_service_selected ? "Выберите трек" :
             *track ? track : "Нет трека");
         HostedMusicStatus_t status = service ? HostedMusic_Status() : HOSTED_MUSIC_IDLE;
         if (status == HOSTED_MUSIC_PENDING)
@@ -3489,9 +3584,10 @@ void Ui_Update(void)
     }
     bool button_dialogue = app->music_dialogue_requested;
     app->music_dialogue_requested = false;
-    bool wake = Audio_TakeWake() && Ui_FaceVisible();
-    if ((wake || button_dialogue) && !ringing && !app->finished && App_BeginWakeSpeech(app, true, button_dialogue)) {
-        speech_return = FACE;
+    bool wake = Audio_TakeWake() && page == target && !screen_loading && !welcome_active && page != SPEECH_PAGE;
+    if ((wake || button_dialogue) && !ringing && !app->finished &&
+            App_BeginWakeSpeech(app, true, button_dialogue, wake && music)) {
+        speech_return = page;
         target = SPEECH_PAGE;
         wake_speech = true;
         wake_next_ms = 0;
@@ -3536,28 +3632,28 @@ void Ui_Update(void)
             Network_Status(&network);
         if (!busy && music && status == SPEECH_STATUS_APPLIED) {
             wake_finished = true;
-            target = FACE;
+            target = speech_return;
         }
         else if (!busy && followup && network.phase != NETWORK_ONLINE) {
             if (!wake_reconnect_until_ms)
                 wake_reconnect_until_ms = now + 60000;
             wake_next_ms = 0;
             if (now >= wake_reconnect_until_ms)
-                target = FACE;
+                target = speech_return;
         }
         else if (busy)
             wake_next_ms = 0;
         else if (!wake_next_ms)
             wake_next_ms = now + (followup ? 450 : 1600);
         else if (now >= wake_next_ms) {
-            if (followup && App_BeginWakeSpeech(app, false, false)) {
+            if (followup && App_BeginWakeSpeech(app, false, false, false)) {
                 wake_next_ms = 0;
                 wake_reconnect_until_ms = 0;
             }
             else {
                 wake_finished = status == SPEECH_STATUS_ANSWER || status == SPEECH_STATUS_APPLIED ||
                     status == SPEECH_STATUS_EMPTY;
-                target = FACE;
+                target = speech_return;
             }
         }
     }
@@ -3584,10 +3680,14 @@ void Ui_Update(void)
         }
     }
     if (target != page) {
+        Page_t previous_page = page;
+        bool entering_wake = target == SPEECH_PAGE && wake_speech;
+        bool returning_wake = page == SPEECH_PAGE && wake_speech && target == speech_return;
         lv_obj_t *previous_root = pages[page].root;
         lv_obj_t *previous_screen = PageScreen(page);
         bool carousel_commit = carousel_drag.settling && carousel_drag.commit && target == carousel_drag.next;
         CarouselDragReset();
+        FaceTransitionBackgroundReset();
         if (page == PLAYER)
             PlayerSeekCancel();
         if (page == NETWORK_PAGE)
@@ -3623,10 +3723,11 @@ void Ui_Update(void)
         Gesture_Reset(&touch, true);
         App_ReleaseTouch(app, now, true);
         lv_scr_load_anim_t transition = LV_SCR_LOAD_ANIM_FADE_ON;
-        if ((page == FACE && IsUtility(target)) ||
+        if (returning_wake || (page == FACE && IsUtility(target)) ||
             (page == MESSAGE_HISTORY && target == FACE))
             transition = LV_SCR_LOAD_ANIM_MOVE_RIGHT;
-        else if (target == FACE || (page == FACE && target == MESSAGE_HISTORY))
+        else if (target == FACE || entering_wake ||
+            (page == FACE && target == MESSAGE_HISTORY))
             transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
         else if (IsUtility(page) && IsUtility(target))
             transition = target == NextUtility(page, 1) ? LV_SCR_LOAD_ANIM_MOVE_TOP : LV_SCR_LOAD_ANIM_MOVE_BOTTOM;
@@ -3642,6 +3743,7 @@ void Ui_Update(void)
         }
         if (page == SPEECH_PAGE) {
             Visible(face_track.object, false);
+            Visible(face_artist.object, false);
             SpeechScreen_Visible(true);
         }
         if (page == MESSAGE_HISTORY)
@@ -3697,12 +3799,17 @@ void Ui_Update(void)
             editor_time_changed = false;
             date_field = DATE_YEAR;
         }
-        if (carousel_commit)
-            lv_scr_load(PageScreen(page));
-        else if (PageScreen(page) != previous_screen)
-            lv_scr_load_anim(PageScreen(page), transition, CAROUSEL_TRANSITION_MS, 0, false);
-        else
+        if (PageScreen(page) == previous_screen)
             screen_loading = false;
+        else if (carousel_commit)
+            lv_scr_load(PageScreen(page));
+        else {
+            bool face_carousel = (previous_page == FACE && IsUtility(page)) ||
+                (IsUtility(previous_page) && page == FACE);
+            if (entering_wake || returning_wake || face_carousel)
+                FaceTransitionBackgroundBegin(previous_root, pages[page].root);
+            lv_scr_load_anim(PageScreen(page), transition, CAROUSEL_TRANSITION_MS, 0, false);
+        }
         next_frame = 0;
     }
     if (page == CLOCK) {
@@ -3743,8 +3850,12 @@ void Ui_Update(void)
         Face_Draw();
         bool show_track = app->pet.mood == PET_DANCE && app->audio.mode == AUDIO_MUSIC && *app->audio.title;
         Visible(face_track.object, show_track);
-        if (show_track)
-            Ui_Text(&face_track, "%s", app->audio.title);
+        char artist[AUDIO_TRACK_TITLE_BYTES]; // Исполнитель по позиции байта UTF-8
+        if (show_track) {
+            RefreshScrollingTitle(&face_track, SplitTrackTitle(app->audio.title, artist));
+            Ui_Text(&face_artist, "%s", artist);
+        }
+        Visible(face_artist.object, show_track && *artist);
         drawn_mood = app->pet.mood;
     }
     else if (page == WELCOME_PAGE) {

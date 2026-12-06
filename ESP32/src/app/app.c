@@ -539,15 +539,17 @@ void App_ToggleSpeech(App_t *app)
 }
 
 /* Голосовая активация открывает штатный захват и разрешает одну отправку. */
-bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button)
+bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button, bool wake_over_music)
 {
     uint32_t request = app->speech_serial == INT32_MAX ? 1 : app->speech_serial + 1;
-    bool ready = app->audio.mode == AUDIO_QUIET || (music_button && app->audio.mode == AUDIO_MUSIC);
+    AudioWakeMusic_t music = music_button ? AUDIO_WAKE_STOP_MUSIC :
+        wake_over_music ? AUDIO_WAKE_PAUSE_MUSIC : AUDIO_WAKE_QUIET;
+    bool ready = app->audio.mode == AUDIO_QUIET || (music != AUDIO_WAKE_QUIET && app->audio.mode == AUDIO_MUSIC);
     bool sounds = PetSounds(app);
     if (!app->audio.speech_gateway || !ready ||
         app->audio.speech_status == SPEECH_STATUS_READY || app->speech_pending ||
         app->message_composing || app->alarms.ringing || (!music_button && !sounds) ||
-        !Audio_WakeSpeech(first_question && sounds, request, music_button))
+        !Audio_WakeSpeech(first_question && sounds, request, music))
         return false;
     app->speech_serial = request;
     Pet_React(&app->pet, PET_WAKE, App_Now(), true);

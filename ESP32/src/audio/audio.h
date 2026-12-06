@@ -122,6 +122,8 @@ typedef struct {
     char title[AUDIO_TRACK_TITLE_BYTES]; // Байт UTF-8 по позиции в имени композиции
 } AudioStatus_t;
 
+typedef enum { AUDIO_WAKE_QUIET, AUDIO_WAKE_STOP_MUSIC, AUDIO_WAKE_PAUSE_MUSIC } AudioWakeMusic_t;
+
 /* Открывает очередь и запускает рабочего владельца кодеков */
 bool Audio_Init(Board_t *board, int volume, int sensitivity, MusicOrigin_t origin);
 /* Передает команду без ожидания файловой системы */
@@ -129,7 +131,7 @@ bool Audio_Command(AudioCommand_t command, int value);
 /* Передает номер фразы и выбор типа одним сообщением очереди. */
 bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind);
 /* Голосовой разговор заранее выделяет номер для потоковой отправки. */
-bool Audio_WakeSpeech(bool announce, uint32_t request, bool stop_music);
+bool Audio_WakeSpeech(bool announce, uint32_t request, AudioWakeMusic_t music);
 /* Забирает одно локальное срабатывание слова активации. */
 bool Audio_TakeWake(void);
 /* Запускает сохраненное вложение или останавливает указанную попытку. */

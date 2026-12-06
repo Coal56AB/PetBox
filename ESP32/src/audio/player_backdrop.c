@@ -6,6 +6,12 @@
 
 static lv_img_dsc_t backdrop; // Подготовленный фон плеера в PSRAM
 
+const lv_img_dsc_t *PlayerBackdrop_RasterSource(lv_obj_t *screen)
+{
+    return backdrop.data && lv_obj_get_style_bg_img_src(screen, LV_PART_MAIN) == &backdrop ?
+        &backdrop : NULL;
+}
+
 typedef struct {
     uint32_t red, green, blue; // Взвешенные суммы каналов sRGB
     uint32_t weight;          // Сумма весов выборки
@@ -90,7 +96,7 @@ static void PlayerBackdrop_Raster(lv_obj_t *screen, lv_color_t top, lv_color_t b
         unsigned green = (a.ch.green * (span - y) + b.ch.green * y) * 63 * 16 / (span * 255);
         unsigned blue = (a.ch.blue * (span - y) + b.ch.blue * y) * 31 * 16 / (span * 255);
         lv_color_t *row = pixels + (size_t)y * width;
-        unsigned seed = LV_MIN(width, 4);
+        unsigned seed = LV_MIN(width, PLAYER_BACKDROP_REPEAT);
         for (unsigned x = 0; x < seed; ++x) {
             unsigned offset = thresholds[y & 3][x];
             row[x] = lv_color_make(((red + offset) >> 4) << 3,

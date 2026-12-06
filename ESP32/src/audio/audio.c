@@ -69,7 +69,7 @@ typedef struct {
     SpeechMessageKind_t speech_kind; // Тип голосового сообщения для отправки
     uint32_t track_generation; // Поколение списка для голосового выбора композиции
     uint32_t wake_request;    // Номер потенциальной потоковой отправки
-    bool wake_stop_music; // Музыка останавливается перед началом диалога
+    AudioWakeMusic_t wake_music; // Действие с плеером перед началом диалога
     uint32_t message_attempt; // Номер попытки проигрывания вложения
     union {
         char message_audio[MESSAGE_ID_BYTES]; // ID вложения по позиции байта
@@ -137,6 +137,7 @@ static int16_t music_voice_history[MUSIC_VOICE_MIC_DELAY];
 static bool music_aligned; // Непрерывная опора проходит в фильтр
 static int16_t *music_phrase; // Выделенная очищенная реплика
 static unsigned music_phrase_blocks, music_phrase_tail; // Позиция записи и тихий хвост, блоки
+static unsigned music_wake_blocks; // Число очищенных блоков, переданных WakeNet
 static uint32_t music_voice_serial = UINT32_C(0x40000000); // Номера фоновых запросов
 #endif
 static float speech_background; // Оценка фона вопроса, единицы PCM16
@@ -1152,6 +1153,7 @@ static void CancelMusicVoice(void)
     if (music_listener) {
         Codec_EchoEnable(&codec, false);
         SpeechInterrupt_Reset();
+        WakeWord_Reset();
         music_listener = music_aligned = false;
     }
 }
@@ -1643,8 +1645,12 @@ static void Command(Request_t request)
         return;
     case AUDIO_SPEECH_START:
     case AUDIO_SPEECH_WAKE:
-        if (request.wake_stop_music && state.mode == AUDIO_MUSIC)
-            StopMusic();
+        if (state.mode == AUDIO_MUSIC) {
+            if (request.wake_music == AUDIO_WAKE_STOP_MUSIC)
+                StopMusic();
+            else if (request.wake_music == AUDIO_WAKE_PAUSE_MUSIC)
+                ToggleMusic();
+        }
         StartSpeech(request.command == AUDIO_SPEECH_WAKE, request.command == AUDIO_SPEECH_WAKE && request.value);
         if (request.command == AUDIO_SPEECH_WAKE && state.mode == AUDIO_SPEECH)
             wake_stream_candidate = request.wake_request;
@@ -2041,7 +2047,7 @@ static void CaptureSpeech(AcousticBlock_t block)
 
 #ifdef MUSIC_VOICE_ENABLED
 /* Только сегмент голоса с очищенного входа попадает в командный запрос. */
-static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled)
+static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_ready)
 {
     if (!enabled) {
         if (music_listener)
@@ -2070,6 +2076,7 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled)
     if (!aligned) {
         if (music_aligned) {
             SpeechInterrupt_Reset();
+            WakeWord_Reset();
             heap_caps_free(music_phrase);
             music_phrase = NULL;
         }
@@ -2079,26 +2086,46 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled)
     music_aligned = true;
     if (!music_phrase && SpeechInterrupt_Triggered()) {
         music_phrase = heap_caps_malloc(MUSIC_VOICE_BLOCKS * BLOCK * sizeof(*music_phrase), MALLOC_CAP_SPIRAM);
-        music_phrase_blocks = music_phrase_tail = 0;
+        music_phrase_blocks = music_phrase_tail = music_wake_blocks = 0;
+        WakeWord_Reset();
         if (!music_phrase)
             SpeechInterrupt_Reset();
     }
     bool has_speech;
-    while (music_phrase && SpeechInterrupt_Read(mono, &has_speech)) {
+    bool complete = false;
+    while (music_phrase && !complete && SpeechInterrupt_Read(mono, &has_speech)) {
         memcpy(music_phrase + music_phrase_blocks * BLOCK, mono, sizeof(mono));
         ++music_phrase_blocks;
         music_phrase_tail = has_speech ? 0 : music_phrase_tail + 1;
-        if (music_phrase_blocks == MUSIC_VOICE_BLOCKS || music_phrase_tail >= MUSIC_VOICE_TAIL_BLOCKS) {
-            if (++music_voice_serial > INT32_MAX)
-                music_voice_serial = UINT32_C(0x40000000);
-            unsigned frames = (music_phrase_blocks - music_phrase_tail / 2) * BLOCK;
-            if (SpeechGateway_Music(speech_url, speech_ca, speech_key, music_voice_serial, music_phrase, frames))
-                state.music_command_request = music_voice_serial;
-            else
-                heap_caps_free(music_phrase);
-            music_phrase = NULL;
-            SpeechInterrupt_Reset();
+        complete = music_phrase_blocks == MUSIC_VOICE_BLOCKS || music_phrase_tail >= MUSIC_VOICE_TAIL_BLOCKS;
+    }
+
+    // В начале AEC отдаёт предысторию одним пакетом. WakeNet догоняет её без перегрузки очереди.
+    bool wake = wake_ready && WakeWord_Feed(NULL, 0);
+    if (wake_ready && music_phrase) {
+        unsigned end = music_wake_blocks + 2;
+        if (end > music_phrase_blocks)
+            end = music_phrase_blocks;
+        while (!wake && music_wake_blocks < end) {
+            wake = WakeWord_Feed(music_phrase + music_wake_blocks * BLOCK, BLOCK);
+            ++music_wake_blocks;
         }
+    }
+    if (wake) {
+        heap_caps_free(music_phrase);
+        music_phrase = NULL;
+        SpeechInterrupt_Reset();
+        atomic_store_explicit(&wake_detected, true, memory_order_release);
+    } else if (complete) {
+        if (++music_voice_serial > INT32_MAX)
+            music_voice_serial = UINT32_C(0x40000000);
+        unsigned frames = (music_phrase_blocks - music_phrase_tail / 2) * BLOCK;
+        if (SpeechGateway_Music(speech_url, speech_ca, speech_key, music_voice_serial, music_phrase, frames))
+            state.music_command_request = music_voice_serial;
+        else
+            heap_caps_free(music_phrase);
+        music_phrase = NULL;
+        SpeechInterrupt_Reset();
     }
 }
 #endif
@@ -2705,16 +2732,15 @@ static void AudioTask(void *context)
             vTaskDelay(pdMS_TO_TICKS(40));
             continue;
         }
-#ifdef MUSIC_VOICE_ENABLED
-        CaptureMusicVoice(stamp, state.speech_gateway && state.mode == AUDIO_MUSIC && volume && !ringing && !timer_signal &&
-            atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED);
-#endif
         bool listen_wake = wake_ready && AudioIdle() && volume && !cue_left && !alarm_left && !previewing &&
-            atomic_load_explicit(&pet_on_face, memory_order_relaxed) &&
             atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
         if (wake_listening && !listen_wake)
             WakeWord_Reset();
         wake_listening = listen_wake;
+#ifdef MUSIC_VOICE_ENABLED
+        CaptureMusicVoice(stamp, state.speech_gateway && state.mode == AUDIO_MUSIC && volume && !ringing && !timer_signal &&
+            atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED, wake_ready && !previewing && !cue_left);
+#endif
         if (state.mode == AUDIO_QUIET || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH) {
             for (unsigned index = 0; index < BLOCK; ++index)
                 mono[index] = ((int)input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] +
@@ -2855,10 +2881,10 @@ bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind)
     return requests && xQueueSend(requests, &job, 0) == pdTRUE;
 }
 
-bool Audio_WakeSpeech(bool announce, uint32_t request, bool stop_music)
+bool Audio_WakeSpeech(bool announce, uint32_t request, AudioWakeMusic_t music)
 {
     Request_t job = { .command = AUDIO_SPEECH_WAKE, .value = announce, .wake_request = request, .queued_us = Now(),
-        .wake_stop_music = stop_music };
+        .wake_music = music };
     return requests && xQueueSend(requests, &job, 0) == pdTRUE;
 }
 
