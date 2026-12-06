@@ -112,6 +112,7 @@ typedef struct {
     bool music_seeking;       // Идет поиск и прогрев MP3 перед выдачей
     MusicOrigin_t music_origin; // Источник плеера в текущем сеансе
     bool music_service_configured; // Запущен клиент веб-плеера
+    uint64_t music_selection_revision; // Номер команды запущенного трека либо ноль
     uint64_t music_cover_revision; // Номер команды с обложкой либо ноль
     bool music_service_selected; // Есть доступный выбор веб-плеера
     bool music_shuffle;       // Случайный порядок треков
@@ -180,4 +181,4 @@ bool Audio_MusicCatalog(AudioMusicCatalog_t *catalog);
 /* Ставит команду запуска трека только для указанного поколения списка. */
 bool Audio_PlayTrack(uint32_t generation, unsigned index);
 bool Audio_PlayHostedTrack(MusicOrigin_t origin, unsigned index, unsigned playlist);
-bool Audio_PlayFoundTrack(const char *ticket);
+bool Audio_PlayFoundTrack(MusicOrigin_t origin, const char *ticket);

@@ -125,7 +125,7 @@ class MusicPortal(BoundedHttpServer):
         self.device_command = 0
         self.device_commands = {}
         self.resolve_tickets = {}
-        self.yandex_generation = 0
+        self.provider_generation = dict.fromkeys(self.providers, 0)
         super().__init__(address, MusicHandler)
 
     def _resolve_track(self, track_id, provider):
@@ -327,23 +327,37 @@ class MusicPortal(BoundedHttpServer):
         tracks = self._catalog(provider, playlist, missing_is_empty=legacy)
         return self._device_page(tracks, first, self._selected_index(tracks, track_id))
 
-    def resolve_yandex(self, query, kind="track"):
+    def current_track(self, provider, revision):
+        with self.lock:
+            self._device_provider(provider, require_session=True)
+            selected = self.selection if self.selection_provider == provider and self.selection else None
+            if selected is None or selected.get("failed") or selected["revision"] != revision:
+                selected = self.last_tracks.get(provider)
+            if selected is not None and selected["revision"] != revision:
+                selected = None
+            return ({key: selected[key] for key in ("title", "duration_s")
+                     if selected.get(key) is not None} if selected else None)
+
+    def resolve_device_track(self, provider, query, kind="track"):
         normalized = query if kind == "playlist_id" else normalize(query)
         if not normalized:
             raise MusicError(400, "invalid_query")
+        source = self.providers[provider]
+        if isinstance(source, VKAPI) and not source.session:
+            source.status()
         with self.lock:
-            self._device_provider("yandex", require_session=True)
-            generation = self.yandex_generation
+            self._device_provider(provider, require_session=True)
+            generation = self.provider_generation.get(provider, 0)
         playlist = None
         playlist_title = None
         if kind in ("playlist", "playlist_id"):
-            state, track, playlist, playlist_title = self._resolve_playlist(normalized, exact_id=kind == "playlist_id")
+            state, track, playlist, playlist_title = self._resolve_playlist(provider, normalized, exact_id=kind == "playlist_id")
         else:
-            state, track = self._resolve_track_query(query, normalized)
+            state, track = self._resolve_track_query(provider, query, normalized)
         if state not in ("ready", "suggestion"):
             return {"state": state}
         with self.lock:
-            if generation != self.yandex_generation:
+            if generation != self.provider_generation.get(provider, 0):
                 raise MusicError(409, "provider_changed")
             now = time.monotonic()
             self.resolve_tickets = {ticket: entry for ticket, entry in self.resolve_tickets.items()
@@ -351,14 +365,13 @@ class MusicPortal(BoundedHttpServer):
             if len(self.resolve_tickets) >= RESOLVE_TICKET_LIMIT:
                 del self.resolve_tickets[next(iter(self.resolve_tickets))]
             ticket = secrets.token_hex(16)
-            self.resolve_tickets[ticket] = now + RESOLVE_TICKET_SECONDS, track["id"], playlist
+            self.resolve_tickets[ticket] = now + RESOLVE_TICKET_SECONDS, track["id"], playlist, provider
         result = {"state": state, "ticket": ticket, "artist": track["artist"], "title": track["title"]}
         if playlist_title is not None:
             result["playlist_title"] = playlist_title
         return result
 
-    def _resolve_playlist(self, query, *, exact_id=False):
-        provider = "yandex"
+    def _resolve_playlist(self, provider, query, *, exact_id=False):
         with self.catalog_lock:
             items = self._playlist_items(provider)
             if exact_id:
@@ -381,24 +394,26 @@ class MusicPortal(BoundedHttpServer):
             return "missing", None, None, None
         return state, tracks[0], ordinal, title
 
-    def _resolve_track_query(self, query, normalized):
+    def _resolve_track_query(self, provider, query, normalized):
         with self.catalog_lock:
-            self._load_catalog("yandex", None)
-            saved = self.catalog["yandex", None][2]
+            self._load_catalog(provider, None)
+            saved = self.catalog[provider, None][2]
         state, track = match_track(normalized, saved)
         if state == "missing":
             state, track = match_artist_tracks(normalized, saved)
         if state == "missing":
-            provider = self.providers["yandex"]
-            remote = provider.search(query, 0)
+            source = self.providers[provider]
+            remote = source.search(query, 0) if provider == "yandex" else source.library(None, 0, 20, query=query)
             state, track = match_track(normalized, remote["tracks"], artist_fallback=True)
-            if state in ("missing", "ambiguous_title"):
-                artist_state, track = provider.search_artist_track(query)
+            if provider == "yandex" and state in ("missing", "ambiguous_title"):
+                artist_state, track = source.search_artist_track(query)
                 state = "ambiguous" if artist_state == "missing" and state == "ambiguous_title" else artist_state
+            elif state == "ambiguous_title":
+                state = "ambiguous"
         return state, track
 
     def device_play(self, index=None, step=None, seek=None, shuffle=False, provider=None, playlist=None,
-                    resolve_ticket=None):
+                    resolve_ticket=None, idle=False):
         explicit = provider is not None
         with self.lock:
             provider = self._device_provider(provider or self.selection_provider or "yandex",
@@ -419,10 +434,11 @@ class MusicPortal(BoundedHttpServer):
                 raise MusicError(409, "track_not_selected")
             track_id = None
             if resolve_ticket is not None:
-                entry = self.resolve_tickets.pop(resolve_ticket, None)
-                if entry is None or entry[0] <= time.monotonic():
+                entry = self.resolve_tickets.get(resolve_ticket)
+                if entry is None or entry[0] <= time.monotonic() or entry[3] != provider:
                     raise MusicError(404, "ticket_not_found")
-                track_id, playlist = entry[1:]
+                del self.resolve_tickets[resolve_ticket]
+                track_id, playlist = entry[1:3]
             self.device_pending = True
             self.device_command += 1
             command = self.device_command
@@ -431,7 +447,7 @@ class MusicPortal(BoundedHttpServer):
             revision = self.revision
         worker = threading.Thread(target=self._device_play,
                                   args=(command, provider, current, revision, index, step, seek, shuffle,
-                                        playlist, track_id, remembered_playlist),
+                                        playlist, track_id, remembered_playlist, idle),
                                   daemon=True)
         try:
             worker.start()
@@ -450,7 +466,7 @@ class MusicPortal(BoundedHttpServer):
         return status
 
     def _device_play(self, command, provider, current, revision, index, step, seek, shuffle, playlist, track_id,
-                     remembered_playlist):
+                     remembered_playlist, idle):
         status = {"state": "error", "error": "request_failed"}
         try:
             if remembered_playlist is not None:
@@ -459,7 +475,8 @@ class MusicPortal(BoundedHttpServer):
                     playlist = next((number for number, (item_id, _) in enumerate(items, 1)
                                      if item_id == remembered_playlist), None)
             if track_id is None:
-                selection = self._apply_device_play(provider, current, revision, index, step, seek, shuffle, playlist)
+                selection = self._apply_device_play(provider, current, revision, index, step, seek, shuffle,
+                                                    playlist, idle)
             else:
                 selection = self.select(track_id, provider, expected_revision=revision, playlist=playlist)
             status = {"state": "ready", "revision": selection["revision"]}
@@ -498,7 +515,26 @@ class MusicPortal(BoundedHttpServer):
                 self.expires = time.monotonic() + SELECTION_SECONDS
                 return {"revision": self.revision}
 
-    def _apply_device_play(self, provider, current, revision, index, step, seek, shuffle, playlist):
+    def _prepare_queue_start(self, provider, revision, playlist, track_id, title):
+        playlist_id = None
+        if playlist is not None:
+            with self.catalog_lock:
+                playlist_id = self._playlist_items(provider)[playlist - 1][0]
+        with self.command_lock, self.lock:
+            if self.revision != revision or not getattr(self.providers[provider], "session", None):
+                raise MusicError(409, "selection_changed")
+            self._clear_selection(self.selection_provider or provider)
+            self.revision = max(self.revision + 1, time.time_ns() // 1_000_000)
+            self.selection = {"revision": self.revision, "title": title, "remembered": True, "queue_reset": True}
+            self.selection_provider = provider
+            self.selection_track_id = track_id
+            self.selection_playlist = playlist
+            self.expires = time.monotonic() + SELECTION_SECONDS
+            self._save_last_track(provider, {"revision": self.revision, "track_id": track_id, "title": title,
+                                             "playlist_id": playlist_id, "duration_s": None, "cover_source": None})
+            return {"revision": self.revision}
+
+    def _apply_device_play(self, provider, current, revision, index, step, seek, shuffle, playlist, idle):
         if seek is not None:
             return self.select(current, provider, expected_revision=revision, position_s=seek, playlist=playlist)
         if step == 0:
@@ -523,6 +559,8 @@ class MusicPortal(BoundedHttpServer):
         if index is None or not 1 <= index <= len(tracks):
             raise MusicError(404, "track_not_found")
         track_id, title = tracks[index - 1]
+        if idle:
+            return self._prepare_queue_start(provider, revision, playlist, track_id, title)
         return self._select_device_track(track_id, title, provider, revision, playlist, len(tracks),
                                          preserve_state=step is not None or shuffle)
 
@@ -543,7 +581,8 @@ class MusicPortal(BoundedHttpServer):
                 return None
             if provider not in (None, "all", self.selection_provider):
                 return None
-            if failed and (not pending or provider in (None, "all")):
+            if (failed and (not pending or provider in (None, "all"))) or (
+                    self.selection.get("queue_reset") and provider in (None, "all")):
                 return None
             selection = self.selection if provider is None else dict(self.selection, provider=self.selection_provider)
             if provider is not None and self.selection_playlist is not None:
@@ -646,9 +685,9 @@ class MusicPortal(BoundedHttpServer):
                     del self.catalog[key]
             self.playlists.pop(provider, None)
         with self.lock:
-            if provider == "yandex":
-                self.yandex_generation += 1
-                self.resolve_tickets.clear()
+            self.provider_generation[provider] = self.provider_generation.get(provider, 0) + 1
+            self.resolve_tickets = {ticket: entry for ticket, entry in self.resolve_tickets.items()
+                                    if entry[3] != provider}
             self._save_last_track(provider, None)
             self._clear_selection(provider)
 
@@ -795,21 +834,25 @@ class MusicHandler(BaseHTTPRequestHandler):
                 raise MusicError(400, "invalid_provider")
             provider = self._provider(command.pop("provider", None))
             index, step, seek = command.get("index"), command.get("step"), command.get("seek")
+            playlist = command.get("playlist")
             if set(command) == {"index"} and type(index) is int and 1 <= index <= DEVICE_CATALOG_SIZE:
                 ticket = self.server.device_play(index=index, provider=provider)
             elif provider is not None and set(command) == {"index", "playlist"}:
-                playlist = command["playlist"]
                 if (type(index) is not int or not 1 <= index <= DEVICE_CATALOG_SIZE or
                         type(playlist) is not int or not 1 <= playlist <= DEVICE_CATALOG_SIZE):
                     raise MusicError(400, "invalid_track_command")
                 ticket = self.server.device_play(index=index, provider=provider, playlist=playlist)
+            elif (provider is not None and set(command) in ({"index", "idle"}, {"index", "idle", "playlist"})
+                  and type(index) is int and index == 1 and command["idle"] is True
+                  and ("playlist" not in command or (type(playlist) is int and 1 <= playlist <= DEVICE_CATALOG_SIZE))):
+                ticket = self.server.device_play(index=index, provider=provider, playlist=playlist, idle=True)
             elif set(command) == {"step"} and type(step) is int and step in (-1, 0, 1):
                 ticket = self.server.device_play(step=step, provider=provider)
             elif set(command) == {"seek"} and type(seek) is int and 0 <= seek <= 0xFFFFFFFF:
                 ticket = self.server.device_play(seek=seek, provider=provider)
             elif provider is not None and set(command) == {"shuffle"} and command["shuffle"] is True:
                 ticket = self.server.device_play(shuffle=True, provider=provider)
-            elif provider == "yandex" and set(command) == {"ticket"}:
+            elif provider is not None and set(command) == {"ticket"}:
                 resolved = command["ticket"]
                 if not isinstance(resolved, str) or not re.fullmatch(r"[a-f0-9]{32}", resolved):
                     raise MusicError(400, "invalid_track_command")
@@ -831,12 +874,17 @@ class MusicHandler(BaseHTTPRequestHandler):
         provider = self.server.providers[name]
         if not post and action == "status":
             self._json(provider.status())
-        elif not post and action == "search" and name == "yandex":
+        elif not post and action == "current":
+            query = self._query(query_string, {"revision"})
+            self._json(self.server.current_track(name, argument(query, "revision", MAX_REVISION, 0)))
+        elif not post and action == "search":
             query = self._query(query_string, {"q", "page"})
             search = query.get("q", [""])[0].strip()
             if not 0 < len(search) <= 160:
                 raise MusicError(400, "invalid_query")
-            self._json(provider.search(search, argument(query, "page", 100000, 0)))
+            page = argument(query, "page", 100000 if name == "yandex" else 5000, 0)
+            self._json(provider.search(search, page) if name == "yandex" else
+                       provider.library(None, page * 20, 20, query=search))
         elif not post and action == "library":
             allowed = {"playlist", "offset", "limit"}
             if name == "vk":
@@ -848,20 +896,21 @@ class MusicHandler(BaseHTTPRequestHandler):
             if len(search) > 160:
                 raise MusicError(400, "invalid_query")
             self._json(provider.library(*args, query=search) if name == "vk" else provider.library(*args))
-        elif post and action == "resolve" and name == "yandex" and not query_string:
+        elif post and action == "resolve" and not query_string:
             body = self._body()
             if set(body) == {"playlist_id"}:
                 playlist_id = body["playlist_id"]
-                if not isinstance(playlist_id, str) or not re.fullmatch(r"[0-9]{1,20}", playlist_id):
+                ids = r"[0-9]{1,20}" if name == "yandex" else r"(?:-?[1-9][0-9]{0,18}_)?[1-9][0-9]{0,18}"
+                if not isinstance(playlist_id, str) or not re.fullmatch(ids, playlist_id):
                     raise MusicError(400, "invalid_query")
-                self._json(self.server.resolve_yandex(playlist_id, "playlist_id"))
+                self._json(self.server.resolve_device_track(name, playlist_id, "playlist_id"))
             else:
                 query = body.get("query")
                 kind = body.get("kind", "track")
                 if (set(body) - {"query", "kind"} or kind not in ("track", "playlist") or
                         not isinstance(query, str) or not 0 < len(query.strip()) <= 160):
                     raise MusicError(400, "invalid_query")
-                self._json(self.server.resolve_yandex(query.strip(), kind))
+                self._json(self.server.resolve_device_track(name, query.strip(), kind))
         elif post and action == "login" and name == "yandex" and self._body() == {}:
             self._json(provider.begin_login())
         elif post and action == "import":

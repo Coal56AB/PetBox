@@ -6,13 +6,15 @@
 #include "ui/media_layout.h"
 #include "tracks_assets.inc"
 
-enum { TRACK_WIDTH = 250, TRACK_TEXT_WIDTH = 194, TRACK_X = 55 };
+enum { TRACK_MAX_WIDTH = 300, TRACK_MIN_WIDTH = 88, TRACK_LABEL_X = 44, TRACK_LABEL_PAD = 12,
+    TRACK_RADIUS = 17, SCREEN_CENTER = 180, SCREEN_INNER_RADIUS = 174 };
+enum { TRACK_FADE_START = 60, TRACK_FADE_STEP = 6, TRACK_FADE_STEPS = 16 }; // Расстояние от центра и шаг, пиксели
 enum { TITLE_Y = 35, TAB_TOP = 59, TAB_STRIP_WIDTH = 242, TAB_HEIGHT = 40,
     TAB_SLIDE_MS = 190, LIST_SLIDE_PX = 26, LIST_TOP = TAB_TOP + TAB_HEIGHT + 9, LIST_BOTTOM = 360,
     LIST_HEIGHT = LIST_BOTTOM - LIST_TOP, LIST_READABLE_HEIGHT = 310 - LIST_TOP };
 enum { ROW_STEP = 45, ROW_HEIGHT = 39, SPACIOUS_STEP = 57, SPACIOUS_HEIGHT = 50,
     TRACK_ROW_COUNT = (LIST_HEIGHT + ROW_STEP - 1) / ROW_STEP + 1 };
-enum { SCROLL_X = 311, SCROLL_Y = LIST_TOP + 2 };
+enum { SCROLL_X = 336, SCROLL_Y = LIST_TOP + 2 };
 enum { FLING_MIN_PX_S = 480, FLING_MAX_PX_S = 5800, FLING_MIN_MS = 320, FLING_MAX_MS = 1400 };
 
 typedef struct {
@@ -20,6 +22,8 @@ typedef struct {
     Label_t title;          // Название текущей строки
     unsigned number;       // Номер композиции от единицы либо ноль
     unsigned pressed;      // Номер композиции в момент нажатия
+    int width;             // Текущая ширина карточки, пиксели
+    int fade;              // Ступень затухания от нуля до TRACK_FADE_STEPS
 } TrackRow_t;
 
 static TrackRow_t rows[TRACK_ROW_COUNT]; // Карточки по позиции в видимой области
@@ -39,10 +43,32 @@ static TracksView_t current_view;
 static int32_t list_x; // Положение общего списка по горизонтали, пиксели
 static bool brake_touch; // Первое касание гасит инерцию без выбора строки
 
+static void RefreshRows(bool force, bool shifted);
+
+/* Заливка получает цвет по положению карточки без изменения стиля и прозрачности. */
+static void DrawTrackFill(lv_event_t *event)
+{
+    const TrackRow_t *row = lv_event_get_user_data(event);
+    lv_obj_draw_part_dsc_t *part = lv_event_get_draw_part_dsc(event);
+    if (!row->fade || !part->rect_dsc || part->part != LV_PART_MAIN)
+        return;
+    lv_color_t fill = part->rect_dsc->bg_color;
+    lv_color_t background = MediaTone(MEDIA_BACKGROUND);
+    unsigned fade = row->fade * 10; // Доля фона от нуля до 255
+    unsigned keep = 255 - fade; // Доля заливки от нуля до 255
+    LV_COLOR_SET_R(fill, (LV_COLOR_GET_R(fill) * keep + LV_COLOR_GET_R(background) * fade + 127) / 255);
+    LV_COLOR_SET_G(fill, (LV_COLOR_GET_G(fill) * keep + LV_COLOR_GET_G(background) * fade + 127) / 255);
+    LV_COLOR_SET_B(fill, (LV_COLOR_GET_B(fill) * keep + LV_COLOR_GET_B(background) * fade + 127) / 255);
+    part->rect_dsc->bg_color = fill;
+}
+
 static void PlaceList(void *object, int32_t x)
 {
+    bool shifted = list_x != x;
     list_x = x;
     lv_obj_set_x(object, (lv_coord_t)x);
+    if (shifted)
+        RefreshRows(false, true);
 }
 
 /* Прокрутка переиспользует карточку, поэтому нажатие запоминает номер строки. */
@@ -100,6 +126,12 @@ static void Retry(lv_event_t *event)
 
 static void Scrolled(lv_event_t *event);
 
+static void ScrollHit(lv_event_t *event)
+{
+    lv_hit_test_info_t *hit = lv_event_get_hit_test_info(event);
+    hit->res = TracksScreen_DragAt(hit->point->x, hit->point->y, false);
+}
+
 void TracksScreen_Build(lv_obj_t *root, void (*visible)(unsigned first, unsigned last), void (*choose)(unsigned one_based_number),
     void (*switch_tab)(TracksView_t view), void (*retry)(void))
 {
@@ -109,7 +141,7 @@ void TracksScreen_Build(lv_obj_t *root, void (*visible)(unsigned first, unsigned
     retry_page = retry;
     MediaColor(root, MEDIA_BACKGROUND);
     MediaMask(root, 180, TITLE_Y, &library_title, MEDIA_TEXT);
-    title_label.object = Ui_Label(root, TAB_TOP + TAB_HEIGHT / 2, 226, "");
+    title_label.object = Ui_Label(root, TAB_TOP + TAB_HEIGHT / 2, 260, "");
     MediaLabel(title_label.object, &petbox_ui_font, MEDIA_MUTED);
     lv_label_set_long_mode(title_label.object, LV_LABEL_LONG_SCROLL);
     tab_strip = MediaShape(root, 59, TAB_TOP, TAB_STRIP_WIDTH, TAB_HEIGHT, 20, MEDIA_SURFACE);
@@ -134,9 +166,8 @@ void TracksScreen_Build(lv_obj_t *root, void (*visible)(unsigned first, unsigned
     lv_obj_clear_flag(track_list, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     track_scroll = lv_obj_create(track_list);
     lv_obj_remove_style_all(track_scroll);
-    lv_obj_set_pos(track_scroll, TRACK_X, 0);
-    lv_obj_set_size(track_scroll, TRACK_WIDTH, LIST_HEIGHT);
-    lv_obj_add_flag(track_scroll, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(track_scroll, 2 * SCREEN_CENTER, LIST_HEIGHT);
+    lv_obj_add_flag(track_scroll, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_ADV_HITTEST);
     lv_obj_clear_flag(track_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_CHAIN_VER |
         LV_OBJ_FLAG_SCROLL_MOMENTUM);
     lv_obj_set_scroll_dir(track_scroll, LV_DIR_VER);
@@ -147,6 +178,7 @@ void TracksScreen_Build(lv_obj_t *root, void (*visible)(unsigned first, unsigned
     lv_obj_set_pos(list_spacer, 0, 0);
     lv_obj_set_size(list_spacer, 1, 1);
     lv_obj_add_event_cb(track_scroll, Scrolled, LV_EVENT_SCROLL, NULL);
+    lv_obj_add_event_cb(track_scroll, ScrollHit, LV_EVENT_HIT_TEST, NULL);
 
     status_label.object = Ui_Label(track_list, 180 - LIST_TOP, 238, "");
     MediaLabel(status_label.object, &petbox_ui_font, MEDIA_MUTED);
@@ -160,20 +192,20 @@ void TracksScreen_Build(lv_obj_t *root, void (*visible)(unsigned first, unsigned
     lv_obj_center(retry_label);
     for (unsigned index = 0; index < TRACK_ROW_COUNT; ++index) {
         TrackRow_t *row = &rows[index];
-        lv_obj_t *button = MediaShape(track_scroll, 0, 0, TRACK_WIDTH, ROW_HEIGHT, 17, MEDIA_SURFACE);
+        lv_obj_t *button = MediaShape(track_scroll, 0, 0, TRACK_MAX_WIDTH, ROW_HEIGHT, TRACK_RADIUS, MEDIA_SURFACE);
         row->button = button;
         lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
         row->icon = MediaMask(button, 23, 19, &music_note_icon, MEDIA_MUTED);
         MediaStyle(button, MEDIA_SELECTED, LV_STYLE_BG_COLOR, LV_STATE_CHECKED);
         MediaStyle(row->icon, MEDIA_ACCENT, LV_STYLE_IMG_RECOLOR, LV_STATE_CHECKED);
         lv_obj_t *label = lv_label_create(button);
-        lv_obj_set_width(label, TRACK_TEXT_WIDTH);
         lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
         MediaLabel(label, &petbox_ui_font, MEDIA_TEXT);
         lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
-        lv_obj_align(label, LV_ALIGN_LEFT_MID, 44, 0);
+        lv_obj_align(label, LV_ALIGN_LEFT_MID, TRACK_LABEL_X, 0);
         lv_obj_add_event_cb(button, Select, LV_EVENT_PRESSED, row);
         lv_obj_add_event_cb(button, Select, LV_EVENT_CLICKED, row);
+        lv_obj_add_event_cb(button, DrawTrackFill, LV_EVENT_DRAW_PART_BEGIN, row);
         row->title.object = label;
     }
     scroll_thumb = MediaScrollIndicator(root, SCROLL_X, SCROLL_Y);
@@ -231,7 +263,7 @@ void TracksScreen_Error(const char *text)
 }
 
 /* При обрезке многобайтный символ целиком уступает место троеточию */
-static void ShowTitle(Label_t *label, const char title[AUDIO_TRACK_TITLE_BYTES])
+static void ShowTitle(Label_t *label, const char title[AUDIO_TRACK_TITLE_BYTES], int available)
 {
     char text[AUDIO_TRACK_TITLE_BYTES + 4] = {0}; // Байты названия и место для троеточия
     size_t length = 0;
@@ -244,13 +276,13 @@ static void ShowTitle(Label_t *label, const char title[AUDIO_TRACK_TITLE_BYTES])
 
     const lv_font_t *font = lv_obj_get_style_text_font(label->object, LV_PART_MAIN);
     int spacing = lv_obj_get_style_text_letter_space(label->object, LV_PART_MAIN);
-    if (lv_txt_get_width(text, (uint32_t)length, font, spacing, LV_TEXT_FLAG_NONE) > TRACK_TEXT_WIDTH) {
+    if (lv_txt_get_width(text, (uint32_t)length, font, spacing, LV_TEXT_FLAG_NONE) > available) {
         int width = 0;
         int dots = lv_txt_get_width("...", 3, font, spacing, LV_TEXT_FLAG_NONE);
         uint32_t cut = 0, position = 0;
         while (position < length) {
             uint32_t letter = _lv_txt_encoded_next(text, &position);
-            if (position > length || width + lv_font_get_glyph_width(font, letter, '.') + spacing + dots > TRACK_TEXT_WIDTH)
+            if (position > length || width + lv_font_get_glyph_width(font, letter, '.') + spacing + dots > available)
                 break;
             cut = position;
             uint32_t peek = position;
@@ -285,17 +317,45 @@ static int ContentHeight(void)
     return rows_height > LIST_READABLE_HEIGHT ? rows_height + LIST_HEIGHT - LIST_READABLE_HEIGHT : rows_height;
 }
 
-static void BindRow(TrackRow_t *row, unsigned number, int step, int height)
+/* Центр дальнего скругления лежит на хорде внутреннего круга, с учётом радиуса скругления. */
+static int RowWidth(int y, int height)
 {
+    int radius = SCREEN_INNER_RADIUS - TRACK_RADIUS;
+    int distance = LV_ABS(y + height / 2 - SCREEN_CENTER) + height / 2 - TRACK_RADIUS;
+    lv_sqrt_res_t chord;
+    lv_sqrt(LV_MAX(0, radius * radius - distance * distance), &chord, 0x800);
+    /* При смене вкладки запас на стороне движения уменьшается на смещение. */
+    return LV_CLAMP(TRACK_MIN_WIDTH, 2 * (chord.i + TRACK_RADIUS - LV_ABS(list_x)), TRACK_MAX_WIDTH);
+}
+
+static void BindRow(TrackRow_t *row, unsigned number, int step, int height, int scroll, bool force)
+{
+    int y = number ? LIST_TOP + (number - 1) * step - scroll : SCREEN_CENTER;
+    int width = number ? RowWidth(y, height) : 0;
+    int distance = LV_ABS(y + height / 2 - SCREEN_CENTER);
+    int fade = LV_CLAMP(0, (distance - TRACK_FADE_START) / TRACK_FADE_STEP, TRACK_FADE_STEPS);
+    bool fade_changed = row->fade != fade;
+    if (!force && row->number == number && row->width == width && !fade_changed)
+        return;
     if (row->number != number)
         row->pressed = 0;
     row->number = number;
+    row->width = width;
+    row->fade = fade;
     Visible(row->button, number != 0);
     if (!number)
         return;
 
     lv_obj_set_y(row->button, (number - 1) * step);
-    lv_obj_set_height(row->button, height);
+    lv_obj_set_x(row->button, SCREEN_CENTER - width / 2);
+    lv_obj_set_size(row->button, width, height);
+    if (fade_changed)
+        lv_obj_invalidate(row->button);
+    /* Текст и значок теряют контраст медленнее заливки. */
+    lv_obj_set_style_text_opa(row->title.object, LV_OPA_COVER - fade * 5, LV_PART_MAIN);
+    lv_obj_set_style_img_opa(row->icon, LV_OPA_COVER - fade * 5, LV_PART_MAIN);
+    int text_width = width - TRACK_LABEL_X - TRACK_LABEL_PAD;
+    lv_obj_set_width(row->title.object, text_width);
     const char *title = track_title ? track_title(number) : NULL;
     Visible(row->icon, title != NULL);
     if (!title) {
@@ -318,11 +378,11 @@ static void BindRow(TrackRow_t *row, unsigned number, int step, int height)
     if (lv_img_get_src(row->icon) != icon)
         lv_img_set_src(row->icon, icon);
     lv_obj_set_pos(row->icon, 23 - icon->header.w / 2, height / 2 - icon->header.h / 2);
-    ShowTitle(&row->title, title);
+    ShowTitle(&row->title, title, text_width);
 }
 
 /* Карточки сопоставляются с абсолютными строками без выделения памяти при прокрутке. */
-static void RefreshRows(bool force)
+static void RefreshRows(bool force, bool shifted)
 {
     int content = ContentHeight();
     int scroll = LV_CLAMP(0, lv_obj_get_scroll_y(track_scroll), LV_MAX(0, content - LIST_HEIGHT));
@@ -334,10 +394,10 @@ static void RefreshRows(bool force)
     last_scroll = scroll;
     first_visible = first;
     last_visible = last;
-    if (changed || force) {
+    if (changed || moved || shifted || force) {
         for (unsigned index = 0; index < TRACK_ROW_COUNT; ++index) {
             unsigned number = first && first + index <= last ? first + index : 0;
-            BindRow(&rows[index], number, step, height);
+            BindRow(&rows[index], number, step, height, scroll, force);
         }
     }
     MediaScrollPosition(scroll_thumb, scroll, LIST_HEIGHT, content);
@@ -348,7 +408,7 @@ static void RefreshRows(bool force)
 static void Scrolled(lv_event_t *event)
 {
     (void)event;
-    RefreshRows(false);
+    RefreshRows(false, false);
 }
 
 void TracksScreen_Show(unsigned total, unsigned selected, const char *(*title)(unsigned number))
@@ -366,7 +426,7 @@ void TracksScreen_Show(unsigned total, unsigned selected, const char *(*title)(u
         if (lv_obj_get_scroll_y(track_scroll) > end)
             lv_obj_scroll_to_y(track_scroll, end, LV_ANIM_OFF);
     }
-    RefreshRows(true);
+    RefreshRows(true, false);
 }
 
 /* Возврат в плейлисты восстанавливает выбранную карточку внутри окна. */
@@ -379,13 +439,26 @@ void TracksScreen_ScrollTo(unsigned number)
     int end = LV_MAX(0, ContentHeight() - LIST_HEIGHT);
     if (y < current || y + RowHeight() > current + LIST_READABLE_HEIGHT) {
         lv_obj_scroll_to_y(track_scroll, LV_MIN(y, end), LV_ANIM_OFF);
-        RefreshRows(false);
+        RefreshRows(false, false);
     }
 }
 
 bool TracksScreen_DragAt(int x, int y, bool horizontal)
 {
-    return !horizontal && x >= TRACK_X && x < TRACK_X + TRACK_WIDTH && y >= LIST_TOP && y < LIST_BOTTOM;
+    if (horizontal || y < LIST_TOP || y >= LIST_BOTTOM)
+        return false;
+    /* Центральная зона по-прежнему ловит жест между строками. */
+    if (x >= 55 && x < 305)
+        return true;
+    for (unsigned index = 0; index < TRACK_ROW_COUNT; ++index) {
+        const TrackRow_t *row = &rows[index];
+        if (!row->number || LV_ABS(2 * x + 1 - 2 * SCREEN_CENTER) >= row->width)
+            continue;
+        int top = LIST_TOP + (row->number - 1) * RowStep() - last_scroll;
+        if (y >= top && y < top + RowHeight())
+            return true;
+    }
+    return false;
 }
 
 static void PlaceFling(void *object, int32_t offset)

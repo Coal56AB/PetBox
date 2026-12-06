@@ -36,7 +36,10 @@ int main(void)
     assert(VoiceCommand_Music("MUSIC START YANDEX ").kind == VOICE_MUSIC_NONE);
     assert(!VoiceCommand_Plan("PLAN MUSIC START OTHER", false, &plan));
     VoiceMusicAction_t found = VoiceCommand_Music("MUSIC FIND 0123456789abcdef0123456789abcdef");
-    assert(found.kind == VOICE_MUSIC_FIND);
+    assert(found.kind == VOICE_MUSIC_FIND && found.origin == MUSIC_ORIGIN_YANDEX);
+    assert(VoiceCommand_Plan("PLAN MUSIC FIND VK 0123456789abcdef0123456789abcdef;MUSIC ORDER REPEAT", false, &plan));
+    assert(plan.steps[0].music.kind == VOICE_MUSIC_FIND && plan.steps[0].music.origin == MUSIC_ORIGIN_VK);
+    assert(VoiceCommand_Music("MUSIC FIND OTHER 0123456789abcdef0123456789abcdef").kind == VOICE_MUSIC_NONE);
     assert(found.ticket[0] == '0' && found.ticket[MUSIC_TICKET_BYTES - 1] == 0);
     assert(VoiceCommand_Plan("PLAN MUSIC FIND 0123456789abcdef0123456789abcdef", true, &plan));
     assert(plan.steps[0].music.kind == VOICE_MUSIC_FIND);

@@ -1655,7 +1655,8 @@ static void BuildDesignedClock(View_t *view)
     clock_weather_values[0].object = DesignLabel(clock, 222, 220, 102, "", &petbox_ui_temperature_font, MEDIA_TEXT);
 
     clock_small_time.object = DesignLabel(weather, 180, 59, 116, "", &petbox_ui_title_font, MEDIA_TEXT);
-    clock_city.object = DesignLabel(weather, 180, 95, 250, "", &petbox_ui_font, MEDIA_MUTED);
+    clock_city.object = DesignLabel(weather, 180, 95, 282, "", &petbox_ui_font, MEDIA_MUTED);
+    lv_obj_set_height(clock_city.object, petbox_ui_font.line_height);
     lv_label_set_long_mode(clock_city.object, LV_LABEL_LONG_DOT);
     clock_weather_icons[1] = DesignWeather(weather, 120, 149, 94, 142);
     clock_weather_values[1].object = DesignLabel(weather, 218, 150, 156, "", &petbox_ui_weather_font, MEDIA_TEXT);
@@ -1755,8 +1756,9 @@ static lv_obj_t *BuildLevel(View_t *view, Setting_t field, Label_t *value, int y
     value->object = DesignLabel(view->root, 180, y + 34, 160, "", &petbox_ui_number_font, MEDIA_TEXT);
     lv_obj_t *slider = lv_slider_create(view->root);
     lv_obj_remove_style_all(slider);
-    lv_obj_set_size(slider, 204, 8);
-    lv_obj_set_pos(slider, 78, y + 74);
+    /* Длинная шкала проходит около центра с запасом для ручки у краёв. */
+    lv_obj_set_size(slider, 300, 8);
+    lv_obj_set_pos(slider, 30, y + 74);
     lv_obj_set_ext_click_area(slider, 17);
     lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
@@ -2165,11 +2167,12 @@ static void Build(Page_t id)
         lv_obj_add_flag(recorder_speech, LV_OBJ_FLAG_HIDDEN);
     }
     else if (id == PLAYER) {
-        view->value.object = DesignLabel(view->root, 180, 166, 266, "", &petbox_ui_title_font, MEDIA_TEXT);
+        /* Строки занимают широкие хорды около центра круглого дисплея. */
+        view->value.object = DesignLabel(view->root, 180, 166, 340, "", &petbox_ui_title_font, MEDIA_TEXT);
         lv_obj_set_height(view->value.object, petbox_ui_title_font.line_height);
         lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_SCROLL);
         lv_obj_set_style_anim_speed(view->value.object, 20, LV_PART_MAIN);
-        view->detail.object = DesignLabel(view->root, 180, 192, 230, "", &petbox_ui_font, MEDIA_MUTED);
+        view->detail.object = DesignLabel(view->root, 180, 192, 344, "", &petbox_ui_font, MEDIA_MUTED);
         lv_obj_set_height(view->detail.object, petbox_ui_font.line_height);
         lv_obj_set_style_anim_speed(view->detail.object, 20, LV_PART_MAIN);
 
@@ -2196,8 +2199,13 @@ static void Build(Page_t id)
         player_repeat = DesignTransport(view->root, 299, 255, 48, &repeat_icon, false, MUSIC_REPEAT);
         player_repeat_one = MediaMask(player_repeat.button, 24, 24, &repeat_one_mark, MEDIA_TEXT);
         Visible(player_repeat_one, false);
-        player_elapsed.object = DesignLabel(view->root, 77, 224, 64, "", &petbox_ui_caption_font, MEDIA_MUTED);
-        player_duration.object = DesignLabel(view->root, 283, 224, 64, "", &petbox_ui_caption_font, MEDIA_MUTED);
+        /* Шкала выступает за крайние кнопки, время выровнено по её краям. */
+        const int progress_inset = 28; // Отступ шкалы слева и справа, пиксели
+        const int time_width = 64; // Ширина подписи времени, пиксели
+        player_elapsed.object = DesignLabel(view->root, progress_inset + time_width / 2, 224, time_width,
+            "", &petbox_ui_caption_font, MEDIA_MUTED);
+        player_duration.object = DesignLabel(view->root, 360 - progress_inset - time_width / 2, 224, time_width,
+            "", &petbox_ui_caption_font, MEDIA_MUTED);
         lv_obj_set_style_text_align(player_elapsed.object, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_style_text_align(player_duration.object, LV_TEXT_ALIGN_RIGHT, 0);
         player_list_text = DesignTextButton(view->root, 180, 314, 112, "Треки", GO_TRACKS);
@@ -2205,8 +2213,8 @@ static void Build(Page_t id)
 
         player_progress = lv_bar_create(view->root);
         lv_obj_remove_style_all(player_progress);
-        lv_obj_set_size(player_progress, 270, 3);
-        lv_obj_set_pos(player_progress, 45, 212);
+        lv_obj_set_size(player_progress, 360 - 2 * progress_inset, 3);
+        lv_obj_set_pos(player_progress, progress_inset, 212);
         lv_obj_set_style_radius(player_progress, 2, LV_PART_MAIN);
         lv_obj_set_style_radius(player_progress, 2, LV_PART_INDICATOR);
         MediaStyle(player_progress, MEDIA_TRACK, LV_STYLE_BG_COLOR, LV_PART_MAIN);
@@ -2251,7 +2259,8 @@ static void Build(Page_t id)
     else if (id == CONNECTIONS) {
         DesignLabel(view->root, 180, 53, 230, "Подключение", &petbox_ui_title_font, MEDIA_TEXT);
         connection_state.object = DesignLabel(view->root, 180, 82, 250, "", &petbox_ui_font, MEDIA_TEXT);
-        connection_name.object = DesignLabel(view->root, 180, 106, 256, "", &petbox_ui_font, MEDIA_MUTED);
+        connection_name.object = DesignLabel(view->root, 180, 106, 294, "", &petbox_ui_font, MEDIA_MUTED);
+        lv_obj_set_height(connection_name.object, petbox_ui_font.line_height);
         lv_label_set_long_mode(connection_name.object, LV_LABEL_LONG_DOT);
         DesignTextButton(view->root, 180, 142, 228, "Wi-Fi", GO_NETWORK);
         DesignTextButton(view->root, 180, 190, 228, "Сервисы", GO_MUSIC_LOGIN);
@@ -2713,12 +2722,13 @@ void Ui_Init(App_t *device)
     NetworkScreen_AnimationEnabled((app->settings.utility_flags & UTILITY_CONNECTION_STATIC) == 0);
     Build(FACE);
     Face_Build(pages[FACE].root, device);
-    face_track.object = Ui_Label(pages[FACE].root, 281, 224, "");
+    /* Ниже центра хорда у исполнителя короче, чем у названия. */
+    face_track.object = Ui_Label(pages[FACE].root, 281, 264, "");
     lv_obj_set_height(face_track.object, petbox_font.line_height);
     lv_obj_set_style_anim_speed(face_track.object, 20, LV_PART_MAIN);
     Ui_ThemeStyle(face_track.object, UI_TONE_TEXT, LV_PART_MAIN);
     Visible(face_track.object, false);
-    face_artist.object = Ui_Label(pages[FACE].root, 307, 210, "");
+    face_artist.object = Ui_Label(pages[FACE].root, 307, 218, "");
     lv_obj_set_style_text_font(face_artist.object, &petbox_ui_caption_font, LV_PART_MAIN);
     lv_obj_set_height(face_artist.object, petbox_ui_caption_font.line_height);
     lv_label_set_long_mode(face_artist.object, LV_LABEL_LONG_DOT);
@@ -3002,11 +3012,10 @@ void Ui_Touch(bool down, int x, int y)
         TracksScreen_Fling(Gesture_ReleaseSpeedY(&touch, (uint32_t)now, TRACKS_SPEED_WINDOW_MS));
     }
     bool alarm_drag = page == ALARMS && AlarmScreen_DragAt(touch.origin_x, touch.origin_y, horizontal);
-    /* Захват громкости сохраняется при паузе и при уходе пальца выше или ниже шкалы. */
-    lv_obj_t *volume_slider = page == SETTINGS_SOUND ? sound_slider : page == PLAYER_SOUND ? music_slider : NULL;
-    bool slider_drag = (volume_slider && lv_slider_is_dragged(volume_slider)) ||
-        (horizontal && page == SETTINGS_DEVICE &&
-            touch.origin_y >= 143 && touch.origin_y <= 190 && touch.origin_x >= 55 && touch.origin_x <= 305);
+    /* Захват регулятора сохраняется при паузе и при уходе пальца выше или ниже шкалы. */
+    lv_obj_t *slider = page == SETTINGS_SOUND ? sound_slider : page == PLAYER_SOUND ? music_slider :
+        page == SETTINGS_DEVICE ? light_slider : NULL;
+    bool slider_drag = slider && lv_slider_is_dragged(slider);
     bool timer_drag = !horizontal && page == TIMER && timer_view == TIMER_COUNTDOWN && !app->running &&
         !app->finished && touch.origin_y >= 136 && touch.origin_y <= 246 &&
         touch.origin_x >= 89 && touch.origin_x <= 271;

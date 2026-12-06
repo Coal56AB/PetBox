@@ -128,9 +128,14 @@ VoiceMusicAction_t VoiceCommand_Music(const char *text)
                 return (VoiceMusicAction_t){ .kind = VOICE_MUSIC_START_SOURCE, .origin = index };
     } else if (text && !strncmp(text, find, sizeof(find) - 1)) {
         text += sizeof(find) - 1;
+        MusicOrigin_t origin = MUSIC_ORIGIN_YANDEX;
+        if (!strncmp(text, "VK ", 3)) {
+            origin = MUSIC_ORIGIN_VK;
+            text += 3;
+        }
         size_t length = strspn(text, "0123456789abcdef");
         if (length == MUSIC_TICKET_BYTES - 1 && !text[length]) {
-            VoiceMusicAction_t action = { .kind = VOICE_MUSIC_FIND };
+            VoiceMusicAction_t action = { .kind = VOICE_MUSIC_FIND, .origin = origin };
             memcpy(action.ticket, text, sizeof(action.ticket));
             return action;
         }

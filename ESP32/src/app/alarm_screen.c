@@ -534,8 +534,9 @@ static void BuildEditor(lv_obj_t *screen)
     Mask(schedule_editor, 126, 249, &alarm_level, MEDIA_MUTED);
     InitDigits(&volume_value, schedule_editor, 4);
     volume_slider = lv_slider_create(schedule_editor);
-    lv_obj_set_size(volume_slider, 204, 8);
-    lv_obj_set_pos(volume_slider, 78, EDIT_VOLUME_Y);
+    /* Шкала использует нижнюю хорду с запасом для ручки. */
+    lv_obj_set_size(volume_slider, 250, 8);
+    lv_obj_set_pos(volume_slider, 55, EDIT_VOLUME_Y);
     MediaStyle(volume_slider, MEDIA_TRACK, LV_STYLE_BG_COLOR, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(volume_slider, LV_OPA_COVER, LV_PART_MAIN);
     MediaStyle(volume_slider, MEDIA_ACCENT, LV_STYLE_BG_COLOR, LV_PART_INDICATOR);
@@ -575,7 +576,8 @@ bool AlarmScreen_Back(void)
 
 static bool VolumeSliderAt(int x, int y)
 {
-    return x >= 65 && x <= 295 && y >= EDIT_VOLUME_Y - 14 && y <= EDIT_VOLUME_Y + 20;
+    lv_point_t point = {x, y}; // Координаты касания на дисплее
+    return lv_obj_hit_test(volume_slider, &point);
 }
 
 void AlarmScreen_PointerDown(int x, int y)

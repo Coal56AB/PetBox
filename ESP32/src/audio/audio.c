@@ -1212,7 +1212,7 @@ static void ToggleMusic(void)
 
     if (state.personal_playing && !atomic_load_explicit(&ring_volume, memory_order_relaxed))
         Stop();
-    if (PlaybackBlocked())
+    if (PlaybackBlocked() || hosted_resume_pending)
         return;
 
     Stop();
@@ -1305,6 +1305,8 @@ static void PollHostedMusic(void)
     }
     RememberHostedTrack(&command);
     if (command.remembered) {
+        if (command.queue_reset && state.music_origin == command.origin)
+            hosted_resume_pending = false;
         if (state.music_origin == command.origin && state.mode != AUDIO_MUSIC && !hosted_resume_pending) {
             hosted_selection = command;
             strlcpy(state.title, command.title, sizeof(state.title));
@@ -1516,6 +1518,7 @@ static void FinishPlayback(bool error)
         atomic_load_explicit(&pet_on_face, memory_order_relaxed) &&
         atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
     bool failed_track = error && state.mode == AUDIO_MUSIC;
+    bool reset_local = !error && !advance && state.mode == AUDIO_MUSIC && !music.radio;
     if (failed_track && hosted)
         ESP_LOGW("music", "Track stopped: source=%u position=%u/%u s transport_failed=%u",
             (unsigned)state.music_origin, position / RATE + hosted_selection.position_s,
@@ -1530,8 +1533,11 @@ static void FinishPlayback(bool error)
         StartPet(SOUND_WINK, false);
         return;
     }
-    if (!advance)
+    if (!advance) {
+        if (reset_local)
+            SelectMusic(0);
         return;
+    }
     SetMusicDirection(1);
     if (hosted) {
         if (repeat_track)
@@ -1725,8 +1731,8 @@ static void Command(Request_t request)
     case AUDIO_MUSIC_FIND:
         if (!PlaybackBlocked()) {
             SetMusicDirection(1);
-            SelectMusicOrigin(MUSIC_ORIGIN_YANDEX);
-            HostedMusic_PlayFound(request.music_ticket);
+            SelectMusicOrigin(request.value);
+            HostedMusic_PlayFound(request.value, request.music_ticket);
         }
         return;
     case AUDIO_SPEECH_START:
@@ -2434,6 +2440,7 @@ static void PublishAudio(void)
         state.music_elapsed_s = state.music_duration_s;
     state.music_service_selected = HostedSelectionKnown() ||
         (service && (state.mode == AUDIO_MUSIC || state.music_paused));
+    state.music_selection_revision = service && state.music_service_selected ? hosted_selection.revision : 0;
     state.music_cover_revision = service && state.music_service_selected ? hosted_selection.cover_revision : 0;
     if (service && !state.music_service_selected)
         state.title[0] = '\0';
@@ -3181,9 +3188,11 @@ bool Audio_MusicCatalog(AudioMusicCatalog_t *catalog)
     return ready;
 }
 
-bool Audio_PlayFoundTrack(const char *ticket)
+bool Audio_PlayFoundTrack(MusicOrigin_t origin, const char *ticket)
 {
-    Request_t request = { .command = AUDIO_MUSIC_FIND };
+    if (origin != MUSIC_ORIGIN_YANDEX && origin != MUSIC_ORIGIN_VK)
+        return false;
+    Request_t request = { .command = AUDIO_MUSIC_FIND, .value = origin };
     strlcpy(request.music_ticket, ticket, sizeof(request.music_ticket));
     return requests && xQueueSend(requests, &request, 0) == pdTRUE;
 }

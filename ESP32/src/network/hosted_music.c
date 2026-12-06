@@ -40,6 +40,7 @@ typedef struct {
     int64_t number; // Номер строки или трека, шаг смены либо позиция в секундах
     unsigned playlist; // Ноль для избранного либо номер плейлиста от 1
     MusicOrigin_t origin; // Источник при отправке запроса
+    bool idle; // Выбор первой позиции завершённого списка без пуска
     uint32_t request_id; // Номер запроса страницы
     uint64_t revision; // Номер завершающегося выбора при продолжении очереди
     char found[MUSIC_TICKET_BYTES]; // Разрешение запуска найденного трека по позиции байта
@@ -153,6 +154,7 @@ static bool ParseSelection(char *body, uint64_t *after, HostedMusicSelection_t *
         selection->preserve_state = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "preserve_state"));
         selection->remembered = remembered;
         selection->failed = failed;
+        selection->queue_reset = remembered && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "queue_reset"));
         const cJSON *queue_size = cJSON_GetObjectItemCaseSensitive(root, "queue_total");
         int tracks = cJSON_IsNumber(queue_size) ? queue_size->valueint : 0;
         selection->queue_total = tracks > 0 && tracks <= HOSTED_MUSIC_TRACK_LIMIT ? (unsigned)tracks : 0;
@@ -322,13 +324,14 @@ static bool PlayTrack(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
     if (command.kind == HOSTED_SHUFFLE)
         length = snprintf(body, sizeof(body), "{\"shuffle\":true,\"provider\":\"%s\"}", ProviderName(command.origin));
     else if (command.kind == HOSTED_PLAY_FOUND)
-        length = snprintf(body, sizeof(body), "{\"provider\":\"yandex\",\"ticket\":\"%s\"}", command.found);
+        length = snprintf(body, sizeof(body), "{\"provider\":\"%s\",\"ticket\":\"%s\"}",
+            ProviderName(command.origin), command.found);
     else if (command.playlist)
-        length = snprintf(body, sizeof(body), "{\"%s\":%" PRId64 ",\"provider\":\"%s\",\"playlist\":%u}",
-            field, command.number, ProviderName(command.origin), command.playlist);
+        length = snprintf(body, sizeof(body), "{\"%s\":%" PRId64 ",\"provider\":\"%s\",\"playlist\":%u%s}",
+            field, command.number, ProviderName(command.origin), command.playlist, command.idle ? ",\"idle\":true" : "");
     else
-        length = snprintf(body, sizeof(body), "{\"%s\":%" PRId64 ",\"provider\":\"%s\"}",
-            field, command.number, ProviderName(command.origin));
+        length = snprintf(body, sizeof(body), "{\"%s\":%" PRId64 ",\"provider\":\"%s\"%s}",
+            field, command.number, ProviderName(command.origin), command.idle ? ",\"idle\":true" : "");
     if (length < 0 || (size_t)length >= sizeof(body))
         return false;
     NetworkHttpsPayload_t payload = {
@@ -354,11 +357,12 @@ static HostedMusicStatus_t FindQueueNext(const MusicSettings_t *settings, const 
         .page.first = 1 };
     if (ReadTrackPage(settings, auth, &current) != HOSTED_TRACKS_READY)
         return HOSTED_MUSIC_FAILED;
-    if (!current.selected || current.selected >= current.page.total ||
+    if (!current.page.total ||
         command->origin != atomic_load(&selected_origin))
         return HOSTED_MUSIC_QUEUE_END;
     command->kind = HOSTED_PLAY_INDEX;
-    command->number = current.selected + 1;
+    command->idle = !current.selected || current.selected >= current.page.total;
+    command->number = command->idle ? 1 : current.selected + 1;
     return HOSTED_MUSIC_PENDING;
 }
 
@@ -587,12 +591,12 @@ static NetworkHttpsResult_t PollSelection(const MusicSettings_t *settings, const
         uint64_t received_revision = *after;
         if (ParseSelection(body, &received_revision, &selection) &&
             (origin == MUSIC_ORIGIN_LOCAL || origin == selection.origin) &&
-            (!selection.remembered || !awaiting_play) && (!selection.failed || awaiting_play)) {
+            (!selection.remembered || !awaiting_play || selection.queue_reset) && (!selection.failed || awaiting_play)) {
             bool metadata_only = *restoring && !awaiting_play && !selection.failed &&
                 (selection.origin == MUSIC_ORIGIN_YANDEX || origin == MUSIC_ORIGIN_VK);
             *after = received_revision;
             *restoring = false;
-            if (!selection.remembered) {
+            if (!selection.remembered || selection.queue_reset) {
                 if (!metadata_only && received_revision <= *live_revision)
                     return result;
                 if (received_revision > *live_revision)
@@ -783,11 +787,10 @@ bool HostedMusic_CopyCover(uint64_t revision, void *pixels)
 static bool SendCommand(HostedMusicCommand_t command)
 {
     MusicOrigin_t origin = atomic_load(&selected_origin);
-    if (command.kind == HOSTED_PLAY_ADVANCE && command.origin != origin)
+    if ((command.kind == HOSTED_PLAY_ADVANCE || command.kind == HOSTED_PLAY_FOUND) && command.origin != origin)
         return false;
     command.origin = origin;
-    if (!atomic_load(&active_settings) || !commands || command.origin == MUSIC_ORIGIN_LOCAL ||
-        (command.kind == HOSTED_PLAY_FOUND && command.origin != MUSIC_ORIGIN_YANDEX))
+    if (!atomic_load(&active_settings) || !commands || command.origin == MUSIC_ORIGIN_LOCAL)
         return false;
     if (command.kind != HOSTED_TRACKS) {
         unsigned previous = atomic_load(&status_snapshot);
@@ -824,12 +827,12 @@ bool HostedMusic_PlayIndex(unsigned index, unsigned playlist)
         SendCommand((HostedMusicCommand_t){ .kind = HOSTED_PLAY_INDEX, .number = index, .playlist = playlist });
 }
 
-bool HostedMusic_PlayFound(const char *ticket)
+bool HostedMusic_PlayFound(MusicOrigin_t origin, const char *ticket)
 {
     size_t length = strspn(ticket, "0123456789abcdef");
     if (length != MUSIC_TICKET_BYTES - 1 || ticket[length])
         return false;
-    HostedMusicCommand_t command = { .kind = HOSTED_PLAY_FOUND };
+    HostedMusicCommand_t command = { .kind = HOSTED_PLAY_FOUND, .origin = origin };
     memcpy(command.found, ticket, sizeof(command.found));
     return SendCommand(command);
 }

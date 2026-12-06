@@ -927,12 +927,12 @@ static SpeechStatus_t ApplyVoiceMusic(App_t *app, VoiceMusicAction_t action)
         return SPEECH_STATUS_BUSY;
     if (action.kind == VOICE_MUSIC_START_SOURCE || action.kind == VOICE_MUSIC_FIND) {
         bool found = action.kind == VOICE_MUSIC_FIND;
-        MusicOrigin_t origin = found ? MUSIC_ORIGIN_YANDEX : action.origin;
+        MusicOrigin_t origin = action.origin;
         bool connected;
         if (origin != MUSIC_ORIGIN_LOCAL && (!app->audio.music_service_configured ||
             (HostedMusic_Account(origin, &connected) && !connected)))
             return SPEECH_STATUS_BUSY;
-        bool queued = found ? Audio_PlayFoundTrack(action.ticket) : Audio_Command(AUDIO_MUSIC_START_SOURCE, origin);
+        bool queued = found ? Audio_PlayFoundTrack(origin, action.ticket) : Audio_Command(AUDIO_MUSIC_START_SOURCE, origin);
         if (!queued)
             return SPEECH_STATUS_BUSY;
         App_RememberMusicOrigin(app, origin);

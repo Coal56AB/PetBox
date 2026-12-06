@@ -4,7 +4,7 @@
 
 #include "ui/widgets.h"
 
-enum { NOTE_WIDTH = 252, NOTE_HEIGHT = 174, NOTE_TOP = 78, NOTE_PADDING = 14, TEXT_HEIGHT = 137,
+enum { NOTE_WIDTH = 284, NOTE_HEIGHT = 174, NOTE_TOP = 78, NOTE_PADDING = 14, TEXT_HEIGHT = 137,
     TITLE_Y = 50, CENTER_TITLE_Y = 118, CENTER_ACTION_Y = 184, NOTE_ACTION_Y = 286 }; // Пиксели
 
 static lv_obj_t *title;

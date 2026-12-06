@@ -28,6 +28,7 @@ typedef struct {
     MusicOrigin_t origin; // Сервис, из которого получена композиция
     unsigned playlist; // Ноль для избранного либо номер плейлиста
     bool preserve_state; // Команда с колонки сохраняет состояние пуска или паузы
+    bool queue_reset; // Первый трек завершённого списка, звук выключен
     bool remembered; // Метаданные сохранённого выбора без команды запуска
     bool failed; // Ошибка подготовки выбранного трека
     unsigned queue_total; // Число треков в списке либо ноль
@@ -46,7 +47,7 @@ bool HostedMusic_CopyCover(uint64_t revision, void *pixels);
 /* Ноль обозначает избранное, HOSTED_MUSIC_PLAYLISTS обозначает каталог плейлистов. */
 bool HostedMusic_RequestTracks(unsigned first, unsigned playlist, uint32_t *request_id);
 bool HostedMusic_PlayIndex(unsigned index, unsigned playlist);
-bool HostedMusic_PlayFound(const char *ticket);
+bool HostedMusic_PlayFound(MusicOrigin_t origin, const char *ticket);
 bool HostedMusic_Step(int step);
 /* Продолжает текущий список до его последней позиции. */
 bool HostedMusic_Advance(const HostedMusicSelection_t *current);

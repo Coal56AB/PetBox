@@ -7,7 +7,7 @@
 
 enum { PRIMARY_WIDTH = 116, PRIMARY_Y = 315, READY_Y = 307,
     DRAFT_CONTROL_Y = 55, DRAFT_CONTROL_HEIGHT = 36,
-    ANSWER_Y = 258, ANSWER_HEIGHT = 57, ANSWER_ACTION_Y = 54,
+    ANSWER_Y = 258, ANSWER_HEIGHT = 57, ANSWER_WIDTH = 228, ANSWER_ACTION_Y = 54,
     LISTEN_RING_DIAMETER = 352, LISTEN_RING_WIDTH = 3, LISTEN_RING_UPDATE_MS = 90,
     VOICE_METER_COLUMNS = 13, VOICE_METER_STEP_MS = 70 };
 static Label_t caption, capture_label, send_label, answer_label, kind_label;
@@ -143,7 +143,7 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
 
     answer_panel = lv_obj_create(overlay);
     lv_obj_remove_style_all(answer_panel);
-    lv_obj_set_size(answer_panel, 190, ANSWER_HEIGHT);
+    lv_obj_set_size(answer_panel, ANSWER_WIDTH, ANSWER_HEIGHT);
     lv_obj_align(answer_panel, LV_ALIGN_TOP_MID, 0, ANSWER_Y);
     lv_obj_set_style_radius(answer_panel, 15, 0);
     Ui_ThemeStyle(answer_panel, UI_TONE_CARD, LV_PART_MAIN);
@@ -157,7 +157,7 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     lv_obj_set_style_pad_right(answer_panel, 5, LV_PART_SCROLLBAR);
     lv_obj_set_style_pad_top(answer_panel, 4, LV_PART_SCROLLBAR);
     lv_obj_set_style_pad_bottom(answer_panel, 4, LV_PART_SCROLLBAR);
-    answer_label.object = Ui_Label(answer_panel, 17, 164, "");
+    answer_label.object = Ui_Label(answer_panel, 17, ANSWER_WIDTH - 26, "");
     lv_label_set_long_mode(answer_label.object, LV_LABEL_LONG_WRAP);
 
     caption.object = Ui_Label(overlay, 278, 224, "");

@@ -466,7 +466,15 @@ static void SpeechTask(void *context)
             if (interrupted && conversation[0])
                 snprintf(played, sizeof(played), "%u", interrupted - 1);
         }
+        char music_position[40] = {0}; // Позиция и длительность в секундах, номер серверного выбора
+        if (!job.music_only && catalog_size) {
+            AudioStatus_t playback;
+            Audio_Status(&playback);
+            snprintf(music_position, sizeof(music_position), "%u;%u;%" PRIu64,
+                (unsigned)playback.music_elapsed_s, (unsigned)playback.music_duration_s, playback.music_selection_revision);
+        }
         const NetworkHttpsVoiceHeaders_t full = {
+            .music_position = music_position[0] ? music_position : NULL,
             .reply_played = played[0] ? played : NULL,
             .request = voice_types[job.kind],
             .conversation = job.music_only ? NULL : conversation[0] ? conversation : "new",
@@ -483,6 +491,7 @@ static void SpeechTask(void *context)
         if (unchanged) {
             voice = (NetworkHttpsVoiceHeaders_t){
                 .request = full.request, .conversation = conversation, .state = "same",
+                .music_position = full.music_position,
                 .reply_played = full.reply_played,
                 .recovery = job.streaming ? "1" : NULL,
             };

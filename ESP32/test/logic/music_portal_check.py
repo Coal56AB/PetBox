@@ -11,7 +11,7 @@ from threading import Event, Thread
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
@@ -422,6 +422,110 @@ class MusicPortalTest(unittest.TestCase):
                 return selection
             time.sleep(0.01)
         self.fail("device selection was not published")
+
+    def vk_catalog(self):
+        playlist = {"id": "-8_30", "title": "Дорога"}
+        first = {"id": "-8_31", "title": "Утро", "artist": "VK", "duration_s": 100,
+                 "url": "https://audio.vkuseraudio.ru/first.mp3"}
+        second = {"id": "-8_32", "title": "Вечер", "artist": "VK", "duration_s": 120,
+                  "url": "https://audio.vkuseraudio.ru/second.mp3"}
+
+        def library(playlist_id, _offset, _limit, *, query=""):
+            if query:
+                self.assertIsNone(playlist_id)
+                self.assertEqual(query, "Вечер")
+                tracks = [second]
+            elif playlist_id is None:
+                tracks = [first]
+            else:
+                self.assertEqual(playlist_id, playlist["id"])
+                tracks = [first, second]
+            return {"tracks": tracks, "playlists": [playlist]}
+
+        tracks_by_id = {row["id"]: row for row in (first, second)}
+        return SimpleNamespace(session=True, library=Mock(side_effect=library),
+                               stream=Mock(side_effect=tracks_by_id.__getitem__))
+
+    def play_vk(self, server, **body):
+        status, receipt = self.request(server, "/device/play", dict(body, provider="vk"), auth="device")
+        self.assertEqual(status, 202)
+        path = f"/device/play?command={receipt['command']}"
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            status, result = self.request(server, path, auth="device")
+            self.assertEqual(status, 200)
+            if result["state"] != "pending":
+                self.assertEqual(result["state"], "ready", result)
+                return result["revision"]
+            time.sleep(0.01)
+        self.fail("VK command did not complete")
+
+    def test_vk_voice_search_binds_ticket_to_provider_and_consumes_it_once(self):
+        vk = self.vk_catalog()
+        with portal(self.provider, vk=vk) as server:
+            self.connect(server)
+            route = "/api/vk/resolve"
+            body = {"query": "Вечер"}
+            self.assertEqual(self.request(server, route, body, auth="device")[0], 401)
+            vk.library.assert_not_called()
+            vk.session = False
+            self.assertEqual(self.request(server, route, body), (401, {"error": "provider_login_required"}))
+            vk.library.assert_not_called()
+            vk.session = True
+            status, result = self.request(server, route, body)
+            self.assertEqual(status, 200)
+            self.assertEqual((result["state"], result["title"], result["artist"]), ("ready", "Вечер", "VK"))
+            vk.library.assert_called_with(None, 0, 20, query="Вечер")
+            vk.stream.assert_not_called()
+
+            ticket = result["ticket"]
+            self.assertEqual(self.request(server, "/device/play", {"provider": "yandex", "ticket": ticket},
+                                          auth="device"), (404, {"error": "ticket_not_found"}))
+            revision = self.play_vk(server, ticket=ticket)
+            vk.stream.assert_called_once_with("-8_32")
+            self.assertEqual(self.request(server, f"/api/vk/current?revision={revision}"),
+                             (200, {"title": "VK - Вечер", "duration_s": 120}))
+            self.assertEqual(self.request(server, f"/api/vk/current?revision={revision - 1}"), (200, None))
+            self.assertEqual(self.request(server, f"/api/yandex/current?revision={revision}"), (200, None))
+            self.assertEqual(self.request(server, "/device/play", {"provider": "vk", "ticket": ticket},
+                                          auth="device"), (404, {"error": "ticket_not_found"}))
+            vk.stream.assert_called_once_with("-8_32")
+
+    def test_vk_playlist_reset_keeps_first_track_ready_without_stream_until_play(self):
+        vk = self.vk_catalog()
+        with portal(self.provider, vk=vk) as server:
+            for body in ({"query": "Дорога", "kind": "playlist"}, {"playlist_id": "-8_30"}):
+                with self.subTest(body=body):
+                    status, result = self.request(server, "/api/vk/resolve", body)
+                    self.assertEqual(status, 200)
+                    self.assertEqual((result["state"], result["title"], result["playlist_title"]),
+                                     ("ready", "Утро", "Дорога"))
+            vk.stream.assert_not_called()
+            self.play_vk(server, ticket=result["ticket"])
+            last_revision = self.play_vk(server, step=1)
+            selection_path = "/device/selection?provider=vk&after="
+            status, last = self.request(server, selection_path + str(last_revision - 1), auth="device")
+            self.assertEqual(status, 200)
+            self.assertEqual((last["title"], last["playlist"]), ("VK - Вечер", 1))
+            self.assertEqual([call.args[0] for call in vk.stream.call_args_list], ["-8_31", "-8_32"])
+
+            reset_revision = self.play_vk(server, index=1, playlist=1, idle=True)
+            self.assertGreater(reset_revision, last_revision)
+            status, idle = self.request(server, selection_path + str(last_revision), auth="device")
+            self.assertEqual(status, 200)
+            self.assertEqual((idle["revision"], idle["title"], idle["playlist"], idle["remembered"]),
+                             (reset_revision, "VK - Утро", 1, True))
+            self.assertNotIn("url", idle)
+            self.assertEqual(self.request(server, f"/device/selection?provider=all&after={last_revision}",
+                                          auth="device"), (204, b""))
+            self.assertEqual(vk.stream.call_count, 2)
+
+            self.play_vk(server, step=0)
+            status, resumed = self.request(server, selection_path + str(reset_revision), auth="device")
+            self.assertEqual(status, 200)
+            self.assertEqual((resumed["title"], resumed["playlist"]), ("VK - Утро", 1))
+            self.assertEqual(resumed["url"], "https://audio.vkuseraudio.ru/first.mp3")
+            self.assertEqual([call.args[0] for call in vk.stream.call_args_list], ["-8_31", "-8_32", "-8_31"])
 
     def test_vk_remembers_track_seeks_and_skips_failed_candidates_in_both_directions(self):
         state = self.path.with_suffix(".vk-last-track")

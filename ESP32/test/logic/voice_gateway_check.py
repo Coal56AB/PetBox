@@ -758,6 +758,59 @@ class VoiceGatewayTest(unittest.TestCase):
         lookup.resolve.assert_not_called()
         self.assertEqual(reply.args[1], "audio/wav")
 
+    def setup_vk_planner(self):
+        lookup = self.setup_music_planner()
+        context = "23;0;0;0;2;7;1\nУтренний мотив\0".encode()
+        self.handler.headers.replace_header(gateway.CONTEXT_HEADER, str(len(context)))
+        self.handler.body.return_value = self.wav + context
+        self.handler.headers["X-PetBox-Music-Position"] = "0;0;0"
+        return lookup
+
+    def test_model_vk_search_builds_provider_specific_plan(self):
+        lookup = self.setup_vk_planner()
+        for action, query, transcript, kind in (
+            ("MUSIC_FIND_VK_TRACK", "Вечер", "включи песню вечер из вк музыки", None),
+            ("MUSIC_FIND_VK_PLAYLIST", "Дорога", "включи плейлист дорога в вк музыке", "playlist"),
+        ):
+            with self.subTest(action=action), patch.object(gateway, "local_completion", return_value=self.model_plan(
+                    ("VOLUME_SET", 18, None), (action, 0, query))):
+                reply = self.planner_speech(transcript, "new")
+                self.assertEqual(reply.args[0], b"PLAN VOLUME SET 18;MUSIC FIND VK " + b"b" * 32)
+                self.assertEqual(lookup.resolve.call_args.args, (query,))
+                self.assertEqual(lookup.resolve.call_args.kwargs["provider"], "VK")
+                self.assertEqual(lookup.resolve.call_args.kwargs.get("kind"), kind)
+        self.assertEqual(lookup.resolve.call_count, 2)
+
+    def test_model_vk_playlist_id_requires_entry_in_vk_library(self):
+        lookup = self.setup_vk_planner()
+        lookup.read_library.return_value["VK"] = {
+            "tracks": [], "playlists": [{"id": "-8_30", "title": "Дорога"}], "next": None,
+        }
+        read = self.model_plan(("MUSIC_READ_LIBRARY", 0, None))
+        good = self.model_plan(("MUSIC_PLAY_VK_PLAYLIST_ID", 0, "-8_30"))
+        yandex_id = self.model_plan(("MUSIC_PLAY_VK_PLAYLIST_ID", 0, "43"))
+        with patch.object(gateway, "local_completion", side_effect=[read, good, read, yandex_id]):
+            reply = self.planner_speech("выбери плейлист из моего вк", "new")
+            self.assertEqual(reply.args[0], b"PLAN MUSIC FIND VK " + b"b" * 32)
+            self.assertIn("VK", lookup.read_library.call_args.args[0])
+            self.assertTrue(lookup.read_library.call_args.kwargs["vk_for_plan"])
+            self.assertEqual(lookup.resolve.call_args.args, ("-8_30",))
+            self.assertEqual(lookup.resolve.call_args.kwargs["kind"], "playlist_id")
+            self.assertEqual(lookup.resolve.call_args.kwargs["provider"], "VK")
+            reply = self.planner_speech("выбери плейлист из моего вк", "new")
+            self.assertEqual(reply.args[1], "audio/wav")
+        self.assertEqual(lookup.resolve.call_count, 1)
+
+    def test_legacy_context_cannot_execute_vk_lookup_plan(self):
+        lookup = self.setup_vk_planner()
+        del self.handler.headers["X-PetBox-Music-Position"]
+        answer = self.model_plan(("MUSIC_FIND_VK_TRACK", 0, "Вечер"))
+        with patch.object(gateway, "local_completion", return_value=answer) as complete:
+            reply = self.planner_speech("включи песню вечер из вк музыки", "new")
+        complete.assert_called_once()
+        lookup.resolve.assert_not_called()
+        self.assertEqual(reply.args[1], "audio/wav")
+
     def test_exact_recognized_command_skips_model(self):
         with patch.object(gateway, "recognize", return_value="запусти таймер"), \
                 patch.object(gateway, "generate_answer") as generate:
