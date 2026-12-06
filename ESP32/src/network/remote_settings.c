@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 #include "network.h"
 #include "network_https.h"
+#include "nvs.h"
 #include "weather_service.h"
 
 enum { URL_BYTES = 272, TOKEN_BYTES = 97, RESPONSE_BYTES = 384, POLL_MS = 4000, SAVE_POLL_MS = 250, SNAPSHOT_MS = 30000 };
@@ -63,15 +64,51 @@ typedef struct {
     bool supports_background; // Сервер принимает цвет фона из палитры
     uint32_t reported_background; // Последний отправленный фон RGB888
     bool complete, saved; // Состояние локального изменения и записи NVS
+    bool enabled_stored; // Последнее записанное положение переключателя
     int64_t report_at; // Срок следующего снимка, мс с запуска
 } RemoteSettings_t;
 
 static portMUX_TYPE pair_guard = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t remote_task; // Задача получает уведомление от экрана
+static const char *remote_url; // Неизменный адрес из конфигурации задачи
+static bool remote_enabled; // Запрошенное положение переключателя
 static RemotePairStatus_t pair_status; // Состояние запроса в снимке экрана
+static unsigned pair_generation; // Номер запроса допускает отбрасывание позднего результата
 static int64_t pair_requested_at; // Метка запроса кода, мс с запуска
 static int64_t pair_until; // Время истечения кода, мс с запуска
 static char pair_code[REMOTE_PAIR_CODE_BYTES]; // Код по позиции символа
+
+bool RemoteSettings_Available(void)
+{
+    taskENTER_CRITICAL(&pair_guard);
+    bool available = remote_task != NULL;
+    taskEXIT_CRITICAL(&pair_guard);
+    return available;
+}
+
+bool RemoteSettings_Enabled(void)
+{
+    taskENTER_CRITICAL(&pair_guard);
+    bool enabled = remote_enabled;
+    taskEXIT_CRITICAL(&pair_guard);
+    return enabled;
+}
+
+void RemoteSettings_SetEnabled(bool enabled)
+{
+    taskENTER_CRITICAL(&pair_guard);
+    TaskHandle_t notify = NULL;
+    if (remote_task && remote_enabled != enabled) {
+        remote_enabled = enabled;
+        pair_status = enabled ? REMOTE_PAIR_IDLE : REMOTE_PAIR_DISABLED;
+        ++pair_generation;
+        memset(pair_code, 0, sizeof(pair_code));
+        notify = remote_task;
+    }
+    taskEXIT_CRITICAL(&pair_guard);
+    if (notify)
+        xTaskNotifyGive(notify);
+}
 
 void RemoteSettings_RequestPair(void)
 {
@@ -79,6 +116,7 @@ void RemoteSettings_RequestPair(void)
     taskENTER_CRITICAL(&pair_guard);
     if (pair_status != REMOTE_PAIR_DISABLED && pair_status != REMOTE_PAIR_WAIT) {
         pair_status = REMOTE_PAIR_WAIT;
+        ++pair_generation;
         pair_requested_at = now;
         memset(pair_code, 0, sizeof(pair_code));
     }
@@ -103,9 +141,34 @@ RemotePairStatus_t RemoteSettings_PairStatus(char code[REMOTE_PAIR_CODE_BYTES])
     return status;
 }
 
+bool RemoteSettings_PairLink(char *url, size_t capacity)
+{
+    if (!url || !capacity)
+        return false;
+    url[0] = '\0';
+    char code[REMOTE_PAIR_CODE_BYTES]; // Код по позиции символа
+    if (RemoteSettings_PairStatus(code) != REMOTE_PAIR_READY)
+        return false;
+
+    // Адрес неизменен с момента запуска задачи.
+    size_t base = strlen(remote_url) - (sizeof("/api/device/settings") - 1);
+    int bytes = snprintf(url, capacity, "%.*s/settings#pair=%s", (int)base, remote_url, code);
+    if (bytes < 0 || (size_t)bytes >= capacity) {
+        url[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
 /* Код становится видимым после подтверждения от сервера. */
 static void RegisterPair(RemoteSettings_t *remote, const NetworkHttpsAuth_t *auth)
 {
+    taskENTER_CRITICAL(&pair_guard);
+    bool requested = pair_status == REMOTE_PAIR_WAIT;
+    unsigned generation = pair_generation;
+    taskEXIT_CRITICAL(&pair_guard);
+    if (!requested)
+        return;
     static const char alphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     unsigned char random[12]; // Случайные биты по индексу символа
     char code[REMOTE_PAIR_CODE_BYTES] = {0}; // Код с двумя разделителями
@@ -125,6 +188,10 @@ static void RegisterPair(RemoteSettings_t *remote, const NetworkHttpsAuth_t *aut
     NetworkHttpsResult_t reply = NetworkHttps_SendAuth(url, false, auth, &payload,
         remote->response, sizeof(remote->response), &received, &status);
     taskENTER_CRITICAL(&pair_guard);
+    if (generation != pair_generation) {
+        taskEXIT_CRITICAL(&pair_guard);
+        return;
+    }
     if (reply == NETWORK_HTTPS_OK) {
         memcpy(pair_code, code, sizeof(pair_code));
         pair_until = now + PAIR_LIFETIME_MS;
@@ -417,11 +484,41 @@ static void Apply(RemoteSettings_t *remote, Settings_t *settings, const WeatherS
     remote->complete = true;
 }
 
+static bool LoadEnabled(void)
+{
+    uint8_t enabled = 1; // Прежняя конфигурация сохраняет доступ по умолчанию.
+    nvs_handle_t handle;
+    if (nvs_open("petboxremote", NVS_READONLY, &handle) == ESP_OK) {
+        nvs_get_u8(handle, "enabled", &enabled);
+        nvs_close(handle);
+    }
+    return enabled != 0;
+}
+
+static bool StoreEnabled(bool enabled)
+{
+    nvs_handle_t handle;
+    if (nvs_open("petboxremote", NVS_READWRITE, &handle) != ESP_OK)
+        return false;
+    bool saved = nvs_set_u8(handle, "enabled", enabled) == ESP_OK && nvs_commit(handle) == ESP_OK;
+    nvs_close(handle);
+    return saved;
+}
+
 static void RemoteTask(void *context)
 {
     RemoteSettings_t *remote = context;
     NetworkHttpsAuth_t auth = {remote->device, remote->token, remote->ca};
+    // Задача начинает работу после публикации конфигурации для экрана.
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     for (;;) {
+        bool enabled = RemoteSettings_Enabled();
+        if (enabled != remote->enabled_stored && StoreEnabled(enabled))
+            remote->enabled_stored = enabled;
+        if (!RemoteSettings_Enabled()) {
+            ulTaskNotifyTake(pdTRUE, remote->enabled_stored ? pdMS_TO_TICKS(POLL_MS) : portMAX_DELAY);
+            continue;
+        }
         Settings_t settings;
         NetworkStatus_t network;
         Network_Status(&network);
@@ -431,20 +528,22 @@ static void RemoteTask(void *context)
                 RegisterPair(remote, &auth);
             else {
                 taskENTER_CRITICAL(&pair_guard);
-                pair_status = REMOTE_PAIR_FAILED;
+                if (pair_status == REMOTE_PAIR_WAIT)
+                    pair_status = REMOTE_PAIR_FAILED;
                 taskEXIT_CRITICAL(&pair_guard);
             }
         }
-        if (online && SettingsBrowser_Snapshot(&settings)) {
+        if (online && RemoteSettings_Enabled() && SettingsBrowser_Snapshot(&settings)) {
             int64_t now = esp_timer_get_time() / 1000;
             WeatherStatus_t weather = {0};
             if (remote->supports_weather)
                 Weather_Status(&weather);
-            if (remote->job && !remote->complete)
+            if (remote->job && !remote->complete && RemoteSettings_Enabled())
                 Apply(remote, &settings, &weather);
             uint32_t background = Settings_Color(&settings, COLOR_BACKGROUND);
             bool theme_changed = remote->supports_background && background != remote->reported_background;
-            if (remote->complete || (!remote->job && (now >= remote->report_at || theme_changed))) {
+            if (RemoteSettings_Enabled() &&
+                    (remote->complete || (!remote->job && (now >= remote->report_at || theme_changed)))) {
                 if (remote->saved)
                     remote->saved = Matches(remote, &settings, &weather);
                 bool sent = Report(remote, &auth, &settings, &weather);
@@ -456,7 +555,7 @@ static void RemoteTask(void *context)
                 }
                 remote->report_at = now + (sent ? SNAPSHOT_MS : POLL_MS);
             }
-            if (!remote->job) {
+            if (!remote->job && RemoteSettings_Enabled()) {
                 int status;
                 size_t size;
                 if (NetworkHttps_GetAuth(remote->url, &auth, remote->response, sizeof(remote->response),
@@ -471,12 +570,13 @@ static void RemoteTask(void *context)
 
 bool RemoteSettings_Configure(const char *json, const char *ca_pem)
 {
-    if (!json || RemoteSettings_PairStatus(NULL) != REMOTE_PAIR_DISABLED)
+    if (!json || RemoteSettings_Available())
         return false;
     RemoteSettings_t *remote = heap_caps_calloc(1, sizeof(*remote), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!remote)
         return false;
     remote->report_at = INT64_MAX; /* Первый ответ сервера сообщает состав снимка. */
+    remote->enabled_stored = LoadEnabled();
     if (ca_pem) {
         size_t length = strlen(ca_pem) + 1;
         remote->ca = heap_caps_malloc(length, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -488,9 +588,12 @@ bool RemoteSettings_Configure(const char *json, const char *ca_pem)
             xTaskCreateWithCaps(RemoteTask, "remote_settings", 6144, remote, 3, &task,
                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
         taskENTER_CRITICAL(&pair_guard);
+        remote_url = remote->url;
         remote_task = task;
-        pair_status = REMOTE_PAIR_IDLE;
+        remote_enabled = remote->enabled_stored;
+        pair_status = remote_enabled ? REMOTE_PAIR_IDLE : REMOTE_PAIR_DISABLED;
         taskEXIT_CRITICAL(&pair_guard);
+        xTaskNotifyGive(task);
         return true;
     }
     heap_caps_free(remote->ca);

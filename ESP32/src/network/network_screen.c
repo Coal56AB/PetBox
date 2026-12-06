@@ -29,9 +29,6 @@ static bool forget_armed;
 
 static lv_obj_t *ap_button, *usb_button, *close_button;
 
-static lv_obj_t *pair_button, *pair_back, *pair_retry;
-static Label_t pair_text;
-static bool pair_visible;
 static lv_obj_t *portal_address, *portal_qr_frame, *portal_qr, *portal_show_address;
 static Label_t setup_status, ssid_label, key_label, portal_label, portal_manual_label;
 static char qr_payload[NETWORK_SETUP_QR_BYTES]; // Последнее содержимое QR по позиции байта
@@ -39,6 +36,9 @@ static bool setup_manual; // Пользователь переключился �
 static bool setup_requested, setup_started, setup_closing, cancel_pending;
 static bool animation_enabled = true;
 static ConnectionLight_t wifi_light, setup_light;
+static lv_obj_t *remote_toggle_button, *remote_pair_button, *remote_qr_frame, *remote_qr;
+static Label_t remote_heading, remote_toggle_text, remote_pair_text, remote_code_text;
+static bool remote_pair_requested; // Экран показывает результат запроса кода
 
 /* Положение точек меняется по окружности. LVGL обновляет их старые и новые области. */
 static void MoveConnectionLight(lv_timer_t *timer)
@@ -273,7 +273,6 @@ void NetworkScreen_Leave(void)
 
 void NetworkSetupScreen_Leave(void)
 {
-    pair_visible = false;
     ShowConnectionLight(&setup_light, false);
     NetworkStatus_t status;
     Network_Status(&status);
@@ -316,15 +315,6 @@ static void ClickSetup(lv_event_t *event)
             setup_started = true;
     }
 
-    NetworkSetupScreen_Refresh();
-}
-
-static void ClickPair(lv_event_t *event)
-{
-    lv_obj_t *button = lv_event_get_target(event);
-    pair_visible = button == pair_button || button == pair_retry;
-    if (pair_visible)
-        RemoteSettings_RequestPair();
     NetworkSetupScreen_Refresh();
 }
 
@@ -434,17 +424,6 @@ void NetworkSetupScreen_Build(lv_obj_t *screen)
     }
     close_button = lv_obj_get_parent(Ui_Button(screen, 180, 317, 146, "Закрыть"));
     lv_obj_add_event_cb(close_button, ClickSetup, LV_EVENT_CLICKED, NULL);
-    pair_button = lv_obj_get_parent(Ui_Button(screen, 180, 249, 218, "Код доступа"));
-    lv_obj_add_event_cb(pair_button, ClickPair, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_flag(pair_button, LV_OBJ_FLAG_HIDDEN);
-    pair_text.object = Ui_Label(screen, 164, 276, "");
-    lv_obj_add_flag(pair_text.object, LV_OBJ_FLAG_HIDDEN);
-    pair_retry = lv_obj_get_parent(Ui_Button(screen, 180, 214, 146, "Повторить"));
-    lv_obj_add_event_cb(pair_retry, ClickPair, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_flag(pair_retry, LV_OBJ_FLAG_HIDDEN);
-    pair_back = lv_obj_get_parent(Ui_Button(screen, 180, 264, 146, "Назад"));
-    lv_obj_add_event_cb(pair_back, ClickPair, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_flag(pair_back, LV_OBJ_FLAG_HIDDEN);
     BuildConnectionLight(&setup_light, screen);
 }
 
@@ -452,12 +431,6 @@ void NetworkSetupScreen_Refresh(void)
 {
     NetworkStatus_t status;
     Network_Status(&status);
-    char code[REMOTE_PAIR_CODE_BYTES]; // Снимок кода по позиции символа
-    RemotePairStatus_t pair = RemoteSettings_PairStatus(code);
-    lv_obj_add_flag(pair_button, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(pair_retry, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(pair_back, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(pair_text.object, LV_OBJ_FLAG_HIDDEN);
     if (status.setup_active || status.setup_failed || status.setup_conflict)
         setup_requested = false;
     if (!status.setup_active && !cancel_pending)
@@ -479,7 +452,8 @@ void NetworkSetupScreen_Refresh(void)
             if (!setup_manual && !UpdatePortalQr(&info))
                 setup_manual = true;
             lv_obj_set_y(setup_status.object, 66 - 13);
-            Ui_Text(&setup_status, "%s", wifi ? "Подключитесь к Wi-Fi" : "Откройте настройки");
+            Ui_Text(&setup_status, "%s", wifi ? "Подключитесь к Wi-Fi" :
+                info.usb ? "Откройте настройки" : "Нажмите уведомление\n«Войти в сеть»");
             if (!setup_manual) {
                 Ui_Text(&ssid_label, "");
                 Ui_Text(&key_label, "");
@@ -512,28 +486,96 @@ void NetworkSetupScreen_Refresh(void)
     }
 
     ClearSetup();
-    if (pair_visible) {
-        lv_obj_add_flag(ap_button, LV_OBJ_FLAG_HIDDEN);
-        if (usb_button)
-            lv_obj_add_flag(usb_button, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(close_button, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_y(setup_status.object, 89 - 13);
-        Ui_Text(&setup_status, "Код доступа");
-        Ui_Text(&pair_text, "%s", pair == REMOTE_PAIR_READY ? code :
-            pair == REMOTE_PAIR_WAIT ? "Получение кода" :
-            pair == REMOTE_PAIR_IDLE ? "Код истёк" : "Сервис недоступен");
-        lv_obj_clear_flag(pair_text.object, LV_OBJ_FLAG_HIDDEN);
-        if (pair == REMOTE_PAIR_FAILED || pair == REMOTE_PAIR_IDLE)
-            lv_obj_clear_flag(pair_retry, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(pair_back, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
     lv_obj_set_y(setup_status.object, 89 - 13);
     Ui_Text(&setup_status, status.setup_conflict ? "Повторите USB" : status.setup_failed ? "Ошибка" : "");
     lv_obj_clear_flag(ap_button, LV_OBJ_FLAG_HIDDEN);
     if (usb_button)
         lv_obj_clear_flag(usb_button, LV_OBJ_FLAG_HIDDEN);
-    if (pair != REMOTE_PAIR_DISABLED && status.phase == NETWORK_ONLINE)
-        lv_obj_clear_flag(pair_button, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(close_button, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void RemoteToggle(lv_event_t *event)
+{
+    (void)event;
+    RemoteSettings_SetEnabled(!RemoteSettings_Enabled());
+    RemoteAccessScreen_Leave();
+    RemoteAccessScreen_Refresh();
+}
+
+static void RemotePair(lv_event_t *event)
+{
+    (void)event;
+    RemoteSettings_RequestPair();
+    remote_pair_requested = true;
+    RemoteAccessScreen_Refresh();
+}
+
+void RemoteAccessScreen_Build(lv_obj_t *screen)
+{
+    Ui_Label(screen, 54, 250, "Удалённый доступ");
+    remote_heading.object = Ui_Label(screen, 113, 250, "");
+    remote_code_text.object = Ui_Label(screen, 259, 248, "");
+    remote_pair_text.object = Ui_Button(screen, 180, 177, 220, "Привязать");
+    remote_pair_button = lv_obj_get_parent(remote_pair_text.object);
+    lv_obj_add_event_cb(remote_pair_button, RemotePair, LV_EVENT_CLICKED, NULL);
+    remote_toggle_text.object = Ui_Button(screen, 180, 302, 162, "");
+    remote_toggle_button = lv_obj_get_parent(remote_toggle_text.object);
+    lv_obj_add_event_cb(remote_toggle_button, RemoteToggle, LV_EVENT_CLICKED, NULL);
+    remote_qr_frame = lv_obj_create(screen);
+    lv_obj_remove_style_all(remote_qr_frame);
+    lv_obj_set_size(remote_qr_frame, 150, 150);
+    lv_obj_align(remote_qr_frame, LV_ALIGN_TOP_MID, 0, 89);
+    lv_obj_set_style_bg_color(remote_qr_frame, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(remote_qr_frame, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(remote_qr_frame, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(remote_qr_frame, LV_OBJ_FLAG_HIDDEN);
+}
+
+void RemoteAccessScreen_Refresh(void)
+{
+    char code[REMOTE_PAIR_CODE_BYTES]; // Код доступа по позиции символа
+    RemotePairStatus_t status = RemoteSettings_PairStatus(code);
+    bool configured = RemoteSettings_Available();
+    bool enabled = configured && RemoteSettings_Enabled();
+    bool ready = enabled && remote_pair_requested && status == REMOTE_PAIR_READY;
+    if (ready && !remote_qr) {
+        char url[REMOTE_PAIR_LINK_BYTES]; // Ссылка привязки по позиции байта
+        if (RemoteSettings_PairLink(url, sizeof(url))) {
+            remote_qr = lv_qrcode_create(remote_qr_frame, 120, lv_color_black(), lv_color_white());
+            if (remote_qr && lv_canvas_get_img(remote_qr)->data &&
+                    lv_qrcode_update(remote_qr, url, strlen(url)) == LV_RES_OK)
+                lv_obj_center(remote_qr);
+            else if (remote_qr) {
+                lv_qrcode_delete(remote_qr);
+                remote_qr = NULL;
+            }
+        }
+    } else if (!ready && remote_qr) {
+        lv_qrcode_delete(remote_qr);
+        remote_qr = NULL;
+    }
+    if (remote_qr)
+        lv_obj_clear_flag(remote_qr_frame, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(remote_qr_frame, LV_OBJ_FLAG_HIDDEN);
+    const char *heading = !configured ? "Доступ не настроен" : !enabled ? "Доступ выключен" :
+        !remote_pair_requested ? "Доступ включён" : status == REMOTE_PAIR_WAIT ? "Получение кода" :
+        status == REMOTE_PAIR_FAILED ? "Не удалось подключиться" : ready ? "" : "Код истёк";
+    Ui_Text(&remote_heading, "%s", heading);
+    Ui_Text(&remote_code_text, "%s", ready ? code : "");
+    if (enabled && !ready && status != REMOTE_PAIR_WAIT)
+        lv_obj_clear_flag(remote_pair_button, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(remote_pair_button, LV_OBJ_FLAG_HIDDEN);
+    Ui_Text(&remote_pair_text, "%s", remote_pair_requested ? "Повторить" : "Привязать");
+    if (configured)
+        lv_obj_clear_flag(remote_toggle_button, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(remote_toggle_button, LV_OBJ_FLAG_HIDDEN);
+    Ui_Text(&remote_toggle_text, "%s", enabled ? "Выключить" : "Включить");
+}
+
+void RemoteAccessScreen_Leave(void)
+{
+    remote_pair_requested = false;
 }

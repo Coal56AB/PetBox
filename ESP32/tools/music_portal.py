@@ -238,6 +238,28 @@ class MusicPortal(BoundedHttpServer):
         return {name: bool(getattr(self.providers.get(name), "session", None))
                 for name in ("yandex", "vk")}
 
+    def device_login(self, name, begin):
+        source = self.providers.get(name)
+        if source is None:
+            return {"state": "unavailable"}
+        if name == "vk":
+            # Подключенный VK сохраняет статус. Провайдер пока не выдаёт код входа.
+            return {"state": "connected" if source.status()["state"] == "connected" else "unavailable"}
+        try:
+            if begin:
+                try:
+                    return source.begin_login()
+                except MusicError as error:
+                    if error.code != "already_connected":
+                        raise
+            result = source.status()
+        except MusicError as error:
+            state = "unavailable" if error.code == "yandex_oauth_not_configured" else "failed"
+            return {"state": state}
+        if result["state"] == "pending":
+            return result
+        return {"state": "connected" if result["state"] == "connected" else "expired"}
+
     @staticmethod
     def _device_page(items, first, selected):
         return {"first": first, "total": len(items), "selected": selected,
@@ -616,7 +638,7 @@ class MusicHandler(BaseHTTPRequestHandler):
         if not post and media and not route.query:
             return self._audio(self.server.relay_source(media[1], self.client_address[0]))
         device = route.path in ("/device/selection", "/device/cover", "/device/tracks", "/device/play",
-                                "/device/providers", "/device/playlists")
+                                "/device/providers", "/device/playlists", "/device/login")
         if not self._authorized(device):
             return
         if not post and route.path == "/device/cover":
@@ -632,6 +654,18 @@ class MusicHandler(BaseHTTPRequestHandler):
             selection = self.server.device_selection(argument(query, "after", MAX_REVISION, 0),
                                                      self.client_address[0], provider)
             self._json(selection) if selection is not None else self._send(204)
+        elif route.path == "/device/login":
+            if post:
+                body = self._body()
+                if route.query or set(body) != {"provider"}:
+                    raise MusicError(400, "invalid_query")
+                provider = self._provider(body["provider"])
+            else:
+                query = self._query(route.query, {"provider"})
+                provider = self._provider(query.get("provider", [None])[0])
+            if provider is None:
+                raise MusicError(400, "invalid_provider")
+            self._json(self.server.device_login(provider, begin=post))
         elif not post and route.path == "/device/providers" and not route.query:
             self._json(self.server.device_providers())
         elif not post and route.path == "/device/playlists":

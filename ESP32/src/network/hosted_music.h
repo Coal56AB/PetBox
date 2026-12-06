@@ -8,9 +8,12 @@
 
 enum { HOSTED_MUSIC_COVER_SIZE = 96, HOSTED_MUSIC_COVER_BYTES = HOSTED_MUSIC_COVER_SIZE * HOSTED_MUSIC_COVER_SIZE * 2 };
 enum { HOSTED_MUSIC_TRACK_LIMIT = 100, HOSTED_MUSIC_PLAYLISTS = HOSTED_MUSIC_TRACK_LIMIT + 1 }; // Максимальное число композиций серверного списка
+enum { HOSTED_MUSIC_LOGIN_URL_BYTES = 512, HOSTED_MUSIC_LOGIN_CODE_BYTES = 32 }; // Размеры строк входа в байтах
 typedef enum { HOSTED_MUSIC_IDLE, HOSTED_MUSIC_PENDING, HOSTED_MUSIC_FAILED,
     HOSTED_MUSIC_TRACK_UNAVAILABLE, HOSTED_MUSIC_QUEUE_END } HostedMusicStatus_t;
 typedef enum { HOSTED_TRACKS_PENDING, HOSTED_TRACKS_READY, HOSTED_TRACKS_OFFLINE, HOSTED_TRACKS_FAILED } HostedTracksStatus_t;
+typedef enum { HOSTED_LOGIN_IDLE, HOSTED_LOGIN_LOADING, HOSTED_LOGIN_WAITING, HOSTED_LOGIN_CONNECTED,
+    HOSTED_LOGIN_EXPIRED, HOSTED_LOGIN_UNAVAILABLE, HOSTED_LOGIN_FAILED } HostedMusicLoginStatus_t;
 
 typedef struct {
     char url[RADIO_URL_BYTES]; // HTTPS-адрес MP3 по позиции байта
@@ -54,3 +57,9 @@ void HostedMusic_SetOrigin(MusicOrigin_t origin);
 HostedMusicStatus_t HostedMusic_Status(void);
 /* Сетевая задача публикует маску подключенных аккаунтов, если сервер ее сообщил. */
 bool HostedMusic_Account(MusicOrigin_t origin, bool *connected);
+/* Запускает вход из графического потока без ожидания сетевого ответа. */
+bool HostedMusic_LoginStart(MusicOrigin_t origin);
+/* Адрес и код заполняются при ожидании, если переданных буферов достаточно. */
+HostedMusicLoginStatus_t HostedMusic_LoginCopy(char *url, size_t capacity, char *code, size_t code_capacity);
+/* Закрывает местный экран входа и прекращает его опрос. */
+void HostedMusic_LoginCancel(void);

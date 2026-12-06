@@ -162,12 +162,13 @@ void WelcomeScreen_WifiQr(const NetworkSetupInfo_t *info)
     lv_obj_clear_flag(wifi_dialog, LV_OBJ_FLAG_SCROLLABLE);
     Ui_ThemeStyle(wifi_dialog, UI_TONE_SCREEN, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(wifi_dialog, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_t *label = Ui_Label(wifi_dialog, 66, 274, qr_wifi ? "Подключитесь к Wi-Fi" : "Откройте настройки");
+    lv_obj_t *label = Ui_Label(wifi_dialog, qr_wifi ? 66 : 53, 274,
+        qr_wifi ? "Подключитесь к Wi-Fi" : "Нажмите уведомление\n«Войти в сеть»");
     lv_obj_t *frame = lv_obj_create(wifi_dialog);
     lv_obj_remove_style_all(frame);
     lv_obj_clear_flag(frame, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(frame, 174, 174);
-    lv_obj_align(frame, LV_ALIGN_CENTER, 0, -9);
+    lv_obj_align(frame, LV_ALIGN_CENTER, 0, qr_wifi ? -9 : 0);
     lv_obj_set_style_bg_color(frame, lv_color_white(), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(frame, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_t *code = lv_qrcode_create(frame, 144, lv_color_black(), lv_color_white());

@@ -190,6 +190,35 @@ class MusicPortalTest(unittest.TestCase):
             self.assertFalse(self.path.exists())
             self.assertEqual(self.request(server, "/device/selection", auth="device")[0], 204)
 
+    def test_device_service_login(self):
+        begin = "/device/login"
+        poll = begin + "?provider=yandex"
+        vk = begin + "?provider=vk"
+        body = {"provider": "yandex"}
+        with portal(self.provider) as server:
+            self.assertEqual(self.request(server, begin, body)[0], 401)
+            self.assertEqual(self.request(server, poll, auth=None)[0], 401)
+            self.assertEqual(self.request(server, begin, body | {"token": "ignored"}, auth="device")[0], 400)
+            status, code = self.request(server, begin, body, auth="device")
+            self.assertEqual(status, 200)
+            self.assertEqual(code["state"], "pending")
+            self.assertEqual(code["verification_url"], "https://ya.ru/device")
+            self.assertEqual(code["user_code"], "ABC123")
+            self.assertGreater(code["expires_in"], 0)
+            self.assertEqual(set(code), {"state", "verification_url", "user_code", "expires_in"})
+            self.assertEqual(self.request(server, begin, body, auth="device")[1]["state"], "pending")
+            self.assertEqual(self.client.code_requests, 1)
+            self.provider.deadline = 0
+            self.assertEqual(self.request(server, poll, auth="device"), (200, {"state": "expired"}))
+            self.assertEqual(self.request(server, begin, body, auth="device")[1]["state"], "pending")
+            self.client.ready = True
+            self.provider.next_poll = 0
+            self.assertEqual(self.request(server, poll, auth="device"), (200, {"state": "connected"}))
+            self.assertEqual(self.request(server, begin, body, auth="device"), (200, {"state": "connected"}))
+            self.assertEqual(self.request(server, vk, auth="device"), (200, {"state": "unavailable"}))
+            server.providers["vk"] = SimpleNamespace(status=lambda: {"state": "connected", "account": "owner-vk"})
+            self.assertEqual(self.request(server, vk, auth="device"), (200, {"state": "connected"}))
+
     def test_yandex_restores_track_after_restart_without_opening_stream(self):
         state = self.path.with_suffix(".last-track")
         endpoint = "/device/selection?provider=yandex"

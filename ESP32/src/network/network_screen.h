@@ -20,3 +20,7 @@ void NetworkSetupScreen_Refresh(void);
 void NetworkSetupScreen_Leave(void);
 /* Повторяет непереданную отмену независимо от текущего экрана */
 void NetworkSetupScreen_Update(void);
+/* Доступ к настройкам колонки из интернета. */
+void RemoteAccessScreen_Build(lv_obj_t *screen);
+void RemoteAccessScreen_Refresh(void);
+void RemoteAccessScreen_Leave(void);

@@ -54,7 +54,7 @@
 <main>
     <h1>Настройки PetBox</h1>
     <form id="pair" hidden>
-        <p>Введите одноразовый код с экрана PetBox.</p>
+        <p id="pair-hint">Введите одноразовый код с экрана PetBox.</p>
         <label>Код <input id="code" placeholder="XXXX-XXXX-XXXX" maxlength="24"
                           autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
         <button id="pair-submit">Привязать</button>
@@ -582,6 +582,13 @@
         }
     });
 
+    const qrPairCode = new URLSearchParams(location.hash.slice(1)).get('pair');
+    if (qrPairCode && /^[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){2}$/.test(qrPairCode)) {
+        history.replaceState(null, '', location.pathname + location.search);
+        code.value = qrPairCode;
+        document.getElementById('pair-hint').textContent = 'Подтвердите привязку колонки.';
+        pair.hidden = false;
+    }
     showEditor();
     void read();
     setInterval(read, 2000);

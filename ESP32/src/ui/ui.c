@@ -23,6 +23,7 @@
 #include "network/network.h"
 #include "network/hosted_music.h"
 #include "network/network_screen.h"
+#include "network/music_login_screen.h"
 #include "network/weather_screen.h"
 #include "network/weather_service.h"
 
@@ -41,7 +42,8 @@ LV_FONT_DECLARE(lv_font_montserrat_48);
 typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, CONNECTIONS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
     SOUND_LOCATOR, PACE_METER, NETWORK_PAGE, NETWORK_SETUP_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
     SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, UTILITY_PREFS, PERSONAL_PAGE, MESSAGE_HISTORY, WEATHER_PAGE,
-    WELCOME_PAGE, SETTINGS_HOME, SETTINGS_PET, SETTINGS_SOUND, SETTINGS_DEVICE, PLAYER_SOUND, CLOCK_PREFS_PAGE, CLOCK_MODE_PAGE, CLOCK_INTERVAL_PAGE, PAGE_COUNT } Page_t;
+    WELCOME_PAGE, SETTINGS_HOME, SETTINGS_PET, SETTINGS_SOUND, SETTINGS_DEVICE, PLAYER_SOUND, CLOCK_PREFS_PAGE, CLOCK_MODE_PAGE, CLOCK_INTERVAL_PAGE,
+    MUSIC_LOGIN_PAGE, REMOTE_ACCESS_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
     GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, GO_PERSONAL, GO_SPEECH, GO_HISTORY, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
     DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PICK_BACKGROUND, PICK_BROWS,
@@ -50,7 +52,7 @@ typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALAR
     OPEN_UTILITY_PREFS, REPLAY_WELCOME, GO_ADVANCED, OPEN_TIMER, OPEN_COUNTDOWN, OPEN_STOPWATCH,
     OPEN_PET, OPEN_SOUND, OPEN_CONNECTION, OPEN_DEVICE, OPEN_DND, OPEN_SOUNDS, OPEN_SLEEP, OPEN_CHARACTER,
     OPEN_CLOCK_MODES, SELECT_CLOCK_TIME, SELECT_CLOCK_WEATHER, SELECT_CLOCK_ALTERNATE, CYCLE_PLAYER_SOURCE,
-    TOGGLE_PLAYER_BACKDROP } Action_t;
+    TOGGLE_PLAYER_BACKDROP, GO_MUSIC_LOGIN, GO_REMOTE_ACCESS } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *root;         // Постоянный экран
@@ -528,6 +530,10 @@ static void Click(lv_event_t *event)
     if (action == OPEN_UTILITY_PREFS) {
         prefs_owner = page;
         target = page == PLAYER ? PLAYER_SOUND : page == CLOCK ? CLOCK_PREFS_PAGE : UTILITY_PREFS;
+        return;
+    }
+    if (action == GO_MUSIC_LOGIN || action == GO_REMOTE_ACCESS) {
+        target = action == GO_MUSIC_LOGIN ? MUSIC_LOGIN_PAGE : REMOTE_ACCESS_PAGE;
         return;
     }
     static const Page_t destination[] = { SETTINGS_HOME, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE,
@@ -1761,6 +1767,14 @@ static void Build(Page_t id)
         NetworkSetupScreen_Build(view->root);
         return;
     }
+    if (id == MUSIC_LOGIN_PAGE) {
+        MusicLoginScreen_Build(view->root);
+        return;
+    }
+    if (id == REMOTE_ACCESS_PAGE) {
+        RemoteAccessScreen_Build(view->root);
+        return;
+    }
     if (id == WEATHER_PAGE) {
         WeatherScreen_Build(view->root);
         return;
@@ -1954,13 +1968,13 @@ static void Build(Page_t id)
     }
     else if (id == CONNECTIONS) {
         DesignLabel(view->root, 180, 53, 230, "Подключение", &petbox_ui_title_font, MEDIA_TEXT);
-        lv_obj_t *status = MediaShape(view->root, 143, 85, 74, 74, 37, MEDIA_SELECTED);
-        DesignMenuIcon(status, UI_ICON_WIFI, MEDIA_ACCENT);
-        connection_state.object = DesignLabel(view->root, 180, 179, 250, "", &petbox_ui_title_font, MEDIA_TEXT);
-        connection_name.object = DesignLabel(view->root, 180, 208, 256, "", &petbox_ui_font, MEDIA_MUTED);
+        connection_state.object = DesignLabel(view->root, 180, 82, 250, "", &petbox_ui_font, MEDIA_TEXT);
+        connection_name.object = DesignLabel(view->root, 180, 106, 256, "", &petbox_ui_font, MEDIA_MUTED);
         lv_label_set_long_mode(connection_name.object, LV_LABEL_LONG_DOT);
-        DesignTextButton(view->root, 180, 252, 114, "Wi-Fi", GO_NETWORK);
-        DesignTextButton(view->root, 180, 301, 206, "Подключение", GO_NETWORK_SETUP);
+        DesignTextButton(view->root, 180, 142, 228, "Wi-Fi", GO_NETWORK);
+        DesignTextButton(view->root, 180, 190, 228, "Локальные настройки", GO_NETWORK_SETUP);
+        DesignTextButton(view->root, 180, 238, 228, "Удалённый доступ", GO_REMOTE_ACCESS);
+        DesignTextButton(view->root, 180, 286, 180, "Сервисы", GO_MUSIC_LOGIN);
     }
     else if (id == DIAGNOSTICS) {
         UtilityArt_Attach(view->root, ART_DEVICE);
@@ -2674,6 +2688,11 @@ void Ui_Touch(bool down, int x, int y)
             StopHistoryVoice();
         if (!MessageHistory_Back())
             target = FACE;
+        return;
+    }
+    if (action == TOUCH_SWIPE_RIGHT && (page == MUSIC_LOGIN_PAGE || page == REMOTE_ACCESS_PAGE)) {
+        if (page == REMOTE_ACCESS_PAGE || !MusicLoginScreen_Back())
+            target = CONNECTIONS;
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE ||
@@ -3394,6 +3413,10 @@ void Ui_Update(void)
             NetworkScreen_Leave();
         if (page == NETWORK_SETUP_PAGE)
             NetworkSetupScreen_Leave();
+        if (page == MUSIC_LOGIN_PAGE)
+            MusicLoginScreen_Leave();
+        if (page == REMOTE_ACCESS_PAGE)
+            RemoteAccessScreen_Leave();
         if (page == WEATHER_PAGE)
             WeatherScreen_Leave();
         if (page == ARCHIVE_PAGE)
@@ -3550,6 +3573,10 @@ void Ui_Update(void)
         NetworkScreen_Refresh();
     else if (page == NETWORK_SETUP_PAGE)
         NetworkSetupScreen_Refresh();
+    else if (page == MUSIC_LOGIN_PAGE)
+        MusicLoginScreen_Refresh();
+    else if (page == REMOTE_ACCESS_PAGE)
+        RemoteAccessScreen_Refresh();
     else if (page == WEATHER_PAGE)
         WeatherScreen_Refresh();
     else if (page == ARCHIVE_PAGE)
