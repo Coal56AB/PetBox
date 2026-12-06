@@ -22,7 +22,8 @@ enum { COVER_TRIES = 3, COVER_BUSY_MS = 250, COVER_RETRY_MS = 1500 };
 enum { LOGIN_POLL_MS = 5000, LOGIN_RESPONSE_MS = 10000, LOGIN_PREPARE_SECONDS = 30,
     LOGIN_MAX_SECONDS = 900, LOGIN_ORIGIN_BITS = 2,
     LOGIN_ORIGIN_MASK = (1u << LOGIN_ORIGIN_BITS) - 1, LOGIN_DISCONNECT = 1u << LOGIN_ORIGIN_BITS,
-    LOGIN_CANCEL = LOGIN_DISCONNECT << 1, LOGIN_REQUEST_MASK = LOGIN_ORIGIN_MASK | LOGIN_DISCONNECT | LOGIN_CANCEL };
+    LOGIN_CANCEL = LOGIN_DISCONNECT << 1, LOGIN_SUBMIT = LOGIN_CANCEL << 1,
+    LOGIN_REQUEST_MASK = LOGIN_ORIGIN_MASK | LOGIN_DISCONNECT | LOGIN_CANCEL | LOGIN_SUBMIT };
 _Static_assert(MUSIC_ORIGIN_COUNT - 1 <= LOGIN_ORIGIN_MASK, "Music origin must fit login request");
 
 typedef struct {
@@ -69,6 +70,7 @@ typedef struct {
     int64_t next_at; // Срок следующей проверки, мкс, ноль по завершении
     int64_t expires_at; // Локальная граница опроса, мкс
     bool qr_ready; // Сервер уже выдал QR с собственным сроком действия
+    bool code_window; // Сервер открыл шаг цифрового кода
 } HostedMusicLoginPoll_t;
 
 static QueueHandle_t selections;
@@ -87,6 +89,7 @@ static atomic_uint accounts; // Биты известных состояний �
 static atomic_uint last_tracks_request; // Счётчик запросов страниц
 static QueueHandle_t login_snapshot; // Одноэлементный снимок сетевого входа
 static atomic_uint login_request; // Владелец запроса — графический поток
+static atomic_uint login_code_value; // Код из шести цифр плюс один до отправки
 
 static const char *ProviderName(MusicOrigin_t origin)
 {
@@ -418,6 +421,18 @@ static unsigned ParseLogin(const char *body, HostedMusicLogin_t *login)
         login->status = HOSTED_LOGIN_EXPIRED;
     } else if (!strcmp(name, "unavailable")) {
         login->status = HOSTED_LOGIN_UNAVAILABLE;
+    } else if (!strcmp(name, "code_required") || !strcmp(name, "code_submitted")) {
+        const cJSON *expiry = cJSON_GetObjectItemCaseSensitive(root, "expires_in");
+        double remaining = cJSON_IsNumber(expiry) ? expiry->valuedouble : 0;
+        if (remaining >= 1 && remaining <= LOGIN_MAX_SECONDS && remaining == (unsigned)remaining) {
+            seconds = (unsigned)remaining;
+            if (!strcmp(name, "code_submitted"))
+                login->status = HOSTED_LOGIN_CODE_SUBMITTING;
+            else if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "incorrect_code")))
+                login->status = HOSTED_LOGIN_CODE_WRONG;
+            else
+                login->status = HOSTED_LOGIN_CODE_REQUIRED;
+        }
     } else if (!strcmp(name, "pending")) {
         const cJSON *url = cJSON_GetObjectItemCaseSensitive(root, "verification_url");
         const cJSON *code = cJSON_GetObjectItemCaseSensitive(root, "user_code");
@@ -447,6 +462,12 @@ static bool LoginCanceled(void *context)
     return *request != atomic_load(&login_request);
 }
 
+static bool LoginCodeStep(HostedMusicLoginStatus_t status)
+{
+    return status == HOSTED_LOGIN_CODE_REQUIRED || status == HOSTED_LOGIN_CODE_WRONG ||
+        status == HOSTED_LOGIN_CODE_SUBMITTING;
+}
+
 static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t *auth, HostedMusicLoginPoll_t *poll)
 {
     unsigned request = atomic_load(&login_request);
@@ -456,6 +477,7 @@ static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
     MusicOrigin_t origin = request & LOGIN_ORIGIN_MASK;
     bool disconnect = (request & LOGIN_DISCONNECT) != 0;
     bool cancel = (request & LOGIN_CANCEL) != 0;
+    bool submit = start && (request & LOGIN_SUBMIT);
     int64_t now = esp_timer_get_time();
     if (origin == MUSIC_ORIGIN_LOCAL || (!start && (!poll->next_at || now < poll->next_at)))
         return;
@@ -465,11 +487,16 @@ static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
         login.status = HOSTED_LOGIN_EXPIRED;
     } else {
         char url[URL_BYTES + 32]; // Адрес запуска или опроса входа по позиции байта
-        char body[COMMAND_BODY_BYTES]; // Имя поставщика в запросе по позиции байта
+        char body[COMMAND_BODY_BYTES]; // Поставщик и при необходимости цифровой код
+        const char *endpoint = cancel ? "logincancel" : disconnect ? "disconnect" : submit ? "logincode" : "login";
         int length = snprintf(url, sizeof(url), "%.*s/device/%s%s%s", (int)PortalRootLength(settings),
-            settings->url, cancel ? "logincancel" : disconnect ? "disconnect" : "login", start ? "" : "?provider=",
+            settings->url, endpoint, start ? "" : "?provider=",
             start ? "" : ProviderName(origin));
-        int body_length = snprintf(body, sizeof(body), "{\"provider\":\"%s\"}", ProviderName(origin));
+        unsigned value = submit ? atomic_exchange(&login_code_value, 0) : 0;
+        if (submit && !value)
+            return;
+        int body_length = submit ? snprintf(body, sizeof(body), "{\"provider\":\"vk\",\"code\":\"%06u\"}", value - 1) :
+            snprintf(body, sizeof(body), "{\"provider\":\"%s\"}", ProviderName(origin));
         NetworkHttpsPayload_t payload = {
             .content_type = "application/json", .data = body, .data_size = (size_t)body_length,
             .canceled = LoginCanceled, .context = &request, .response_wait_ms = LOGIN_RESPONSE_MS
@@ -481,20 +508,31 @@ static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
         NetworkHttpsResult_t network = start ?
             NetworkHttps_SendAuth(url, false, auth, &payload, settings->response, RESPONSE_BYTES, &received, &status) :
             NetworkHttps_GetAuth(url, auth, settings->response, RESPONSE_BYTES, &received, &status);
+        if (submit)
+            explicit_bzero(body, sizeof(body));
         now = esp_timer_get_time();
         if (cancel || request != atomic_load(&login_request))
             return;
         if (network == NETWORK_HTTPS_OK && status == 200 && strlen(settings->response) == received) {
             unsigned seconds = ParseLogin(settings->response, &login);
             if (seconds || login.status == HOSTED_LOGIN_LOADING) {
+                bool code_window = LoginCodeStep(login.status);
                 int64_t expiry = now + (seconds ? seconds : LOGIN_PREPARE_SECONDS) * 1000000LL;
-                if (start || (seconds && (!poll->qr_ready || expiry < poll->expires_at)))
+                if (start || (seconds && (!poll->qr_ready || code_window != poll->code_window ||
+                        expiry < poll->expires_at)))
                     poll->expires_at = expiry;
+                if (seconds)
+                    poll->code_window = code_window;
                 poll->qr_ready |= seconds != 0;
                 poll->next_at = now + LOGIN_POLL_MS * 1000LL;
                 if (poll->expires_at < poll->next_at)
                     poll->next_at = poll->expires_at;
             }
+        } else if (submit && (network != NETWORK_HTTPS_HTTP_ERROR || status == 409 || status >= 500)) {
+            // Повторный опрос показывает результат, даже если ответ на отправку потерян.
+            login.status = HOSTED_LOGIN_CODE_SUBMITTING;
+            poll->expires_at = now + LOGIN_PREPARE_SECONDS * 1000000LL;
+            poll->next_at = now + LOGIN_POLL_MS * 1000LL;
         } else if (network == NETWORK_HTTPS_HTTP_ERROR && (status == 404 || status == 405)) {
             login.status = HOSTED_LOGIN_UNAVAILABLE;
         } else if (!start && now < poll->expires_at && (network != NETWORK_HTTPS_HTTP_ERROR || status >= 500)) {
@@ -503,7 +541,8 @@ static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
             return;
         }
     }
-    if (login.status != HOSTED_LOGIN_WAITING && login.status != HOSTED_LOGIN_LOADING)
+    if (login.status != HOSTED_LOGIN_WAITING && login.status != HOSTED_LOGIN_LOADING &&
+        !LoginCodeStep(login.status))
         poll->next_at = 0;
     if (login.status == HOSTED_LOGIN_CONNECTED)
         atomic_fetch_or(&accounts, (1u << origin) | (1u << (origin + MUSIC_ORIGIN_COUNT)));
@@ -860,6 +899,19 @@ bool HostedMusic_LoginStart(MusicOrigin_t origin)
     return true;
 }
 
+bool HostedMusic_LoginSubmitCode(const char *code)
+{
+    if (!code || strlen(code) != 6 || strspn(code, "0123456789") != 6 ||
+        (atomic_load(&login_request) & LOGIN_ORIGIN_MASK) != MUSIC_ORIGIN_VK)
+        return false;
+    HostedMusicLoginStatus_t status = HostedMusic_LoginCopy(NULL, 0, NULL, 0);
+    if (status != HOSTED_LOGIN_CODE_REQUIRED && status != HOSTED_LOGIN_CODE_WRONG)
+        return false;
+    atomic_store(&login_code_value, (unsigned)strtoul(code, NULL, 10) + 1);
+    SetLoginRequest(MUSIC_ORIGIN_VK, LOGIN_SUBMIT);
+    return true;
+}
+
 bool HostedMusic_Disconnect(MusicOrigin_t origin)
 {
     if (origin <= MUSIC_ORIGIN_LOCAL || origin >= MUSIC_ORIGIN_COUNT || !atomic_load(&active_settings) ||
@@ -881,7 +933,7 @@ HostedMusicLoginStatus_t HostedMusic_LoginCopy(char *url, size_t capacity, char 
         return HOSTED_LOGIN_IDLE;
     HostedMusicLogin_t login;
     if (xQueuePeek(login_snapshot, &login, 0) != pdTRUE || login.request != request)
-        return HOSTED_LOGIN_LOADING;
+        return request & LOGIN_SUBMIT ? HOSTED_LOGIN_CODE_SUBMITTING : HOSTED_LOGIN_LOADING;
     if (login.status == HOSTED_LOGIN_WAITING) {
         if (url && strlen(login.url) < capacity)
             strlcpy(url, login.url, capacity);
@@ -900,7 +952,8 @@ void HostedMusic_LoginCancel(void)
     if (origin != MUSIC_ORIGIN_LOCAL) {
         HostedMusicLoginStatus_t status = HostedMusic_LoginCopy(NULL, 0, NULL, 0);
         bool pending_vk = origin == MUSIC_ORIGIN_VK && !(request & LOGIN_DISCONNECT) &&
-            (status == HOSTED_LOGIN_LOADING || status == HOSTED_LOGIN_WAITING);
+            (status == HOSTED_LOGIN_LOADING || status == HOSTED_LOGIN_WAITING || LoginCodeStep(status));
         SetLoginRequest(pending_vk ? origin : MUSIC_ORIGIN_LOCAL, pending_vk ? LOGIN_CANCEL : 0);
+        atomic_store(&login_code_value, 0);
     }
 }

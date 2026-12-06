@@ -28,11 +28,16 @@ class VKAPI:
         self.lock = threading.Lock()
         self.session = False
 
-    def _request(self, path, *, post=False, **query):
+    def _request(self, path, *, post=False, payload=None, **query):
         url = self.origin + path
         if query:
             url += "?" + urlencode(query)
-        request = Request(url, b"" if post else None, headers={"Authorization": self.authorization})
+        headers = {"Authorization": self.authorization}
+        body = b"" if post else None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(payload).encode("ascii")
+        request = Request(url, body, headers=headers)
         try:
             with self.opener(request, timeout=8) as response:
                 body = response.read(MAX_RESPONSE + 1)
@@ -49,14 +54,19 @@ class VKAPI:
             raise MusicError(502, "vk_connection_failed") from None
         return result
 
-    def _login(self, path, post=False):
+    def _login(self, path, post=False, payload=None):
         with self.lock:
-            result = self._request(path, post=post)
+            result = self._request(path, post=post, payload=payload)
             state = result.get("state")
             if state == "pending":
                 url, expires = result.get("verification_url"), result.get("expires_in")
                 if https_url(url, 511) and type(expires) is int and 0 <= expires <= 900:
                     return {"state": "pending", "verification_url": url, "user_code": "", "expires_in": expires}
+            elif state in ("code_required", "code_submitted"):
+                expires = result.get("expires_in")
+                if type(expires) is int and 1 <= expires <= 900:
+                    return {"state": state, "expires_in": expires,
+                            "incorrect_code": result.get("incorrect_code") is True}
             elif state in ("connected", "disconnected", "expired", "failed", "loading"):
                 self.session = state == "connected"
                 if self.session and isinstance(result.get("account"), str):
@@ -72,6 +82,9 @@ class VKAPI:
 
     def cancel_login(self):
         return self._login("/login/cancel", post=True)
+
+    def submit_code(self, code):
+        return self._login("/login/code", post=True, payload={"code": code})
 
     def disconnect(self):
         if self._login("/logout", post=True)["state"] != "disconnected":

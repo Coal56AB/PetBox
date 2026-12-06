@@ -7,6 +7,7 @@
 #include "ui/player_source_art.inc"
 
 static lv_obj_t *chooser, *details, *brand, *provider_name, *frame, *code, *retry, *disconnect;
+static lv_obj_t *keypad, *keypad_caption;
 static Label_t message, instruction, retry_label;
 static MusicOrigin_t provider;
 static HostedMusicLoginStatus_t rendered;
@@ -18,7 +19,13 @@ static char rendered_url[HOSTED_MUSIC_LOGIN_URL_BYTES]; // Последняя с
 enum {
     LOGIN_QR_FRAME = 220, LOGIN_QR_SIZE = 196, // Белая область и QR, пикс.
     LOGIN_FADE_MS = 180, // Длительность перехода, мс
+    LOGIN_DIGITS = 6, // Длина кода VK, цифр
+    KEY_DELETE = 10, KEY_SEND, KEY_COUNT,
 };
+static lv_obj_t *keys[KEY_COUNT]; // Клавиши по цифре или действию
+static lv_obj_t *slots[LOGIN_DIGITS]; // Цифры кода слева направо
+static char digits[LOGIN_DIGITS + 1]; // Код по позиции цифры
+static unsigned digit_count; // Число введённых цифр
 
 static const char *ProviderName(MusicOrigin_t origin)
 {
@@ -38,6 +45,99 @@ static void Show(lv_obj_t *object, bool visible)
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
 
+static void ClearDigits(void)
+{
+    memset(digits, 0, sizeof(digits));
+    digit_count = 0;
+}
+
+static void SetKeyEnabled(lv_obj_t *key, bool enabled)
+{
+    lv_obj_t *label = lv_obj_get_child(key, 0);
+    if (enabled) {
+        lv_obj_clear_state(key, LV_STATE_DISABLED);
+        lv_obj_clear_state(label, LV_STATE_DISABLED);
+    } else {
+        lv_obj_add_state(key, LV_STATE_DISABLED);
+        lv_obj_add_state(label, LV_STATE_DISABLED);
+    }
+}
+
+static void DrawDigits(bool editing)
+{
+    for (unsigned index = 0; index < LOGIN_DIGITS; ++index) {
+        char value[] = { index < digit_count ? digits[index] : '-', 0 };
+        lv_label_set_text(slots[index], value);
+    }
+    for (unsigned digit = 0; digit < 10; ++digit)
+        SetKeyEnabled(keys[digit], editing && digit_count < LOGIN_DIGITS);
+    SetKeyEnabled(keys[KEY_DELETE], editing && digit_count != 0);
+    SetKeyEnabled(keys[KEY_SEND], editing && digit_count == LOGIN_DIGITS);
+}
+
+/* Цифры хранятся на экране до отправки или ухода с него. */
+static void KeyPressed(lv_event_t *event)
+{
+    if (closing || (rendered != HOSTED_LOGIN_CODE_REQUIRED && rendered != HOSTED_LOGIN_CODE_WRONG) ||
+        lv_obj_has_state(lv_event_get_current_target(event), LV_STATE_DISABLED))
+        return;
+    unsigned key = (uintptr_t)lv_event_get_user_data(event);
+    if (key == KEY_SEND) {
+        if (digit_count == LOGIN_DIGITS && HostedMusic_LoginSubmitCode(digits)) {
+            ClearDigits();
+            DrawDigits(false);
+            MusicLoginScreen_Refresh();
+        }
+        return;
+    }
+    if (key == KEY_DELETE) {
+        if (digit_count)
+            digits[--digit_count] = 0;
+    } else if (digit_count < LOGIN_DIGITS) {
+        digits[digit_count++] = '0' + key;
+    }
+    DrawDigits(true);
+}
+
+/* Три столбца клавиш помещаются в нижней части круглого дисплея. */
+static void BuildKeypad(void)
+{
+    keypad = MediaShape(details, 0, 60, 360, 272, 0, MEDIA_BACKGROUND);
+    lv_obj_set_style_bg_opa(keypad, LV_OPA_TRANSP, 0);
+    keypad_caption = Ui_Label(keypad, 11, 272, "");
+    MediaLabel(keypad_caption, &petbox_ui_font, MEDIA_TEXT);
+    for (unsigned index = 0; index < LOGIN_DIGITS; ++index) {
+        slots[index] = lv_label_create(keypad);
+        MediaLabel(slots[index], &petbox_ui_title_font, MEDIA_TEXT);
+        lv_obj_set_style_text_align(slots[index], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_width(slots[index], 24);
+        lv_obj_set_pos(slots[index], 88 + 32 * index, 25);
+    }
+    static const uint8_t layout[KEY_COUNT] = {
+        1, 2, 3, 4, 5, 6, 7, 8, 9, KEY_DELETE, 0, KEY_SEND
+    }; // Клавиша по позиции на клавиатуре
+    static const char *const labels[KEY_COUNT] = {
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", LV_SYMBOL_BACKSPACE, LV_SYMBOL_OK
+    }; // Подпись по цифре или действию
+    for (unsigned index = 0; index < KEY_COUNT; ++index) {
+        unsigned key = layout[index];
+        bool primary = key == KEY_SEND;
+        lv_obj_t *button = MediaShape(keypad, 86 + 69 * (index % 3), 59 + 54 * (index / 3), 50, 50, 25,
+            primary ? MEDIA_ACCENT : MEDIA_SELECTED);
+        keys[key] = button;
+        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_opa(button, LV_OPA_80, LV_STATE_PRESSED);
+        MediaStyle(button, MEDIA_SURFACE, LV_STYLE_BG_COLOR, LV_STATE_DISABLED);
+        lv_obj_add_event_cb(button, KeyPressed, LV_EVENT_CLICKED, (void *)(uintptr_t)key);
+        lv_obj_t *label = lv_label_create(button);
+        MediaLabel(label, key < 10 ? &petbox_ui_title_font : LV_FONT_DEFAULT,
+            primary ? MEDIA_ON_ACCENT : MEDIA_TEXT);
+        MediaStyle(label, MEDIA_MUTED, LV_STYLE_TEXT_COLOR, LV_STATE_DISABLED);
+        lv_label_set_text_static(label, labels[key]);
+        lv_obj_center(label);
+    }
+}
+
 static void SetFadeProgress(void *object, int32_t progress)
 {
     (void)object;
@@ -48,6 +148,11 @@ static void SetFadeProgress(void *object, int32_t progress)
 
 static void HideDetails(void)
 {
+    ClearDigits();
+    if (keypad) {
+        DrawDigits(false);
+        Show(keypad, false);
+    }
     Show(details, false);
     if (code) {
         lv_qrcode_delete(code);
@@ -209,7 +314,28 @@ void MusicLoginScreen_Refresh(void)
     if (status == HOSTED_LOGIN_WAITING && !RenderQr(url))
         status = HOSTED_LOGIN_FAILED;
     bool waiting = status == HOSTED_LOGIN_WAITING;
+    bool editing = status == HOSTED_LOGIN_CODE_REQUIRED || status == HOSTED_LOGIN_CODE_WRONG;
+    bool showing_keypad = editing || status == HOSTED_LOGIN_CODE_SUBMITTING;
     Show(frame, waiting);
+    Show(message.object, !showing_keypad);
+    Show(instruction.object, !showing_keypad);
+    if (showing_keypad) {
+        if (!keypad)
+            BuildKeypad();
+        ClearDigits();
+        DrawDigits(editing);
+        lv_label_set_text_static(keypad_caption, status == HOSTED_LOGIN_CODE_WRONG ? "Неверный код" :
+            editing ? "Введите код с телефона" : "Проверяю код");
+        Show(keypad, true);
+        Show(retry, false);
+        Show(disconnect, false);
+        return;
+    }
+    if (keypad && !lv_obj_has_flag(keypad, LV_OBJ_FLAG_HIDDEN)) {
+        ClearDigits();
+        DrawDigits(false);
+        Show(keypad, false);
+    }
     lv_obj_set_y(message.object, (waiting ? 300 : 160) - 13);
     lv_obj_set_y(instruction.object, (waiting ? 323 : 191) - 13);
     const char *caption = "Готовлю QR", *hint = "", *action = NULL;

@@ -49,6 +49,13 @@ class Fixture(BaseHTTPRequestHandler):
             if route.path in states:
                 self.server.login = states[route.path]
                 return self._reply(self.server.login)
+            if route.path == "/login/code" and self.server.login["state"] == "code_required":
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if body == {"code": "012345"}:
+                    self.server.login = {"state": "code_submitted", "expires_in": 50}
+                else:
+                    self.server.login = {"state": "code_required", "expires_in": 50, "incorrect_code": True}
+                return self._reply(self.server.login)
         elif route.path == "/login/status":
             return self._reply(self.server.login)
         elif self.server.login["state"] != "connected":
@@ -120,6 +127,27 @@ class VKAPITest(unittest.TestCase):
                        "http://user@127.0.0.1:8090", "http://127.0.0.1:8090?x=y"):
             with self.subTest(origin=origin), self.assertRaises(ValueError):
                 VKAPI(origin, TOKEN)
+
+    def test_device_submits_vk_code_and_keeps_attempt_on_wrong_code(self):
+        with serve(ThreadingHTTPServer(("127.0.0.1", 0), Fixture)) as service:
+            service.login = {"state": "code_required", "expires_in": 60}
+            service.calls = []
+            vk = VKAPI(f"http://127.0.0.1:{service.server_port}", TOKEN)
+            with serve(MusicPortal(("127.0.0.1", 0), object(), "o" * 32, "d" * 32, vk)) as portal:
+                submit = "/device/logincode"
+                poll = "/device/login?provider=vk"
+                valid = {"provider": "vk", "code": "012345"}
+                self.assertEqual(self.request(portal, submit, valid, auth="owner")[0], 401)
+                for code in (123456, "12345", "１２３４５６", "1234567"):
+                    self.assertEqual(self.request(portal, submit, dict(valid, code=code), auth="device")[0], 400)
+                self.assertEqual(self.request(portal, poll, auth="device"),
+                                 (200, dict(service.login, incorrect_code=False)))
+                self.assertEqual(self.request(portal, submit, dict(valid, code="654321"), auth="device"),
+                                 (200, {"state": "code_required", "expires_in": 50, "incorrect_code": True}))
+                self.assertEqual(self.request(portal, submit, valid, auth="device"),
+                                 (200, {"state": "code_submitted", "expires_in": 50, "incorrect_code": False}))
+                service.login = {"state": "connected"}
+                self.assertEqual(self.request(portal, poll, auth="device"), (200, service.login))
 
 
 if __name__ == "__main__":

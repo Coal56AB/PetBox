@@ -267,7 +267,8 @@ class MusicPortal(BoundedHttpServer):
         except MusicError as error:
             state = "unavailable" if error.code == "yandex_oauth_not_configured" else "failed"
             return {"state": state}
-        if result["state"] == "pending" or (name == "vk" and result["state"] in ("failed", "loading")):
+        if result["state"] == "pending" or (name == "vk" and result["state"] in
+                                              ("failed", "loading", "code_required", "code_submitted")):
             return result
         return {"state": "connected" if result["state"] == "connected" else "expired"}
 
@@ -275,6 +276,12 @@ class MusicPortal(BoundedHttpServer):
         source = self.providers.get(provider)
         if isinstance(source, VKAPI):
             source.cancel_login()
+
+    def device_submit_login_code(self, code):
+        source = self.providers.get("vk")
+        if not isinstance(source, VKAPI):
+            return {"state": "unavailable"}
+        return source.submit_code(code)
 
     @staticmethod
     def _device_page(items, first, selected):
@@ -655,7 +662,7 @@ class MusicHandler(BaseHTTPRequestHandler):
             return self._audio(self.server.relay_source(media[1], self.client_address[0]))
         device = route.path in ("/device/selection", "/device/cover", "/device/tracks", "/device/play",
                                 "/device/providers", "/device/playlists", "/device/login", "/device/disconnect",
-                                "/device/logincancel")
+                                "/device/logincancel", "/device/logincode")
         if not self._authorized(device):
             return
         if not post and route.path == "/device/cover":
@@ -671,6 +678,13 @@ class MusicHandler(BaseHTTPRequestHandler):
             selection = self.server.device_selection(argument(query, "after", MAX_REVISION, 0),
                                                      self.client_address[0], provider)
             self._json(selection) if selection is not None else self._send(204)
+        elif post and route.path == "/device/logincode":
+            body = self._body()
+            code = body.get("code")
+            if (route.query or set(body) != {"provider", "code"} or body["provider"] != "vk" or
+                    not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code)):
+                raise MusicError(400, "invalid_login_code")
+            self._json(self.server.device_submit_login_code(code))
         elif route.path == "/device/login" or (post and route.path in ("/device/disconnect", "/device/logincancel")):
             if post:
                 body = self._body()
