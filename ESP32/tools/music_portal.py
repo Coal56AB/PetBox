@@ -20,6 +20,7 @@ from music_cover import cover_url, fetch_cover
 from music_resolve import match_artist_tracks, match_playlist, match_track, normalize
 from music_vk import VKMusic
 from music_vk_relay import VKRelay
+from music_vkapi import VKAPI
 from music_yandex import MusicError, YandexMusic, write_session
 
 
@@ -235,6 +236,12 @@ class MusicPortal(BoundedHttpServer):
         return provider
 
     def device_providers(self):
+        source = self.providers.get("vk")
+        if isinstance(source, VKAPI):
+            try:
+                source.status()
+            except MusicError:
+                return {"yandex": bool(getattr(self.providers.get("yandex"), "session", None)), "vk": False}
         return {name: bool(getattr(self.providers.get(name), "session", None))
                 for name in ("yandex", "vk")}
 
@@ -246,8 +253,8 @@ class MusicPortal(BoundedHttpServer):
         source = self.providers.get(name)
         if source is None:
             return {"state": "unavailable"}
-        if name == "vk":
-            # Подключенный VK сохраняет статус. Провайдер пока не выдаёт код входа.
+        if name == "vk" and not isinstance(source, VKAPI):
+            # Подключение токеном доступно для прежней конфигурации.
             return {"state": "connected" if source.status()["state"] == "connected" else "unavailable"}
         try:
             if begin:
@@ -260,9 +267,14 @@ class MusicPortal(BoundedHttpServer):
         except MusicError as error:
             state = "unavailable" if error.code == "yandex_oauth_not_configured" else "failed"
             return {"state": state}
-        if result["state"] == "pending":
+        if result["state"] == "pending" or (name == "vk" and result["state"] in ("failed", "loading")):
             return result
         return {"state": "connected" if result["state"] == "connected" else "expired"}
+
+    def device_cancel_login(self, provider):
+        source = self.providers.get(provider)
+        if isinstance(source, VKAPI):
+            source.cancel_login()
 
     @staticmethod
     def _device_page(items, first, selected):
@@ -642,7 +654,8 @@ class MusicHandler(BaseHTTPRequestHandler):
         if not post and media and not route.query:
             return self._audio(self.server.relay_source(media[1], self.client_address[0]))
         device = route.path in ("/device/selection", "/device/cover", "/device/tracks", "/device/play",
-                                "/device/providers", "/device/playlists", "/device/login", "/device/disconnect")
+                                "/device/providers", "/device/playlists", "/device/login", "/device/disconnect",
+                                "/device/logincancel")
         if not self._authorized(device):
             return
         if not post and route.path == "/device/cover":
@@ -658,7 +671,7 @@ class MusicHandler(BaseHTTPRequestHandler):
             selection = self.server.device_selection(argument(query, "after", MAX_REVISION, 0),
                                                      self.client_address[0], provider)
             self._json(selection) if selection is not None else self._send(204)
-        elif route.path == "/device/login" or (post and route.path == "/device/disconnect"):
+        elif route.path == "/device/login" or (post and route.path in ("/device/disconnect", "/device/logincancel")):
             if post:
                 body = self._body()
                 if route.query or set(body) != {"provider"}:
@@ -671,6 +684,9 @@ class MusicHandler(BaseHTTPRequestHandler):
                 raise MusicError(400, "invalid_provider")
             if route.path == "/device/disconnect":
                 self._json(self.server.device_disconnect(provider))
+            elif route.path == "/device/logincancel":
+                self.server.device_cancel_login(provider)
+                self._send(204)
             else:
                 self._json(self.server.device_login(provider, begin=post))
         elif not post and route.path == "/device/providers" and not route.query:
@@ -832,7 +848,9 @@ def main():
     parser.add_argument("--cert", required=True)
     parser.add_argument("--key", required=True)
     parser.add_argument("--session", type=Path, required=True)
-    parser.add_argument("--vk-session", type=Path)
+    vk_options = parser.add_mutually_exclusive_group()
+    vk_options.add_argument("--vk-session", type=Path)
+    vk_options.add_argument("--vkapi-origin")
     parser.add_argument("--media-origin")
     parser.add_argument("--ffmpeg", default="ffmpeg")
     args = parser.parse_args()
@@ -840,9 +858,15 @@ def main():
                            os.environ.get("YANDEX_MUSIC_CLIENT_SECRET"))
     if args.vk_session is not None and args.vk_session.resolve() == args.session.resolve():
         parser.error("--session and --vk-session must use different files")
-    if args.media_origin and args.vk_session is None:
-        parser.error("--media-origin requires --vk-session")
-    vk = VKMusic(args.vk_session) if args.vk_session is not None else None
+    if args.media_origin and args.vk_session is None and not args.vkapi_origin:
+        parser.error("--media-origin requires --vk-session or --vkapi-origin")
+    try:
+        if args.vkapi_origin:
+            vk = VKAPI(args.vkapi_origin, os.environ.get("PETBOX_VKAPI_TOKEN"))
+        else:
+            vk = VKMusic(args.vk_session) if args.vk_session is not None else None
+    except ValueError as error:
+        parser.error(str(error))
     relay = VKRelay(args.media_origin, args.ffmpeg) if args.media_origin else None
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2

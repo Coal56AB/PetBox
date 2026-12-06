@@ -19,9 +19,10 @@
 enum { URL_BYTES = 256, KEY_BYTES = 129, RESPONSE_BYTES = 2048, COMMAND_BODY_BYTES = 96, COMMAND_QUEUE_SIZE = 6,
     POLL_MS = 5000, RETRY_MS = 30000, ACTIVE_POLL_MS = 300, COMMAND_STATUS_MS = 1200, ACTIVE_WAIT_MS = 90000, ACCOUNTS_POLL_MS = 30000 };
 enum { COVER_TRIES = 3, COVER_BUSY_MS = 250, COVER_RETRY_MS = 1500 };
-enum { LOGIN_POLL_MS = 5000, LOGIN_RESPONSE_MS = 10000, LOGIN_MAX_SECONDS = 900, LOGIN_ORIGIN_BITS = 2,
+enum { LOGIN_POLL_MS = 5000, LOGIN_RESPONSE_MS = 10000, LOGIN_PREPARE_SECONDS = 30,
+    LOGIN_MAX_SECONDS = 900, LOGIN_ORIGIN_BITS = 2,
     LOGIN_ORIGIN_MASK = (1u << LOGIN_ORIGIN_BITS) - 1, LOGIN_DISCONNECT = 1u << LOGIN_ORIGIN_BITS,
-    LOGIN_REQUEST_MASK = LOGIN_ORIGIN_MASK | LOGIN_DISCONNECT };
+    LOGIN_CANCEL = LOGIN_DISCONNECT << 1, LOGIN_REQUEST_MASK = LOGIN_ORIGIN_MASK | LOGIN_DISCONNECT | LOGIN_CANCEL };
 _Static_assert(MUSIC_ORIGIN_COUNT - 1 <= LOGIN_ORIGIN_MASK, "Music origin must fit login request");
 
 typedef struct {
@@ -67,6 +68,7 @@ typedef struct {
     unsigned request; // Последний запрос, принятый сетевой задачей
     int64_t next_at; // Срок следующей проверки, мкс, ноль по завершении
     int64_t expires_at; // Локальная граница опроса, мкс
+    bool qr_ready; // Сервер уже выдал QR с собственным сроком действия
 } HostedMusicLoginPoll_t;
 
 static QueueHandle_t selections;
@@ -408,6 +410,8 @@ static unsigned ParseLogin(const char *body, HostedMusicLogin_t *login)
     const char *name = cJSON_IsString(state) ? state->valuestring : "";
     if (!strcmp(name, "connected")) {
         login->status = HOSTED_LOGIN_CONNECTED;
+    } else if (!strcmp(name, "loading")) {
+        login->status = HOSTED_LOGIN_LOADING;
     } else if (!strcmp(name, "disconnected")) {
         login->status = HOSTED_LOGIN_DISCONNECTED;
     } else if (!strcmp(name, "expired")) {
@@ -451,6 +455,7 @@ static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
         *poll = (HostedMusicLoginPoll_t){ .request = request };
     MusicOrigin_t origin = request & LOGIN_ORIGIN_MASK;
     bool disconnect = (request & LOGIN_DISCONNECT) != 0;
+    bool cancel = (request & LOGIN_CANCEL) != 0;
     int64_t now = esp_timer_get_time();
     if (origin == MUSIC_ORIGIN_LOCAL || (!start && (!poll->next_at || now < poll->next_at)))
         return;
@@ -462,7 +467,7 @@ static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
         char url[URL_BYTES + 32]; // Адрес запуска или опроса входа по позиции байта
         char body[COMMAND_BODY_BYTES]; // Имя поставщика в запросе по позиции байта
         int length = snprintf(url, sizeof(url), "%.*s/device/%s%s%s", (int)PortalRootLength(settings),
-            settings->url, disconnect ? "disconnect" : "login", start ? "" : "?provider=",
+            settings->url, cancel ? "logincancel" : disconnect ? "disconnect" : "login", start ? "" : "?provider=",
             start ? "" : ProviderName(origin));
         int body_length = snprintf(body, sizeof(body), "{\"provider\":\"%s\"}", ProviderName(origin));
         NetworkHttpsPayload_t payload = {
@@ -477,14 +482,15 @@ static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
             NetworkHttps_SendAuth(url, false, auth, &payload, settings->response, RESPONSE_BYTES, &received, &status) :
             NetworkHttps_GetAuth(url, auth, settings->response, RESPONSE_BYTES, &received, &status);
         now = esp_timer_get_time();
-        if (request != atomic_load(&login_request))
+        if (cancel || request != atomic_load(&login_request))
             return;
         if (network == NETWORK_HTTPS_OK && status == 200 && strlen(settings->response) == received) {
             unsigned seconds = ParseLogin(settings->response, &login);
-            if (seconds) {
-                int64_t expiry = now + seconds * 1000000LL;
-                if (start || expiry < poll->expires_at)
+            if (seconds || login.status == HOSTED_LOGIN_LOADING) {
+                int64_t expiry = now + (seconds ? seconds : LOGIN_PREPARE_SECONDS) * 1000000LL;
+                if (start || (seconds && (!poll->qr_ready || expiry < poll->expires_at)))
                     poll->expires_at = expiry;
+                poll->qr_ready |= seconds != 0;
                 poll->next_at = now + LOGIN_POLL_MS * 1000LL;
                 if (poll->expires_at < poll->next_at)
                     poll->next_at = poll->expires_at;
@@ -497,7 +503,7 @@ static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
             return;
         }
     }
-    if (login.status != HOSTED_LOGIN_WAITING)
+    if (login.status != HOSTED_LOGIN_WAITING && login.status != HOSTED_LOGIN_LOADING)
         poll->next_at = 0;
     if (login.status == HOSTED_LOGIN_CONNECTED)
         atomic_fetch_or(&accounts, (1u << origin) | (1u << (origin + MUSIC_ORIGIN_COUNT)));
@@ -838,10 +844,10 @@ bool HostedMusic_Account(MusicOrigin_t origin, bool *connected)
 }
 
 /* Новый запрос делает предыдущий снимок недоступным до сетевого ответа. */
-static void SetLoginRequest(MusicOrigin_t origin, bool disconnect)
+static void SetLoginRequest(MusicOrigin_t origin, unsigned action)
 {
     unsigned next = (atomic_load(&login_request) & ~LOGIN_REQUEST_MASK) + LOGIN_REQUEST_MASK + 1u;
-    atomic_store(&login_request, next | origin | (disconnect ? LOGIN_DISCONNECT : 0));
+    atomic_store(&login_request, next | origin | action);
     xTaskNotifyGive(music_task);
 }
 
@@ -850,7 +856,7 @@ bool HostedMusic_LoginStart(MusicOrigin_t origin)
     if (origin <= MUSIC_ORIGIN_LOCAL || origin >= MUSIC_ORIGIN_COUNT || !atomic_load(&active_settings) ||
         !login_snapshot)
         return false;
-    SetLoginRequest(origin, false);
+    SetLoginRequest(origin, 0);
     return true;
 }
 
@@ -859,7 +865,7 @@ bool HostedMusic_Disconnect(MusicOrigin_t origin)
     if (origin <= MUSIC_ORIGIN_LOCAL || origin >= MUSIC_ORIGIN_COUNT || !atomic_load(&active_settings) ||
         !login_snapshot)
         return false;
-    SetLoginRequest(origin, true);
+    SetLoginRequest(origin, LOGIN_DISCONNECT);
     return true;
 }
 
@@ -870,7 +876,8 @@ HostedMusicLoginStatus_t HostedMusic_LoginCopy(char *url, size_t capacity, char 
     if (code && code_capacity)
         code[0] = 0;
     unsigned request = atomic_load(&login_request);
-    if (!atomic_load(&active_settings) || !login_snapshot || !(request & LOGIN_ORIGIN_MASK))
+    if (!atomic_load(&active_settings) || !login_snapshot || !(request & LOGIN_ORIGIN_MASK) ||
+        (request & LOGIN_CANCEL))
         return HOSTED_LOGIN_IDLE;
     HostedMusicLogin_t login;
     if (xQueuePeek(login_snapshot, &login, 0) != pdTRUE || login.request != request)
@@ -886,6 +893,14 @@ HostedMusicLoginStatus_t HostedMusic_LoginCopy(char *url, size_t capacity, char 
 
 void HostedMusic_LoginCancel(void)
 {
-    if (atomic_load(&active_settings) && (atomic_load(&login_request) & LOGIN_ORIGIN_MASK))
-        SetLoginRequest(MUSIC_ORIGIN_LOCAL, false);
+    unsigned request = atomic_load(&login_request);
+    if (!atomic_load(&active_settings) || (request & LOGIN_CANCEL))
+        return;
+    MusicOrigin_t origin = request & LOGIN_ORIGIN_MASK;
+    if (origin != MUSIC_ORIGIN_LOCAL) {
+        HostedMusicLoginStatus_t status = HostedMusic_LoginCopy(NULL, 0, NULL, 0);
+        bool pending_vk = origin == MUSIC_ORIGIN_VK && !(request & LOGIN_DISCONNECT) &&
+            (status == HOSTED_LOGIN_LOADING || status == HOSTED_LOGIN_WAITING);
+        SetLoginRequest(pending_vk ? origin : MUSIC_ORIGIN_LOCAL, pending_vk ? LOGIN_CANCEL : 0);
+    }
 }
