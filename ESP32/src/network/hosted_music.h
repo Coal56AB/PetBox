@@ -8,7 +8,9 @@
 
 enum { HOSTED_MUSIC_COVER_SIZE = 96, HOSTED_MUSIC_COVER_BYTES = HOSTED_MUSIC_COVER_SIZE * HOSTED_MUSIC_COVER_SIZE * 2 };
 enum { HOSTED_MUSIC_TRACK_LIMIT = 100, HOSTED_MUSIC_PLAYLISTS = HOSTED_MUSIC_TRACK_LIMIT + 1 }; // Максимальное число композиций серверного списка
-typedef enum { HOSTED_MUSIC_IDLE, HOSTED_MUSIC_PENDING, HOSTED_MUSIC_FAILED } HostedMusicStatus_t;
+typedef enum { HOSTED_MUSIC_IDLE, HOSTED_MUSIC_PENDING, HOSTED_MUSIC_FAILED,
+    HOSTED_MUSIC_TRACK_UNAVAILABLE, HOSTED_MUSIC_QUEUE_END } HostedMusicStatus_t;
+typedef enum { HOSTED_TRACKS_PENDING, HOSTED_TRACKS_READY, HOSTED_TRACKS_OFFLINE, HOSTED_TRACKS_FAILED } HostedTracksStatus_t;
 
 typedef struct {
     char url[RADIO_URL_BYTES]; // HTTPS-адрес MP3 по позиции байта
@@ -18,8 +20,11 @@ typedef struct {
     uint32_t position_s; // Начальная позиция в секундах
     int64_t received_us; // Момент получения адреса, мкс
     uint64_t cover_revision; // Версия обложки либо ноль
+    uint64_t revision; // Номер сетевого выбора для проверки очереди
     MusicOrigin_t origin; // Сервис, из которого получена композиция
+    unsigned playlist; // Ноль для избранного либо номер плейлиста
     bool preserve_state; // Команда с колонки сохраняет состояние пуска или паузы
+    bool remembered; // Метаданные сохранённого выбора без команды запуска
     bool seekable; // Сервер поддерживает выбор позиции для этой композиции
 } HostedMusicSelection_t;
 
@@ -33,14 +38,17 @@ bool HostedMusic_Take(HostedMusicSelection_t *selection);
 bool HostedMusic_CopyCover(uint64_t revision, void *pixels);
 /* Запрос страницы и команды плеера попадают в сетевую очередь без ожидания. */
 /* Ноль обозначает избранное, HOSTED_MUSIC_PLAYLISTS обозначает каталог плейлистов. */
-bool HostedMusic_RequestTracks(unsigned first, unsigned playlist);
+bool HostedMusic_RequestTracks(unsigned first, unsigned playlist, uint32_t *request_id);
 bool HostedMusic_PlayIndex(unsigned index, unsigned playlist);
 bool HostedMusic_PlayFound(const char *ticket);
 bool HostedMusic_Step(int step);
+/* Продолжает текущий список до его последней позиции. */
+bool HostedMusic_Advance(const HostedMusicSelection_t *current);
 bool HostedMusic_Seek(uint32_t seconds);
 bool HostedMusic_Shuffle(void);
-/* Графика копирует последнюю готовую страницу и номер выбранного трека. */
-bool HostedMusic_CopyTracks(AudioTrackPage_t *page, unsigned *selected, unsigned playlist);
+/* Результат соответствует запросу, данные действуют только при HOSTED_TRACKS_READY. */
+HostedTracksStatus_t HostedMusic_CopyTracks(AudioTrackPage_t *page, unsigned *selected, unsigned first,
+    unsigned playlist, uint32_t request_id);
 /* Смена источника сбрасывает статус старых команд. */
 void HostedMusic_SetOrigin(MusicOrigin_t origin);
 HostedMusicStatus_t HostedMusic_Status(void);

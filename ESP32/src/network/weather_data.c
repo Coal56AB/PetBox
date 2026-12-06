@@ -25,7 +25,7 @@ bool WeatherData_Url(char *url, size_t capacity, int latitude_cdeg, int longitud
     int lat = abs(latitude_cdeg), lon = abs(longitude_cdeg);
     int count = snprintf(url, capacity,
         "https://api.open-meteo.com/v1/forecast?latitude=%s%d.%02d&longitude=%s%d.%02d"
-        "&current=temperature_2m,weather_code&daily=temperature_2m_min,temperature_2m_max"
+        "&current=temperature_2m,weather_code,apparent_temperature&daily=temperature_2m_min,temperature_2m_max"
         "&temperature_unit=celsius&timezone=auto&timeformat=unixtime&forecast_days=1",
         latitude_cdeg < 0 ? "-" : "", lat / 100, lat % 100,
         longitude_cdeg < 0 ? "-" : "", lon / 100, lon % 100);
@@ -141,6 +141,11 @@ static bool Decode(const cJSON *root, WeatherData_t *data)
     data->min_deci_c = (int16_t)lround(min_c * 10);
     data->max_deci_c = (int16_t)lround(max_c * 10);
     data->code = (uint8_t)code;
+    double apparent;
+    data->apparent_valid = Unit(current_units, "apparent_temperature", celsius) &&
+        Number(cJSON_GetObjectItemCaseSensitive(current, "apparent_temperature"), TEMP_LOW, TEMP_HIGH, &apparent);
+    if (data->apparent_valid)
+        data->apparent_deci_c = (int16_t)lround(apparent * 10);
     return true;
 }
 

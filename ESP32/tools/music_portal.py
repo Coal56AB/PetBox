@@ -12,6 +12,7 @@ import secrets
 import ssl
 import threading
 import time
+import warnings
 from urllib.parse import parse_qs, urlsplit
 
 from https_server import BoundedHttpServer
@@ -19,7 +20,7 @@ from music_cover import cover_url, fetch_cover
 from music_resolve import match_artist_tracks, match_playlist, match_track, normalize
 from music_vk import VKMusic
 from music_vk_relay import VKRelay
-from music_yandex import MusicError, YandexMusic
+from music_yandex import MusicError, YandexMusic, write_session
 
 
 TOKEN = re.compile(r"[A-Za-z0-9._~-]{32,128}")
@@ -51,8 +52,41 @@ def track_title(track):
     return " - ".join(filter(None, (artist, title))).encode("utf-8")[:95].decode("utf-8", "ignore")
 
 
+def load_last_yandex(path):
+    if path is None:
+        return None
+    try:
+        with path.open(encoding="utf-8") as file:
+            data = json.loads(file.read(4096))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    track_id, title, revision = (data.get(key) for key in ("track_id", "title", "revision"))
+    playlist_id, duration = data.get("playlist_id"), data.get("duration_s")
+    try:
+        title_bytes = title.encode("utf-8") if isinstance(title, str) else b""
+    except UnicodeError:
+        return None
+    if (not isinstance(track_id, str) or not re.fullmatch(r"[0-9]{1,14}(?::[0-9]{1,14})?", track_id) or
+            not 1 <= len(title_bytes) <= 95 or b"\0" in title_bytes or
+            type(revision) is not int or not 1 <= revision <= MAX_REVISION or
+            (playlist_id is not None and (not isinstance(playlist_id, str) or
+                                          not re.fullmatch(r"[0-9]{1,20}", playlist_id))) or
+            (duration is not None and (type(duration) is not int or not 0 < duration <= 0xFFFFFFFF))):
+        return None
+    result = {"track_id": track_id, "title": title, "revision": revision,
+              "playlist_id": playlist_id, "duration_s": duration}
+    if "cover_source" in data:
+        source = cover_url(data["cover_source"])
+        image = data.get("cover_revision")
+        result["cover_source"] = source
+        result["cover_revision"] = (image if type(image) is int and 1 <= image <= revision else revision) if source else None
+    return result
+
+
 class MusicPortal(BoundedHttpServer):
-    def __init__(self, address, provider, owner_token, device_token, vk=None, vk_relay=None):
+    def __init__(self, address, provider, owner_token, device_token, vk=None, vk_relay=None, last_yandex_path=None):
         if not TOKEN.fullmatch(owner_token) or not TOKEN.fullmatch(device_token) or owner_token == device_token:
             raise ValueError("Music portal needs distinct owner and device tokens (32–128 URL-safe characters)")
         self.providers = {"yandex": provider}
@@ -63,7 +97,9 @@ class MusicPortal(BoundedHttpServer):
         self.device_auth = basic("petbox", device_token)
         self.page = Path(__file__).with_suffix(".html").read_bytes()
         self.lock = threading.Lock()
-        self.revision = 0
+        self.last_yandex_path = last_yandex_path
+        self.last_yandex = load_last_yandex(last_yandex_path) if getattr(provider, "session", None) else None
+        self.revision = self.last_yandex["revision"] if self.last_yandex else 0
         self.selection = None
         self.expires = 0
         self.selection_provider = None
@@ -91,6 +127,14 @@ class MusicPortal(BoundedHttpServer):
     def _seek_track(self, track_id, provider, position_s):
         raise MusicError(409, "seek_unavailable")
 
+    def _save_last_yandex(self, selection):
+        self.last_yandex = selection
+        if self.last_yandex_path is not None:
+            try:
+                write_session(self.last_yandex_path, selection)
+            except OSError:
+                warnings.warn("Последний трек Яндекса не записан на диск", RuntimeWarning)
+
     def select(self, track_id, provider="yandex", *, preserve_state=False, expected_revision=None,
                position_s=None, playlist=None):
         with self.command_lock:
@@ -105,6 +149,12 @@ class MusicPortal(BoundedHttpServer):
             if track.get("hls") and self.vk_relay is None:
                 raise MusicError(503, "vk_hls_not_configured")
             title = track_title(track)
+            playlist_id = None
+            if provider == "yandex" and playlist:
+                with self.catalog_lock:
+                    items = self._playlist_items(provider)
+                    if playlist <= len(items):
+                        playlist_id = items[playlist - 1][0]
             with self.lock:
                 self.revision = max(self.revision + 1, time.time_ns() // 1_000_000)
                 self.selection = {"revision": self.revision, "url": track["url"], "title": title}
@@ -119,8 +169,6 @@ class MusicPortal(BoundedHttpServer):
                     self.selection["position_s"] = resolved
                 source = cover_url(track.get("cover_url"))
                 same_cover = position_s is not None and self.cover_source == source
-                if self.cover_source != source or (not same_cover and not self.cover_cache):
-                    self.cover_cache = None
                 self.cover_source = source
                 if not same_cover:
                     self.cover_revision = self.revision if source else None
@@ -134,6 +182,10 @@ class MusicPortal(BoundedHttpServer):
                 self.selection_playlist = playlist
                 self.relay_access = {"code": secrets.token_urlsafe(32), "client": None} if track.get("hls") else None
                 self.expires = time.monotonic() + SELECTION_SECONDS
+                if provider == "yandex":
+                    self._save_last_yandex({"track_id": track_id, "title": title, "revision": self.revision,
+                                           "playlist_id": playlist_id, "duration_s": self.selection.get("duration_s"),
+                                           "cover_source": source, "cover_revision": self.cover_revision})
                 return {"revision": self.revision, "title": title}
 
     def _catalog(self, provider, playlist=None, *, missing_is_empty=False):
@@ -285,8 +337,12 @@ class MusicPortal(BoundedHttpServer):
             if self.device_pending:
                 raise MusicError(409, "selection_pending")
             current = self.selection_track_id if self.selection_provider == provider else None
+            remembered_playlist = None
             if index is None and current is not None:
                 playlist = self.selection_playlist
+            if current is None and provider == "yandex" and step == 0 and self.last_yandex:
+                current = self.last_yandex["track_id"]
+                remembered_playlist = self.last_yandex["playlist_id"]
             if seek is not None and (current is None or not self.selection or not self.selection.get("seekable")):
                 raise MusicError(409, "seek_unavailable")
             if explicit and step == 0 and current is None:
@@ -305,7 +361,7 @@ class MusicPortal(BoundedHttpServer):
             revision = self.revision
         worker = threading.Thread(target=self._device_play,
                                   args=(command, provider, current, revision, index, step, seek, shuffle,
-                                        playlist, track_id),
+                                        playlist, track_id, remembered_playlist),
                                   daemon=True)
         try:
             worker.start()
@@ -323,9 +379,15 @@ class MusicPortal(BoundedHttpServer):
             raise MusicError(404, "command_not_found")
         return status
 
-    def _device_play(self, command, provider, current, revision, index, step, seek, shuffle, playlist, track_id):
+    def _device_play(self, command, provider, current, revision, index, step, seek, shuffle, playlist, track_id,
+                     remembered_playlist):
         status = {"state": "error", "error": "request_failed"}
         try:
+            if remembered_playlist is not None:
+                with self.catalog_lock:
+                    items = self._playlist_items(provider)
+                    playlist = next((number for number, (item_id, _) in enumerate(items, 1)
+                                     if item_id == remembered_playlist), None)
             if track_id is None:
                 selection = self._apply_device_play(provider, current, revision, index, step, seek, shuffle, playlist)
             else:
@@ -365,7 +427,17 @@ class MusicPortal(BoundedHttpServer):
 
     def device_selection(self, after, client=None, provider=None):
         with self.lock:
-            if self.expires <= time.monotonic() or self.revision <= after:
+            expired = self.expires <= time.monotonic()
+            if provider == "yandex" and (expired or self.selection_provider != provider):
+                last = self.last_yandex
+                if last and last["revision"] > after and getattr(self.providers[provider], "session", None):
+                    result = {key: last[key] for key in ("revision", "title", "duration_s") if last[key] is not None}
+                    if self.selection_provider == provider and self.selection_playlist is not None:
+                        result["playlist"] = self.selection_playlist
+                    if "cover_source" not in last or last["cover_source"]:
+                        result.update(has_cover=True, cover_revision=last.get("cover_revision", last["revision"]))
+                    return dict(result, provider=provider, remembered=True)
+            if expired or self.revision <= after:
                 return None
             if provider not in (None, "all", self.selection_provider):
                 return None
@@ -383,25 +455,51 @@ class MusicPortal(BoundedHttpServer):
             url = self.vk_relay.origin + "/device/vk-audio/" + self.relay_access["code"]
             return dict(selection, url=url)
 
-    def _active_cover(self, revision):
-        return (revision in (self.revision, self.cover_revision) and self.expires > time.monotonic()
-                and self.cover_source)
+    def _cover_target(self, revision):
+        if self.cover_source and revision in (self.revision, self.cover_revision) and self.expires > time.monotonic():
+            return self.cover_source, None
+        last = self.last_yandex
+        if (not last or revision not in (last["revision"], last.get("cover_revision")) or
+                not getattr(self.providers["yandex"], "session", None)):
+            return None
+        if "cover_source" not in last:
+            return None, last["track_id"]
+        return (last["cover_source"], None) if last["cover_source"] else None
 
     def device_cover(self, revision):
         with self.cover_lock:
             with self.lock:
-                if not self._active_cover(revision):
+                target = self._cover_target(revision)
+            if target is None:
+                return None
+            source, legacy_track = target
+            if legacy_track is not None:
+                try:
+                    metadata = self.providers["yandex"].playback_metadata(legacy_track)
+                    source = cover_url(metadata.get("cover_url"))
+                except MusicError as error:
+                    if error.status != 404:
+                        raise MusicError(503, "cover_unavailable") from None
+                with self.lock:
+                    if self._cover_target(revision) != target:
+                        return None
+                    self._save_last_yandex(dict(self.last_yandex, cover_source=source,
+                                                cover_revision=revision if source else None))
+                    target = self._cover_target(revision)
+                if target is None:
                     return None
-                if self.cover_cache is not None:
-                    return self.cover_cache
-                source = self.cover_source
+            with self.lock:
+                cached = self.cover_cache
+                if cached is not None and cached[0] == source and self._cover_target(revision) == target:
+                    return cached[1]
             cover = fetch_cover(source)
             with self.lock:
-                if not self._active_cover(revision):
+                if self._cover_target(revision) != target:
                     return None
-                # Пустой результат действует до смены номера обложки.
-                self.cover_cache = cover or b""
-                return self.cover_cache
+                if cover:
+                    self.cover_cache = source, cover
+                    return cover
+            raise MusicError(503, "cover_unavailable")
 
     def relay_source(self, code, client):
         with self.lock:
@@ -446,6 +544,7 @@ class MusicPortal(BoundedHttpServer):
             if provider == "yandex":
                 self.yandex_generation += 1
                 self.resolve_tickets.clear()
+                self._save_last_yandex(None)
             self._clear_selection(provider)
 
 
@@ -708,7 +807,8 @@ def main():
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(args.cert, args.key)
     with MusicPortal((args.bind, args.port), provider, os.environ["PETBOX_MUSIC_OWNER_TOKEN"],
-                     os.environ["PETBOX_MUSIC_DEVICE_TOKEN"], vk, relay) as server:
+                     os.environ["PETBOX_MUSIC_DEVICE_TOKEN"], vk, relay,
+                     args.session.with_name(args.session.name + ".last-track")) as server:
         # Рукопожатие TLS обслуживает обычный клиентский слот.
         server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
         server.serve_forever()

@@ -86,7 +86,7 @@ static void UpdateLaughRelease(App_t *app, int64_t now)
 void App_Init(App_t *app)
 {
     SettingsBrowser_Init();
-    app->duration_min = 5;
+    app->duration_seconds = 300;
     App_TimerReset(app);
     Pomodoro_Init(&app->pomodoro);
     app->sensors.battery_mv = -1;
@@ -267,9 +267,15 @@ static void SyncClock(App_t *app, int64_t now)
 /* Остановленный таймер принимает длительность от минуты до трех часов */
 void App_Duration(App_t *app, int minutes)
 {
-    if (app->running || minutes < 1 || minutes > 180)
+    if (minutes >= 1 && minutes <= 180)
+        App_DurationSeconds(app, (unsigned)minutes * 60u);
+}
+
+void App_DurationSeconds(App_t *app, unsigned seconds)
+{
+    if (app->running || !seconds || seconds > 10800u)
         return;
-    app->duration_min = minutes;
+    app->duration_seconds = seconds;
     App_TimerReset(app);
 }
 
@@ -278,7 +284,7 @@ void App_TimerReset(App_t *app)
 {
     app->running = false;
     app->finished = false;
-    app->left_ms = app->duration_min * 60000LL;
+    app->left_ms = app->duration_seconds * 1000LL;
 }
 
 /* Срок обрабатывается одинаково в фоновом цикле и при нажатии паузы */
@@ -335,14 +341,17 @@ void App_PomodoroToggle(App_t *app)
 static bool SaveSchedule(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t date,
     uint32_t *write_serial)
 {
-    if (slot >= ALARM_COUNT || !Alarm_Valid(config) ||
+    if (slot >= (reminder ? REMINDER_COUNT : ALARM_COUNT) || !Alarm_Valid(config) ||
         (date && (!config.enabled || config.days || !Alarm_DateValid(date))))
         return false;
     AlarmConfig_t *slots = reminder ? app->settings.reminders : app->settings.alarms;
     uint32_t *dates = reminder ? app->settings.reminder_dates : app->settings.alarm_dates;
     AlarmState_t *state = reminder ? &app->reminders : &app->alarms;
     uint32_t written = 0;
-    if (memcmp(&slots[slot], &config, sizeof(config)) != 0 || dates[slot] != date) {
+    bool added = !reminder && !(app->settings.alarm_slots & (1u << slot));
+    if (added || memcmp(&slots[slot], &config, sizeof(config)) != 0 || dates[slot] != date) {
+        if (!reminder)
+            app->settings.alarm_slots |= 1u << slot;
         if (slots[slot].hour != config.hour || slots[slot].minute != config.minute || dates[slot] != date)
             state->last_day[slot] = 0;
         slots[slot] = config;
@@ -357,13 +366,27 @@ static bool SaveSchedule(App_t *app, bool reminder, unsigned slot, AlarmConfig_t
 
 bool App_ScheduleSave(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t *write_serial)
 {
-    if (slot >= ALARM_COUNT)
+    if (slot >= (reminder ? REMINDER_COUNT : ALARM_COUNT))
         return false;
     const AlarmConfig_t *previous = &(reminder ? app->settings.reminders : app->settings.alarms)[slot];
     const uint32_t *dates = reminder ? app->settings.reminder_dates : app->settings.alarm_dates;
     uint32_t date = config.enabled && !config.days && config.hour == previous->hour &&
         config.minute == previous->minute ? dates[slot] : 0;
     return SaveSchedule(app, reminder, slot, config, date, write_serial);
+}
+
+bool App_AlarmDelete(App_t *app, unsigned slot)
+{
+    if (slot >= ALARM_COUNT || !(app->settings.alarm_slots & (1u << slot)))
+        return false;
+    app->settings.alarm_slots &= ~(1u << slot);
+    app->settings.alarms[slot] = (AlarmConfig_t){ .hour = 7, .volume = 65 };
+    app->settings.alarm_dates[slot] = 0;
+    app->alarms.last_day[slot] = 0;
+    app->alarms.snooze_ms[slot] = 0;
+    app->alarms.ringing &= ~(1u << slot);
+    Services_Save(&app->settings);
+    return true;
 }
 
 void App_AlarmAcknowledge(App_t *app, bool snooze)
@@ -373,21 +396,21 @@ void App_AlarmAcknowledge(App_t *app, bool snooze)
 }
 
 /* Одновременные сигналы используют наибольшую громкость */
-static unsigned ScheduleVolume(const AlarmConfig_t slots[ALARM_COUNT], uint8_t mask)
+static unsigned ScheduleVolume(const AlarmConfig_t *slots, unsigned count, uint32_t mask)
 {
     unsigned volume = 0;
-    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot)
+    for (unsigned slot = 0; slot < count; ++slot)
         if ((mask & (1u << slot)) && slots[slot].volume > volume)
             volume = slots[slot].volume;
     return volume;
 }
 
 /* Пустая маска дней означает один сигнал с последующим отключением */
-static bool DisableOnce(AlarmConfig_t slots[ALARM_COUNT], uint32_t dates[ALARM_COUNT],
-    const struct tm *now, uint8_t due)
+static bool DisableOnce(AlarmConfig_t *slots, uint32_t *dates, unsigned count,
+    const struct tm *now, uint32_t due)
 {
     bool changed = false;
-    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
+    for (unsigned slot = 0; slot < count; ++slot) {
         if (slots[slot].enabled && !slots[slot].days &&
             ((due & (1u << slot)) || Alarm_Expired(slots[slot], dates[slot], now))) {
             slots[slot].enabled = 0;
@@ -402,23 +425,23 @@ static bool DisableOnce(AlarmConfig_t slots[ALARM_COUNT], uint32_t dates[ALARM_C
 static void UpdateAlarms(App_t *app, int64_t now)
 {
     const struct tm *date = app->sensors.clock_valid ? &app->sensors.date : NULL;
-    uint8_t due = Alarm_Update(&app->alarms, app->settings.alarms, app->settings.alarm_dates, date, now);
-    uint8_t reminders = Alarm_Update(&app->reminders, app->settings.reminders, app->settings.reminder_dates, date, now);
-    bool changed = DisableOnce(app->settings.alarms, app->settings.alarm_dates, date, due);
-    changed |= DisableOnce(app->settings.reminders, app->settings.reminder_dates, date, reminders);
+    uint32_t due = Alarm_Update(&app->alarms, app->settings.alarms, app->settings.alarm_dates, ALARM_COUNT, date, now);
+    uint32_t reminders = Alarm_Update(&app->reminders, app->settings.reminders, app->settings.reminder_dates, REMINDER_COUNT, date, now);
+    bool changed = DisableOnce(app->settings.alarms, app->settings.alarm_dates, ALARM_COUNT, date, due);
+    changed |= DisableOnce(app->settings.reminders, app->settings.reminder_dates, REMINDER_COUNT, date, reminders);
     if (changed)
         Services_Save(&app->settings);
     if (due) {
         app->pet.tracking = false;
         Pet_React(&app->pet, PET_SURPRISED, now, true);
     }
-    Audio_Alarm(ScheduleVolume(app->settings.alarms, app->alarms.ringing));
+    Audio_Alarm(ScheduleVolume(app->settings.alarms, ALARM_COUNT, app->alarms.ringing));
     if (reminders) {
         Alarm_Acknowledge(&app->reminders, now, false);
         app->reminder_notice = reminders;
         app->reminder_until_ms = now + 3000;
         if (!app->settings.dnd)
-            Audio_Command(AUDIO_NOTICE, ScheduleVolume(app->settings.reminders, reminders));
+            Audio_Command(AUDIO_NOTICE, ScheduleVolume(app->settings.reminders, REMINDER_COUNT, reminders));
     }
 }
 
@@ -451,10 +474,9 @@ bool App_SelectTrack(const App_t *app, unsigned number)
         Audio_Command(AUDIO_TRACK_SELECT, number);
 }
 
-void App_SeekMusic(const App_t *app, int seconds)
+bool App_SeekMusic(const App_t *app, int seconds)
 {
-    if (app->audio.music_seekable)
-        Audio_Command(AUDIO_MUSIC_SEEK, seconds);
+    return app->audio.music_seekable && Audio_Command(AUDIO_MUSIC_SEEK, seconds);
 }
 
 SpeechStatus_t App_SpeechStatus(const App_t *app)
@@ -744,16 +766,17 @@ static SpeechStatus_t VoiceSchedule(App_t *app, VoiceCommand_t command, int valu
     if (!date || (passed && !tomorrow))
         return SPEECH_STATUS_BUSY;
 
-    unsigned free_slot = ALARM_COUNT;
-    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
+    unsigned count = reminder ? REMINDER_COUNT : ALARM_COUNT;
+    unsigned free_slot = count;
+    for (unsigned slot = 0; slot < count; ++slot) {
         const AlarmConfig_t *config = &slots[slot];
         if (config->enabled && dates[slot] == date && config->hour * 60 + config->minute == value)
             return SPEECH_STATUS_APPLIED;
-        if (!config->enabled && !state->snooze_ms[slot] && !(state->ringing & (1u << slot)) &&
-            free_slot == ALARM_COUNT)
+        bool free = reminder ? !config->enabled : !(app->settings.alarm_slots & (1u << slot));
+        if (free && !state->snooze_ms[slot] && !(state->ringing & (1u << slot)) && free_slot == count)
             free_slot = slot;
     }
-    if (free_slot == ALARM_COUNT)
+    if (free_slot == count)
         return SPEECH_STATUS_BUSY;
 
     AlarmConfig_t config = {
@@ -850,12 +873,8 @@ static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command, int 
         return SPEECH_STATUS_APPLIED;
     case VOICE_COMMAND_POMODORO_START:
     case VOICE_COMMAND_POMODORO_PAUSE:
-        if ((app->pomodoro.state == POMODORO_RUNNING) != (command == VOICE_COMMAND_POMODORO_START))
-            App_PomodoroToggle(app);
-        return SPEECH_STATUS_APPLIED;
     case VOICE_COMMAND_POMODORO_RESET:
-        Pomodoro_Reset(&app->pomodoro);
-        return SPEECH_STATUS_APPLIED;
+        return SPEECH_STATUS_UNKNOWN;
     case VOICE_COMMAND_ALARM_TODAY:
     case VOICE_COMMAND_ALARM_TOMORROW:
     case VOICE_COMMAND_ALARM_NEXT:

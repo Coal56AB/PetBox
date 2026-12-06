@@ -9,10 +9,10 @@ idf_component_register(
          "audio/audio.c" "audio/acoustics.c" "audio/music_beat.c" "audio/codec.c" "audio/wav.c" "audio/pet_voice.c"
          "audio/recordings.c" "audio/recordings_screen.c"
          "audio/speech_segment.c" "audio/speech_screen.c"
-         "audio/mp3_source.c" "audio/mp3_index.c" "audio/id3.c" "audio/wav_source.c" "audio/src16.c" "audio/tracks_screen.c"
+         "audio/mp3_source.c" "audio/mp3_index.c" "audio/id3.c" "audio/wav_source.c" "audio/src16.c" "audio/tracks_screen.c" "audio/player_backdrop.c"
          "audio/radio_playback.c"
          "audio/message_storage.c" "audio/message_outbox.c"
-         "ui/ui.c" "ui/widgets.c" "ui/palette_picker.c" "ui/clock_face.c" "ui/utility_art.c" "ui/message_history.c" "ui/welcome_screen.c" "diagnostics/performance.c"
+         "ui/ui.c" "ui/carousel_digits.c" "ui/widgets.c" "ui/value_wheel.c" "ui/palette_picker.c" "ui/clock_face.c" "ui/utility_art.c" "ui/message_history.c" "ui/welcome_screen.c" "diagnostics/performance.c"
          "network/network.c" "network/network_clock.c" "network/network_screen.c" "network/network_https.c" "network/setup_portal.c" "network/service_profile.c"
          "network/setup_captive_dns.c"
          "network/usb_setup.c" "network/usb_setup_descriptors.c"
@@ -21,7 +21,7 @@ idf_component_register(
          "network/message_transport.c" "network/message_wire.c" "network/message_service.c"
          "network/remote_settings.c"
          "network/ota_https.c" "network/ota_image.c" "network/ota_update.c"
-         "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c"
+         "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c" "display/ui_font.c"
          "diagnostics/audio_probe.c" "diagnostics/ota_boot.c"
          "audio/wake_word.c" "audio/speech_interrupt.c"
     INCLUDE_DIRS "."
@@ -39,5 +39,5 @@ if(PETBOX_GIFT)
 endif()
 
 idf_component_get_property(petbox_lvgl lvgl__lvgl COMPONENT_LIB)
-target_compile_definitions(${petbox_lvgl} PRIVATE LV_FONT_MONTSERRAT_48=1 LV_MEM_POOL_ALLOC=Display_LvglPool
+target_compile_definitions(${petbox_lvgl} PRIVATE LV_FONT_MONTSERRAT_20=1 LV_FONT_MONTSERRAT_38=1 LV_FONT_MONTSERRAT_48=1 LV_MEM_POOL_ALLOC=Display_LvglPool
     "LV_MEM_POOL_INCLUDE=\"${CMAKE_CURRENT_LIST_DIR}/display/lvgl_pool.h\"")

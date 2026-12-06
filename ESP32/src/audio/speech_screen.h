@@ -14,4 +14,4 @@ bool SpeechScreen_AnswerAt(int x, int y);
 /* Показывает кольцо, ответ и доступные действия сессии. */
 void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
     bool replying, const char *answer, SpeechMessageKind_t kind, bool conversation,
-    unsigned microphone_level, unsigned playback_level);
+    unsigned microphone_level, unsigned playback_level, bool personal, unsigned duration_ms);

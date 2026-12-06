@@ -16,6 +16,14 @@ void MessageHistory_Enter(void);
 void MessageHistory_Storage(bool checked, bool available);
 /* Закрывает подтверждение и игнорирует запоздалые снимки. */
 void MessageHistory_Leave(void);
+/* Закрывает вложенный диалог, если он открыт. */
+bool MessageHistory_Back(void);
+/* Действия над открытой голосовой записью остаются у координатора. */
+void MessageHistory_VoiceActions(void (*stop)(void), void (*reply)(void));
+/* ID удерживается до закрытия открытой записи. */
+const char *MessageHistory_VoiceId(void);
+/* Кадр показывает только состояние выбранной записи. */
+void MessageHistory_Playback(bool playing, unsigned elapsed_ms, bool reply_available);
 /* Повторно читает показанную страницу после изменения архива. */
 void MessageHistory_Refresh(void);
 /* Передает результат чтения в порядке от новых к старым. */

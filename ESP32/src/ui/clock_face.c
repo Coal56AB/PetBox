@@ -14,11 +14,11 @@ LV_FONT_DECLARE(petbox_font);
 
 enum { CENTER = 180, RIM = 168, WEATHER_Y = 214,
     WEATHER_ICON_WIDTH = 36, WEATHER_ICON_HEIGHT = 35, WEATHER_ICON_SCALE = 43, WEATHER_GAP = 3,
-    COMPACT_WEATHER_Y = 237, COMPACT_ICON_WIDTH = 60, COMPACT_ICON_HEIGHT = 57, COMPACT_ICON_SCALE = 70,
-    COMPACT_TIME_Y = 160, COMPACT_TIME_WEATHER_Y = 149, COMPACT_DIGIT_SCALE = 125,
+    COMPACT_WEATHER_Y = 207, COMPACT_ICON_WIDTH = 60, COMPACT_ICON_HEIGHT = 57, COMPACT_ICON_SCALE = 70,
+    COMPACT_TIME_Y = 145, COMPACT_TIME_WEATHER_Y = 136, COMPACT_DIGIT_SCALE = 125,
     DETAIL_TEXT_SCALE = 170, COMPACT_TEXT_SCALE = 175, FOCUS_TEXT_SCALE = 40,
-    FOCUS_ICON_WIDTH = 164, FOCUS_ICON_HEIGHT = 115, FOCUS_ICON_Y = 61, FOCUS_ICON_SCALE = 150,
-    FOCUS_TEMP_WIDTH = 260, FOCUS_TEMP_Y = 174, FOCUS_TIME_Y = 261 };
+    FOCUS_ICON_WIDTH = 100, FOCUS_ICON_HEIGHT = 100, FOCUS_ICON_Y = 100, FOCUS_ICON_SCALE = 135,
+    FOCUS_TEMP_WIDTH = 140, FOCUS_TEMP_Y = 123, FOCUS_TIME_Y = 59, FOCUS_ICON_X = 121, FOCUS_TEMP_X = 218 };
 enum { SLIDE_HALF_MS = 210, SLIDE_SHIFT_PX = 12 };
 static int shown_minute = -1, shown_second = -1;
 static lv_obj_t *sleep_backdrop; // Фон часов поверх лица
@@ -283,16 +283,15 @@ static void DrawMorph(lv_draw_ctx_t *ctx, const lv_area_t *box)
     int tenths = morph_tenths;
     unsigned magnitude = tenths < 0 ? -tenths : tenths;
     snprintf(small, sizeof(small), "%d\xc2\xb0", (tenths + (tenths < 0 ? -5 : 5)) / 10);
-    snprintf(detailed, sizeof(detailed), "%s%u,%u \xc2\xb0" "C", tenths < 0 ? "-" : "",
-        magnitude / 10, magnitude % 10);
+    snprintf(detailed, sizeof(detailed), "%s%u\xc2\xb0", tenths < 0 ? "-" : "", (magnitude + 5) / 10);
     int text_width = lv_txt_get_width(small, strlen(small), &weather_numbers, 0, LV_TEXT_FLAG_NONE);
     int small_x = x - (WEATHER_GAP + text_width) / 2;
-    int icon_x = focus ? x : small_x;
+    int icon_x = focus ? box->x1 + FOCUS_ICON_X : small_x;
     int icon_y = box->y1 + (focus ? FOCUS_ICON_Y + 51 : center_y + 24 * phase / 500);
     int scale = Scaled(focus ? FOCUS_ICON_SCALE : small_scale, fraction);
     if (scale >= 10)
         WeatherScreen_DrawIcon(ctx, (lv_point_t){icon_x, icon_y}, shown_weather_code, scale);
-    int caption_x = focus ? icon_x : icon_x + Scaled((width + text_width) / 2 + WEATHER_GAP, fraction);
+    int caption_x = focus ? box->x1 + FOCUS_TEMP_X : icon_x + Scaled((width + text_width) / 2 + WEATHER_GAP, fraction);
     int caption_y = focus ? icon_y + Scaled(FOCUS_TEMP_Y + 26 - (FOCUS_ICON_Y + 51), fraction) : icon_y;
     DrawText(ctx, caption_x, caption_y, focus ? &lv_font_montserrat_48 : &weather_numbers,
         focus ? detailed : small, fraction, UI_TONE_TEXT);
@@ -392,11 +391,10 @@ static void UpdateWeather(const WeatherStatus_t *status, bool focus, bool compac
         shown_temperature = displayed;
         if (focus) {
             unsigned magnitude = tenths < 0 ? -tenths : tenths;
-            Ui_Text(&weather_temperature, "%s%u,%u \xc2\xb0" "C", tenths < 0 ? "-" : "",
-                magnitude / 10, magnitude % 10);
-            lv_obj_set_x(weather_icon, CENTER - FOCUS_ICON_WIDTH / 2);
+            Ui_Text(&weather_temperature, "%s%u\xc2\xb0", tenths < 0 ? "-" : "", (magnitude + 5) / 10);
+            lv_obj_set_x(weather_icon, FOCUS_ICON_X - FOCUS_ICON_WIDTH / 2);
             lv_obj_set_width(weather_temperature.object, FOCUS_TEMP_WIDTH);
-            lv_obj_set_x(weather_temperature.object, CENTER - FOCUS_TEMP_WIDTH / 2);
+            lv_obj_set_x(weather_temperature.object, FOCUS_TEMP_X - FOCUS_TEMP_WIDTH / 2);
         }
         else {
             Ui_Text(&weather_temperature, "%d\xc2\xb0", displayed);

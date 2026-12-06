@@ -16,6 +16,11 @@ static void Behaviour(void)
     assert(pet.mood == PET_WAKE);
     Pet_Update(&pet, 62010, 1, false, true);
     assert(pet.mood == PET_DANCE);
+
+    Pet_t awake = {0};
+    Pet_React(&awake, PET_IDLE, 100, true);
+    Pet_Update(&awake, 60 * 60000, 0, true, false);
+    assert(awake.mood == PET_IDLE);
 }
 
 /* Интервалы и направления меняются днем, ночью взгляд сдержаннее */

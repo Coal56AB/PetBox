@@ -219,7 +219,6 @@ static VoicePlanStep_t PlanStep(const char *text, bool music_only)
         [VOICE_VIEW_PLAYER] = "OPEN PLAYER",
         [VOICE_VIEW_MESSAGES] = "OPEN MESSAGES",
         [VOICE_VIEW_SETTINGS] = "OPEN SETTINGS",
-        [VOICE_VIEW_GAMES] = "OPEN GAMES",
         [VOICE_VIEW_WEATHER] = "OPEN WEATHER"
     };
     if (!music_only) {

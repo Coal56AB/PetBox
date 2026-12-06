@@ -1,6 +1,5 @@
 #include "network_screen.h"
 
-#include <stdio.h>
 #include <string.h>
 
 #include "network.h"
@@ -34,9 +33,9 @@ static lv_obj_t *pair_button, *pair_back, *pair_retry;
 static Label_t pair_text;
 static bool pair_visible;
 static lv_obj_t *portal_address, *portal_qr_frame, *portal_qr, *portal_show_address;
-static Label_t setup_status, ssid_label, key_label, portal_label;
-static char qr_host[NETWORK_SETUP_HOST_BYTES]; // Последний IP-адрес QR по позиции байта
-static bool qr_selected;
+static Label_t setup_status, ssid_label, key_label, portal_label, portal_manual_label;
+static char qr_payload[NETWORK_SETUP_QR_BYTES]; // Последнее содержимое QR по позиции байта
+static bool setup_manual; // Пользователь переключился с QR на текст
 static bool setup_requested, setup_started, setup_closing, cancel_pending;
 static bool animation_enabled = true;
 static ConnectionLight_t wifi_light, setup_light;
@@ -200,8 +199,8 @@ void NetworkScreen_StyleLink(lv_obj_t *label, ConnectionLink_t link)
 /* Стертые строки LVGL остаются пустыми при повторном входе. */
 static void ClearSetup(void)
 {
-    qr_selected = false;
-    qr_host[0] = '\0';
+    setup_manual = false;
+    memset(qr_payload, 0, sizeof(qr_payload));
     if (portal_qr) {
         lv_qrcode_delete(portal_qr);
         portal_qr = NULL;
@@ -217,15 +216,15 @@ static void ClearSetup(void)
     memset(portal_label.text, 0, sizeof(portal_label.text));
 }
 
-/* Код следует за IP-адресом текущего сеанса и не зависит от разрешения имени. */
-static bool UpdatePortalQr(const char *host)
+/* Код следует за этапом и данными текущего сеанса. */
+static bool UpdatePortalQr(const NetworkSetupInfo_t *info)
 {
-    if (portal_qr && !strcmp(qr_host, host))
-        return true;
-    char url[sizeof("http://") - 1 + NETWORK_SETUP_HOST_BYTES]; // URL с завершающим нулем, байты
-    int bytes = snprintf(url, sizeof(url), "http://%s", host);
-    if (!host[0] || bytes <= 0 || (size_t)bytes >= sizeof(url))
+    char payload[NETWORK_SETUP_QR_BYTES]; // Строка подключения или адрес по позиции байта
+    int bytes = Network_SetupQr(info, "", payload, sizeof(payload));
+    if (!bytes)
         return false;
+    if (portal_qr && !strcmp(qr_payload, payload))
+        return true;
     if (!portal_qr) {
         portal_qr = lv_qrcode_create(portal_qr_frame, SETUP_QR_SIZE, lv_color_black(), lv_color_white());
         if (!portal_qr)
@@ -233,20 +232,20 @@ static bool UpdatePortalQr(const char *host)
         lv_obj_clear_flag(portal_qr, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_center(portal_qr);
     }
-    qr_host[0] = '\0';
-    if (!lv_canvas_get_img(portal_qr)->data || lv_qrcode_update(portal_qr, url, (uint32_t)bytes) != LV_RES_OK) {
+    memset(qr_payload, 0, sizeof(qr_payload));
+    if (!lv_canvas_get_img(portal_qr)->data || lv_qrcode_update(portal_qr, payload, (uint32_t)bytes) != LV_RES_OK) {
         lv_qrcode_delete(portal_qr);
         portal_qr = NULL;
         return false;
     }
-    strcpy(qr_host, host);
+    memcpy(qr_payload, payload, (size_t)bytes + 1);
     return true;
 }
 
 static void ClickPortal(lv_event_t *event)
 {
     (void)event;
-    qr_selected = !qr_selected;
+    setup_manual = !setup_manual;
     NetworkSetupScreen_Refresh();
 }
 
@@ -420,7 +419,8 @@ void NetworkSetupScreen_Build(lv_obj_t *screen)
     lv_obj_clear_flag(portal_qr_frame, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(portal_qr_frame, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(portal_qr_frame, ClickPortal, LV_EVENT_CLICKED, NULL);
-    portal_show_address = lv_obj_get_parent(Ui_Button(screen, 180, 273, 188, "Показать адрес"));
+    portal_manual_label.object = Ui_Button(screen, 180, 273, 188, "");
+    portal_show_address = lv_obj_get_parent(portal_manual_label.object);
     lv_obj_set_height(portal_show_address, 30);
     lv_obj_set_y(portal_show_address, 258);
     lv_obj_add_event_cb(portal_show_address, ClickPortal, LV_EVENT_CLICKED, NULL);
@@ -475,25 +475,29 @@ void NetworkSetupScreen_Refresh(void)
 
         NetworkSetupInfo_t info;
         if (status.setup_active && !setup_closing && Network_SetupInfo(&info)) {
+            bool wifi = !info.usb && !info.phone_connected;
+            if (!setup_manual && !UpdatePortalQr(&info))
+                setup_manual = true;
             lv_obj_set_y(setup_status.object, 66 - 13);
-            Ui_Text(&setup_status, info.usb ? "USB" : "Wi-Fi");
-            if (info.named)
-                Ui_Text(&portal_label, "%s\n%s", NETWORK_SETUP_NAME, info.host);
-            else
-                Ui_Text(&portal_label, "%s", info.host);
-            if (qr_selected && !UpdatePortalQr(info.host))
-                qr_selected = false;
-            Ui_Text(&ssid_label, "%s", info.usb || qr_selected ? "" : info.ssid);
-            if (info.usb || qr_selected)
+            Ui_Text(&setup_status, "%s", wifi ? "Подключитесь к Wi-Fi" : "Откройте настройки");
+            if (!setup_manual) {
+                Ui_Text(&ssid_label, "");
                 Ui_Text(&key_label, "");
-            else
-                Ui_Text(&key_label, "Ключ %s", info.key);
-            if (qr_selected) {
+                Ui_Text(&portal_manual_label, "%s", wifi ? "Сеть и пароль" : "Показать адрес");
                 lv_obj_add_flag(portal_address, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_clear_flag(portal_qr_frame, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_clear_flag(portal_show_address, LV_OBJ_FLAG_HIDDEN);
-            }
-            else {
+            } else {
+                Ui_Text(&ssid_label, "%s", wifi ? info.ssid : "");
+                Ui_Text(&key_label, wifi ? "Пароль %s" : "", info.key);
+                lv_obj_set_height(portal_address, wifi ? 40 : 90);
+                lv_obj_set_y(portal_address, wifi ? 181 : 161);
+                if (wifi)
+                    Ui_Text(&portal_label, "");
+                else if (info.named)
+                    Ui_Text(&portal_label, "%s\n%s", NETWORK_SETUP_NAME, info.host);
+                else
+                    Ui_Text(&portal_label, "%s", info.host);
                 lv_obj_clear_flag(portal_address, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_add_flag(portal_qr_frame, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_add_flag(portal_show_address, LV_OBJ_FLAG_HIDDEN);

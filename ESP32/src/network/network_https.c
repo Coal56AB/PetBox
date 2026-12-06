@@ -430,8 +430,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
     }
 
     int64_t header_deadline = deadline;
-    bool wait = payload && payload->response_wait_ms;
-    if (wait) {
+    bool wait = !payload || payload->response_wait_ms;
+    if (payload && payload->response_wait_ms) {
         int64_t response_deadline = Now() + payload->response_wait_ms;
         if (response_deadline < header_deadline)
             header_deadline = response_deadline;

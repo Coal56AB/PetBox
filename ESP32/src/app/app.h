@@ -50,7 +50,7 @@ typedef struct {
     int64_t tap_laugh_until_ms; // Монотонный срок смеха от серии касаний, мс
     bool laugh_releasing;      // Смех еще ждет первого блока затухания
     bool startle_look_pending; // Испуг ожидает первую достоверную сторону звука
-    unsigned duration_min;     // Заданная длительность таймера, мин
+    unsigned duration_seconds; // Заданная длительность таймера, с
     int64_t left_ms;           // Остаток таймера, мс
     int64_t deadline_ms;       // Монотонный срок окончания, мс
     bool running;              // Таймер отсчитывает время
@@ -88,6 +88,7 @@ bool App_SetPetName(App_t *app, const char *name, uint32_t *write_serial);
 void App_SetNightSchedule(App_t *app, unsigned start, unsigned end);
 /* Меняет длительность остановленного таймера */
 void App_Duration(App_t *app, int minutes);
+void App_DurationSeconds(App_t *app, unsigned seconds);
 /* Переключает запуск и паузу */
 void App_TimerToggle(App_t *app);
 /* Возвращает таймер к выбранной длительности */
@@ -100,7 +101,8 @@ bool App_ClockCityOffset(int *seconds);
 void App_PomodoroToggle(App_t *app);
 /* Сохраняет расписание и при необходимости возвращает номер записи, 0 без изменений. */
 bool App_ScheduleSave(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t *write_serial);
-/* Останавливает активные будильники или переносит их на пять минут */
+/* Останавливает активные будильники или переносит их на десять минут */
+bool App_AlarmDelete(App_t *app, unsigned slot);
 void App_AlarmAcknowledge(App_t *app, bool snooze);
 /* Реагирует на контакт и выбирает звуковое сопровождение */
 void App_Contact(App_t *app, PetMood_t mood, Sound_t sound);
@@ -114,7 +116,7 @@ void App_Audio(App_t *app, AudioCommand_t command);
 void App_RememberMusicOrigin(App_t *app, MusicOrigin_t origin);
 void App_SelectMusicOrigin(App_t *app, MusicOrigin_t origin);
 bool App_SelectTrack(const App_t *app, unsigned number);
-void App_SeekMusic(const App_t *app, int seconds);
+bool App_SeekMusic(const App_t *app, int seconds);
 /* Явные действия на экране ручного голосового ввода. */
 void App_ToggleSpeech(App_t *app);
 bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button);

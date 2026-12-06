@@ -12,7 +12,7 @@
 #include "freertos/task.h"
 #include "nvs.h"
 
-enum { CACHE_VERSION = 2, COUNTRY_MARKER = 0xc3, REFRESH_MS = 30 * 60000, RETRY_MS = 2 * 60000 };
+enum { CACHE_VERSION = 3, CACHE_PREVIOUS = 2, COUNTRY_MARKER = 0xc3, REFRESH_MS = 30 * 60000, RETRY_MS = 2 * 60000 };
 
 typedef struct {
     uint32_t version;          // Версия сохраненного прогноза
@@ -65,7 +65,8 @@ static void Load(void)
     nvs_close(handle);
     WeatherCache_t cache = data.cache;
     bool legacy = size == sizeof(cache) && cache.version == 1;
-    bool named = size == sizeof(data) && cache.version == CACHE_VERSION && memchr(data.place, '\0', sizeof(data.place));
+    bool named = size == sizeof(data) && (cache.version == CACHE_VERSION || cache.version == CACHE_PREVIOUS) &&
+        memchr(data.place, '\0', sizeof(data.place));
     if (read != ESP_OK || (!legacy && !named) ||
         !WeatherData_ValidLocation(cache.latitude_cdeg, cache.longitude_cdeg))
         return;
@@ -73,6 +74,8 @@ static void Load(void)
     status.longitude_cdeg = cache.longitude_cdeg;
     status.received_utc = cache.received_utc;
     status.forecast = cache.forecast;
+    if (cache.version != CACHE_VERSION)
+        status.forecast.apparent_valid = false;
     status.configured = true;
     status.available = cache.received_utc > 0;
     if (named)

@@ -26,9 +26,8 @@ static unsigned speech_output; // Уровень отданного в I2S PCM, 
 typedef enum { MESSAGE_OPEN, MESSAGE_REPEAT, MESSAGE_STOP, MESSAGE_REPLY, MESSAGE_CONTROL_COUNT } MessageControl_t;
 static lv_obj_t *message_controls[MESSAGE_CONTROL_COUNT]; // Кнопки по назначению действия
 static void (*message_actions[MESSAGE_CONTROL_COUNT])(void); // Обработчики по назначению действия
-static Label_t message_count; // Счетчик непрослушанных сообщений
+static lv_obj_t *message_unread; // Метка непрослушанного над конвертом
 static Label_t message_error; // Сообщение об ошибке локального воспроизведения
-static bool message_wish; // Значок следующего сообщения показывает сердце
 
 void Face_Speech(bool active, bool talking, bool wish, unsigned level)
 {
@@ -45,7 +44,7 @@ void Face_Speech(bool active, bool talking, bool wish, unsigned level)
     speech_output = next_output;
 }
 static Label_t face_charge;
-static lv_obj_t *menu_hints[2]; // Левая подсказка утилит и правая подсказка игр
+static lv_obj_t *menu_hints[2]; // Часы слева, сообщения справа
 static lv_opa_t hint_opacity;
 static int hint_inset;
 enum { CHARGE_TOP_PX = 10, HINT_LIFETIME_MS = 3000, HINT_ENTER_MS = 240, HINT_FADE_MS = 2200,
@@ -364,45 +363,31 @@ static void StyleFace(PetMood_t mood)
 #endif
 }
 
-static void HintShape(lv_draw_ctx_t *context, lv_area_t box, int radius, lv_color_t color)
+static void DrawEnvelope(lv_draw_ctx_t *context, int x, int y, lv_color_t color)
 {
-    lv_draw_rect_dsc_t fill;
-    lv_draw_rect_dsc_init(&fill);
-    fill.bg_color = color;
-    fill.bg_opa = LV_OPA_COVER;
-    fill.radius = radius;
-    lv_draw_rect(context, &fill, &box);
-}
-
-/* Сердце использует тот же контур, что и глаза пожелания. */
-static void DrawMessageIcon(lv_event_t *event)
-{
-    lv_area_t box;
-    lv_obj_get_coords(lv_event_get_target(event), &box);
-    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
-    lv_color_t color = Ui_ThemeTone(UI_TONE_TEXT);
-    int x = box.x1 + 8, y = box.y1 + 12;
-    lv_area_t icon = {x, y, x + 17, y + 15};
-    if (message_wish) {
-        FaceCurve_Draw(context, &icon, heart, sizeof(heart) / sizeof(*heart), color, 1, true, false);
-        return;
-    }
-
+    lv_area_t icon = {x, y, x + 22, y + 14};
     lv_draw_rect_dsc_t frame;
     lv_draw_rect_dsc_init(&frame);
     frame.bg_opa = LV_OPA_TRANSP;
     frame.border_color = color;
-    frame.border_width = 1;
+    frame.border_width = 2;
     frame.border_opa = LV_OPA_COVER;
-    frame.radius = 3;
+    frame.radius = 2;
     lv_draw_rect(context, &frame, &icon);
     lv_draw_line_dsc_t seam;
     lv_draw_line_dsc_init(&seam);
     seam.color = color;
-    seam.width = 1;
-    lv_point_t points[] = {{x + 2, y + 3}, {x + 8, y + 8}, {x + 15, y + 3}}; // Левый угол, центр, правый угол
+    seam.width = 2;
+    lv_point_t points[] = {{x + 1, y + 1}, {x + 11, y + 8}, {x + 21, y + 1}}; // Углы и середина клапана
     lv_draw_line(context, &seam, &points[0], &points[1]);
     lv_draw_line(context, &seam, &points[1], &points[2]);
+}
+
+static void DrawMessageIcon(lv_event_t *event)
+{
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    DrawEnvelope(lv_event_get_draw_ctx(event), box.x1 + 13, box.y1 + 17, Ui_ThemeTone(UI_TONE_TEXT));
 }
 
 static void MessageAction(lv_event_t *event)
@@ -418,10 +403,21 @@ void Face_MessageControls(void (*open)(void), void (*repeat)(void), void (*stop)
     message_actions[MESSAGE_REPEAT] = repeat;
     message_actions[MESSAGE_STOP] = stop;
     message_actions[MESSAGE_REPLY] = reply;
-    message_count.object = Ui_Button(face_root, 227, 54, 60, "");
-    lv_obj_set_x(message_count.object, 16);
-    message_controls[MESSAGE_OPEN] = lv_obj_get_parent(message_count.object);
-    lv_obj_add_event_cb(message_controls[MESSAGE_OPEN], DrawMessageIcon, LV_EVENT_DRAW_MAIN_END, NULL);
+    lv_obj_t *open_button = lv_obj_get_parent(Ui_Button(face_root, 180, 55, 48, ""));
+    lv_obj_set_size(open_button, 48, 48);
+    lv_obj_set_y(open_button, 31);
+    lv_obj_set_style_radius(open_button, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    message_controls[MESSAGE_OPEN] = open_button;
+    lv_obj_add_event_cb(open_button, DrawMessageIcon, LV_EVENT_DRAW_MAIN_END, NULL);
+
+    message_unread = lv_obj_create(open_button);
+    lv_obj_remove_style_all(message_unread);
+    lv_obj_clear_flag(message_unread, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(message_unread, 9, 9);
+    lv_obj_set_pos(message_unread, 35, 4);
+    lv_obj_set_style_radius(message_unread, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(message_unread, LV_OPA_COVER, LV_PART_MAIN);
+    Ui_ThemeStyle(message_unread, UI_TONE_ACCENT, LV_PART_MAIN);
     message_controls[MESSAGE_REPEAT] = lv_obj_get_parent(Ui_Button(face_root, 180, 315, 132, "Повторить"));
     message_controls[MESSAGE_STOP] = lv_obj_get_parent(Ui_Button(face_root, 180, 315, 112, "Стоп"));
     message_controls[MESSAGE_REPLY] = lv_obj_get_parent(Ui_Button(face_root, 238, 309, 106, "Ответить"));
@@ -443,7 +439,9 @@ void Face_Messages(bool visible, unsigned unread, bool wish, bool playing, bool 
 {
     if (!message_controls[MESSAGE_OPEN])
         return;
+    (void)wish;
     SetVisible(message_controls[MESSAGE_OPEN], visible && unread);
+    SetVisible(message_unread, visible && unread);
     SetVisible(message_controls[MESSAGE_REPEAT], visible && repeat && !playing);
     SetVisible(message_controls[MESSAGE_STOP], visible && playing);
     SetVisible(message_controls[MESSAGE_REPLY], visible && repeat && reply && !playing);
@@ -453,13 +451,7 @@ void Face_Messages(bool visible, unsigned unread, bool wish, bool playing, bool 
         lv_obj_set_width(message_controls[MESSAGE_REPEAT], reply ? 116 : 132);
     }
     SetVisible(message_error.object, visible && error && !playing);
-    if (visible && unread) {
-        Ui_Text(&message_count, "%u", unread);
-        if (wish != message_wish) {
-            message_wish = wish;
-            lv_obj_invalidate(message_controls[MESSAGE_OPEN]);
-        }
-    }
+
 }
 
 bool Face_MessageControlAt(int x, int y)
@@ -476,37 +468,23 @@ bool Face_MessageControlAt(int x, int y)
     return false;
 }
 
-static void HintGear(lv_draw_ctx_t *context, lv_point_t center, lv_color_t color)
+static void HintClock(lv_draw_ctx_t *context, lv_point_t center, lv_color_t color)
 {
-    int x = center.x, y = center.y;
-    for (int angle = 0; angle < 360; angle += 45) {
-        int tooth_x = x + lv_trigo_cos(angle) * 17 / LV_TRIGO_SIN_MAX;
-        int tooth_y = y + lv_trigo_sin(angle) * 17 / LV_TRIGO_SIN_MAX;
-        lv_area_t tooth = {tooth_x - 4, tooth_y - 4, tooth_x + 4, tooth_y + 4};
-        HintShape(context, tooth, 2, color);
-    }
-    lv_area_t body = {x - 16, y - 16, x + 16, y + 16};
-    lv_area_t hub = {x - 7, y - 7, x + 7, y + 7};
-    HintShape(context, body, LV_RADIUS_CIRCLE, color);
-    HintShape(context, hub, LV_RADIUS_CIRCLE, face_colors[COLOR_BACKGROUND]);
-}
-
-static void HintGamepad(lv_draw_ctx_t *context, lv_point_t center, lv_color_t color)
-{
-    int x = center.x, y = center.y;
-    lv_color_t cut = face_colors[COLOR_BACKGROUND];
-    lv_area_t body = {x - 21, y - 14, x + 21, y + 14};
-    lv_area_t grip_gap = {x - 9, y + 9, x + 9, y + 19};
-    lv_area_t pad_horizontal = {x - 15, y - 2, x - 5, y + 2};
-    lv_area_t pad_vertical = {x - 12, y - 5, x - 8, y + 5};
-    lv_area_t button_up = {x + 9, y - 6, x + 14, y - 1};
-    lv_area_t button_down = {x + 4, y, x + 9, y + 5};
-    HintShape(context, body, 11, color);
-    HintShape(context, grip_gap, 5, cut);
-    HintShape(context, pad_horizontal, 2, cut);
-    HintShape(context, pad_vertical, 2, cut);
-    HintShape(context, button_up, LV_RADIUS_CIRCLE, cut);
-    HintShape(context, button_down, LV_RADIUS_CIRCLE, cut);
+    lv_draw_arc_dsc_t dial;
+    lv_draw_arc_dsc_init(&dial);
+    dial.width = 2;
+    dial.color = color;
+    lv_draw_arc(context, &dial, &center, 13, 0, 360);
+    lv_draw_line_dsc_t hands;
+    lv_draw_line_dsc_init(&hands);
+    hands.width = 2;
+    hands.color = color;
+    hands.round_start = true;
+    hands.round_end = true;
+    lv_point_t hour = {center.x, center.y - 7};
+    lv_point_t minute = {center.x + 5, center.y + 3};
+    lv_draw_line(context, &hands, &hour, &center);
+    lv_draw_line(context, &hands, &center, &minute);
 }
 
 /* Каждый изгиб и значок перерисовываются в своей полосе у края. */
@@ -515,8 +493,8 @@ static void DrawMenuHint(lv_event_t *event)
     lv_area_t box;
     lv_obj_get_coords(lv_event_get_target(event), &box);
     lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
-    bool games = lv_event_get_user_data(event) != NULL;
-    int edge = games ? box.x2 : box.x1, direction = games ? -1 : 1;
+    bool messages = lv_event_get_user_data(event) != NULL;
+    int edge = messages ? box.x2 : box.x1, direction = messages ? -1 : 1;
     int center_y = box.y1 + HINT_HEIGHT / 2;
     lv_color_t background = face_colors[COLOR_BACKGROUND];
     lv_color_t color = Ui_PaletteAccent(background);
@@ -527,15 +505,15 @@ static void DrawMenuHint(lv_event_t *event)
     divider.rounded = true;
     divider.opa = hint_opacity * 3 / 5;
     lv_point_t divider_center = {edge + direction * (HINT_ARC_REACH - HINT_ARC_RADIUS), center_y};
-    lv_draw_arc(context, &divider, &divider_center, HINT_ARC_RADIUS, games ? 145 : 325, games ? 215 : 35);
+    lv_draw_arc(context, &divider, &divider_center, HINT_ARC_RADIUS, messages ? 145 : 325, messages ? 215 : 35);
 
     lv_point_t center = {edge + direction * hint_inset, center_y};
     /* Один цвет заливки исключает швы на стыках деталей при затухании. */
     color = lv_color_mix(color, background, hint_opacity);
-    if (games)
-        HintGamepad(context, center, color);
+    if (messages)
+        DrawEnvelope(context, center.x - 11, center.y - 7, color);
     else
-        HintGear(context, center, color);
+        HintClock(context, center, color);
 }
 
 static void FadeMenuHints(int64_t now_ms)

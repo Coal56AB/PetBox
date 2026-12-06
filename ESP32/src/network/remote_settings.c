@@ -37,7 +37,7 @@ static const RemoteField_t fields[] = { // Порядок значений сн�
     {"brightness", SET_LIGHT}, {"volume", SET_VOLUME}, {"sensitivity", SET_SENSE},
     {"sleep", SET_SLEEP}, {"sounds", SET_SOUNDS}, {"dnd", SET_DND}, {"temperament", SET_TEMPERAMENT}
 };
-static const char *const alarm_keys[ALARM_COUNT] = { // Ключ по номеру будильника
+static const char *const alarm_keys[] = { // Ключ по номеру будильника
     "alarm_1", "alarm_2", "alarm_3"
 };
 
@@ -179,7 +179,7 @@ static bool DecodeAlarm(RemoteSettings_t *remote, const char *key, const cJSON *
             !AlarmField(value, "days", &config.days) || !AlarmField(value, "volume", &config.volume) ||
             !AlarmField(value, "enabled", &config.enabled) || !Alarm_Valid(config))
         return false;
-    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
+    for (unsigned slot = 0; slot < sizeof(alarm_keys) / sizeof(*alarm_keys); ++slot) {
         if (!strcmp(key, alarm_keys[slot])) {
             remote->alarm_slot = slot;
             remote->alarm = config;
@@ -311,7 +311,7 @@ static bool AppendJson(RemoteSettings_t *remote, size_t *offset, const char *for
 
 static bool AlarmsJson(RemoteSettings_t *remote, size_t *offset, const AlarmConfig_t alarms[ALARM_COUNT])
 {
-    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
+    for (unsigned slot = 0; slot < sizeof(alarm_keys) / sizeof(*alarm_keys); ++slot) {
         const AlarmConfig_t *alarm = &alarms[slot];
         if (!AppendJson(remote, offset,
             ",\"%s\":{\"hour\":%u,\"minute\":%u,\"days\":%u,\"volume\":%u,\"enabled\":%u}",

@@ -104,13 +104,13 @@ void Pet_Update(Pet_t *pet, int64_t now_ms, unsigned sleep_minutes, bool night, 
         Pet_React(pet, PET_IDLE, now_ms, false);
 
     /* Тихие анимации оставляют время на взаимодействие */
-    if (idle >= delay)
+    if (sleep_minutes && idle >= delay)
         Pet_React(pet, PET_SLEEP, now_ms, false);
-    else if (idle >= delay * 3 / 4 && pet->mood == PET_IDLE)
+    else if (sleep_minutes && idle >= delay * 3 / 4 && pet->mood == PET_IDLE)
         Pet_React(pet, PET_DROWSY, now_ms, false);
     else if (pet->mood == PET_IDLE && now_ms >= pet->glance_ms && !pet->tracking &&
         idle >= 3000)
-        Glance(pet, now_ms, night || idle >= delay / 2);
+        Glance(pet, now_ms, night || (sleep_minutes && idle >= delay / 2));
 }
 
 /* Параметры позы сглаживаются одинаково при любой частоте вызовов */

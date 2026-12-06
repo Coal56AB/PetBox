@@ -307,7 +307,7 @@ static TouchAction_t Sample(TouchGesture_t *gesture, bool face, bool navigation,
         gesture->tap_ms = 0;
         return gesture->first_eye == EYE_LEFT ? TOUCH_WINK_LEFT : TOUCH_WINK_RIGHT;
     }
-    if (gesture->tap_ms && now_ms - gesture->tap_ms < 350 &&
+    if (gesture->tap_ms && now_ms - gesture->tap_ms < TOUCH_DOUBLE_MS &&
         abs(x - gesture->tap_x) <= 22 && abs(y - gesture->tap_y) <= 22) {
         gesture->tap_ms = 0;
         return TOUCH_DOUBLE;

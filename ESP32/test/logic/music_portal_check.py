@@ -93,8 +93,9 @@ class Client:
 
 
 @contextmanager
-def portal(provider):
-    with MusicPortal(("127.0.0.1", 0), provider, "o" * 32, "d" * 32) as server:
+def portal(provider, last_yandex_path=None):
+    with MusicPortal(("127.0.0.1", 0), provider, "o" * 32, "d" * 32,
+                     last_yandex_path=last_yandex_path) as server:
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:
@@ -189,6 +190,59 @@ class MusicPortalTest(unittest.TestCase):
             self.assertFalse(self.path.exists())
             self.assertEqual(self.request(server, "/device/selection", auth="device")[0], 204)
 
+    def test_yandex_restores_track_after_restart_without_opening_stream(self):
+        state = self.path.with_suffix(".last-track")
+        endpoint = "/device/selection?provider=yandex"
+        self.client.preview = False
+        self.client.cover_uri = "avatars.yandex.net/get-music-content/42/%%"
+        image = b"\x00\xf8" * (96 * 96)
+        with portal(self.provider, state) as server:
+            self.connect(server)
+            status, picked = self.request(server, "/api/yandex/play", {"id": "17:3"})
+            self.assertEqual(status, 200)
+            server.expires = 0
+            status, idle = self.request(server, endpoint, auth="device")
+            self.assertEqual((status, idle["revision"]), (200, picked["revision"]))
+            self.assertTrue(idle["remembered"])
+            self.assertTrue(idle["has_cover"])
+            self.assertNotIn("url", idle)
+        self.client.variant_requests.clear()
+        with portal(self.make_provider(), state) as server, patch("music_portal.fetch_cover", return_value=image) as load:
+            self.assertEqual(self.request(server, endpoint, auth="device"), (200, idle))
+            self.assertEqual(self.request(server, "/device/selection", auth="device")[0], 204)
+            cover = f"/device/cover?revision={idle['cover_revision']}"
+            self.assertEqual(self.request(server, cover, auth="device"), (200, image))
+            load.assert_called_once_with("https://avatars.yandex.net/get-music-content/42/200x200")
+            self.assertEqual(self.client.variant_requests, [])
+            status, _ = self.request(server, "/device/play", {"provider": "yandex", "step": 0}, auth="device")
+            self.assertEqual(status, 202)
+            active = self.wait_for_selection(server, after=picked["revision"])
+            self.assertEqual(active["title"], idle["title"])
+            self.assertEqual(active["url"], "https://cdn.example/track.mp3")
+            self.assertEqual(self.client.variant_requests, ["full"])
+
+    def test_remembered_cover_migrates_metadata_without_stream(self):
+        state = self.path.with_suffix(".last-track")
+        state.write_text(json.dumps({"track_id": "17:3", "title": "Artist - Track", "revision": 17,
+                                     "playlist_id": None, "duration_s": 185}), encoding="utf-8")
+        with portal(self.provider) as server:
+            self.connect(server)
+        self.client.cover_uri = "avatars.yandex.net/get-music-content/42/%%"
+        source = "https://avatars.yandex.net/get-music-content/42/200x200"
+        image = b"\x00\xf8" * (96 * 96)
+        with portal(self.make_provider(), state) as server, patch("music_portal.fetch_cover", return_value=image) as load:
+            status, idle = self.request(server, "/device/selection?provider=yandex", auth="device")
+            self.assertEqual((status, idle["remembered"], idle["has_cover"], idle["cover_revision"]),
+                             (200, True, True, 17))
+            self.assertNotIn("url", idle)
+            load.assert_not_called()
+            self.assertEqual(self.request(server, "/device/cover?revision=17", auth="device"), (200, image))
+            load.assert_called_once_with(source)
+            self.assertEqual(self.client.variant_requests, [])
+        stored = json.loads(state.read_text(encoding="utf-8"))
+        self.assertEqual(stored["cover_source"], source)
+        self.assertNotIn("url", stored)
+
     def test_owner_searches_catalog_and_plays_result_outside_library(self):
         with portal(self.provider) as server:
             search = "/api/yandex/search?q=" + quote("Зимнее солнце")
@@ -251,9 +305,11 @@ class MusicPortalTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(self.request(server, path, auth="device")[0], 404)
             path = f"/device/cover?revision={queued['revision']}"
-            self.assertEqual(self.request(server, path, auth="device")[0], 404)
-            self.assertEqual(self.request(server, path, auth="device")[0], 404)
-            self.assertEqual(load.call_count, 2)
+            self.assertEqual(self.request(server, path, auth="device")[0], 503)
+            load.return_value = image
+            self.assertEqual(self.request(server, path, auth="device"), (200, image))
+            self.assertEqual(self.request(server, path, auth="device"), (200, image))
+            self.assertEqual(load.call_count, 3)
 
     def test_device_cover_revision_survives_seek_until_track_changes(self):
         source = "https://avatars.yandex.net/get-music-content/42/200x200"

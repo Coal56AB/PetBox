@@ -133,9 +133,9 @@ static void EncodeSchedules(char output[NETWORK_HTTPS_VOICE_SCHEDULE_BYTES])
     if (!SettingsBrowser_Snapshot(&settings))
         return;
     size_t written = 0;
-    for (unsigned index = 0; index < 2 * ALARM_COUNT; ++index) {
-        unsigned slot = index % ALARM_COUNT;
-        bool reminder = index >= ALARM_COUNT;
+    for (unsigned index = 0; index < 3 + REMINDER_COUNT; ++index) {
+        unsigned slot = index < 3 ? index : index - 3;
+        bool reminder = index >= 3;
         const AlarmConfig_t *config = &(reminder ? settings.reminders : settings.alarms)[slot];
         uint32_t date = (reminder ? settings.reminder_dates : settings.alarm_dates)[slot];
         if (index)

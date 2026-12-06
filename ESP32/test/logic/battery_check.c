@@ -4,6 +4,15 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Тестовый блок сохраняет версию фикстуры и формат исходной записи. */
+static void DecodeFixture(Settings_t *restored, const Settings_t *settings, size_t size)
+{
+    uint8_t bytes[SETTINGS_NVS_BYTES]; // Основные настройки по смещению
+    Settings_EncodeNvs(settings, bytes);
+    bytes[0] = settings->version;
+    Settings_Decode(restored, bytes, size);
+}
+
 enum { EMPTY_MV = 3310, FULL_MV = 4070 };
 
 /* Первый устойчивый отсчет подключенной батареи */
@@ -70,7 +79,7 @@ static void Storage(void)
     assert(settings.values[SET_EMPTY_MV] == EMPTY_MV && settings.values[SET_FULL_MV] == FULL_MV);
     const uint16_t legacy_v2[] = {2, 70, 25, 1, 60, 9, 3190, 4090};
     Settings_Decode(&settings, legacy_v2, sizeof(legacy_v2));
-    assert(settings.version == 15 && settings.values[SET_VOLUME] == 25);
+    assert(settings.version == 17 && settings.values[SET_VOLUME] == 25);
     assert(settings.values[SET_EMPTY_MV] == 3190 && settings.values[SET_FULL_MV] == 4090);
     assert(settings.colors[COLOR_EYES] == 0xf3f2db && settings.colors[COLOR_CHEEKS] == 0xe7a49b);
     assert(settings.colors[COLOR_EXPRESSION] == 0x9fe5cd);
@@ -79,7 +88,7 @@ static void Storage(void)
         uint32_t colors[3];  // Цвет по индексу детали
     } legacy_v3 = {{3, 70, 25, 1, 60, 9, 3190, 4090}, {0x123456, 0x345678, 0x781234}};
     Settings_Decode(&settings, &legacy_v3, sizeof(legacy_v3));
-    assert(settings.version == 15 && !settings.values[SET_MIC_FLIP] && settings.values[SET_SENSE] == 60);
+    assert(settings.version == 17 && !settings.values[SET_MIC_FLIP] && settings.values[SET_SENSE] == 60);
     assert(settings.colors[COLOR_CHEEKS] == 0x781234 && settings.values[SET_FULL_MV] == 4090);
     Settings_t old_layout = settings;
     old_layout.version = 4;
@@ -95,21 +104,21 @@ static void Storage(void)
     settings.colors[COLOR_CHEEKS] = 0x8f04ac;
     settings.values[SET_FULL_MV] = 4100;
     settings.values[SET_EMPTY_MV] = 3200;
-    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
+    DecodeFixture(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(restored.values[SET_FULL_MV] == 4100 && restored.values[SET_EMPTY_MV] == 3200);
     assert(restored.values[SET_MIC_FLIP] == 1);
     assert(restored.pace[PACE_FOLLOW] == 168 && restored.pace[PACE_STROKE] == 591 && restored.pace[PACE_TICKLE] == 812);
     assert(restored.colors[COLOR_EYES] == 0x071325 && restored.colors[COLOR_CHEEKS] == 0x8f04ac);
     assert(restored.values[SET_DETAIL] == 0);
     settings.values[SET_DETAIL] = 1;
-    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
+    DecodeFixture(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(restored.values[SET_DETAIL] == 1);
     settings.version = 6;
-    Settings_Decode(&restored, &settings, offsetof(Settings_t, alarms));
+    DecodeFixture(&restored, &settings, offsetof(Settings_t, alarms));
     assert(restored.values[SET_DETAIL] == 1 && restored.pace[PACE_STROKE] == 591);
     /* В версии 5 на месте нового параметра находилось выравнивание */
     settings.version = 5;
-    Settings_Decode(&restored, &settings, offsetof(Settings_t, alarms));
+    DecodeFixture(&restored, &settings, offsetof(Settings_t, alarms));
     assert(restored.values[SET_DETAIL] == 0 && restored.values[SET_FULL_MV] == 4100);
     assert(restored.colors[COLOR_EYES] == 0x071325 && restored.pace[PACE_STROKE] == 591);
 
@@ -120,9 +129,9 @@ static void Storage(void)
     memcpy(legacy_v7, &settings, sizeof(legacy_v7));
     legacy_v7[55] = 0xff;
     Settings_Decode(&restored, legacy_v7, sizeof(legacy_v7));
-    assert(restored.version == 15 && restored.values[SET_DETAIL] == 1 && restored.pace[PACE_STROKE] == 591);
+    assert(restored.version == 17 && restored.values[SET_DETAIL] == 1 && restored.pace[PACE_STROKE] == 591);
     assert(memcmp(&restored.alarms[0], &settings.alarms[0], sizeof(AlarmConfig_t)) == 0);
-    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
+    for (unsigned slot = 0; slot < REMINDER_COUNT; ++slot) {
         assert(!restored.reminders[slot].enabled && !restored.reminders[slot].days);
         assert(restored.reminders[slot].hour == 12 && !restored.reminders[slot].minute &&
             restored.reminders[slot].volume == 35);
@@ -135,7 +144,7 @@ static void Storage(void)
     settings.reminders[1] = (AlarmConfig_t){ .hour = 25, .enabled = 1 };
     settings.colors[COLOR_EYES] = 0xffffffff;
     settings.values[SET_FULL_MV] = 50;
-    Settings_Decode(&restored, &settings, 72);
+    DecodeFixture(&restored, &settings, 72);
     assert(restored.values[SET_FULL_MV] == FULL_MV && restored.values[SET_EMPTY_MV] == 3200);
     assert(restored.colors[COLOR_EYES] == pet_default_colors[COLOR_EYES]);
     assert(memcmp(&restored.alarms[0], &settings.alarms[0], sizeof(AlarmConfig_t)) == 0);
@@ -147,16 +156,16 @@ static void Storage(void)
     settings.version = 9;
     settings.clock_zone = CLOCK_ZONE_MAX | CLOCK_ZONE_AUTO; // Хвост выравнивания прежнего формата
     assert(Setting_Min(SET_DND) == 0 && Setting_Max(SET_DND) == 1);
-    Settings_Decode(&restored, &settings, 72);
+    DecodeFixture(&restored, &settings, 72);
     assert(Setting_Value(&restored, SET_DND) == 1 && Setting_Value(&restored, SET_DETAIL) == 1);
     assert(memcmp(&restored.reminders[0], &settings.reminders[0], sizeof(AlarmConfig_t)) == 0);
     assert(!Setting_ClockZone(&restored) && Setting_ClockAuto(&restored));
     settings.dnd = 2;
-    Settings_Decode(&restored, &settings, 72);
+    DecodeFixture(&restored, &settings, 72);
     assert(!Setting_Value(&restored, SET_DND) && Setting_Value(&restored, SET_DETAIL) == 1);
 
     /* Усеченная запись версии 9 остается неизвестным форматом */
-    Settings_Decode(&restored, &settings, sizeof(legacy_v7));
+    DecodeFixture(&restored, &settings, sizeof(legacy_v7));
     assert(!restored.alarms[0].enabled && !restored.reminders[0].enabled);
 }
 
@@ -165,26 +174,26 @@ static void ClockStorage(void)
 {
     Settings_t settings, restored;
     Settings_Decode(&settings, NULL, 0);
-    assert(settings.version == 15 && SETTINGS_NVS_BYTES == 128);
+    assert(settings.version == 17 && SETTINGS_NVS_BYTES == 287);
     assert(!Setting_ClockZone(&settings) && Setting_ClockAuto(&settings));
     assert(Setting_ClockZoneByCity(&settings));
     settings.version = 13;
     settings.clock_zone = CLOCK_ZONE_ZERO + 12;
     settings.night_end = 450;
     settings.utility_flags = UTILITY_CLOCK_MANUAL_ZONE;
-    Settings_Decode(&restored, &settings, offsetof(Settings_t, alarm_dates));
-    assert(restored.version == 15 && restored.night_end == 450);
+    DecodeFixture(&restored, &settings, 104);
+    assert(restored.version == 17 && restored.night_end == 450);
     assert(Setting_ClockAuto(&restored) && Setting_ClockZone(&restored) == 12);
     assert(Setting_ClockZoneByCity(&restored));
     settings = restored;
     settings.utility_flags = UTILITY_CLOCK_TEXT;
-    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
+    DecodeFixture(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(Setting_ClockZoneByCity(&restored) && restored.utility_flags == UTILITY_CLOCK_TEXT);
     settings.utility_flags |= UTILITY_CLOCK_MANUAL_ZONE;
     settings.dnd = 1;
     for (unsigned encoded = 0; encoded <= UINT8_MAX; ++encoded) {
         settings.clock_zone = encoded;
-        Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
+        DecodeFixture(&restored, &settings, SETTINGS_NVS_BYTES);
         unsigned shifted = encoded & (CLOCK_ZONE_AUTO - 1);
         assert(Setting_Value(&restored, SET_DND) == 1);
         assert(!Setting_ClockZoneByCity(&restored));
@@ -205,14 +214,14 @@ static void UtilityStorage(void)
     assert(!settings.utility_flags);
     const uint16_t flags = UTILITY_MASK & ~UTILITY_TIMER_MODE_MASK;
     for (unsigned mode = 0; mode < 4; ++mode) {
-        settings.utility_flags = flags | (mode << UTILITY_TIMER_MODE_SHIFT) | UINT16_C(0x8000);
-        Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
+        settings.utility_flags = flags | (mode << UTILITY_TIMER_MODE_SHIFT);
+        DecodeFixture(&restored, &settings, SETTINGS_NVS_BYTES);
         unsigned expected_mode = mode == 3 ? 0 : mode;
         assert(restored.utility_flags == (flags | (expected_mode << UTILITY_TIMER_MODE_SHIFT)));
     }
 
     settings.version = 13;
-    Settings_Decode(&restored, &settings, offsetof(Settings_t, alarm_dates));
+    DecodeFixture(&restored, &settings, 104);
     assert(!restored.utility_flags);
 }
 
@@ -228,21 +237,21 @@ static void TemperamentStorage(void)
     settings.values[SET_SLEEP] = 9;
     for (unsigned profile = 0; profile <= TEMPERAMENT_COUNT; ++profile) {
         settings.temperament = profile;
-        Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
+        DecodeFixture(&restored, &settings, SETTINGS_NVS_BYTES);
         assert(Setting_Value(&restored, SET_TEMPERAMENT) ==
             (profile < TEMPERAMENT_COUNT ? profile : TEMPERAMENT_NORMAL));
         assert(Setting_Value(&restored, SET_DND) == 1 && Setting_ClockZone(&restored) == 1);
     }
     settings.temperament = TEMPERAMENT_LIVELY;
-    Settings_Decode(&restored, &settings, 72);
+    DecodeFixture(&restored, &settings, 72);
     assert(Setting_Value(&restored, SET_TEMPERAMENT) == TEMPERAMENT_NORMAL);
     assert(!Setting_Value(&restored, SET_DND) && Setting_ClockAuto(&restored));
     settings.version = 10;
-    Settings_Decode(&restored, &settings, 72);
+    DecodeFixture(&restored, &settings, 72);
     assert(Setting_Value(&restored, SET_TEMPERAMENT) == TEMPERAMENT_NORMAL);
     assert(Setting_Value(&restored, SET_DND) == 1 && Setting_Value(&restored, SET_SLEEP) == 9);
     assert(Setting_ClockZone(&restored) == 1 && Setting_ClockAuto(&restored));
-    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
+    DecodeFixture(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(!Setting_Value(&restored, SET_DND) && Setting_ClockAuto(&restored));
 }
 
@@ -269,23 +278,23 @@ static void PetNameStorage(void)
     settings.values[SET_SLEEP] = 9;
     strcpy(settings.pet_name, "ЁёЯяннРсКвЮя");
     assert(strlen(settings.pet_name) == PET_NAME_BYTES - 1);
-    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
+    DecodeFixture(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(strcmp(restored.pet_name, settings.pet_name) == 0);
     assert(restored.temperament == TEMPERAMENT_LIVELY && restored.dnd == 1);
 
     settings.version = 11;
-    Settings_Decode(&restored, &settings, 76);
+    DecodeFixture(&restored, &settings, 76);
     assert(strcmp(restored.pet_name, "esp") == 0);
     assert(restored.temperament == TEMPERAMENT_LIVELY && restored.dnd == 1 && restored.alarms[0].hour == 12);
-    Settings_Decode(&restored, &settings, SETTINGS_NVS_BYTES);
+    DecodeFixture(&restored, &settings, SETTINGS_NVS_BYTES);
     assert(restored.temperament == TEMPERAMENT_NORMAL && !restored.dnd && restored.alarms[0].hour == 7);
 
     settings.version = 12;
-    Settings_Decode(&restored, &settings, 76);
+    DecodeFixture(&restored, &settings, 76);
     assert(strcmp(restored.pet_name, "esp") == 0 && !restored.dnd);
     memset(settings.pet_name, 'A', sizeof(settings.pet_name));
     assert(!Settings_PetNameValid(settings.pet_name));
-    Settings_Decode(&restored, &settings, 100);
+    DecodeFixture(&restored, &settings, 100);
     assert(strcmp(restored.pet_name, "esp") == 0);
     assert(restored.temperament == TEMPERAMENT_LIVELY && restored.dnd == 1 && restored.alarms[0].hour == 12);
     assert(restored.values[SET_SLEEP] == 9);
@@ -303,27 +312,25 @@ static void NightStorage(void)
     stored.night_start = 999;
     stored.night_end = 333;
 
-    uint8_t legacy[100];
-    memcpy(legacy, &stored, sizeof(legacy));
-    uint16_t version = 12;
-    memcpy(legacy, &version, sizeof(version));
-    Settings_Decode(&restored, legacy, sizeof(legacy));
-    assert(restored.version == 15 && restored.dnd == 1 && restored.alarms[0].hour == 12);
+    stored.version = 12;
+    DecodeFixture(&restored, &stored, 100);
+    stored.version = 17;
+    assert(restored.version == 17 && restored.dnd == 1 && restored.alarms[0].hour == 12);
     assert(strcmp(restored.pet_name, "Лютик") == 0);
     assert(restored.night_start == NIGHT_DEFAULT_START && restored.night_end == NIGHT_DEFAULT_END);
 
-    Settings_Decode(&restored, &stored, SETTINGS_NVS_BYTES);
+    DecodeFixture(&restored, &stored, SETTINGS_NVS_BYTES);
     assert(restored.night_start == 999 && restored.night_end == 333);
     stored.night_end = NIGHT_DAY_MINUTES;
-    Settings_Decode(&restored, &stored, SETTINGS_NVS_BYTES);
+    DecodeFixture(&restored, &stored, SETTINGS_NVS_BYTES);
     assert(restored.night_start == NIGHT_DEFAULT_START && restored.night_end == NIGHT_DEFAULT_END);
     assert(restored.dnd == 1 && strcmp(restored.pet_name, "Лютик") == 0);
     stored.night_start = NIGHT_DAY_MINUTES;
     stored.night_end = 333;
-    Settings_Decode(&restored, &stored, SETTINGS_NVS_BYTES);
+    DecodeFixture(&restored, &stored, SETTINGS_NVS_BYTES);
     assert(restored.night_start == NIGHT_DEFAULT_START && restored.night_end == NIGHT_DEFAULT_END);
     stored.night_start = stored.night_end = 0;
-    Settings_Decode(&restored, &stored, SETTINGS_NVS_BYTES);
+    DecodeFixture(&restored, &stored, SETTINGS_NVS_BYTES);
     assert(restored.night_start == 0 && restored.night_end == 0);
 }
 

@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_event.h"
+#include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_random.h"
 #include "esp_system.h"
@@ -205,7 +206,10 @@ static bool InitDriver(bool setup)
         /* Двум клиентам портала хватает меньшего пула DMA, а стек HTTP остается во внутренней памяти. */
         if (setup && config.static_rx_buf_num > 6)
             config.static_rx_buf_num = 6;
-        driver_ready = esp_wifi_init(&config) == ESP_OK;
+        esp_err_t error = esp_wifi_init(&config);
+        driver_ready = error == ESP_OK;
+        if (!driver_ready)
+            ESP_LOGW("net", "Wi-Fi init: %s", esp_err_to_name(error));
     }
     return driver_ready;
 }
@@ -884,6 +888,16 @@ void Network_Status(NetworkStatus_t *snapshot)
     *snapshot = (NetworkStatus_t){0};
     if (snapshots)
         xQueuePeek(snapshots, snapshot, 0);
+}
+
+int Network_SetupQr(const NetworkSetupInfo_t *info, const char *path, char *payload, size_t capacity)
+{
+    bool wifi = !info->usb && !info->phone_connected;
+    if (wifi ? !info->ssid[0] || !info->key[0] : !info->host[0])
+        return 0;
+    int bytes = wifi ? snprintf(payload, capacity, "WIFI:T:WPA;S:%s;P:%s;;", info->ssid, info->key) :
+        snprintf(payload, capacity, "http://%s%s", info->host, path);
+    return bytes > 0 && (size_t)bytes < capacity ? bytes : 0;
 }
 
 bool Network_SetupInfo(NetworkSetupInfo_t *snapshot)

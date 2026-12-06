@@ -1,10 +1,12 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #define NETWORK_SETUP_HOSTNAME "petbox"
 #define NETWORK_SETUP_NAME NETWORK_SETUP_HOSTNAME ".local"
 enum { NETWORK_SETUP_HOST_BYTES = 22 }; // Адрес страницы до завершающего нуля
+enum { NETWORK_SETUP_QR_BYTES = 80 }; // Строка Wi-Fi или URL с завершающим нулём
 enum { NETWORK_HOME_SLOTS = 3, NETWORK_HOME_SSID_BYTES = 33 }; // Число сетей и имя с завершающим нулем
 
 typedef enum {
@@ -55,3 +57,5 @@ bool Network_SetupNetwork(unsigned slot, const char *ssid, const char *password)
 void Network_Status(NetworkStatus_t *status);
 /* Копирует секреты активного сеанса для местного экрана настройки */
 bool Network_SetupInfo(NetworkSetupInfo_t *info);
+/* Возвращает длину QR-строки: сначала Wi-Fi, затем адрес портала. */
+int Network_SetupQr(const NetworkSetupInfo_t *info, const char *path, char *payload, size_t capacity);

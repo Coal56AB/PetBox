@@ -184,7 +184,7 @@ static const struct {
     { SET_TEMPERAMENT, "temperament" }
 };
 
-static bool AddAlarms(cJSON *root, const AlarmConfig_t alarms[ALARM_COUNT])
+static bool AddAlarms(cJSON *root, const Settings_t *settings)
 {
     cJSON *entries = cJSON_AddArrayToObject(root, "alarms");
     if (!entries)
@@ -195,12 +195,13 @@ static bool AddAlarms(cJSON *root, const AlarmConfig_t alarms[ALARM_COUNT])
             cJSON_Delete(entry);
             return false;
         }
-        const AlarmConfig_t *alarm = &alarms[slot];
+        const AlarmConfig_t *alarm = &settings->alarms[slot];
         if (!cJSON_AddNumberToObject(entry, "hour", alarm->hour) ||
             !cJSON_AddNumberToObject(entry, "minute", alarm->minute) ||
             !cJSON_AddNumberToObject(entry, "days", alarm->days) ||
             !cJSON_AddNumberToObject(entry, "volume", alarm->volume) ||
-            !cJSON_AddBoolToObject(entry, "enabled", alarm->enabled))
+            !cJSON_AddBoolToObject(entry, "enabled", alarm->enabled) ||
+            !cJSON_AddBoolToObject(entry, "exists", (settings->alarm_slots >> slot) & 1u))
             return false;
     }
     return true;
@@ -225,7 +226,7 @@ static bool AddSettings(cJSON *root)
             !cJSON_AddNumberToObject(field, "max", Setting_Max(setting)))
             return false;
     }
-    return AddAlarms(root, snapshot.alarms);
+    return AddAlarms(root, &snapshot);
 }
 
 static bool AddMusic(cJSON *root, const AudioStatus_t *audio)
@@ -445,7 +446,8 @@ static esp_err_t StageBackup(httpd_req_t *request)
     Settings_t snapshot;
     size_t size = request->content_len;
     if ((size != SETTINGS_BACKUP_LEGACY_BYTES && size != SETTINGS_BACKUP_V2_BYTES &&
-        size != SETTINGS_BACKUP_V3_BYTES && size != SETTINGS_BACKUP_BYTES) ||
+        size != SETTINGS_BACKUP_V3_BYTES && size != SETTINGS_BACKUP_V4_BYTES &&
+        size != SETTINGS_BACKUP_V5_BYTES && size != SETTINGS_BACKUP_BYTES) ||
         httpd_req_get_hdr_value_str(request, "Content-Type", type, sizeof(type)) != ESP_OK ||
         strcmp(type, "application/octet-stream") || !ReceiveBody(request, (char *)bytes) ||
         !SettingsBackup_Decode(&snapshot, bytes, size)) {

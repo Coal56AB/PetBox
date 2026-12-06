@@ -54,6 +54,20 @@ static Sky_t WeatherIcon(unsigned code)
     return SKY_HIDDEN;
 }
 
+const char *WeatherScreen_Condition(unsigned code)
+{
+    switch (WeatherIcon(code)) {
+    case SKY_SUN: return "Ясно";
+    case SKY_PARTLY: return "Переменная облачность";
+    case SKY_CLOUD: return "Пасмурно";
+    case SKY_FOG: return "Туман";
+    case SKY_RAIN: return "Дождь";
+    case SKY_SNOW: return "Снег";
+    case SKY_THUNDER: return "Гроза";
+    default: return "";
+    }
+}
+
 static void Shape(const WeatherGlyph_t *glyph, int x, int y, int width, int height, int radius, UiTone_t tone)
 {
     lv_draw_rect_dsc_t fill;

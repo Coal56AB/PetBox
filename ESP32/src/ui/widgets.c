@@ -1,4 +1,8 @@
 #include "widgets.h"
+#include "media_layout.h"
+
+LV_FONT_DECLARE(lv_font_montserrat_48);
+LV_FONT_DECLARE(petbox_font);
 
 #include <math.h>
 #include <stdarg.h>
@@ -9,6 +13,12 @@ static lv_style_t theme[UI_TONE_COUNT]; // Общие стили по UiTone_t
 static lv_color_t colors[UI_TONE_COUNT]; // Цвета отрисовки по UiTone_t
 static bool theme_ready;
 static uint32_t theme_rgb;
+
+static const lv_style_prop_t media_properties[] = {
+    LV_STYLE_BG_COLOR, LV_STYLE_TEXT_COLOR, LV_STYLE_IMG_RECOLOR, LV_STYLE_ARC_COLOR
+}; // Свойство по номеру канала
+static lv_style_t media_styles[MEDIA_COLOR_END - MEDIA_BACKGROUND][4]; // Роль, затем канал
+static lv_color_t media_colors[MEDIA_COLOR_END - MEDIA_BACKGROUND]; // Цвет по роли
 
 static float LinearChannel(unsigned channel)
 {
@@ -82,6 +92,58 @@ lv_color_t Ui_ReadableColor(uint32_t rgb, uint32_t background, float minimum)
     return readable;
 }
 
+/* Цвет роли обновляется и у уже построенных экранов. */
+static void SetMediaPalette(unsigned hue)
+{
+    lv_color_t base = colors[UI_TONE_SCREEN];
+    lv_color_t foreground = colors[UI_TONE_TEXT];
+    lv_color_t active = colors[UI_TONE_ACTIVE];
+    lv_color_t accent = colors[UI_TONE_ACCENT];
+    uint32_t card = lv_color_to32(active);
+    uint32_t screen = lv_color_to32(base);
+    lv_color_t palette[] = {
+        base, colors[UI_TONE_CARD], active, foreground, colors[UI_TONE_MUTED], accent,
+        colors[UI_TONE_LINE], Contrast(accent, hue, 22), colors[UI_TONE_STATUS],
+        Ui_ReadableColor(0xffa19b, card, 3.0f), Ui_ReadableColor(0xffc975, card, 3.0f),
+        Ui_ReadableColor(0xdac0ff, card, 3.0f), Ui_ReadableColor(0xf48e82, screen, 3.0f)
+    }; // Цвет по роли MEDIA_BACKGROUND...MEDIA_RECORDING
+    for (unsigned role = 0; role < (sizeof(media_colors) / sizeof(*media_colors)); ++role) {
+        media_colors[role] = palette[role];
+        for (unsigned channel = 0; channel < (sizeof(media_properties) / sizeof(*media_properties)); ++channel) {
+            lv_style_t *style = &media_styles[role][channel];
+            if (lv_style_is_empty(style))
+                continue;
+            lv_style_set_prop(style, media_properties[channel], (lv_style_value_t){ .color = palette[role] });
+        }
+    }
+}
+
+lv_color_t MediaTone(uint32_t color)
+{
+    if (color < MEDIA_BACKGROUND || color >= MEDIA_COLOR_END)
+        return lv_color_hex(color);
+    if (!theme_ready)
+        Ui_ThemeSet(BACKGROUND);
+    return media_colors[color - MEDIA_BACKGROUND];
+}
+
+void MediaStyle(lv_obj_t *object, uint32_t color, lv_style_prop_t property, lv_style_selector_t selector)
+{
+    lv_style_value_t value = { .color = MediaTone(color) };
+    if (color >= MEDIA_BACKGROUND && color < MEDIA_COLOR_END) {
+        for (unsigned channel = 0; channel < (sizeof(media_properties) / sizeof(*media_properties)); ++channel) {
+            if (media_properties[channel] != property)
+                continue;
+            lv_style_t *style = &media_styles[color - MEDIA_BACKGROUND][channel];
+            if (lv_style_is_empty(style))
+                lv_style_set_prop(style, property, value);
+            lv_obj_add_style(object, style, selector);
+            return;
+        }
+    }
+    lv_obj_set_local_style_prop(object, property, value, selector);
+}
+
 /* Построенные страницы сохраняют ссылки на общие стили при смене палитры. */
 void Ui_ThemeSet(uint32_t rgb)
 {
@@ -91,6 +153,9 @@ void Ui_ThemeSet(uint32_t rgb)
     if (!theme_ready) {
         for (unsigned index = 0; index < UI_TONE_COUNT; ++index)
             lv_style_init(&theme[index]);
+        for (unsigned role = 0; role < sizeof(media_styles) / sizeof(*media_styles); ++role)
+            for (unsigned channel = 0; channel < sizeof(media_properties) / sizeof(*media_properties); ++channel)
+                lv_style_init(&media_styles[role][channel]);
         theme_ready = true;
     }
 
@@ -117,6 +182,7 @@ void Ui_ThemeSet(uint32_t rgb)
         }
         lv_style_set_text_color(&theme[index], text);
     }
+    SetMediaPalette(hue);
     lv_obj_report_style_change(NULL);
 }
 
@@ -337,4 +403,75 @@ void Ui_TransportUpdate(TransportButton_t *control, TransportGlyph_t glyph)
     else
         lv_obj_clear_state(control->button, LV_STATE_CHECKED);
     lv_obj_invalidate(control->button);
+}
+
+
+/* Полоса скрывает внешнюю часть соседних цифр и сохраняет ярким выбранное время. */
+static void TimeWheelFade(lv_event_t *event)
+{
+    lv_area_t bounds;
+    lv_obj_get_coords(lv_event_get_target(event), &bounds);
+    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
+    lv_draw_rect_dsc_t fade;
+    lv_draw_rect_dsc_init(&fade);
+    fade.bg_color = Ui_ThemeTone(UI_TONE_SCREEN);
+    enum { SOLID_ROWS = 13, FADE_ROWS = 19 };
+    for (int dy = 0; dy < SOLID_ROWS + FADE_ROWS; ++dy) {
+        fade.bg_opa = LV_MIN(255, (SOLID_ROWS + FADE_ROWS - dy) * 255 / FADE_ROWS);
+        lv_area_t top = {bounds.x1 + 8, bounds.y1 + dy, bounds.x2 - 8, bounds.y1 + dy};
+        lv_area_t bottom = {bounds.x1 + 8, bounds.y2 - dy, bounds.x2 - 8, bounds.y2 - dy};
+        lv_draw_rect(context, &fade, &top);
+        lv_draw_rect(context, &fade, &bottom);
+    }
+}
+
+lv_obj_t *Ui_TimeWheel(lv_obj_t *viewport, unsigned count, Label_t *value)
+{
+    char options[181 * 4]; // До трех цифр и перевод строки по значению
+    unsigned used = 0;
+    for (unsigned index = 0; index < count; ++index)
+        used += snprintf(options + used, sizeof(options) - used, "%s%02u", index ? "\n" : "", index);
+    lv_obj_t *wheel = lv_roller_create(viewport);
+    lv_roller_set_options(wheel, options, LV_ROLLER_MODE_NORMAL);
+    lv_obj_set_style_bg_opa(wheel, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(wheel, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(wheel, 0, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(wheel, LV_OPA_TRANSP, LV_PART_SELECTED);
+    lv_obj_set_style_text_opa(wheel, LV_OPA_TRANSP, LV_PART_SELECTED);
+    lv_obj_set_style_text_font(wheel, &petbox_font, LV_PART_MAIN);
+    lv_obj_set_style_text_font(wheel, &petbox_font, LV_PART_SELECTED);
+    lv_obj_set_style_text_line_space(wheel, 12, LV_PART_MAIN);
+    lv_obj_set_style_text_line_space(wheel, 12, LV_PART_SELECTED);
+    Ui_ThemeStyle(wheel, UI_TONE_MUTED, LV_PART_MAIN);
+    lv_obj_update_layout(viewport);
+    int width = lv_obj_get_width(viewport);
+    lv_obj_set_size(wheel, width, lv_obj_get_height(viewport) + 10);
+    lv_obj_center(wheel);
+    lv_obj_add_event_cb(viewport, TimeWheelFade, LV_EVENT_DRAW_POST_END, NULL);
+
+    value->object = lv_label_create(viewport);
+    lv_obj_clear_flag(value->object, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_text_font(value->object, &lv_font_montserrat_48, 0);
+    lv_obj_set_width(value->object, width);
+    lv_obj_set_style_text_align(value->object, LV_TEXT_ALIGN_CENTER, 0);
+    Ui_ThemeStyle(value->object, UI_TONE_TEXT, LV_PART_MAIN);
+    lv_obj_center(value->object);
+    return wheel;
+}
+
+
+#include "menu_icons.inc"
+
+lv_obj_t *Ui_MenuIcon(lv_obj_t *parent, UiMenuIcon_t icon, lv_color_t color)
+{
+    static const lv_img_dsc_t *const images[] = {
+        &kitten, &speaker, &wifi, &device_icon, &mic_icon, &heart_icon, &hug_icon, &flower_icon
+    }; // Маска по номеру UiMenuIcon_t
+    lv_obj_t *object = lv_img_create(parent);
+    lv_img_set_src(object, images[icon]);
+    lv_obj_set_style_img_recolor(object, color, 0);
+    lv_obj_set_style_img_recolor_opa(object, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(object, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(object);
+    return object;
 }

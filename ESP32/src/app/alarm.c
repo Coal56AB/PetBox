@@ -49,17 +49,17 @@ bool Alarm_Expired(AlarmConfig_t config, uint32_t scheduled, const struct tm *da
         date->tm_hour * 60 + date->tm_min > config.hour * 60 + config.minute);
 }
 
-uint8_t Alarm_Update(AlarmState_t *state, const AlarmConfig_t config[ALARM_COUNT],
-    const uint32_t dates[ALARM_COUNT], const struct tm *date, int64_t now)
+uint32_t Alarm_Update(AlarmState_t *state, const AlarmConfig_t *config,
+    const uint32_t *dates, unsigned count, const struct tm *date, int64_t now)
 {
     if (now >= state->ring_until_ms)
         state->ringing = 0;
     int32_t day = date ? date->tm_year * 512 + date->tm_yday : 0;
     uint32_t today = dates && date ? DateKey(date) : 0;
-    uint8_t due = 0;
+    uint32_t due = 0;
 
     /* Один будильник срабатывает по расписанию лишь однажды за дату */
-    for (unsigned slot = 0; slot < ALARM_COUNT; ++slot) {
+    for (unsigned slot = 0; slot < count; ++slot) {
         const AlarmConfig_t *alarm = &config[slot];
         uint32_t scheduled = dates ? dates[slot] : 0;
         if (state->snooze_ms[slot] && now >= state->snooze_ms[slot]) {

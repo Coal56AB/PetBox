@@ -36,3 +36,11 @@ typedef struct {
 
 void Ui_TransportAttach(TransportButton_t *control, lv_obj_t *label, TransportGlyph_t glyph);
 void Ui_TransportUpdate(TransportButton_t *control, TransportGlyph_t glyph);
+
+/* Колесо из числовых значений с крупной подписью текущего пункта. */
+lv_obj_t *Ui_TimeWheel(lv_obj_t *viewport, unsigned count, Label_t *value);
+
+
+typedef enum { UI_ICON_PET, UI_ICON_SOUND, UI_ICON_WIFI, UI_ICON_DEVICE,
+    UI_ICON_VOICE, UI_ICON_HEART, UI_ICON_HUG, UI_ICON_FLOWER } UiMenuIcon_t;
+lv_obj_t *Ui_MenuIcon(lv_obj_t *parent, UiMenuIcon_t icon, lv_color_t color);

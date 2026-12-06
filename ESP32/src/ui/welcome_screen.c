@@ -1,15 +1,12 @@
 #include "welcome_screen.h"
 #include "widgets.h"
 
-#include <stdio.h>
-#include <string.h>
-
 static Label_t title, hint, network, password; // Текст текущего шага и данные точки
 static Label_t actions[3]; // Подпись по WelcomeAction_t
 static lv_obj_t *notice; // Пример уведомления на телефоне
 static Label_t notice_network; // Имя сети в примере
 static lv_obj_t *welcome_root, *wifi_dialog; // Экран и открытый QR-код
-static bool qr_shown, qr_wifi; // Автопоказ кода и тип открытого кода
+static bool qr_manual, qr_wifi; // Выбор ручного режима и тип открытого кода
 static void (*choose_action)(WelcomeAction_t action); // Команда контроллеру экрана
 
 /* Кнопка передает действие контроллеру знакомства. */
@@ -76,12 +73,10 @@ void WelcomeScreen_Show(WelcomeStep_t step, const NetworkSetupInfo_t *info, bool
     if (step != WELCOME_NETWORK || !info || (wifi_dialog && qr_wifi == connected)) {
         WelcomeScreen_CloseQr();
         if (step != WELCOME_NETWORK || !info)
-            qr_shown = false;
+            qr_manual = false;
     }
-    if (step == WELCOME_NETWORK && info && !connected && !qr_shown) {
-        qr_shown = true;
+    if (step == WELCOME_NETWORK && info && !qr_manual)
         WelcomeScreen_WifiQr(info);
-    }
     switch (step) {
     case WELCOME_START:
         heading = "Привет!";
@@ -91,7 +86,7 @@ void WelcomeScreen_Show(WelcomeStep_t step, const NetworkSetupInfo_t *info, bool
     case WELCOME_NETWORK:
         heading = connected ? "Нажмите уведомление" : info ? "Подключите телефон" :
             starting ? "Подождите немного" : "Сеть недоступна";
-        open = connected ? "Не появилось?" : info ? "Показать QR" : starting ? NULL : "Повторить";
+        open = info ? "Показать QR" : starting ? NULL : "Повторить";
         skip = "Позже";
         break;
     case WELCOME_PRACTICE:
@@ -107,11 +102,15 @@ void WelcomeScreen_Show(WelcomeStep_t step, const NetworkSetupInfo_t *info, bool
         break;
     }
     bool connection = step == WELCOME_NETWORK && info && !connected;
-    lv_obj_set_y(title.object, (connection ? 69 : 106) - 13);
+    lv_obj_set_y(title.object, (step == WELCOME_NETWORK && info ? 69 : 106) - 13);
     lv_obj_set_y(hint.object, (connection ? 104 : 147) - 13);
+    lv_obj_set_y(network.object, (connected ? 108 : 136) - 13);
     Ui_Text(&title, "%s", heading);
     Ui_Text(&hint, "%s", description);
-    Ui_Text(&network, info && !connected ? "%s" : "", info ? info->ssid : "");
+    if (connected)
+        Ui_Text(&network, "http://%s/setup", info->host);
+    else
+        Ui_Text(&network, "%s", info ? info->ssid : "");
     Ui_Text(&password, info && !connected ? "Пароль %s" : "", info ? info->key : "");
     if (connected) {
         Ui_Text(&notice_network, "%s", info->ssid);
@@ -136,6 +135,7 @@ void WelcomeScreen_CloseQr(void)
 static void CloseQr(lv_event_t *event)
 {
     (void)event;
+    qr_manual = true;
     WelcomeScreen_CloseQr();
 }
 
@@ -149,12 +149,12 @@ void WelcomeScreen_WifiQr(const NetworkSetupInfo_t *info)
 {
     if (wifi_dialog)
         return;
-    char payload[80]; // Строка подключения или адрес по позиции байта
+    char payload[NETWORK_SETUP_QR_BYTES]; // Строка подключения или адрес по позиции байта
     qr_wifi = !info->phone_connected;
-    int length = qr_wifi ? snprintf(payload, sizeof(payload), "WIFI:T:WPA;S:%s;P:%s;;", info->ssid, info->key) :
-        snprintf(payload, sizeof(payload), "http://%s/setup", info->host);
-    if (length <= 0 || (size_t)length >= sizeof(payload))
+    int length = Network_SetupQr(info, "/setup", payload, sizeof(payload));
+    if (!length)
         return;
+    qr_manual = false;
 
     wifi_dialog = lv_obj_create(welcome_root);
     lv_obj_remove_style_all(wifi_dialog);
@@ -177,7 +177,7 @@ void WelcomeScreen_WifiQr(const NetworkSetupInfo_t *info)
         lv_obj_add_flag(frame, LV_OBJ_FLAG_HIDDEN);
         lv_label_set_text_static(label, "QR недоступен");
     }
-    lv_obj_t *back = lv_obj_get_parent(Ui_Button(wifi_dialog, 180, 284, 180, qr_wifi ? "Сеть и пароль" : "Назад"));
+    lv_obj_t *back = lv_obj_get_parent(Ui_Button(wifi_dialog, 180, 284, 180, qr_wifi ? "Сеть и пароль" : "Показать адрес"));
     lv_obj_add_event_cb(back, CloseQr, LV_EVENT_CLICKED, NULL);
     lv_obj_t *skip = lv_obj_get_parent(Ui_Button(wifi_dialog, 180, 325, 102, "Позже"));
     lv_obj_set_style_bg_opa(skip, LV_OPA_TRANSP, LV_PART_MAIN);

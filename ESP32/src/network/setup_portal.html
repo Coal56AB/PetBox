@@ -232,6 +232,7 @@
             .pet-settings { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
         }
         .service-list { display: grid; gap: .55rem; }
+        #service-panel { scroll-margin-top: .75rem; }
         .service-item { padding: .7rem .8rem; border: 1px solid var(--line); border-radius: 12px; }
         .service-item summary { min-height: 28px; cursor: pointer; font-weight: 650; }
         .service-item form { margin-top: .65rem; }
@@ -743,12 +744,22 @@
             'После настройки подтвердите пару на обеих колонках.';
         const link = element('service-music-link');
         const musicPortal = pendingMusicPortal || state?.musicPortal;
-        link.hidden = element('service-music-help').hidden = !musicPortal;
-        if (typeof musicPortal === 'string' && musicPortal.startsWith('https://')) link.href = musicPortal;
+        const hasMusicPortal = typeof musicPortal === 'string' && musicPortal.startsWith('https://');
+        link.hidden = element('service-music-help').hidden = !hasMusicPortal;
+        if (hasMusicPortal) link.href = musicPortal;
         else link.removeAttribute('href');
         const apply = element('apply-services');
         apply.hidden = wizard || !state?.pending;
         apply.disabled = !portalAvailable || serviceSending;
+    }
+
+    function openServicePanel() {
+        if (location.hash !== '#service-panel') return;
+        const panel = element('service-panel');
+        panel.querySelector('[data-service="music"]').open = true;
+        requestAnimationFrame(() => {
+            if (location.hash === '#service-panel') panel.scrollIntoView();
+        });
     }
 
     function controls() {
@@ -1373,6 +1384,9 @@
                 showWizard();
             }
         });
+    } else {
+        window.addEventListener('hashchange', openServicePanel);
+        openServicePanel();
     }
 
     controls();

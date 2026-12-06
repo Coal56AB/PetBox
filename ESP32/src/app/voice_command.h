@@ -51,7 +51,7 @@ typedef enum {
 typedef enum {
     VOICE_VIEW_NONE, VOICE_VIEW_CLOCK, VOICE_VIEW_TIMER, VOICE_VIEW_ALARMS,
     VOICE_VIEW_RECORDER, VOICE_VIEW_PLAYER, VOICE_VIEW_MESSAGES, VOICE_VIEW_SETTINGS,
-    VOICE_VIEW_GAMES, VOICE_VIEW_WEATHER
+    VOICE_VIEW_WEATHER
 } VoiceView_t;
 
 /* Сопоставляет целую строку UTF-8 длиной до 96 байт с одной известной командой. */

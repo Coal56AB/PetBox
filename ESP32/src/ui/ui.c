@@ -1,12 +1,14 @@
 #include "ui.h"
+#include <limits.h>
 #include "input/gesture.h"
-#include "games/game_screen.h"
 #include "pet/face.h"
 #include "pet/name_screen.h"
 #include "pet/night_screen.h"
 #include "pet/personal_screen.h"
 #include "palette_picker.h"
 #include "widgets.h"
+#include "value_wheel.h"
+#include "audio/player_backdrop.h"
 #include "clock_face.h"
 #include "utility_art.h"
 #include "welcome_screen.h"
@@ -22,6 +24,7 @@
 #include "network/hosted_music.h"
 #include "network/network_screen.h"
 #include "network/weather_screen.h"
+#include "network/weather_service.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -34,17 +37,20 @@
 
 LV_FONT_DECLARE(petbox_font);
 LV_FONT_DECLARE(lv_font_montserrat_48);
-/* Основные утилиты идут подряд в порядке вертикального листания */
+/* Номера экранов служат индексами, порядок карусели определен отдельно. */
 typedef enum { FACE, CLOCK, TIMER, RECORDER, PLAYER, SETTINGS, CONNECTIONS, DIAGNOSTICS, EDITOR, ALARMS, PALETTE,
-    SOUND_LOCATOR, PACE_METER, GAME_LIST, GAME_PLAY, NETWORK_PAGE, NETWORK_SETUP_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
+    SOUND_LOCATOR, PACE_METER, NETWORK_PAGE, NETWORK_SETUP_PAGE, ARCHIVE_PAGE, TRACKS_PAGE,
     SPEECH_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, UTILITY_PREFS, PERSONAL_PAGE, MESSAGE_HISTORY, WEATHER_PAGE,
-    WELCOME_PAGE, PAGE_COUNT } Page_t;
+    WELCOME_PAGE, SETTINGS_HOME, SETTINGS_PET, SETTINGS_SOUND, SETTINGS_DEVICE, PLAYER_SOUND, CLOCK_PREFS_PAGE, CLOCK_MODE_PAGE, CLOCK_INTERVAL_PAGE, PAGE_COUNT } Page_t;
 typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALARMS, GO_NETWORK, GO_RECORDINGS,
     GO_TRACKS, GO_PET_NAME, GO_NIGHT, GO_BACKUP, GO_DEVICE, GO_NETWORK_SETUP, GO_PERSONAL, GO_SPEECH, GO_HISTORY, LESS, MORE, ACTION, SECONDARY, NEXT, PREVIOUS, PERF,
     DEVICE_DETAILS, PICK_EYES, PICK_EXPRESSION, PICK_CHEEKS, PICK_BACKGROUND, PICK_BROWS,
-    PALETTE_RESET, CLOCK_AUTO, CLOCK_ZONE_CITY, CLOCK_ZONE_MANUAL, SEEK_BACK, SEEK_FORWARD, MUSIC_SHUFFLE, MUSIC_REPEAT,
-    CLOCK_WEATHER_LOCATION, CLOCK_TRANSITION, SETTINGS_MORE, MUSIC_LOCAL, MUSIC_YANDEX, MUSIC_VK,
-    OPEN_UTILITY_PREFS, REPLAY_WELCOME, GO_ADVANCED } Action_t;
+    PALETTE_RESET, CLOCK_AUTO, CLOCK_ZONE_CITY, CLOCK_ZONE_MANUAL, MUSIC_SHUFFLE, MUSIC_REPEAT,
+    CLOCK_WEATHER_LOCATION, SETTINGS_MORE, MUSIC_LOCAL, MUSIC_YANDEX, MUSIC_VK,
+    OPEN_UTILITY_PREFS, REPLAY_WELCOME, GO_ADVANCED, OPEN_TIMER, OPEN_COUNTDOWN, OPEN_STOPWATCH,
+    OPEN_PET, OPEN_SOUND, OPEN_CONNECTION, OPEN_DEVICE, OPEN_DND, OPEN_SOUNDS, OPEN_SLEEP, OPEN_CHARACTER,
+    OPEN_CLOCK_MODES, SELECT_CLOCK_TIME, SELECT_CLOCK_WEATHER, SELECT_CLOCK_ALTERNATE, CYCLE_PLAYER_SOURCE,
+    TOGGLE_PLAYER_BACKDROP } Action_t;
 typedef enum { DATE_YEAR, DATE_MONTH, DATE_DAY, DATE_HOUR, DATE_MINUTE, DATE_ZONE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *root;         // Постоянный экран
@@ -75,6 +81,7 @@ static lv_obj_t *practice_hint; // Подсказка поверх часов в
 static lv_obj_t *settings_welcome; // Повтор знакомства в дополнительных настройках
 
 static Page_t page, target;
+static Page_t last_carousel_page = CLOCK; // Последняя вкладка после выхода к питомцу
 /* Первый запуск и повтор используют одну последовательность экранов. */
 static void StartWelcome(void)
 {
@@ -131,8 +138,19 @@ static void ChooseWelcome(WelcomeAction_t action)
             StartWelcomeSetup();
     }
 }
-static Page_t last_utility = CLOCK, prefs_owner = CLOCK;
-static Label_t prefs_title, prefs_primary, prefs_second, prefs_value, clock_transition;
+LV_FONT_DECLARE(petbox_ui_font);
+LV_FONT_DECLARE(petbox_ui_title_font);
+LV_FONT_DECLARE(petbox_ui_number_font);
+LV_FONT_DECLARE(lv_font_montserrat_20);
+LV_FONT_DECLARE(lv_font_montserrat_38);
+
+#include "carousel_digits.h"
+#include "media_layout.h"
+#include "carousel_art.inc"
+#include "player_source_art.inc"
+
+static Page_t prefs_owner = CLOCK;
+static Label_t prefs_title, prefs_primary, prefs_second, prefs_value;
 static lv_obj_t *clock_location, *prefs_done;
 static lv_obj_t *prefs_minus, *prefs_plus;
 static Label_t settings_more;
@@ -143,7 +161,7 @@ static lv_obj_t *clock_period_minus, *clock_period_plus, *clock_alarm_button;
 static Label_t clock_period_value;
 static const unsigned clock_period_seconds[] = {5, 10, 15, 20, 30, 45, 60, 120}; // Период по индексу поля, с
 static int64_t clock_slide_started_ms; // Вход на экран часов, мс
-static bool clock_weather_focus, clock_weather_target; // Вид прогноза на экране и цель перехода
+static bool clock_weather_target; // Вид прогноза на экране и цель перехода
 static Page_t speech_return = RECORDER; // Экран, с которого открыли запись
 static bool wake_speech; // Открытый голосовой разговор с главного экрана
 static int64_t wake_next_ms; // Момент повторного захвата или возврата, мс
@@ -192,48 +210,98 @@ static bool editor_auto, editor_by_city, editor_time_changed;
 static lv_obj_t *clock_auto_button, *clock_city_button, *clock_manual_button, *clock_minus, *clock_plus;
 static int64_t next_frame;
 static PetMood_t drawn_mood; // Последняя отрисованная эмоция на лице
-static Label_t clock_power, replay_action, device_version;
+static Label_t replay_action, device_version;
 static lv_obj_t *recorder_speech;
 static lv_obj_t *recorder_archive;
 static bool device_expanded;
 static bool device_has_personal;
-static TransportButton_t timer_control, player_control, record_control, replay_control;
+static TransportButton_t timer_control, timer_stop, player_control, record_control, replay_control;
 static lv_obj_t *timer_reset;
-static lv_obj_t *timer_minus, *timer_plus;
-static enum { TIMER_COUNTDOWN, TIMER_STOPWATCH, TIMER_POMODORO, TIMER_MODE_COUNT } timer_view;
+
+static enum { TIMER_COUNTDOWN, TIMER_STOPWATCH, TIMER_MODE_COUNT } timer_view;
+static lv_obj_t *timer_tabs[2], *timer_rolls[2], *timer_ring, *timer_separator, *timer_band;
+static lv_obj_t *timer_units[2];
 static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по MemoryKind_t
 static lv_obj_t *device_details, *device_backup, *device_personal;
+static lv_obj_t *player_repeat_one;
+static Label_t player_elapsed, player_duration;
+enum { PLAYER_SEEK_IDLE_MS = 1000, PLAYER_SEEK_FADE_IN_MS = 140, PLAYER_SEEK_FADE_OUT_MS = 180,
+    PLAYER_SEEK_STEP_FADE_MS = 100, PLAYER_SEEK_CUE_WIDTH = 70, PLAYER_SEEK_STEP_S = 10 };
+static lv_obj_t *player_seek_cue; // Сторона и накопленный шаг перемотки
+static lv_obj_t *player_seek_previous_cue; // Предыдущее число на время перехода
+static struct {
+    int seconds; // Суммарная перемотка, с
+    int64_t until_ms; // Момент завершения серии, мс
+    MusicOrigin_t origin; // Источник трека на первом касании серии
+    unsigned number; // Номер композиции в локальном списке
+    uint64_t cover; // Версия обложки выбранного трека
+    char title[AUDIO_TRACK_TITLE_BYTES]; // Название исходного трека по байтам UTF-8
+} player_seek;
+static void PlayerSeekCancel(void);
+static uint64_t player_backdrop_revision;
+static bool player_backdrop_enabled; // Белые элементы сохраняются при загрузке обложки
+static uint32_t player_backdrop_theme;
 static TransportButton_t player_previous, player_next, player_shuffle, player_repeat;
 static lv_obj_t *player_list;
-static Label_t player_volume;
-static lv_obj_t *player_seek_back, *player_seek_forward;
+static lv_obj_t *player_list_text; // Подпись входа в медиатеку
+static lv_obj_t *clock_timer_button;
+static lv_obj_t *clock_panels[2], *clock_digits[5], *timer_digits[5]; // Панели и знаки по позиции
+static lv_obj_t *clock_weather_icons[2], *clock_morph_icon, *clock_morph_digits[5];
+static Label_t clock_weather_values[2], clock_small_time, clock_morph_temp;
+static int64_t clock_morph_started;
+static int design_weather_code = -1, design_weather_morph_scale;
+static lv_obj_t *timer_primary_icon, *timer_secondary_icon, *timer_badge, *timer_tab_track;
+static lv_obj_t *player_action_icon;
+static lv_obj_t *settings_switch[2];
+static Label_t pet_character_value, pet_sleep_value;
+static lv_obj_t *clock_intervals[2]; // 0: clock, 1: weather
+static lv_obj_t *clock_options_preview, *clock_options_mode, *clock_new_location;
+static Label_t clock_preview_value, clock_preview_temp, clock_mode_value, clock_interval_value;
+static lv_obj_t *clock_option_rows[3];
+static Label_t clock_city, clock_condition, clock_apparent;
+static lv_obj_t *sound_slider, *light_slider, *music_slider;
+static Label_t player_source_value; // Название текущего сервиса
+static lv_obj_t *player_source_icon; // Знак сервиса перед названием
+static lv_obj_t *player_backdrop_switch; // Переключатель фона из обложки
+static Label_t sound_value, light_value, music_value, connection_state, connection_name;
+
+
 static lv_obj_t *player_progress; // Шкала показывает положение при известной длительности
 static lv_obj_t *player_note, *player_cover; // Заглушка и обложка текущего трека
 static lv_img_dsc_t player_cover_image; // Дескриптор и буфер принадлежат графическому потоку
 static uint64_t player_cover_revision; // Номер загруженной в буфер обложки
-static Label_t player_elapsed, player_duration; // Подписи прошедшего и полного времени
+
 static Label_t face_track; // Название текущего трека под лицом во время танца
-static unsigned track_first; // Первый номер страницы от 1
-static unsigned track_hosted_total; // Число позиций сетевого списка
-static unsigned track_shown; // Первый номер страницы, видимой на экране
-static unsigned track_playlist; // Номер сетевого списка либо вкладки плейлистов
-static unsigned track_catalog_first; // Страница каталога для возврата из плейлиста
-static MusicOrigin_t track_origin; // Источник библиотеки на открытом экране
-static char track_catalog_names[AUDIO_TRACK_PAGE_SIZE][AUDIO_TRACK_TITLE_BYTES]; // Названия по строке каталога
-static uint32_t track_request_at; // Время принятия запроса сетевого списка, мс
-static bool track_page_requested; // Запрос страницы принят владельцем списка
+typedef struct {
+    unsigned total; // Число позиций
+    uint32_t opened; // Момент получения первой страницы, мс
+    char titles[HOSTED_MUSIC_TRACK_LIMIT][AUDIO_TRACK_TITLE_BYTES]; // Подпись по номеру строки минус один
+} TrackCache_t;
+
+static TrackCache_t *track_cache; // Избранное, плейлисты, открытый плейлист
+static TrackCache_t *track_current;
+static AudioMusicCatalog_t *local_tracks;
+static MusicOrigin_t track_origin;
+static unsigned track_playlist, track_cached_playlist, track_catalog_row;
+static unsigned track_visible_first, track_visible_last;
+static unsigned track_request_first, track_selected;
+static uint32_t track_request_id, track_request_at;
+static bool track_scroll_pending;
+static const char *track_error;
+static int64_t player_activity_ms; // Последний контакт с плеером или библиотекой
 static Label_t free_memory[MEMORY_COUNT]; // Свободные КБ по MemoryKind_t
 
 static bool IsUtility(Page_t id)
 {
-    return id >= CLOCK && id <= CONNECTIONS;
+    return id == CLOCK || id == PLAYER || id == SETTINGS_HOME;
 }
 
 /* Кольцевой порядок дает доступ к настройкам и системе также от часов вниз */
 static Page_t NextUtility(Page_t id, int step)
 {
-    int count = CONNECTIONS - CLOCK + 1;
-    return (Page_t)(CLOCK + (id - CLOCK + count + step) % count);
+    static const Page_t order[] = { CLOCK, PLAYER, SETTINGS_HOME };
+    unsigned index = id == CLOCK ? 0u : id == PLAYER ? 1u : 2u;
+    return order[(index + (step > 0 ? 1u : 2u)) % 3u];
 }
 
 /* Календарное поле остается в допустимом диапазоне после изменения месяца */
@@ -265,13 +333,7 @@ static void EditDate(int step)
 }
 
 static void RefreshUtilityPrefs(void);
-
-/* Зарезервированное значение выбирает штатное перетекание. */
-static ClockAnimation_t ClockAnimation(uint16_t flags)
-{
-    unsigned value = (flags & UTILITY_CLOCK_ANIMATION_MASK) >> UTILITY_CLOCK_ANIMATION_SHIFT;
-    return value <= CLOCK_ANIMATION_CUT ? (ClockAnimation_t)value : CLOCK_ANIMATION_MORPH;
-}
+static void Visible(lv_obj_t *object, bool visible);
 
 /* Общая страница использует параметры открытой утилиты. */
 static void ChangeUtilityPrefs(Action_t action)
@@ -317,10 +379,6 @@ static void ChangeUtilityPrefs(Action_t action)
             *flags = (*flags & ~(UTILITY_CLOCK_SLIDESHOW | UTILITY_CLOCK_WEATHER_FOCUS |
                 UTILITY_CLOCK_NO_WEATHER)) | mode;
         }
-        else if (action == CLOCK_TRANSITION) {
-            unsigned next = (ClockAnimation(*flags) + 1) % (CLOCK_ANIMATION_CUT + 1);
-            *flags = (*flags & ~UTILITY_CLOCK_ANIMATION_MASK) | (next << UTILITY_CLOCK_ANIMATION_SHIFT);
-        }
         else if (*flags & UTILITY_CLOCK_SLIDESHOW) {
             int index = (*flags & UTILITY_CLOCK_PERIOD_MASK) >> UTILITY_CLOCK_PERIOD_SHIFT;
             int last = sizeof(clock_period_seconds) / sizeof(*clock_period_seconds) - 1;
@@ -330,7 +388,7 @@ static void ChangeUtilityPrefs(Action_t action)
         Services_Save(&app->settings);
     }
     else if (prefs_owner == TIMER && action == ACTION) {
-        unsigned mode = ((*flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT) + 1;
+        unsigned mode = timer_view == TIMER_STOPWATCH ? TIMER_COUNTDOWN : TIMER_STOPWATCH;
         timer_view = mode % TIMER_MODE_COUNT;
         *flags = (*flags & ~UTILITY_TIMER_MODE_MASK) | (timer_view << UTILITY_TIMER_MODE_SHIFT);
         Services_Save(&app->settings);
@@ -352,10 +410,14 @@ static void ApplyUtilityStyle(Page_t id);
 static void ShowPalette(void);
 static void SavePalette(void);
 
-/* Календарь и будильники возвращаются к часам */
+static bool AlarmClickAllowed(void)
+{
+    return !screen_loading && target == ALARMS && !touch.shifted && !touch.skip_click && !touch.blocked;
+}
+
 static void CloseClockEditor(void)
 {
-    target = CLOCK;
+    target = page == EDITOR ? SETTINGS_DEVICE : CLOCK;
 }
 
 /* Редактор меняет поле при коротком касании и удержании */
@@ -394,12 +456,81 @@ static void Click(lv_event_t *event)
         ChangeUtilityPrefs(action);
         return;
     }
-    if (action == OPEN_UTILITY_PREFS) {
-        prefs_owner = page;
-        target = UTILITY_PREFS;
+    if (action >= OPEN_TIMER && action <= OPEN_CHARACTER) {
+        switch (action) {
+        case OPEN_TIMER: target = TIMER; break;
+        case OPEN_COUNTDOWN: timer_view = TIMER_COUNTDOWN; break;
+        case OPEN_STOPWATCH: timer_view = TIMER_STOPWATCH; break;
+        case OPEN_PET: target = SETTINGS_PET; break;
+        case OPEN_SOUND: target = SETTINGS_SOUND; break;
+        case OPEN_CONNECTION: target = CONNECTIONS; break;
+        case OPEN_DEVICE: target = SETTINGS_DEVICE; break;
+        case OPEN_DND: App_Adjust(app, SET_DND, app->settings.dnd ? -1 : 1); break;
+        case OPEN_SOUNDS: App_Adjust(app, SET_SOUNDS, Setting_Value(&app->settings, SET_SOUNDS) ? -1 : 1); break;
+        case OPEN_SLEEP: {
+            unsigned current = Setting_Value(&app->settings, SET_SLEEP);
+            unsigned next = current == 0 ? 5 : current < 15 ? 15 : current < 30 ? 30 : 0;
+            App_Adjust(app, SET_SLEEP, (int)next - (int)current);
+            next_frame = 0;
+            break;
+        }
+        case OPEN_CHARACTER: {
+            unsigned current = Setting_Value(&app->settings, SET_TEMPERAMENT);
+            App_Adjust(app, SET_TEMPERAMENT, current + 1 == TEMPERAMENT_COUNT ? -(int)current : 1);
+            next_frame = 0;
+            break;
+        }
+        default: break;
+        }
+        if (action == OPEN_COUNTDOWN || action == OPEN_STOPWATCH) {
+            app->settings.utility_flags = (app->settings.utility_flags & ~UTILITY_TIMER_MODE_MASK) |
+                (timer_view << UTILITY_TIMER_MODE_SHIFT);
+            Services_Save(&app->settings);
+        }
         return;
     }
-    static const Page_t destination[] = { SETTINGS, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE,
+    if (page == CLOCK_INTERVAL_PAGE && action == ACTION) {
+        bool changed = false;
+        for (unsigned index = 0; index < 2; ++index)
+            changed |= Settings_SetClockInterval(&app->settings, index != 0,
+                CLOCK_INTERVAL_MIN + lv_roller_get_selected(clock_intervals[index]));
+        if (changed)
+            Services_Save(&app->settings);
+        target = CLOCK_PREFS_PAGE;
+        return;
+    }
+    if (page == CLOCK_PREFS_PAGE || page == CLOCK_MODE_PAGE) {
+        uint16_t *flags = &app->settings.utility_flags;
+        if (action == OPEN_CLOCK_MODES) {
+            target = CLOCK_MODE_PAGE;
+            return;
+        }
+        if (action == CLOCK_WEATHER_LOCATION) {
+            target = WEATHER_PAGE;
+            return;
+        }
+        if (action >= SELECT_CLOCK_TIME && action <= SELECT_CLOCK_ALTERNATE) {
+            *flags &= ~(UTILITY_CLOCK_WEATHER_FOCUS | UTILITY_CLOCK_SLIDESHOW | UTILITY_CLOCK_NO_WEATHER);
+            if (action == SELECT_CLOCK_WEATHER)
+                *flags |= UTILITY_CLOCK_WEATHER_FOCUS;
+            if (action == SELECT_CLOCK_ALTERNATE)
+                *flags |= UTILITY_CLOCK_SLIDESHOW;
+            target = CLOCK_PREFS_PAGE;
+        } else if (action == MORE) {
+            target = CLOCK_INTERVAL_PAGE;
+            return;
+        } else
+            return;
+        Services_Save(&app->settings);
+        next_frame = 0;
+        return;
+    }
+    if (action == OPEN_UTILITY_PREFS) {
+        prefs_owner = page;
+        target = page == PLAYER ? PLAYER_SOUND : page == CLOCK ? CLOCK_PREFS_PAGE : UTILITY_PREFS;
+        return;
+    }
+    static const Page_t destination[] = { SETTINGS_HOME, EDITOR, PALETTE, SOUND_LOCATOR, PACE_METER, ALARMS, NETWORK_PAGE,
         ARCHIVE_PAGE, TRACKS_PAGE, PET_NAME_PAGE, NIGHT_PAGE, BACKUP_PAGE, DIAGNOSTICS, NETWORK_SETUP_PAGE, PERSONAL_PAGE,
         SPEECH_PAGE };
     if (action <= GO_SPEECH) {
@@ -413,37 +544,44 @@ static void Click(lv_event_t *event)
         target = MESSAGE_HISTORY;
         return;
     }
+    if (page == PLAYER_SOUND) {
+        if (action == CYCLE_PLAYER_SOURCE)
+            App_SelectMusicOrigin(app, (MusicOrigin_t)((app->settings.music_origin + 1) % MUSIC_ORIGIN_COUNT));
+        else if (action == TOGGLE_PLAYER_BACKDROP) {
+            app->settings.utility_flags ^= UTILITY_PLAYER_PLAIN;
+            Services_Save(&app->settings);
+        }
+        next_frame = 0;
+        return;
+    }
     int step = action == LESS ? -1 : 1;
     if (page == TIMER) {
-        if (timer_view == TIMER_STOPWATCH) {
+        if (app->finished && action == SECONDARY) {
+            App_TimerReset(app);
+            target = CLOCK;
+        }
+        else if (timer_view == TIMER_STOPWATCH) {
             if (action == ACTION)
                 Stopwatch_Toggle(&app->stopwatch, App_Now());
             else if (action == SECONDARY)
                 Stopwatch_Reset(&app->stopwatch);
         }
-        else if (timer_view == TIMER_POMODORO) {
-            Pomodoro_t *pomodoro = &app->pomodoro;
-            if (action == ACTION)
-                App_PomodoroToggle(app);
-            else if (action == SECONDARY)
-                Pomodoro_Reset(pomodoro);
-            else
-                Pomodoro_SetDuration(pomodoro, pomodoro->phase, (int)pomodoro->minutes[pomodoro->phase] + step);
-        }
         else if (action == ACTION)
             App_TimerToggle(app);
-        else if (action == SECONDARY)
+        else if (action == SECONDARY) {
+            bool finished = app->finished;
             App_TimerReset(app);
-        else
-            App_Duration(app, (int)app->duration_min + step);
+            if (finished)
+                target = CLOCK;
+        }
     }
     else if (page == PLAYER) {
         if (action == ACTION)
             App_Audio(app, AUDIO_MUSIC_TOGGLE);
-        else if (action == NEXT || action == PREVIOUS)
+        else if (action == NEXT || action == PREVIOUS) {
+            PlayerSeekCancel();
             App_Audio(app, action == NEXT ? AUDIO_NEXT : AUDIO_PREVIOUS);
-        else if (action == SEEK_BACK || action == SEEK_FORWARD)
-            App_SeekMusic(app, action == SEEK_BACK ? -10 : 10);
+        }
         else if (action == MUSIC_SHUFFLE || action == MUSIC_REPEAT)
             App_Audio(app, action == MUSIC_SHUFFLE ? AUDIO_MUSIC_SHUFFLE_TOGGLE : AUDIO_MUSIC_REPEAT_NEXT);
     }
@@ -461,7 +599,7 @@ static void Click(lv_event_t *event)
             prefs_owner = SETTINGS;
             target = UTILITY_PREFS;
         }
-        else if (action == PREVIOUS || action == NEXT) {
+        else if (advanced && (action == PREVIOUS || action == NEXT)) {
             const Setting_t *fields = advanced ? settings_advanced_fields : settings_basic;
             unsigned count = advanced ? settings_advanced_count : settings_basic_count;
             setting_index = (setting_index + (action == NEXT ? 1 : count - 1)) % count;
@@ -542,8 +680,6 @@ static void ScreenLoaded(lv_event_t *event)
         return;
     int x, y;
     Gesture_Reset(&touch, Services_Touch(&x, &y, NULL));
-    if (page == GAME_PLAY)
-        GameScreen_Ready(App_Now());
     screen_loading = false;
 }
 
@@ -613,38 +749,75 @@ static void RefreshLocator(View_t *view)
     }
 }
 
-/* На новой странице прежние строки уступают место состоянию загрузки. */
-static void SetTrackPage(unsigned first)
+static bool TrackInput(void)
 {
-    track_first = first;
-    track_shown = 0;
-    track_page_requested = false;
-    TracksScreen_Show(0, 0, 0, NULL);
+    return !screen_loading && !touch.shifted && !touch.skip_click && target == TRACKS_PAGE;
+}
+
+/* Кэш отдаёт только уже загруженные подписи. */
+static const char *TrackTitle(unsigned number)
+{
+    if (!number)
+        return NULL;
+    if (track_origin == MUSIC_ORIGIN_LOCAL)
+        return local_tracks && number <= local_tracks->count ? local_tracks->titles[number - 1] : NULL;
+    return track_current && number <= track_current->total && track_current->titles[number - 1][0] ?
+        track_current->titles[number - 1] : NULL;
+}
+
+static void TrackWindow(unsigned first, unsigned last)
+{
+    if (first) {
+        track_visible_first = first;
+        track_visible_last = last;
+    }
+}
+
+static void RetryTrackList(void)
+{
+    if (!TrackInput())
+        return;
+    track_error = NULL;
+    track_request_first = 0;
+    track_request_id = 0;
     TracksScreen_Status("Загрузка");
 }
 
-/* Источник и выбранная вкладка задают владельца и состав страницы. */
 static void ShowTrackView(TracksView_t view, unsigned playlist, unsigned first, const char *name, bool animate)
 {
+    unsigned bank = view == TRACKS_SAVED ? 0u : view == TRACKS_PLAYLISTS ? 1u : 2u;
+    track_current = view == TRACKS_LOCAL || !track_cache ? NULL : &track_cache[bank];
+    if (track_current && ((track_current->opened && lv_tick_elaps(track_current->opened) >= 60000) ||
+        (view == TRACKS_PLAYLIST && playlist != track_cached_playlist)))
+        memset(track_current, 0, sizeof(*track_current));
+    if (view == TRACKS_PLAYLIST)
+        track_cached_playlist = playlist;
     track_playlist = playlist;
-    track_hosted_total = 0;
+    track_visible_first = first;
+    track_visible_last = first + AUDIO_TRACK_PAGE_SIZE;
+    track_scroll_pending = first > 1;
+    track_request_first = 0;
+    track_request_id = 0;
+    track_selected = 0;
+    track_error = NULL;
     TracksScreen_View(view, name, animate);
-    SetTrackPage(first);
+    TracksScreen_Show(0, 0, TrackTitle);
+    TracksScreen_Status("Загрузка");
 }
 
 static void OpenTracks(void)
 {
-    track_origin = app->audio.music_origin;
-    track_catalog_first = 1;
-    unsigned number = app->audio.track_number;
-    unsigned first = track_origin == MUSIC_ORIGIN_LOCAL && number ?
-        (number - 1) / AUDIO_TRACK_PAGE_SIZE * AUDIO_TRACK_PAGE_SIZE + 1 : 1;
-    ShowTrackView(track_origin == MUSIC_ORIGIN_LOCAL ? TRACKS_LOCAL : TRACKS_SAVED, 0, first, "", false);
-}
-
-static bool TrackInput(void)
-{
-    return !screen_loading && !touch.skip_click && target == TRACKS_PAGE;
+    MusicOrigin_t origin = app->audio.music_origin;
+    if (origin != track_origin && track_cache)
+        memset(track_cache, 0, 3 * sizeof(*track_cache));
+    track_origin = origin;
+    if (origin == MUSIC_ORIGIN_LOCAL && !local_tracks)
+        local_tracks = heap_caps_calloc(1, sizeof(*local_tracks), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (origin != MUSIC_ORIGIN_LOCAL && !track_cache)
+        track_cache = heap_caps_calloc(3, sizeof(*track_cache), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    track_catalog_row = 1;
+    unsigned first = origin == MUSIC_ORIGIN_LOCAL && app->audio.track_number ? app->audio.track_number : 1;
+    ShowTrackView(origin == MUSIC_ORIGIN_LOCAL ? TRACKS_LOCAL : TRACKS_SAVED, 0, first, "", false);
 }
 
 static void SelectTrackTab(TracksView_t view)
@@ -665,45 +838,35 @@ static void ChooseTrackTab(TracksView_t view)
 static void BackFromTracks(void)
 {
     if (track_playlist && track_playlist != HOSTED_MUSIC_PLAYLISTS)
-        ShowTrackView(TRACKS_PLAYLISTS, HOSTED_MUSIC_PLAYLISTS, track_catalog_first, "", false);
+        ShowTrackView(TRACKS_PLAYLISTS, HOSTED_MUSIC_PLAYLISTS, track_catalog_row, "", false);
     else
         target = PLAYER;
 }
 
-static void BackTrackButton(void)
-{
-    if (TrackInput())
-        BackFromTracks();
-}
-
-/* Выбирается только строка подтвержденной страницы. */
-static void TurnTrackPage(int step)
-{
-    if (!TrackInput() || track_shown != track_first)
-        return;
-    int first = (int)track_first + step * AUDIO_TRACK_PAGE_SIZE;
-    unsigned total = track_origin == MUSIC_ORIGIN_LOCAL ? app->audio.track_total : track_hosted_total;
-    if (first >= 1 && (unsigned)first <= total)
-        SetTrackPage((unsigned)first);
-}
-
 static void ChooseTrack(unsigned number)
 {
-    if (!TrackInput() || track_shown != track_first)
+    const char *title = TrackTitle(number);
+    if (!TrackInput() || !title)
         return;
     if (track_playlist == HOSTED_MUSIC_PLAYLISTS) {
-        track_catalog_first = track_first;
-        ShowTrackView(TRACKS_PLAYLIST, number, 1, track_catalog_names[number - track_first], false);
-    }
-    else if (track_origin == MUSIC_ORIGIN_LOCAL ? App_SelectTrack(app, number) :
+        char name[AUDIO_TRACK_TITLE_BYTES];
+        strlcpy(name, title, sizeof(name));
+        track_catalog_row = track_visible_first;
+        ShowTrackView(TRACKS_PLAYLIST, number, 1, name, false);
+    } else if (track_origin == MUSIC_ORIGIN_LOCAL ? App_SelectTrack(app, number) :
         HostedMusic_PlayIndex(number, track_playlist))
         target = PLAYER;
 }
 
 static void ToggleSpeechCapture(void)
 {
-    if (!screen_loading && !touch.skip_click && target == SPEECH_PAGE)
-        App_ToggleSpeech(app);
+    if (!screen_loading && !touch.skip_click && target == SPEECH_PAGE) {
+        SpeechStatus_t status = App_SpeechStatus(app);
+        if (app->message_composing && (status == SPEECH_STATUS_ACTIVE || status == SPEECH_STATUS_WAITING))
+            App_Audio(app, AUDIO_SPEECH_FINISH);
+        else
+            App_ToggleSpeech(app);
+    }
 }
 
 static void ToggleSpeechReplay(void)
@@ -733,11 +896,7 @@ static void OpenFaceMessage(void)
 {
     if (!MessageControlsActive())
         return;
-    const Message_t *entry = Messages_Next(&app->messages);
-    if (entry && App_MessagePlay(app, false) && !entry->audio_id[0]) {
-        speech_return = FACE;
-        target = SPEECH_PAGE;
-    }
+    target = MESSAGE_HISTORY;
 }
 
 static void RepeatFaceMessage(void)
@@ -792,9 +951,25 @@ static void OpenHistoryEntry(const MessageArchiveEntry_t *entry)
 {
     if (target != MESSAGE_HISTORY || screen_loading || !App_MessagePlayArchive(app, entry))
         return;
-    if (entry->message.audio_id[0]) {
-        target = FACE;
-    } else {
+    if (!entry->message.audio_id[0]) {
+        speech_return = MESSAGE_HISTORY;
+        target = SPEECH_PAGE;
+    }
+}
+
+/* Действия истории работают с той записью, которая видна на экране. */
+static void StopHistoryVoice(void)
+{
+    if (!screen_loading && target == MESSAGE_HISTORY)
+        App_MessageStop(app);
+}
+
+static void ReplyHistoryVoice(void)
+{
+    const char *id = MessageHistory_VoiceId();
+    const Message_t *last = Messages_Last(&app->messages);
+    if (!screen_loading && target == MESSAGE_HISTORY && id && last && !strcmp(id, last->id) &&
+        App_MessageCompose(app, true)) {
         speech_return = MESSAGE_HISTORY;
         target = SPEECH_PAGE;
     }
@@ -814,7 +989,7 @@ static bool SavePetName(const char *name)
 {
     if (!NameInputAllowed() || !App_SetPetName(app, name, NULL))
         return false;
-    target = SETTINGS;
+    target = SETTINGS_PET;
     return true;
 }
 
@@ -827,7 +1002,7 @@ static bool NightInputAllowed(void)
 static void SaveNightSchedule(unsigned start, unsigned end)
 {
     App_SetNightSchedule(app, start, end);
-    target = SETTINGS;
+    target = SETTINGS_SOUND;
 }
 
 static bool BackupInputAllowed(void)
@@ -860,59 +1035,87 @@ static void CancelReset(void)
     App_BackupCancelReset(app);
 }
 
+/* Сначала запрашиваются видимые блоки, затем запас строк по ходу списка. */
+static unsigned FindTrackRequest(void)
+{
+    if (!track_current->opened)
+        return 1;
+    unsigned first = (track_visible_first - 1) / AUDIO_TRACK_PAGE_SIZE * AUDIO_TRACK_PAGE_SIZE + 1;
+    unsigned last = LV_MIN(track_current->total, track_visible_last + 2 * AUDIO_TRACK_PAGE_SIZE);
+    for (unsigned index = first; index <= last; index += AUDIO_TRACK_PAGE_SIZE)
+        if (!TrackTitle(index))
+            return index;
+    return first > 1 && !TrackTitle(first - AUDIO_TRACK_PAGE_SIZE) ? first - AUDIO_TRACK_PAGE_SIZE : 0;
+}
+
+static void ShowTracks(unsigned total, unsigned selected)
+{
+    TracksScreen_Show(total, selected, TrackTitle);
+    if (track_scroll_pending && total) {
+        track_scroll_pending = false;
+        TracksScreen_ScrollTo(LV_MIN(track_visible_first, total));
+    }
+}
+
 static void RefreshTracks(void)
 {
     if (track_origin != app->audio.music_origin)
         OpenTracks();
+    if (track_origin == MUSIC_ORIGIN_LOCAL) {
+        if (local_tracks && Audio_MusicCatalog(local_tracks)) {
+            ShowTracks(local_tracks->count, app->audio.track_number);
+            TracksScreen_Status(local_tracks->count ? "" : "Нет треков");
+        } else if (!local_tracks || !app->audio.ready)
+            TracksScreen_Status("Нет треков");
+        return;
+    }
+    bool connected;
+    bool known = HostedMusic_Account(track_origin, &connected);
+    if (!app->audio.music_service_configured || (known && !connected)) {
+        TracksScreen_Status("Нет аккаунта");
+        return;
+    }
+    if (!track_current) {
+        TracksScreen_Status("Нет памяти");
+        return;
+    }
+
     AudioTrackPage_t result;
-    if (track_origin != MUSIC_ORIGIN_LOCAL) {
-        bool connected;
-        bool known = HostedMusic_Account(track_origin, &connected);
-        if (!app->audio.music_service_configured || (known && !connected)) {
-            track_page_requested = false;
-            if (track_shown) {
-                track_shown = 0;
-                TracksScreen_Show(0, 0, 0, NULL);
-            }
-            TracksScreen_Status("Нет аккаунта");
-            return;
+    unsigned selected;
+    HostedTracksStatus_t status = HostedMusic_CopyTracks(&result, &selected, track_request_first, track_playlist,
+        track_request_id);
+    if (status == HOSTED_TRACKS_READY) {
+        if (track_current->total != result.total)
+            memset(track_current->titles, 0, sizeof(track_current->titles));
+        track_current->total = result.total;
+        if (!track_current->opened) {
+            uint32_t now = lv_tick_get();
+            track_current->opened = now ? now : 1;
         }
-        unsigned selected;
-        bool received = HostedMusic_CopyTracks(&result, &selected, track_playlist) && result.first == track_first;
-        if ((!track_page_requested || (!received && lv_tick_elaps(track_request_at) >= 5000)) &&
-            HostedMusic_RequestTracks(track_first, track_playlist)) {
-            track_page_requested = true;
-            track_request_at = lv_tick_get();
-        }
-        if (received) {
-            bool catalog = track_playlist == HOSTED_MUSIC_PLAYLISTS;
-            track_hosted_total = result.total;
-            if (catalog)
-                memcpy(track_catalog_names, result.titles, sizeof(track_catalog_names));
-            TracksScreen_Show(result.first, result.total, catalog ? 0 : selected, result.titles);
-            TracksScreen_Status(result.total ? "" : catalog ? "Нет плейлистов" : "Нет треков");
-            track_shown = result.first;
-        }
-        else
-            TracksScreen_Status("Загрузка");
+        for (unsigned index = 0; index < AUDIO_TRACK_PAGE_SIZE && result.first + index <= result.total; ++index)
+            memcpy(track_current->titles[result.first + index - 1], result.titles[index], sizeof(result.titles[index]));
+        track_selected = selected;
+        track_request_id = 0;
+        track_request_first = 0;
+    } else if (status != HOSTED_TRACKS_PENDING || (track_request_first && lv_tick_elaps(track_request_at) >= 22000)) {
+        track_error = status == HOSTED_TRACKS_OFFLINE ? "Нет сети" : "Список не загружен";
+        track_request_first = 0;
+        track_request_id = 0;
+    }
+
+    ShowTracks(track_current->total, track_playlist == HOSTED_MUSIC_PLAYLISTS ? 0 : track_selected);
+    if (track_error) {
+        TracksScreen_Error(track_error);
         return;
     }
-    if (!app->audio.ready || !app->audio.track_total) {
-        track_page_requested = false;
-        track_shown = 0;
-        TracksScreen_Show(0, 0, 0, NULL);
-        TracksScreen_Status("Нет треков");
-        return;
+    if (!track_request_first) {
+        track_request_first = FindTrackRequest();
+        track_request_at = lv_tick_get();
     }
-    if (!track_page_requested)
-        track_page_requested = Audio_Command(AUDIO_TRACK_PAGE, track_first);
-    if (Audio_TrackPage(&result) && result.first == track_first) {
-        TracksScreen_Show(result.first, result.total, app->audio.track_number, result.titles);
-        TracksScreen_Status(result.total ? "" : "Нет треков");
-        track_shown = result.first;
-    }
-    else
-        TracksScreen_Selected(app->audio.track_number);
+    if (track_request_first && !track_request_id)
+        HostedMusic_RequestTracks(track_request_first, track_playlist, &track_request_id);
+    TracksScreen_Status(!track_current->opened ? "Загрузка" : track_current->total ? "" :
+        track_playlist == HOSTED_MUSIC_PLAYLISTS ? "Нет плейлистов" : "Нет треков");
 }
 
 static void PrefsMark(lv_draw_ctx_t *context, int x, int y, int width, int height, int radius, UiTone_t tone)
@@ -1006,11 +1209,413 @@ static void DrawPreference(lv_event_t *event)
         else {
             unsigned mode = (flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT;
             lv_point_t top = {x, y - 6};
-            lv_point_t end = {x + (mode == TIMER_POMODORO ? -5 : 6), y + (mode == TIMER_STOPWATCH ? 3 : 0)};
+            lv_point_t end = {x + (6), y + (mode == TIMER_STOPWATCH ? 3 : 0)};
             PrefsStroke(context, top, center, UI_TONE_ACCENT);
             PrefsStroke(context, center, end, UI_TONE_ACCENT);
         }
     }
+}
+
+/* Геометрия и палитра меню взяты из согласованного макета 360 на 360. */
+static lv_obj_t *DesignLabel(lv_obj_t *parent, int x, int y, int width, const char *text,
+                            const lv_font_t *font, uint32_t color)
+{
+    lv_obj_t *object = lv_label_create(parent);
+    lv_obj_clear_flag(object, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_width(object, width);
+    lv_obj_set_style_text_align(object, LV_TEXT_ALIGN_CENTER, 0);
+    MediaLabel(object, font, color);
+    lv_label_set_long_mode(object, LV_LABEL_LONG_CLIP);
+    lv_label_set_text_static(object, text);
+    lv_obj_set_pos(object, x - width / 2, y - font->line_height / 2 - (font == &petbox_ui_title_font));
+    return object;
+}
+
+static lv_obj_t *DesignClick(lv_obj_t *parent, int x, int y, int width, int height, int radius,
+                            uint32_t color, Action_t action)
+{
+    lv_obj_t *object = MediaShape(parent, x, y, width, height, radius, color);
+    lv_obj_add_flag(object, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(object, Click, LV_EVENT_CLICKED, (void *)(intptr_t)action);
+    return object;
+}
+
+static lv_obj_t *DesignPill(lv_obj_t *parent, int x, int y, int width, Action_t action)
+{
+    lv_obj_t *target = DesignClick(parent, x - width / 2, y - 23, width, 46, 0, MEDIA_BACKGROUND, action);
+    lv_obj_set_style_bg_opa(target, LV_OPA_TRANSP, 0);
+    return MediaShape(target, 0, 5, width, 36, 18, MEDIA_SELECTED);
+}
+
+static lv_obj_t *DesignTextButton(lv_obj_t *parent, int x, int y, int width, const char *text, Action_t action)
+{
+    lv_obj_t *surface = DesignPill(parent, x, y, width, action);
+    return DesignLabel(surface, width / 2, 18, width, text, &petbox_ui_font, MEDIA_TEXT);
+}
+
+static void DesignShortcut(lv_obj_t *parent, int x, int width, const lv_img_dsc_t *icon,
+    const lv_img_dsc_t *text, Action_t action)
+{
+    lv_obj_t *surface = DesignPill(parent, x, 279, width, action);
+    MediaMask(surface, 22, 18, icon, MEDIA_TEXT);
+    MediaMask(surface, (width + 30) / 2, 18, text, MEDIA_TEXT);
+}
+
+static TransportButton_t DesignTransport(lv_obj_t *root, int x, int y, int size,
+                                         const lv_img_dsc_t *icon, bool primary, Action_t action)
+{
+    lv_obj_t *button = DesignClick(root, x - size / 2, y - size / 2, size, size, size / 2,
+        primary ? MEDIA_ACCENT : MEDIA_SURFACE, action);
+    if (action == MUSIC_SHUFFLE || action == MUSIC_REPEAT)
+        lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_opa(button, 90, LV_STATE_DISABLED);
+    MediaMask(button, size / 2, size / 2, icon, primary ? MEDIA_ON_ACCENT : MEDIA_TEXT);
+    return (TransportButton_t){ .button = button };
+}
+
+static void DesignDigitsBuild(lv_obj_t *parent, lv_obj_t **digits)
+{
+    for (unsigned index = 0; index < 5; ++index)
+        digits[index] = MediaMask(parent, 180, 90, petbox_carousel_digits[0], MEDIA_TEXT);
+}
+
+static void DesignDigitsScale(lv_obj_t **digits, int y, unsigned a, unsigned b, unsigned zoom)
+{
+    unsigned values[] = { a / 10u % 10u, a % 10u, 10u, b / 10u % 10u, b % 10u };
+    int x = 180 - (int)(124u * zoom / 256u);
+    for (unsigned index = 0; index < 5; ++index) {
+        const lv_img_dsc_t *glyph = petbox_carousel_digits[values[index]];
+        unsigned width = glyph->header.w * zoom / 256u;
+        if (lv_img_get_src(digits[index]) != glyph)
+            lv_img_set_src(digits[index], glyph);
+        if (lv_img_get_zoom(digits[index]) != zoom)
+            lv_img_set_zoom(digits[index], zoom);
+        lv_obj_set_pos(digits[index], x + (int)width / 2 - (int)glyph->header.w / 2, y - glyph->header.h / 2);
+        x += width;
+    }
+}
+
+static void DesignDigitsShow(lv_obj_t **digits, int y, unsigned a, unsigned b)
+{
+    DesignDigitsScale(digits, y, a, b, 256);
+}
+
+enum { CAROUSEL_TRANSITION_MS = 170 };
+static lv_obj_t *carousel_dots;
+static lv_obj_t *carousel_glow[3]; // Свечение по номеру экрана в карусели
+
+static void CarouselGlow(void *object, int32_t opacity)
+{
+    lv_obj_set_style_bg_opa(object, (lv_opa_t)opacity, 0);
+}
+
+static void CarouselDotsBuild(lv_obj_t *layer)
+{
+    carousel_dots = MediaShape(layer, 337, 162, 6, 36, 0, MEDIA_BACKGROUND);
+    lv_obj_set_style_bg_opa(carousel_dots, LV_OPA_TRANSP, 0);
+    for (unsigned index = 0; index < 3; ++index) {
+        lv_obj_t *dot = MediaShape(carousel_dots, 0, 15 * index, 6, 6, 3, MEDIA_TRACK);
+        carousel_glow[index] = MediaShape(dot, 0, 0, 6, 6, 3, MEDIA_ACCENT);
+    }
+    Visible(carousel_dots, false);
+}
+
+static void CarouselDotsSelect(Page_t destination, bool animate)
+{
+    bool shown = IsUtility(destination);
+    Visible(carousel_dots, shown);
+    if (!shown)
+        return;
+
+    unsigned active = destination == CLOCK ? 0u : destination == PLAYER ? 1u : 2u;
+    for (unsigned index = 0; index < 3; ++index) {
+        lv_obj_t *dot = carousel_glow[index];
+        lv_anim_del(dot, CarouselGlow);
+        lv_opa_t opacity = index == active ? LV_OPA_COVER : LV_OPA_TRANSP;
+        if (!animate) {
+            CarouselGlow(dot, opacity);
+            continue;
+        }
+        lv_anim_t fade;
+        lv_anim_init(&fade);
+        lv_anim_set_var(&fade, dot);
+        lv_anim_set_exec_cb(&fade, CarouselGlow);
+        lv_anim_set_values(&fade, lv_obj_get_style_bg_opa(dot, 0), opacity);
+        lv_anim_set_time(&fade, CAROUSEL_TRANSITION_MS);
+        lv_anim_set_path_cb(&fade, lv_anim_path_ease_in_out);
+        lv_anim_start(&fade);
+    }
+}
+
+static void WeatherShape(lv_draw_ctx_t *context, int x, int y, int width, int height,
+                         int radius, uint32_t color, unsigned scale)
+{
+    lv_draw_rect_dsc_t fill;
+    lv_draw_rect_dsc_init(&fill);
+    fill.bg_color = MediaTone(color);
+    fill.bg_opa = LV_OPA_COVER;
+    fill.radius = radius * scale / 100u;
+    lv_area_t area = {x, y, x + width * scale / 100u - 1, y + height * scale / 100u - 1};
+    lv_draw_rect(context, &fill, &area);
+}
+
+static void DrawPartlyCloudy(lv_draw_ctx_t *context, lv_point_t center, unsigned scale)
+{
+    const int left = center.x - 32 * (int)scale / 100;
+    const int top = center.y - 26 * (int)scale / 100;
+    static const int rays[][4] = { {38, 4, 38, 10}, {55, 24, 62, 24}, {52, 11, 57, 6} }; // Начало и конец луча
+    lv_draw_line_dsc_t line;
+    lv_draw_line_dsc_init(&line);
+    line.color = MediaTone(MEDIA_HUG);
+    line.width = 3 * scale / 100u;
+    line.round_start = line.round_end = true;
+    for (unsigned index = 0; index < sizeof(rays) / sizeof(*rays); ++index) {
+        lv_point_t from = {left + rays[index][0] * scale / 100u, top + rays[index][1] * scale / 100u};
+        lv_point_t to = {left + rays[index][2] * scale / 100u, top + rays[index][3] * scale / 100u};
+        lv_draw_line(context, &line, &from, &to);
+    }
+    static const struct {
+        unsigned x, y, width, height, radius;
+        uint32_t color;
+    } layers[] = {
+        {25, 13, 26, 26, 13, MEDIA_HUG}, {3, 27, 38, 21, 11, MEDIA_TEXT},
+        {11, 19, 23, 23, 12, MEDIA_TEXT}, {6, 30, 32, 15, 8, MEDIA_BACKGROUND},
+        {14, 22, 17, 18, 9, MEDIA_BACKGROUND}
+    }; // Солнце, контур облака и его внутренняя часть
+    for (unsigned index = 0; index < sizeof(layers) / sizeof(*layers); ++index)
+        WeatherShape(context, left + layers[index].x * scale / 100u, top + layers[index].y * scale / 100u,
+            layers[index].width, layers[index].height, layers[index].radius, layers[index].color, scale);
+}
+
+static void DrawDesignWeather(lv_event_t *event)
+{
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_point_t center = {(box.x1 + box.x2 + 1) / 2, (box.y1 + box.y2 + 1) / 2};
+    unsigned scale = (unsigned)(uintptr_t)lv_event_get_user_data(event);
+    if (!scale)
+        scale = design_weather_morph_scale;
+    if (design_weather_code == 2)
+        DrawPartlyCloudy(lv_event_get_draw_ctx(event), center, scale);
+    else
+        WeatherScreen_DrawIcon(lv_event_get_draw_ctx(event), center, design_weather_code, scale * 4 / 5u);
+}
+
+static lv_obj_t *DesignWeather(lv_obj_t *parent, int x, int y, int size, unsigned scale)
+{
+    lv_obj_t *icon = MediaShape(parent, x - size / 2, y - size / 2, size, size, 0, MEDIA_BACKGROUND);
+    lv_obj_set_style_bg_opa(icon, LV_OPA_TRANSP, 0);
+    lv_obj_add_event_cb(icon, DrawDesignWeather, LV_EVENT_DRAW_MAIN_END, (void *)(uintptr_t)scale);
+    return icon;
+}
+
+static void BuildDesignedClock(View_t *view)
+{
+    for (unsigned index = 0; index < 2; ++index) {
+        clock_panels[index] = MediaShape(view->root, 0, 0, 360, 251, 0, MEDIA_BACKGROUND);
+        lv_obj_set_style_bg_opa(clock_panels[index], LV_OPA_TRANSP, 0);
+    }
+    lv_obj_t *clock = clock_panels[0], *weather = clock_panels[1];
+    view->detail.object = DesignLabel(clock, 180, 64, 250, "", &petbox_ui_title_font, MEDIA_TEXT);
+    DesignDigitsBuild(clock, clock_digits);
+    view->value.object = DesignLabel(clock, 180, 145, 260, "", &petbox_ui_title_font, MEDIA_TEXT);
+    clock_weather_icons[0] = DesignWeather(clock, 145, 218, 66, 100);
+    clock_weather_values[0].object = DesignLabel(clock, 222, 220, 102, "", &petbox_ui_temperature_font, MEDIA_TEXT);
+
+    clock_small_time.object = DesignLabel(weather, 180, 59, 116, "", &petbox_ui_title_font, MEDIA_TEXT);
+    clock_city.object = DesignLabel(weather, 180, 95, 250, "", &petbox_ui_font, MEDIA_MUTED);
+    lv_label_set_long_mode(clock_city.object, LV_LABEL_LONG_DOT);
+    clock_weather_icons[1] = DesignWeather(weather, 120, 149, 94, 142);
+    clock_weather_values[1].object = DesignLabel(weather, 218, 150, 156, "", &petbox_ui_weather_font, MEDIA_TEXT);
+    clock_condition.object = DesignLabel(weather, 180, 199, 282, "", &petbox_ui_font, MEDIA_MUTED);
+    clock_apparent.object = DesignLabel(weather, 180, 231, 248, "", &petbox_ui_font, MEDIA_TEXT);
+    Visible(weather, false);
+    clock_morph_icon = DesignWeather(view->root, 145, 218, 94, 0);
+    clock_morph_temp.object = DesignLabel(view->root, 220, 220, 156, "", &petbox_ui_number_font, MEDIA_TEXT);
+    DesignDigitsBuild(view->root, clock_morph_digits);
+    Visible(clock_morph_icon, false);
+    Visible(clock_morph_temp.object, false);
+    for (unsigned index = 0; index < 5; ++index)
+        Visible(clock_morph_digits[index], false);
+
+    DesignShortcut(view->root, 122, 140, &alarm_icon, &alarm_text, GO_ALARMS);
+    DesignShortcut(view->root, 256, 110, &timer_icon, &timer_text, OPEN_TIMER);
+    clock_alarm_button = lv_obj_get_child(view->root, -2);
+    clock_timer_button = lv_obj_get_child(view->root, -1);
+}
+
+static lv_obj_t *ClockOption(View_t *view, int y, const char *name, Label_t *value, Action_t action)
+{
+    lv_obj_t *row = DesignClick(view->root, 68, y - 22, 224, 44, 18, MEDIA_SURFACE, action);
+    DesignLabel(row, 52, 22, 100, name, &petbox_ui_font, MEDIA_MUTED);
+    value->object = DesignLabel(row, 157, 22, 130, "", &petbox_ui_font, MEDIA_TEXT);
+    return row;
+}
+
+static void BuildClockOptions(View_t *view, bool modes)
+{
+    DesignLabel(view->root, 180, 53, 230, modes ? "Режим часов" : "Вид часов", &petbox_ui_title_font, MEDIA_TEXT);
+    if (modes) {
+        static const lv_img_dsc_t *const names[] = { &clock_time_mode, &clock_weather_mode, &clock_alternate_mode };
+        static const lv_img_dsc_t *const details[] = {
+            &clock_mode_time_caption, &clock_mode_weather_caption, &clock_mode_alternate_caption
+        };
+        for (unsigned index = 0; index < 3; ++index) {
+            lv_obj_t *row = DesignClick(view->root, 62, 95 + (int)index * 66, 236, 56, 19, MEDIA_SURFACE,
+                (Action_t)(SELECT_CLOCK_TIME + index));
+            clock_option_rows[index] = row;
+            MediaStyle(row, MEDIA_SELECTED, LV_STYLE_BG_COLOR, LV_STATE_CHECKED);
+            MediaMask(row, 118, 18, names[index], MEDIA_TEXT);
+            MediaMask(row, 118, 39, details[index], MEDIA_MUTED);
+            MediaMask(row, 215, 18, &selected_source_icon, MEDIA_ACCENT);
+        }
+        return;
+    }
+    clock_preview_value.object = DesignLabel(view->root, 180, 106, 180, "", &petbox_ui_counter_font, MEDIA_TEXT);
+    clock_preview_temp.object = DesignLabel(view->root, 254, 108, 88, "", &petbox_ui_temperature_font, MEDIA_TEXT);
+    clock_options_mode = ClockOption(view, 188, "Режим", &clock_mode_value, OPEN_CLOCK_MODES);
+    clock_options_preview = ClockOption(view, 261, "Интервал", &clock_interval_value, MORE);
+    clock_new_location = lv_obj_get_parent(lv_obj_get_parent(DesignTextButton(view->root, 180, 293, 192,
+        "Место для погоды", CLOCK_WEATHER_LOCATION)));
+}
+
+/* Регуляторы сохраняют общий параметр после отпускания. */
+static void SliderChange(lv_event_t *event)
+{
+    lv_obj_t *slider = lv_event_get_target(event);
+    Setting_t field = (Setting_t)(intptr_t)lv_event_get_user_data(event);
+    int delta = lv_slider_get_value(slider) - (int)Setting_Value(&app->settings, field);
+    if (delta) {
+        App_Adjust(app, field, delta);
+        if (field == SET_VOLUME)
+            Audio_Command(AUDIO_NOTICE, Setting_Value(&app->settings, SET_VOLUME));
+    }
+    next_frame = 0;
+}
+
+static lv_obj_t *BuildLevel(View_t *view, Setting_t field, Label_t *value, int y)
+{
+    DesignLabel(view->root, 180, y, 180, field == SET_LIGHT ? "Яркость" : "Громкость",
+        &petbox_ui_font, MEDIA_MUTED);
+    value->object = DesignLabel(view->root, 180, y + 34, 160, "", &petbox_ui_number_font, MEDIA_TEXT);
+    lv_obj_t *slider = lv_slider_create(view->root);
+    lv_obj_remove_style_all(slider);
+    lv_obj_set_size(slider, 204, 8);
+    lv_obj_set_pos(slider, 78, y + 74);
+    lv_obj_set_ext_click_area(slider, 17);
+    lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(slider, 8, LV_PART_KNOB);
+    MediaStyle(slider, MEDIA_TRACK, LV_STYLE_BG_COLOR, LV_PART_MAIN);
+    MediaStyle(slider, MEDIA_ACCENT, LV_STYLE_BG_COLOR, LV_PART_INDICATOR);
+    MediaStyle(slider, MEDIA_ACCENT, LV_STYLE_BG_COLOR, LV_PART_KNOB);
+    lv_obj_set_style_bg_opa(slider, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(slider, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(slider, LV_OPA_COVER, LV_PART_KNOB);
+    lv_slider_set_range(slider, Setting_Min(field), Setting_Max(field));
+    lv_obj_add_event_cb(slider, SliderChange, LV_EVENT_RELEASED, (void *)(intptr_t)field);
+    return slider;
+}
+
+static lv_obj_t *DesignSettingSwitch(View_t *view, int y, const char *caption, Action_t action)
+{
+    DesignLabel(view->root, 136, y, 160, caption, &petbox_ui_font, MEDIA_TEXT);
+    lv_obj_t *target = DesignClick(view->root, 223, y - 13, 46, 26, 13, MEDIA_TRACK, action);
+    lv_obj_set_ext_click_area(target, 8);
+    MediaStyle(target, MEDIA_ACCENT, LV_STYLE_BG_COLOR, LV_STATE_CHECKED);
+    lv_obj_t *knob = MediaShape(target, 2, 3, 20, 20, 10, MEDIA_TEXT);
+    MediaStyle(knob, MEDIA_ON_ACCENT, LV_STYLE_BG_COLOR, LV_STATE_CHECKED);
+    return target;
+}
+
+static void RefreshSettingSwitch(lv_obj_t *target, bool active)
+{
+    lv_obj_t *knob = lv_obj_get_child(target, 0);
+    if (active) {
+        lv_obj_add_state(target, LV_STATE_CHECKED);
+        lv_obj_add_state(knob, LV_STATE_CHECKED);
+    } else {
+        lv_obj_clear_state(target, LV_STATE_CHECKED);
+        lv_obj_clear_state(knob, LV_STATE_CHECKED);
+    }
+    lv_obj_set_x(knob, active ? 24 : 2);
+}
+
+static Label_t DesignPetOption(View_t *view, int x, const char *caption, Action_t action)
+{
+    lv_obj_t *card = DesignClick(view->root, x - 60, 238, 120, 59, 20, MEDIA_SELECTED, action);
+    DesignLabel(card, 60, 18, 116, caption, &petbox_ui_font, MEDIA_TEXT);
+    return (Label_t){ .object = DesignLabel(card, 60, 40, 116, "", &petbox_ui_caption_font, MEDIA_MUTED) };
+}
+
+static void RefreshLevel(lv_obj_t *slider, Label_t *value, Setting_t field)
+{
+    unsigned current = lv_obj_has_state(slider, LV_STATE_PRESSED) ?
+        (unsigned)lv_slider_get_value(slider) : Setting_Value(&app->settings, field);
+    if (!lv_obj_has_state(slider, LV_STATE_PRESSED))
+        lv_slider_set_value(slider, current, LV_ANIM_OFF);
+    Ui_Text(value, "%u%%", current);
+}
+
+/* Входы в настройки размещены на двух широких хордах круга. */
+static void DesignTemperature(Label_t *label, int deci_c, const char *prefix)
+{
+    unsigned magnitude = (abs(deci_c) + 5) / 10;
+    Ui_Text(label, "%s%s%u°", prefix, deci_c < 0 && magnitude ? "−" : "", magnitude);
+}
+
+static void DesignMenuIcon(lv_obj_t *parent, UiMenuIcon_t icon, uint32_t color)
+{
+    lv_obj_t *image = Ui_MenuIcon(parent, icon, MediaTone(color));
+    lv_obj_remove_local_style_prop(image, LV_STYLE_IMG_RECOLOR, 0);
+    MediaStyle(image, color, LV_STYLE_IMG_RECOLOR, 0);
+}
+
+static void SettingsCategory(View_t *view, int x, int y, UiMenuIcon_t icon, const char *name, Action_t action)
+{
+    lv_obj_t *target = DesignClick(view->root, x - 68, y - 34, 136, 104, 0, MEDIA_BACKGROUND, action);
+    lv_obj_set_style_bg_opa(target, LV_OPA_TRANSP, 0);
+    lv_obj_t *circle = MediaShape(target, 34, 0, 68, 68, 34, MEDIA_SELECTED);
+    DesignMenuIcon(circle, icon, MEDIA_TEXT);
+    DesignLabel(target, 68, 82, 136, name, &petbox_ui_font, MEDIA_TEXT);
+}
+
+/* Таймер хранит секунды, колёса только меняют представление длительности. */
+static void TimerWheelChanged(lv_event_t *event)
+{
+    (void)event;
+    unsigned seconds = 60u * lv_roller_get_selected(timer_rolls[0]) + lv_roller_get_selected(timer_rolls[1]);
+    App_DurationSeconds(app, LV_CLAMP(1u, seconds, 10800u));
+    next_frame = 0;
+}
+
+static void BuildTimerWheel(lv_obj_t *root, unsigned index, int x, unsigned count)
+{
+    timer_rolls[index] = ValueWheel_Create(root, 0, count, x, 186, false);
+    lv_obj_add_event_cb(timer_rolls[index], TimerWheelChanged, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
+static void WheelTick(void)
+{
+    if (!app->settings.dnd)
+        Audio_Command(AUDIO_CHIME, SOUND_WHEEL_TICK);
+}
+
+static void BuildClockIntervals(View_t *view)
+{
+    DesignLabel(view->root, 180, 53, 230, "Интервалы", &petbox_ui_title_font, MEDIA_TEXT);
+    DesignLabel(view->root, 126, 111, 90, "Часы", &petbox_ui_font, MEDIA_TEXT);
+    DesignLabel(view->root, 234, 111, 90, "Погода", &petbox_ui_font, MEDIA_TEXT);
+    for (unsigned index = 0; index < 2; ++index) {
+        int x = 126 + 108 * index;
+        MediaShape(view->root, x - 42, 158, 84, 46, 22, MEDIA_SELECTED);
+        clock_intervals[index] = ValueWheel_Create(view->root, CLOCK_INTERVAL_MIN,
+            CLOCK_INTERVAL_MAX - CLOCK_INTERVAL_MIN + 1, x, 181, false);
+    }
+    DesignLabel(view->root, 180, 246, 122, "секунды", &petbox_ui_font, MEDIA_MUTED);
+    lv_obj_t *done = DesignClick(view->root, 114, 272, 132, 44, 22, MEDIA_ACCENT, ACTION);
+    DesignLabel(done, 66, 22, 126, "Готово", &petbox_ui_title_font, MEDIA_ON_ACCENT);
 }
 
 /* Статические страницы появляются при первом входе и затем используются повторно */
@@ -1029,6 +1634,69 @@ static void Build(Page_t id)
     lv_obj_set_style_bg_opa(view->root, LV_OPA_COVER, 0);
     lv_obj_set_style_text_font(view->root, &petbox_font, 0);
     lv_obj_clear_flag(view->root, LV_OBJ_FLAG_SCROLLABLE);
+    if (id == CLOCK || id == CLOCK_PREFS_PAGE || id == CLOCK_MODE_PAGE || id == CLOCK_INTERVAL_PAGE || id == TIMER ||
+        id == PLAYER || id == PLAYER_SOUND || id == SETTINGS_HOME || id == SETTINGS_PET ||
+        id == SETTINGS_SOUND || id == CONNECTIONS || id == SETTINGS_DEVICE) {
+        lv_obj_remove_style_all(view->root);
+        MediaStyle(view->root, MEDIA_BACKGROUND, LV_STYLE_BG_COLOR, 0);
+        lv_obj_set_style_bg_opa(view->root, LV_OPA_COVER, 0);
+        lv_obj_set_style_text_font(view->root, &petbox_ui_font, 0);
+    }
+    if (id == SETTINGS_HOME) {
+        DesignLabel(view->root, 180, 52, 220, "Настройки", &petbox_ui_title_font, MEDIA_TEXT);
+        SettingsCategory(view, 110, 112, UI_ICON_PET, "Питомец", OPEN_PET);
+        SettingsCategory(view, 246, 112, UI_ICON_SOUND, "Звук", OPEN_SOUND);
+        SettingsCategory(view, 110, 225, UI_ICON_WIFI, "Подключение", OPEN_CONNECTION);
+        SettingsCategory(view, 246, 225, UI_ICON_DEVICE, "Устройство", OPEN_DEVICE);
+        return;
+    }
+    if (id == SETTINGS_PET) {
+        DesignLabel(view->root, 180, 53, 220, "Питомец", &petbox_ui_title_font, MEDIA_TEXT);
+        lv_obj_t *face = DesignClick(view->root, 136, 84, 88, 88, 44, MEDIA_SELECTED, GO_PALETTE);
+        DesignMenuIcon(face, UI_ICON_PET, MEDIA_TEXT);
+        lv_obj_t *palette = DesignClick(view->root, 230, 122, 94, 38, 19, MEDIA_SELECTED, GO_PALETTE);
+        MediaMask(palette, 17, 19, &palette_icon, MEDIA_ACCENT);
+        DesignLabel(palette, 58, 19, 70, "Палитра", &petbox_ui_caption_font, MEDIA_TEXT);
+        lv_obj_t *name = DesignPill(view->root, 180, 201, 140, GO_PET_NAME);
+        view->action.object = DesignLabel(name, 70, 18, 135, "Имя", &petbox_ui_name_font, MEDIA_TEXT);
+        pet_character_value = DesignPetOption(view, 111, "Характер", OPEN_CHARACTER);
+        pet_sleep_value = DesignPetOption(view, 249, "Сон через", OPEN_SLEEP);
+        return;
+    }
+    if (id == SETTINGS_SOUND) {
+        DesignLabel(view->root, 180, 53, 220, "Звук", &petbox_ui_title_font, MEDIA_TEXT);
+        sound_slider = BuildLevel(view, SET_VOLUME, &sound_value, 95);
+        settings_switch[0] = DesignSettingSwitch(view, 215, "Звуки питомца", OPEN_SOUNDS);
+        settings_switch[1] = DesignSettingSwitch(view, 255, "Не беспокоить", OPEN_DND);
+        DesignTextButton(view->root, 180, 305, 154, "Тихие часы", GO_NIGHT);
+        return;
+    }
+    if (id == SETTINGS_DEVICE) {
+        DesignLabel(view->root, 180, 53, 220, "Устройство", &petbox_ui_title_font, MEDIA_TEXT);
+        light_slider = BuildLevel(view, SET_LIGHT, &light_value, 101);
+        DesignTextButton(view->root, 180, 245, 180, "Дата и время", GO_EDIT);
+        DesignTextButton(view->root, 180, 294, 154, "Сведения", GO_DEVICE);
+        return;
+    }
+    if (id == PLAYER_SOUND) {
+        DesignLabel(view->root, 180, 53, 220, "Плеер", &petbox_ui_title_font, MEDIA_TEXT);
+        music_slider = BuildLevel(view, SET_VOLUME, &music_value, 91);
+        lv_obj_t *source = DesignClick(view->root, 59, 193, 242, 44, 18, MEDIA_SURFACE, CYCLE_PLAYER_SOURCE);
+        lv_obj_t *source_content = lv_obj_create(source);
+        lv_obj_remove_style_all(source_content);
+        lv_obj_clear_flag(source_content, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(source_content, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(source_content, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(source_content, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(source_content, 9, LV_PART_MAIN);
+        lv_obj_center(source_content);
+        player_source_icon = lv_img_create(source_content);
+        MediaStyle(player_source_icon, MEDIA_TEXT, LV_STYLE_IMG_RECOLOR, LV_PART_MAIN);
+        player_source_value.object = lv_label_create(source_content);
+        MediaLabel(player_source_value.object, &petbox_ui_font, MEDIA_TEXT);
+        player_backdrop_switch = DesignSettingSwitch(view, 272, "Фон по обложке", TOGGLE_PLAYER_BACKDROP);
+        return;
+    }
     if (id == WELCOME_PAGE) {
         WelcomeScreen_Build(view->root, ChooseWelcome);
         return;
@@ -1038,24 +1706,17 @@ static void Build(Page_t id)
     if (id == MESSAGE_HISTORY) {
         MessageHistory_Build(view->root, NewHistoryMessage, Audio_RequestMessageHistory, OpenHistoryEntry,
             DeleteHistoryEntry, MessageService_SetConsent, SendHistoryEvent);
+        MessageHistory_VoiceActions(StopHistoryVoice, ReplyHistoryVoice);
         return;
     }
     static const char *const titles[] = { [TIMER] = "Таймер", [RECORDER] = "Диктофон",
-        [SETTINGS] = "Настройки", [CONNECTIONS] = "Связь", [EDITOR] = "Дата и время", [DIAGNOSTICS] = "Устройство" };
-    if (id == GAME_LIST) {
-        GameList_Build(view->root);
-        return;
-    }
-    if (id == GAME_PLAY) {
-        GameScreen_Build(view->root);
-        return;
-    }
+        [SETTINGS] = "Настройки", [CONNECTIONS] = "Подключение", [EDITOR] = "Дата и время", [DIAGNOSTICS] = "Устройство" };
     if (id == PALETTE) {
         BuildPalette(view);
         return;
     }
     if (id == ALARMS) {
-        AlarmScreen_Build(view->root, app, CloseClockEditor);
+        AlarmScreen_Build(view->root, app, AlarmClickAllowed);
         return;
     }
     if (id == UTILITY_PREFS) {
@@ -1087,9 +1748,6 @@ static void Build(Page_t id)
             lv_obj_set_height(settings_items[index], 37);
         settings_welcome = lv_obj_get_parent(Button(view, 180, 262, 182, "Знакомство", REPLAY_WELCOME));
         lv_obj_set_height(settings_welcome, 37);
-        clock_transition.object = Button(view, 180, 262, 200, "", CLOCK_TRANSITION);
-        lv_obj_set_height(lv_obj_get_parent(clock_transition.object), 36);
-        lv_obj_set_y(lv_obj_get_parent(clock_transition.object), 244);
         clock_location = lv_obj_get_parent(Button(view, 126, 306, 98, "Место", CLOCK_WEATHER_LOCATION));
         prefs_done = lv_obj_get_parent(Button(view, 180, 306, 98, "Готово", SECONDARY));
         Ui_ThemeStyle(prefs_done, UI_TONE_ACCENT, LV_PART_MAIN);
@@ -1112,7 +1770,7 @@ static void Build(Page_t id)
         return;
     }
     if (id == TRACKS_PAGE) {
-        TracksScreen_Build(view->root, TurnTrackPage, ChooseTrack, ChooseTrackTab, BackTrackButton);
+        TracksScreen_Build(view->root, TrackWindow, ChooseTrack, ChooseTrackTab, RetryTrackList);
         return;
     }
     if (id == PET_NAME_PAGE) {
@@ -1150,33 +1808,59 @@ static void Build(Page_t id)
         return;
     }
     if (id == CLOCK) {
-        ClockFace_Build(view->root);
-        view->detail.object = Ui_Label(view->root, 90, 230, "");
-        view->value.object = Ui_Label(view->root, 174, 280, "");
-        view->action.object = Button(view, 105, 253, 146, "Дата и время", GO_EDIT);
-        clock_alarm_button = lv_obj_get_parent(Button(view, 255, 253, 146, "Будильники", GO_ALARMS));
-        clock_power.object = Ui_Label(view->root, 297, 178, "");
-        Ui_ThemeStyle(clock_power.object, UI_TONE_MUTED, LV_PART_MAIN);
+        BuildDesignedClock(view);
+        return;
+    }
+    if (id == CLOCK_PREFS_PAGE || id == CLOCK_MODE_PAGE) {
+        BuildClockOptions(view, id == CLOCK_MODE_PAGE);
+        return;
+    }
+    if (id == CLOCK_INTERVAL_PAGE) {
+        BuildClockIntervals(view);
         return;
     }
     if (id == TIMER) {
-        UtilityArt_Attach(view->root, ART_TIMER);
-        view->value.object = Button(view, 180, 54, 168, "", OPEN_UTILITY_PREFS);
-        lv_obj_t *mode = lv_obj_get_parent(view->value.object);
-        lv_obj_set_height(mode, 30);
-        lv_obj_set_y(mode, 39);
-        lv_obj_align(view->value.object, LV_ALIGN_CENTER, -8, 0);
-        lv_obj_t *chevron = lv_label_create(mode);
-        lv_label_set_text_static(chevron, LV_SYMBOL_DOWN);
-        lv_obj_set_style_text_font(chevron, LV_FONT_DEFAULT, LV_PART_MAIN);
-        lv_obj_align(chevron, LV_ALIGN_RIGHT_MID, -13, 0);
-        view->detail.object = Ui_Label(view->root, 193, 270, "");
-        timer_minus = lv_obj_get_parent(Button(view, 77, 233, 54, "-", LESS));
-        timer_plus = lv_obj_get_parent(Button(view, 283, 233, 54, "+", MORE));
-        view->action.object = Button(view, 180, 233, 128, "Старт", ACTION);
-        Ui_TransportAttach(&timer_control, view->action.object, TRANSPORT_PLAY);
-        Ui_ThemeStyle(timer_control.button, UI_TONE_ACCENT, LV_PART_MAIN);
-        timer_reset = lv_obj_get_parent(Button(view, 180, 282, 104, "Сброс", SECONDARY));
+        timer_ring = lv_arc_create(view->root);
+        lv_obj_remove_style_all(timer_ring);
+        lv_obj_clear_flag(timer_ring, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(timer_ring, 336, 336);
+        lv_obj_set_pos(timer_ring, 12, 12);
+        lv_arc_set_rotation(timer_ring, 270);
+        lv_arc_set_bg_angles(timer_ring, 0, 360);
+        lv_arc_set_range(timer_ring, 0, 1000);
+        lv_obj_set_style_arc_width(timer_ring, 4, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(timer_ring, 4, LV_PART_INDICATOR);
+        MediaStyle(timer_ring, MEDIA_SELECTED, LV_STYLE_ARC_COLOR, LV_PART_MAIN);
+        MediaStyle(timer_ring, MEDIA_ACCENT, LV_STYLE_ARC_COLOR, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_rounded(timer_ring, true, LV_PART_INDICATOR);
+        view->detail.object = DesignLabel(view->root, 180, 53, 220, "", &petbox_ui_title_font, MEDIA_TEXT);
+        view->value.object = DesignLabel(view->root, 180, 188, 280, "", &petbox_ui_number_font, MEDIA_TEXT);
+        timer_badge = MediaShape(view->root, 154, 82, 52, 52, 26, MEDIA_SELECTED);
+        MediaMask(timer_badge, 26, 26, &timer_icon, MEDIA_ACCENT);
+
+        timer_tab_track = MediaShape(view->root, 66, 84, 228, 40, 20, MEDIA_SURFACE);
+        timer_tabs[0] = DesignClick(timer_tab_track, 2, 2, 102, 36, 18, MEDIA_SELECTED, OPEN_COUNTDOWN);
+        timer_tabs[1] = DesignClick(timer_tab_track, 104, 2, 122, 36, 18, MEDIA_SELECTED, OPEN_STOPWATCH);
+        DesignLabel(timer_tabs[0], 51, 18, 102, "Таймер", &petbox_ui_font, MEDIA_TEXT);
+        DesignLabel(timer_tabs[1], 61, 18, 122, "Секундомер", &petbox_ui_font, MEDIA_TEXT);
+
+        timer_band = MediaShape(view->root, 96, 163, 168, 46, 22, MEDIA_SELECTED);
+        BuildTimerWheel(view->root, 0, 137, 181);
+        BuildTimerWheel(view->root, 1, 223, 60);
+        timer_separator = DesignLabel(view->root, 180, 185, 22, ":", &petbox_ui_title_font, MEDIA_TEXT);
+        timer_units[0] = DesignLabel(view->root, 137, 238, 54, "мин", &petbox_ui_font, MEDIA_MUTED);
+        timer_units[1] = DesignLabel(view->root, 223, 238, 54, "сек", &petbox_ui_font, MEDIA_MUTED);
+        DesignDigitsBuild(view->root, timer_digits);
+        timer_control = DesignTransport(view->root, 180, 282, 60, &play_icon, true, ACTION);
+        timer_stop = DesignTransport(view->root, 142, 282, 52, &stop_icon, false, SECONDARY);
+        timer_primary_icon = lv_obj_get_child(timer_control.button, 0);
+        timer_secondary_icon = lv_obj_get_child(timer_stop.button, 0);
+        timer_reset = timer_stop.button;
+        lv_obj_set_style_radius(timer_reset, LV_RADIUS_CIRCLE, 0);
+        MediaStyle(timer_reset, MEDIA_ACCENT, LV_STYLE_BG_COLOR, LV_STATE_USER_1);
+        MediaStyle(timer_secondary_icon, MEDIA_ON_ACCENT, LV_STYLE_IMG_RECOLOR, LV_STATE_USER_1);
+        lv_obj_center(timer_secondary_icon);
+        lv_obj_clear_flag(timer_secondary_icon, LV_OBJ_FLAG_CLICKABLE);
         return;
     }
     lv_obj_t *title = id == PLAYER ? NULL : Ui_Label(view->root, id == RECORDER ? 50 : 40,
@@ -1196,73 +1880,51 @@ static void Build(Page_t id)
         lv_obj_add_flag(recorder_speech, LV_OBJ_FLAG_HIDDEN);
     }
     else if (id == PLAYER) {
-        view->value.object = Ui_Label(view->root, 152, 254, "");
-        lv_obj_set_height(view->value.object, petbox_font.line_height);
+        view->value.object = DesignLabel(view->root, 180, 166, 266, "", &petbox_ui_title_font, MEDIA_TEXT);
+        lv_obj_set_height(view->value.object, petbox_ui_title_font.line_height);
         lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_SCROLL);
         lv_obj_set_style_anim_speed(view->value.object, 20, LV_PART_MAIN);
-        view->detail.object = Ui_Label(view->root, 179, 146, "");
-        Ui_ThemeStyle(view->detail.object, UI_TONE_MUTED, LV_PART_MAIN);
-        enum { SEEK_Y = 86, TRANSPORT_Y = 235, CONTROL_WIDTH = 64 };
-        lv_obj_t *art = lv_obj_create(view->root);
-        lv_obj_remove_style_all(art);
-        lv_obj_set_size(art, 96, 96);
-        lv_obj_align(art, LV_ALIGN_TOP_MID, 0, SEEK_Y - 48);
-        lv_obj_set_style_radius(art, 22, LV_PART_MAIN);
+        view->detail.object = DesignLabel(view->root, 180, 192, 230, "", &petbox_ui_font, MEDIA_MUTED);
+
+        lv_obj_t *art = MediaShape(view->root, 114, 25, 132, 124, 13, MEDIA_SELECTED);
         lv_obj_set_style_clip_corner(art, true, LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(art, LV_OPA_COVER, LV_PART_MAIN);
-        Ui_ThemeStyle(art, UI_TONE_CARD, LV_PART_MAIN);
-        lv_obj_clear_flag(art, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_t *note = Ui_Label(art, 48, 96, LV_SYMBOL_AUDIO);
-        player_note = note;
-        lv_obj_set_style_text_font(note, &lv_font_montserrat_48, LV_PART_MAIN);
-        lv_obj_set_y(note, 48 - lv_font_montserrat_48.line_height / 2);
-        Ui_ThemeStyle(note, UI_TONE_MUTED, LV_PART_MAIN);
+        player_note = DesignLabel(art, 66, 62, 132, LV_SYMBOL_AUDIO, &lv_font_montserrat_48, MEDIA_TEXT);
         player_cover = lv_img_create(art);
+        lv_img_set_antialias(player_cover, true);
         lv_obj_center(player_cover);
         lv_obj_add_flag(player_cover, LV_OBJ_FLAG_HIDDEN);
-        view->action.object = Button(view, 180, TRANSPORT_Y, 62, "", ACTION);
-        Ui_TransportAttach(&player_control, view->action.object, TRANSPORT_PLAY);
-        Ui_ThemeStyle(player_control.button, UI_TONE_ACCENT, LV_PART_MAIN);
-        Ui_ThemeStyle(player_control.button, UI_TONE_ACCENT, LV_STATE_CHECKED);
-        lv_obj_set_y(player_control.button, TRANSPORT_Y - 31);
-        lv_obj_set_height(player_control.button, 62);
-        lv_obj_set_style_radius(player_control.button, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-        Ui_TransportAttach(&player_previous, Button(view, 108, TRANSPORT_Y, 48, "", PREVIOUS),
-            TRANSPORT_PREVIOUS);
-        Ui_TransportAttach(&player_next, Button(view, 252, TRANSPORT_Y, 48, "", NEXT),
-            TRANSPORT_NEXT);
-        Ui_TransportAttach(&player_shuffle, Button(view, 53, TRANSPORT_Y, 46, "", MUSIC_SHUFFLE),
-            TRANSPORT_SHUFFLE);
-        Ui_TransportAttach(&player_repeat, Button(view, 307, TRANSPORT_Y, 46, "", MUSIC_REPEAT),
-            TRANSPORT_REPEAT);
-        player_seek_back = lv_obj_get_parent(Button(view, 89, SEEK_Y, CONTROL_WIDTH, "-10 с", SEEK_BACK));
-        player_seek_forward = lv_obj_get_parent(Button(view, 271, SEEK_Y, CONTROL_WIDTH, "+10 с", SEEK_FORWARD));
-        player_list = lv_obj_get_parent(Button(view, 126, 291, 84, "Треки", GO_TRACKS));
-        player_volume = (Label_t){ .object = Button(view, 234, 291, 84, "Звук", OPEN_UTILITY_PREFS) };
-        lv_obj_t *controls[] = { player_previous.button, player_next.button, player_seek_back, player_seek_forward,
-            player_list, lv_obj_get_parent(player_volume.object), player_shuffle.button, player_repeat.button };
-        for (unsigned index = 0; index < sizeof(controls) / sizeof(*controls); ++index) {
-            lv_obj_set_style_bg_opa(controls[index], LV_OPA_TRANSP, LV_PART_MAIN);
-            lv_obj_set_style_bg_opa(controls[index], LV_OPA_COVER, LV_STATE_PRESSED);
-            lv_obj_set_style_opa(controls[index], LV_OPA_60, LV_STATE_DISABLED);
-        }
+        player_seek_cue = DesignLabel(view->root, 77, 87, PLAYER_SEEK_CUE_WIDTH, "",
+            &petbox_ui_title_font, MEDIA_TEXT);
+        Visible(player_seek_cue, false);
+        player_seek_previous_cue = DesignLabel(view->root, 77, 87, PLAYER_SEEK_CUE_WIDTH, "",
+            &petbox_ui_title_font, MEDIA_TEXT);
+        Visible(player_seek_previous_cue, false);
+        player_control = DesignTransport(view->root, 180, 255, 60, &play_icon, true, ACTION);
+        player_action_icon = lv_obj_get_child(player_control.button, 0);
+        player_previous = DesignTransport(view->root, 116, 255, 50, &prev_icon, false, PREVIOUS);
+        player_next = DesignTransport(view->root, 244, 255, 50, &next_icon, false, NEXT);
+        player_shuffle = DesignTransport(view->root, 61, 255, 48, &shuffle_icon, false, MUSIC_SHUFFLE);
+        player_repeat = DesignTransport(view->root, 299, 255, 48, &repeat_icon, false, MUSIC_REPEAT);
+        player_repeat_one = MediaMask(player_repeat.button, 24, 24, &repeat_one_mark, MEDIA_TEXT);
+        Visible(player_repeat_one, false);
+        player_elapsed.object = DesignLabel(view->root, 77, 224, 64, "", &petbox_ui_caption_font, MEDIA_MUTED);
+        player_duration.object = DesignLabel(view->root, 283, 224, 64, "", &petbox_ui_caption_font, MEDIA_MUTED);
+        lv_obj_set_style_text_align(player_elapsed.object, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_style_text_align(player_duration.object, LV_TEXT_ALIGN_RIGHT, 0);
+        player_list_text = DesignTextButton(view->root, 180, 314, 112, "Треки", GO_TRACKS);
+        player_list = lv_obj_get_parent(lv_obj_get_parent(player_list_text));
+
         player_progress = lv_bar_create(view->root);
         lv_obj_remove_style_all(player_progress);
-        lv_obj_set_size(player_progress, 300, 4);
-        lv_obj_align(player_progress, LV_ALIGN_TOP_MID, 0, 194);
+        lv_obj_set_size(player_progress, 270, 3);
+        lv_obj_set_pos(player_progress, 45, 212);
         lv_obj_set_style_radius(player_progress, 2, LV_PART_MAIN);
         lv_obj_set_style_radius(player_progress, 2, LV_PART_INDICATOR);
-        Ui_ThemeStyle(player_progress, UI_TONE_CARD, LV_PART_MAIN);
-        Ui_ThemeStyle(player_progress, UI_TONE_ACCENT, LV_PART_INDICATOR);
+        MediaStyle(player_progress, MEDIA_TRACK, LV_STYLE_BG_COLOR, LV_PART_MAIN);
+        MediaStyle(player_progress, MEDIA_ACCENT, LV_STYLE_BG_COLOR, LV_PART_INDICATOR);
         lv_obj_set_style_bg_opa(player_progress, LV_OPA_COVER, LV_PART_MAIN);
         lv_obj_set_style_bg_opa(player_progress, LV_OPA_COVER, LV_PART_INDICATOR);
         lv_bar_set_range(player_progress, 0, 1000);
-        player_elapsed.object = Ui_Label(view->root, 179, 300, "");
-        player_duration.object = Ui_Label(view->root, 179, 300, "");
-        lv_obj_set_style_text_align(player_elapsed.object, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
-        lv_obj_set_style_text_align(player_duration.object, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
-        Ui_ThemeStyle(player_elapsed.object, UI_TONE_MUTED, LV_PART_MAIN);
-        Ui_ThemeStyle(player_duration.object, UI_TONE_MUTED, LV_PART_MAIN);
     }
     else if (id == SETTINGS) {
         UtilityArt_Attach(view->root, ART_SETTINGS);
@@ -1285,12 +1947,20 @@ static void Build(Page_t id)
         lv_obj_t *next = Button(view, 274, 223, 54, LV_SYMBOL_RIGHT, NEXT);
         lv_obj_set_style_text_font(previous, LV_FONT_DEFAULT, LV_PART_MAIN);
         lv_obj_set_style_text_font(next, LV_FONT_DEFAULT, LV_PART_MAIN);
+        lv_obj_add_flag(lv_obj_get_parent(previous), LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lv_obj_get_parent(next), LV_OBJ_FLAG_HIDDEN);
         settings_more.object = Button(view, 180, 274, 104, "Ещё", SETTINGS_MORE);
+        lv_obj_add_flag(lv_obj_get_parent(settings_more.object), LV_OBJ_FLAG_HIDDEN);
     }
     else if (id == CONNECTIONS) {
-        NetworkScreen_StyleLink(Button(view, 180, 113, 244, "Подключение", GO_NETWORK_SETUP), CONNECTION_SETUP);
-        NetworkScreen_StyleLink(Button(view, 180, 189, 244, "Wi-Fi", GO_NETWORK), CONNECTION_WIFI);
-        NetworkScreen_StyleLink(Button(view, 180, 265, 244, "Сообщения", GO_HISTORY), CONNECTION_MESSAGES);
+        DesignLabel(view->root, 180, 53, 230, "Подключение", &petbox_ui_title_font, MEDIA_TEXT);
+        lv_obj_t *status = MediaShape(view->root, 143, 85, 74, 74, 37, MEDIA_SELECTED);
+        DesignMenuIcon(status, UI_ICON_WIFI, MEDIA_ACCENT);
+        connection_state.object = DesignLabel(view->root, 180, 179, 250, "", &petbox_ui_title_font, MEDIA_TEXT);
+        connection_name.object = DesignLabel(view->root, 180, 208, 256, "", &petbox_ui_font, MEDIA_MUTED);
+        lv_label_set_long_mode(connection_name.object, LV_LABEL_LONG_DOT);
+        DesignTextButton(view->root, 180, 252, 114, "Wi-Fi", GO_NETWORK);
+        DesignTextButton(view->root, 180, 301, 206, "Подключение", GO_NETWORK_SETUP);
     }
     else if (id == DIAGNOSTICS) {
         UtilityArt_Attach(view->root, ART_DEVICE);
@@ -1357,6 +2027,48 @@ static void RefreshPlayerTitle(Label_t *label, const char *title)
     }
 }
 
+/* На затемнённом фоне сохраняется читаемость подписей и акцентов. */
+static void PlayerBackdropStyle(bool visible)
+{
+    lv_obj_t *labels[] = { pages[PLAYER].value.object, pages[PLAYER].detail.object,
+        player_elapsed.object, player_duration.object, player_list_text, player_seek_cue,
+        player_seek_previous_cue, player_note };
+    for (unsigned index = 0; index < sizeof(labels) / sizeof(*labels); ++index) {
+        if (visible)
+            lv_obj_set_style_text_color(labels[index], lv_color_white(), LV_PART_MAIN);
+        else
+            lv_obj_remove_local_style_prop(labels[index], LV_STYLE_TEXT_COLOR, LV_PART_MAIN);
+    }
+    lv_obj_t *pill = lv_obj_get_parent(player_list_text);
+    lv_obj_t *secondary[] = { player_previous.button, player_next.button, pill, lv_obj_get_parent(player_note) };
+    if (visible) {
+        lv_color_t white = lv_color_white();
+        for (unsigned index = 0; index < sizeof(secondary) / sizeof(*secondary); ++index) {
+            lv_obj_set_style_bg_color(secondary[index], white, LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(secondary[index], LV_OPA_20, LV_PART_MAIN);
+        }
+        lv_obj_set_style_img_recolor(lv_obj_get_child(player_previous.button, 0), white, LV_PART_MAIN);
+        lv_obj_set_style_img_recolor(lv_obj_get_child(player_next.button, 0), white, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(player_progress, lv_color_hex(0x747474), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(player_progress, white, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(player_control.button, white, LV_PART_MAIN);
+        lv_obj_set_style_img_recolor(player_action_icon, lv_color_black(), LV_PART_MAIN);
+        lv_obj_set_style_img_recolor(player_repeat_one, white, LV_PART_MAIN);
+    } else {
+        for (unsigned index = 0; index < sizeof(secondary) / sizeof(*secondary); ++index) {
+            lv_obj_remove_local_style_prop(secondary[index], LV_STYLE_BG_COLOR, LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(secondary[index], LV_OPA_COVER, LV_PART_MAIN);
+        }
+        lv_obj_remove_local_style_prop(lv_obj_get_child(player_previous.button, 0), LV_STYLE_IMG_RECOLOR, LV_PART_MAIN);
+        lv_obj_remove_local_style_prop(lv_obj_get_child(player_next.button, 0), LV_STYLE_IMG_RECOLOR, LV_PART_MAIN);
+        lv_obj_remove_local_style_prop(player_progress, LV_STYLE_BG_COLOR, LV_PART_MAIN);
+        lv_obj_remove_local_style_prop(player_progress, LV_STYLE_BG_COLOR, LV_PART_INDICATOR);
+        lv_obj_remove_local_style_prop(player_control.button, LV_STYLE_BG_COLOR, LV_PART_MAIN);
+        lv_obj_remove_local_style_prop(player_action_icon, LV_STYLE_IMG_RECOLOR, LV_PART_MAIN);
+        lv_obj_remove_local_style_prop(player_repeat_one, LV_STYLE_IMG_RECOLOR, LV_PART_MAIN);
+    }
+}
+
 /* Новая композиция сразу скрывает прежнюю обложку до получения своей. */
 static void RefreshPlayerCover(uint64_t revision)
 {
@@ -1377,13 +2089,48 @@ static void RefreshPlayerCover(uint64_t revision)
             player_cover_revision = revision;
             lv_img_cache_invalidate_src(&player_cover_image);
             lv_img_set_src(player_cover, &player_cover_image);
+            lv_img_set_zoom(player_cover, 132 * 256 / HOSTED_MUSIC_COVER_SIZE);
             lv_obj_center(player_cover);
             lv_obj_invalidate(player_cover);
         }
     }
     bool show_cover = revision && revision == player_cover_revision;
+    uint32_t theme = Settings_Color(&app->settings, COLOR_BACKGROUND);
+    bool enabled = !(app->settings.utility_flags & UTILITY_PLAYER_PLAIN);
+    uint64_t backdrop = show_cover && enabled ? revision : 0;
+    bool style_changed = player_backdrop_enabled != enabled || player_backdrop_theme != theme;
+    if (style_changed || player_backdrop_revision != backdrop) {
+        PlayerBackdrop_Set(pages[PLAYER].root, enabled,
+            backdrop ? (const uint16_t *)player_cover_image.data : NULL,
+            HOSTED_MUSIC_COVER_SIZE, HOSTED_MUSIC_COVER_SIZE);
+        if (style_changed)
+            PlayerBackdropStyle(enabled);
+        player_backdrop_enabled = enabled;
+        player_backdrop_revision = backdrop;
+        player_backdrop_theme = theme;
+    }
     Visible(player_cover, show_cover);
     Visible(player_note, !show_cover);
+}
+
+static void PlayerTime(Label_t *label, unsigned seconds)
+{
+    if (seconds >= 3600)
+        Ui_Text(label, "%u:%02u:%02u", seconds / 3600, seconds / 60 % 60, seconds % 60);
+    else
+        Ui_Text(label, "%u:%02u", seconds / 60, seconds % 60);
+}
+
+/* Активный режим меняет яркость пиктограммы. */
+static void PlayerToggle(lv_obj_t *button, bool enabled)
+{
+    lv_obj_t *icon = lv_obj_get_child(button, 0);
+    lv_opa_t opacity = enabled ? LV_OPA_COVER : LV_OPA_60;
+    if (lv_obj_get_style_img_opa(icon, LV_PART_MAIN) != opacity)
+        lv_obj_set_style_img_opa(icon, opacity, LV_PART_MAIN);
+    lv_color_t color = player_backdrop_enabled ? lv_color_white() : MediaTone(MEDIA_TEXT);
+    if (lv_obj_get_style_img_recolor(icon, LV_PART_MAIN).full != color.full)
+        lv_obj_set_style_img_recolor(icon, color, LV_PART_MAIN);
 }
 
 /* Активный источник подтверждает аудиозадача. */
@@ -1408,10 +2155,10 @@ static void RefreshMusicPrefs(void)
 static void RefreshUtilityPrefs(void)
 {
     static const char *const titles[] = {
-        [CLOCK] = "Часы", [TIMER] = "Таймер", [RECORDER] = "Диктофон", [PLAYER] = "Параметры музыки",
+        [CLOCK] = "Вид часов", [TIMER] = "Таймер", [RECORDER] = "Диктофон", [PLAYER] = "Параметры музыки",
         [WEATHER_PAGE] = "Погода", [CONNECTIONS] = "Связь", [SETTINGS] = "Настройки"
     };
-    static const char *const modes[] = { "Отсчет", "Секундомер", "Помодоро" };
+    static const char *const modes[] = { "Таймер", "Секундомер" };
     uint16_t flags = app->settings.utility_flags;
     Ui_Text(&prefs_title, "%s", titles[prefs_owner]);
     lv_obj_t *primary = lv_obj_get_parent(prefs_primary.object);
@@ -1419,7 +2166,6 @@ static void RefreshUtilityPrefs(void)
     Visible(primary, prefs_owner != PLAYER && prefs_owner != SETTINGS);
     Visible(second, prefs_owner == CLOCK);
     bool slideshow = prefs_owner == CLOCK && (flags & UTILITY_CLOCK_SLIDESHOW);
-    Visible(lv_obj_get_parent(clock_transition.object), slideshow);
     Visible(clock_location, prefs_owner == CLOCK);
     lv_obj_set_y(primary, (prefs_owner == CLOCK ? 111 : 121) - 21);
     lv_obj_set_width(prefs_done, prefs_owner == CLOCK ? 98 : 148);
@@ -1447,11 +2193,9 @@ static void RefreshUtilityPrefs(void)
     switch (prefs_owner) {
     case CLOCK:
         Ui_Text(&prefs_primary, flags & UTILITY_CLOCK_TEXT ? "12:34" : "");
-        Ui_Text(&prefs_second, "%s", slideshow ? "Слайд-шоу" :
-            flags & UTILITY_CLOCK_WEATHER_FOCUS ? "Только погода" : "Только часы");
+        Ui_Text(&prefs_second, "%s", slideshow ? "Часы ↔ погода" :
+            flags & UTILITY_CLOCK_WEATHER_FOCUS ? "Погода" : "Часы");
         if (slideshow) {
-            static const char *const animations[] = { "Перетекание", "Затухание", "Без перехода" };
-            Ui_Text(&clock_transition, "%s", animations[ClockAnimation(flags)]);
             Ui_Text(&clock_period_value, "%u с", clock_period_seconds[
                 (flags & UTILITY_CLOCK_PERIOD_MASK) >> UTILITY_CLOCK_PERIOD_SHIFT]);
         }
@@ -1460,7 +2204,7 @@ static void RefreshUtilityPrefs(void)
         Ui_Text(&prefs_primary, flags & UTILITY_WEATHER_COMPACT ? "Кратко" : "Подробно");
         break;
     case TIMER:
-        Ui_Text(&prefs_primary, "%s", modes[(flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT]);
+        Ui_Text(&prefs_primary, "%s", modes[timer_view]);
         break;
     case PLAYER:
         RefreshMusicPrefs();
@@ -1476,23 +2220,12 @@ static void RefreshUtilityPrefs(void)
 static void ApplyUtilityStyle(Page_t id)
 {
     View_t *view = &pages[id];
-    bool detailed = app->settings.values[SET_DETAIL] != 0;
+    bool detailed = false;
     bool show_details = detailed || id == SETTINGS || (id == DIAGNOSTICS && device_expanded);
     if (show_details)
         lv_obj_add_state(view->root, LV_STATE_USER_1);
     else
         lv_obj_clear_state(view->root, LV_STATE_USER_1);
-
-    if (id == CLOCK) {
-        lv_obj_t *date_button = lv_obj_get_parent(view->action.object);
-        lv_obj_set_y(view->detail.object, (detailed ? 90 : 62) - 13);
-        lv_obj_set_y(view->value.object, (detailed ? 174 : 160) - 13);
-        lv_obj_set_width(date_button, detailed ? 146 : 138);
-        lv_obj_set_width(clock_alarm_button, detailed ? 146 : 138);
-        lv_obj_set_pos(date_button, detailed ? 32 : 40, detailed ? 232 : 257);
-        lv_obj_set_pos(clock_alarm_button, 182, detailed ? 232 : 257);
-        Visible(clock_power.object, detailed);
-    }
 
     if (id == DIAGNOSTICS) {
         for (unsigned group = 0; group < MEMORY_COUNT; ++group) {
@@ -1628,8 +2361,10 @@ static void BuildPalette(View_t *view)
 void Ui_Init(App_t *device)
 {
     app = device;
+    ValueWheel_SetTickCallback(WheelTick);
     Ui_ThemeSet(Settings_Color(&app->settings, COLOR_BACKGROUND));
-    timer_view = (app->settings.utility_flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT;
+    timer_view = ((app->settings.utility_flags & UTILITY_TIMER_MODE_MASK) >> UTILITY_TIMER_MODE_SHIFT) ==
+        TIMER_STOPWATCH ? TIMER_STOPWATCH : TIMER_COUNTDOWN;
     NetworkScreen_AnimationEnabled((app->settings.utility_flags & UTILITY_CONNECTION_STATIC) == 0);
     Build(FACE);
     Face_Build(pages[FACE].root, device);
@@ -1641,6 +2376,7 @@ void Ui_Init(App_t *device)
     ClockFace_BuildSleep(pages[FACE].root);
     Face_MessageControls(OpenFaceMessage, RepeatFaceMessage, StopFaceMessage, ReplyFaceMessage);
     AlarmScreen_BuildNotice(pages[FACE].root, device);
+    CarouselDotsBuild(lv_layer_top());
     AlarmScreen_BuildReminder(lv_layer_top());
     if (Services_WelcomePending())
         StartWelcome();
@@ -1660,11 +2396,142 @@ static void TouchExpression(PetMood_t mood, Sound_t sound, bool down)
         app->pet.touch_expression = down ? PET_TOUCH_HELD : PET_TOUCH_BRIEF;
 }
 
+static void PlayerSeekCueOpacity(void *object, int32_t opacity)
+{
+    lv_obj_set_style_text_opa(object, (lv_opa_t)opacity, LV_PART_MAIN);
+}
+
+static void PlayerSeekCueDone(lv_anim_t *animation)
+{
+    Visible(animation->var, false);
+}
+
+static void PlayerSeekCueBlend(void *object, int32_t opacity)
+{
+    PlayerSeekCueOpacity(object, opacity);
+    PlayerSeekCueOpacity(player_seek_previous_cue, LV_OPA_COVER - opacity);
+}
+
+static void PlayerSeekCueBlendDone(lv_anim_t *animation)
+{
+    (void)animation;
+    Visible(player_seek_previous_cue, false);
+}
+
+static void PlayerSeekCancel(void)
+{
+    player_seek.seconds = 0;
+    lv_anim_del(player_seek_cue, PlayerSeekCueOpacity);
+    lv_anim_del(player_seek_cue, PlayerSeekCueBlend);
+    Visible(player_seek_cue, false);
+    Visible(player_seek_previous_cue, false);
+}
+
+static bool PlayerSeekSameTrack(void)
+{
+    const AudioStatus_t *audio = &app->audio;
+    return player_seek.origin == audio->music_origin && player_seek.number == audio->track_number &&
+        player_seek.cover == audio->music_cover_revision && !strcmp(player_seek.title, audio->title);
+}
+
+/* Новый шаг заменяет число коротким переходом и продлевает показ. */
+static void PlayerSeekCueShow(bool continued)
+{
+    unsigned seconds = (unsigned)abs(player_seek.seconds);
+    bool left = player_seek.seconds < 0;
+    int x = (left ? 77 : 283) - PLAYER_SEEK_CUE_WIDTH / 2;
+    lv_anim_del(player_seek_cue, PlayerSeekCueBlend);
+    if (continued) {
+        lv_obj_set_x(player_seek_previous_cue, x);
+        lv_obj_set_style_text_font(player_seek_previous_cue,
+            lv_obj_get_style_text_font(player_seek_cue, LV_PART_MAIN), LV_PART_MAIN);
+        lv_label_set_text(player_seek_previous_cue, lv_label_get_text(player_seek_cue));
+        Visible(player_seek_previous_cue, true);
+    } else
+        Visible(player_seek_previous_cue, false);
+    lv_obj_set_x(player_seek_cue, x);
+    lv_obj_set_style_text_font(player_seek_cue, seconds < 1000 ? &petbox_ui_title_font : &petbox_ui_font, LV_PART_MAIN);
+    lv_label_set_text_fmt(player_seek_cue, "%s%u", left ? "−" : "+", seconds);
+    Visible(player_seek_cue, true);
+    lv_anim_t cue;
+    lv_anim_init(&cue);
+    lv_anim_set_var(&cue, player_seek_cue);
+    lv_anim_set_exec_cb(&cue, PlayerSeekCueOpacity);
+    lv_anim_set_ready_cb(&cue, PlayerSeekCueDone);
+    if (continued) {
+        lv_anim_set_values(&cue, LV_OPA_COVER, LV_OPA_TRANSP);
+        lv_anim_set_delay(&cue, PLAYER_SEEK_IDLE_MS);
+        lv_anim_set_time(&cue, PLAYER_SEEK_FADE_OUT_MS);
+        lv_anim_set_early_apply(&cue, false);
+    } else {
+        lv_anim_set_values(&cue, LV_OPA_TRANSP, LV_OPA_COVER);
+        lv_anim_set_time(&cue, PLAYER_SEEK_FADE_IN_MS);
+        lv_anim_set_playback_delay(&cue, PLAYER_SEEK_IDLE_MS - PLAYER_SEEK_FADE_IN_MS);
+        lv_anim_set_playback_time(&cue, PLAYER_SEEK_FADE_OUT_MS);
+    }
+    lv_anim_start(&cue);
+    if (continued) {
+        lv_anim_t blend;
+        lv_anim_init(&blend);
+        lv_anim_set_var(&blend, player_seek_cue);
+        lv_anim_set_exec_cb(&blend, PlayerSeekCueBlend);
+        lv_anim_set_values(&blend, LV_OPA_TRANSP, LV_OPA_COVER);
+        lv_anim_set_time(&blend, PLAYER_SEEK_STEP_FADE_MS);
+        lv_anim_set_ready_cb(&blend, PlayerSeekCueBlendDone);
+        lv_anim_start(&blend);
+    }
+}
+
+/* Первые два касания открывают серию, остальные добавляют шаг на той же стороне. */
+static void PlayerSeekTap(int x, int y, int64_t now)
+{
+    lv_area_t display;
+    lv_obj_get_coords(pages[PLAYER].root, &display);
+    lv_point_t first = { touch.origin_x, touch.origin_y }, last = { x, y };
+    int radius = lv_area_get_width(&display) / 2;
+    int middle = display.x1 + radius;
+    int bottom = display.y1 + lv_area_get_height(&display) / 2;
+    bool left = first.x < middle;
+    if (touch.shifted || touch.skip_click || !app->audio.music_seekable ||
+        now - touch.start_ms >= TAP_BURST_INTERVAL_MS || left != (last.x < middle) ||
+        first.y >= bottom || last.y >= bottom ||
+        !_lv_area_is_point_on(&display, &first, radius) || !_lv_area_is_point_on(&display, &last, radius)) {
+        touch.tap_ms = 0;
+        return;
+    }
+
+    bool continued = player_seek.seconds && (player_seek.seconds < 0) == left &&
+        touch.start_ms < player_seek.until_ms && PlayerSeekSameTrack();
+    if (player_seek.seconds && !continued)
+        PlayerSeekCancel();
+    if (!continued && (!touch.tap_ms || touch.start_ms - touch.tap_ms >= PLAYER_SEEK_IDLE_MS ||
+        left != (touch.tap_x < middle))) {
+        touch.tap_ms = now;
+        touch.tap_x = first.x;
+        return;
+    }
+    touch.tap_ms = 0;
+    if (!continued) {
+        player_seek.origin = app->audio.music_origin;
+        player_seek.number = app->audio.track_number;
+        player_seek.cover = app->audio.music_cover_revision;
+        strlcpy(player_seek.title, app->audio.title, sizeof(player_seek.title));
+    }
+    if (abs(player_seek.seconds) <= INT_MAX - PLAYER_SEEK_STEP_S)
+        player_seek.seconds += left ? -PLAYER_SEEK_STEP_S : PLAYER_SEEK_STEP_S;
+    player_seek.until_ms = now + PLAYER_SEEK_IDLE_MS;
+    PlayerSeekCueShow(continued);
+}
+
 /* Владельцем всего контакта остается экран первого касания */
 void Ui_Touch(bool down, int x, int y)
 {
-    if (down)
-        App_Activity(app, App_Now());
+    if (down) {
+        int64_t now = App_Now();
+        App_Activity(app, now);
+        if (page == PLAYER || page == TRACKS_PAGE)
+            player_activity_ms = now;
+    }
     if (face_control_touch) {
         face_control_touch = down;
         return;
@@ -1693,6 +2560,9 @@ void Ui_Touch(bool down, int x, int y)
     TouchAction_t action = wake_face && face_touch ? Gesture_SampleDialogue(&touch, down, x, y, eye, now) :
         Gesture_Sample(&touch, face_touch, down, x, y, eye, now);
 
+    if (page == PLAYER && released)
+        PlayerSeekTap(x, y, now);
+
     if (page == PALETTE && ((down && touch.down) || released) && PaletteDrag(x, y, released))
         return;
 
@@ -1700,8 +2570,24 @@ void Ui_Touch(bool down, int x, int y)
     bool note_scroll = (page == PERSONAL_PAGE ||
         (page == SPEECH_PAGE && SpeechScreen_AnswerAt(touch.origin_x, touch.origin_y))) &&
         abs(y - touch.origin_y) > abs(x - touch.origin_x);
-    if (touch.skip_click && (down || released) && !note_scroll)
+    bool horizontal = abs(x - touch.origin_x) >= abs(y - touch.origin_y);
+    if (started && page == ALARMS)
+        AlarmScreen_PointerDown(x, y);
+    bool interval_drag = !horizontal && page == CLOCK_INTERVAL_PAGE &&
+        touch.origin_y >= 123 && touch.origin_y <= 239 &&
+        ((touch.origin_x >= 87 && touch.origin_x <= 165) ||
+            (touch.origin_x >= 195 && touch.origin_x <= 273));
+    bool tracks_drag = page == TRACKS_PAGE && TracksScreen_DragAt(touch.origin_x, touch.origin_y, horizontal);
+    bool alarm_drag = page == ALARMS && AlarmScreen_DragAt(touch.origin_x, touch.origin_y, horizontal);
+    bool slider_drag = horizontal && (page == SETTINGS_SOUND || page == SETTINGS_DEVICE || page == PLAYER_SOUND) &&
+        touch.origin_y >= 143 && touch.origin_y <= 190 && touch.origin_x >= 55 && touch.origin_x <= 305;
+    bool timer_drag = !horizontal && page == TIMER && timer_view == TIMER_COUNTDOWN && !app->running &&
+        !app->finished && touch.origin_y >= 136 && touch.origin_y <= 246 &&
+        touch.origin_x >= 89 && touch.origin_x <= 271;
+    if (touch.skip_click && (down || released) && !note_scroll && !alarm_drag && !slider_drag && !timer_drag && !interval_drag && !tracks_drag)
         lv_indev_wait_release(lv_indev_get_act());
+    if ((alarm_drag || slider_drag || timer_drag || interval_drag || tracks_drag) && (touch.skip_click || action == TOUCH_SWIPE_RIGHT))
+        return;
 
     if (welcome_active && page == WELCOME_PAGE) {
         if (welcome_step == WELCOME_PRACTICE && action == TOUCH_SWIPE_RIGHT)
@@ -1718,12 +2604,13 @@ void Ui_Touch(bool down, int x, int y)
 
     /* Удержание на экране утилиты открывает ее параметры. */
     if (down && touch.down && !touch.skip_click &&
-        (IsUtility(page) || (page == WEATHER_PAGE && !WeatherScreen_Editing())) &&
+        (page == CLOCK || page == PLAYER || page == RECORDER ||
+            (page == WEATHER_PAGE && !WeatherScreen_Editing())) &&
         now - touch.start_ms >= TOUCH_HOLD_MS) {
         if (page == SETTINGS && settings_detailed)
             CloseAdvancedSettings();
         prefs_owner = page;
-        target = UTILITY_PREFS;
+        target = page == PLAYER ? PLAYER_SOUND : page == CLOCK ? CLOCK_PREFS_PAGE : UTILITY_PREFS;
         lv_indev_wait_release(lv_indev_get_act());
         return;
     }
@@ -1761,22 +2648,8 @@ void Ui_Touch(bool down, int x, int y)
     }
     if (face_touch && (released || action == TOUCH_TRACK))
         App_ReleaseTouch(app, now, action == TOUCH_TRACK || now - touch.start_ms >= TOUCH_SETTLE_MS);
-    if (page == GAME_PLAY) {
-        if (action == TOUCH_SWIPE_RIGHT)
-            target = GAME_LIST;
-        else if (started)
-            GameScreen_Touch(x, y, now);
-        return;
-    }
-    if (page == GAME_LIST) {
-        if (action == TOUCH_SWIPE_RIGHT)
-            target = FACE;
-        else if (GameList_Touch(&touch, started, released, x, y))
-            target = GAME_PLAY;
-        return;
-    }
     if (face && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
-        target = action == TOUCH_SWIPE_LEFT ? GAME_LIST : last_utility;
+        target = action == TOUCH_SWIPE_LEFT ? MESSAGE_HISTORY : last_carousel_page;
         app->pet.tracking = false;
         return;
     }
@@ -1784,43 +2657,60 @@ void Ui_Touch(bool down, int x, int y)
         if (action == TOUCH_SWIPE_LEFT)
             target = FACE;
         else if (action == TOUCH_SWIPE_RIGHT)
-            target = SETTINGS;
+            target = SETTINGS_PET;
         return;
     }
-    if (action == TOUCH_SWIPE_RIGHT && (page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE || page == MESSAGE_HISTORY)) {
-        target = CONNECTIONS;
+    if (action == TOUCH_SWIPE_RIGHT && (page == CLOCK_PREFS_PAGE || page == CLOCK_MODE_PAGE ||
+        page == CLOCK_INTERVAL_PAGE)) {
+        target = page == CLOCK_PREFS_PAGE ? CLOCK : CLOCK_PREFS_PAGE;
+        return;
+    }
+    if (action == TOUCH_SWIPE_RIGHT && page == PLAYER_SOUND) {
+        target = PLAYER;
+        return;
+    }
+    if (action == TOUCH_SWIPE_RIGHT && page == MESSAGE_HISTORY) {
+        if (MessageHistory_VoiceId())
+            StopHistoryVoice();
+        if (!MessageHistory_Back())
+            target = FACE;
+        return;
+    }
+    if (action == TOUCH_SWIPE_RIGHT && (page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE ||
+        page == TIMER || page == CONNECTIONS || page == SETTINGS_PET || page == SETTINGS_SOUND ||
+        page == SETTINGS_DEVICE)) {
+        target = page == TIMER ? CLOCK : page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE ? CONNECTIONS : SETTINGS_HOME;
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && page == WEATHER_PAGE) {
-        if (!WeatherScreen_Back()) {
-            prefs_owner = CLOCK;
-            target = UTILITY_PREFS;
-        }
+        if (!WeatherScreen_Back())
+            target = CLOCK_PREFS_PAGE;
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == ARCHIVE_PAGE || (page == SPEECH_PAGE && !wake_face))) {
         target = page == SPEECH_PAGE ? speech_return : RECORDER;
         return;
     }
-    if (page == TRACKS_PAGE && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
-        if (track_origin == MUSIC_ORIGIN_LOCAL || (track_playlist && track_playlist != HOSTED_MUSIC_PLAYLISTS)) {
-            if (action == TOUCH_SWIPE_RIGHT)
-                BackFromTracks();
-        }
-        else
-            SelectTrackTab(track_playlist == HOSTED_MUSIC_PLAYLISTS ? TRACKS_SAVED : TRACKS_PLAYLISTS);
+    if (page == TRACKS_PAGE && action == TOUCH_SWIPE_RIGHT) {
+        BackFromTracks();
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == BACKUP_PAGE || page == PERSONAL_PAGE)) {
         target = DIAGNOSTICS;
         return;
     }
-    if (action == TOUCH_SWIPE_RIGHT && (page == SOUND_LOCATOR || page == EDITOR || page == ALARMS ||
-        page == PET_NAME_PAGE || page == NIGHT_PAGE || page == DIAGNOSTICS)) {
-        target = page == EDITOR || page == ALARMS ? CLOCK : SETTINGS;
+    if (action == TOUCH_SWIPE_RIGHT && page == ALARMS) {
+        if (!AlarmScreen_Back())
+            target = CLOCK;
         return;
     }
-    if (!face && !wake_face && action == TOUCH_SWIPE_LEFT) {
+    if (action == TOUCH_SWIPE_RIGHT && (page == SOUND_LOCATOR || page == EDITOR ||
+        page == PET_NAME_PAGE || page == NIGHT_PAGE || page == DIAGNOSTICS || page == SETTINGS)) {
+        target = page == EDITOR || page == DIAGNOSTICS ? SETTINGS_DEVICE :
+            page == NIGHT_PAGE ? SETTINGS_SOUND : page == SOUND_LOCATOR ? DIAGNOSTICS : SETTINGS_PET;
+        return;
+    }
+    if (!face && !wake_face && (IsUtility(page) || page == RECORDER) && action == TOUCH_SWIPE_LEFT) {
         target = FACE;
         return;
     }
@@ -1914,8 +2804,6 @@ static void RefreshClockEditor(View_t *view)
 /* Измененные значения служебного экрана используют постоянные строки */
 static void Refresh(View_t *view, int64_t now)
 {
-    static const char *const weekdays[] = { "Воскресенье", "Понедельник", "Вторник", "Среда",
-        "Четверг", "Пятница", "Суббота" };
     static const char *const settings[SET_COUNT] = { [SET_LIGHT] = "Яркость", [SET_VOLUME] = "Громкость",
         [SET_SOUNDS] = "Звуки питомца", [SET_SENSE] = "Чувствительность", [SET_SLEEP] = "Сон через",
         [SET_EMPTY_MV] = "Батарея 0%", [SET_FULL_MV] = "Батарея 100%", [SET_MIC_FLIP] = "Лево и право",
@@ -1940,88 +2828,167 @@ static void Refresh(View_t *view, int64_t now)
         RefreshLocator(view);
         break;
     case CLOCK: {
+        static const char *const months[] = {"января", "февраля", "марта", "апреля", "мая", "июня",
+            "июля", "августа", "сентября", "октября", "ноября", "декабря"}; // Название по tm_mon
         uint16_t flags = app->settings.utility_flags;
-        unsigned period_ms = 1000 * clock_period_seconds[(flags & UTILITY_CLOCK_PERIOD_MASK) >> UTILITY_CLOCK_PERIOD_SHIFT];
-        bool practice = false;
-        practice = welcome_active;
-        bool slideshow = !practice && (flags & UTILITY_CLOCK_SLIDESHOW) != 0;
-        bool force_weather = !practice && !slideshow && (flags & UTILITY_CLOCK_WEATHER_FOCUS) != 0;
-        if (!touch.down)
-            clock_weather_target = slideshow ? ((now - clock_slide_started_ms) / period_ms) % 2 : force_weather;
-        ClockAnimation_t animation = slideshow ? ClockAnimation(flags) : CLOCK_ANIMATION_CUT;
-        clock_weather_focus = ClockFace_Update(view->root, date, app->sensors.clock_valid,
-            (flags & UTILITY_CLOCK_TEXT) != 0, true, clock_weather_target, force_weather, animation, now);
-        lv_obj_t *clock_details[] = {clock_power.object, view->value.object, view->detail.object,
-            lv_obj_get_parent(view->action.object), clock_alarm_button}; // Подписи и кнопки по позиции
-        lv_opa_t opacity = ClockFace_Opacity();
-        for (unsigned index = 0; index < sizeof(clock_details) / sizeof(*clock_details); ++index) {
-            if (lv_obj_get_style_opa(clock_details[index], LV_PART_MAIN) != opacity)
-                lv_obj_set_style_opa(clock_details[index], opacity, LV_PART_MAIN);
+        unsigned clock_ms = 1000u * Settings_ClockInterval(&app->settings, false);
+        unsigned weather_ms = 1000u * Settings_ClockInterval(&app->settings, true);
+        bool slideshow = !welcome_active && (flags & UTILITY_CLOCK_SLIDESHOW);
+        WeatherStatus_t weather;
+        Weather_Status(&weather);
+        bool desired = !welcome_active && ((flags & UTILITY_CLOCK_WEATHER_FOCUS) ||
+            (slideshow && weather.available && (uint64_t)(now - clock_slide_started_ms) % (clock_ms + weather_ms) >= clock_ms));
+        if (!touch.down && desired != clock_weather_target) {
+            clock_weather_target = desired;
+            clock_morph_started = slideshow ? now : 0;
         }
-        Visible(clock_power.object, !practice && !clock_weather_focus && Setting_Value(&app->settings, SET_DETAIL));
-        Visible(view->value.object, !clock_weather_focus);
-        Visible(view->detail.object, !clock_weather_focus);
-        Visible(lv_obj_get_parent(view->action.object), !practice && (!clock_weather_focus || !app->sensors.clock_valid));
-        Visible(clock_alarm_button, !practice && !clock_weather_focus);
-        Ui_Text(&clock_power, "%s", battery_text);
-        Ui_Text(&view->value, "%s", app->sensors.clock_valid ? "" : "Время неизвестно");
-        if (app->sensors.clock_valid)
-            Ui_Text(&view->action, "%02d.%02d.%04d", date->tm_mday, date->tm_mon + 1, date->tm_year + 1900);
-        else
-            Ui_Text(&view->action, Setting_Value(&app->settings, SET_DETAIL) ? "Дата и время" : "Дата");
-        if ((setting_clock || Setting_ClockAuto(&app->settings)) && app->sensors.clock_result < 0)
-            Ui_Text(&view->detail, "Ошибка записи RTC");
-        else
-            Ui_Text(&view->detail, "%s", app->sensors.clock_valid ? weekdays[date->tm_wday] : "");
+        unsigned blend = !clock_morph_started || now - clock_morph_started >= 420 ? 255u :
+            (unsigned)((now - clock_morph_started) * 255 / 420);
+        if (!clock_weather_target)
+            blend = 255u - blend;
+        bool morphing = blend != 0 && blend != 255;
+        Visible(clock_panels[0], blend != 255);
+        Visible(clock_panels[1], blend != 0);
+        lv_obj_set_style_opa(clock_panels[0], 255 - blend, 0);
+        lv_obj_set_style_opa(clock_panels[1], blend, 0);
+        lv_obj_set_style_text_opa(view->detail.object, 255 - LV_MIN(255u, blend * 3u), 0);
+        lv_opa_t weather_text = blend <= 170 ? LV_OPA_TRANSP : (blend - 170) * 3;
+        lv_obj_set_style_text_opa(clock_city.object, weather_text, 0);
+        lv_obj_set_style_text_opa(clock_condition.object, weather_text, 0);
+        lv_obj_set_style_text_opa(clock_apparent.object, weather_text, 0);
+
+        bool valid = app->sensors.clock_valid;
+        for (unsigned index = 0; index < 5; ++index)
+            Visible(clock_digits[index], valid && !morphing);
+        Visible(clock_small_time.object, !morphing);
+        Visible(clock_morph_icon, morphing && weather.available);
+        Visible(clock_morph_temp.object, morphing && weather.available);
+        for (unsigned index = 0; index < 5; ++index)
+            Visible(clock_morph_digits[index], morphing && valid);
+        if (morphing) {
+            DesignDigitsScale(clock_morph_digits, 139 - 80 * (int)blend / 255,
+                date->tm_hour, date->tm_min, 256u - 180u * blend / 255u);
+            lv_obj_set_pos(clock_morph_icon, 98 - 25 * (int)blend / 255, 171 - 69 * (int)blend / 255);
+            lv_obj_set_y(clock_morph_temp.object, 194 - 70 * (int)blend / 255);
+            design_weather_morph_scale = 100 + 42u * blend / 255u;
+            lv_obj_invalidate(clock_morph_icon);
+        }
+        Visible(view->value.object, !valid);
+        if (valid) {
+            DesignDigitsShow(clock_digits, 139, date->tm_hour, date->tm_min);
+            Ui_Text(&clock_small_time, "%02d:%02d", date->tm_hour, date->tm_min);
+            Ui_Text(&view->detail, "%d %s", date->tm_mday, months[LV_CLAMP(0, date->tm_mon, 11)]);
+        } else {
+            Ui_Text(&view->value, "Время неизвестно");
+            Ui_Text(&view->detail, "");
+            Ui_Text(&clock_small_time, "--:--");
+        }
+        Visible(clock_alarm_button, !welcome_active);
+        Visible(clock_timer_button, !welcome_active);
+        for (unsigned index = 0; index < 2; ++index) {
+            Visible(clock_weather_icons[index], weather.available && !morphing);
+            Visible(clock_weather_values[index].object, !morphing);
+            if (design_weather_code != weather.forecast.code)
+                lv_obj_invalidate(clock_weather_icons[index]);
+            if (weather.available) {
+                int value = weather.forecast.current_deci_c;
+                DesignTemperature(&clock_weather_values[index], value, "");
+                if (morphing)
+                    DesignTemperature(&clock_morph_temp, value, "");
+            } else
+                Ui_Text(&clock_weather_values[index], "");
+        }
+        design_weather_code = weather.forecast.code;
+        Ui_Text(&clock_city, "%s", weather.place);
+        Ui_Text(&clock_condition, "%s", weather.available ? WeatherScreen_Condition(weather.forecast.code) : "Нет прогноза");
+        if (weather.available && weather.forecast.apparent_valid) {
+            int value = weather.forecast.apparent_deci_c;
+            DesignTemperature(&clock_apparent, value, "По ощущениям ");
+        } else
+            Ui_Text(&clock_apparent, "");
+        break;
+    }
+    case CLOCK_PREFS_PAGE:
+    case CLOCK_MODE_PAGE: {
+        uint16_t flags = app->settings.utility_flags;
+        unsigned mode = flags & UTILITY_CLOCK_SLIDESHOW ? 2 : flags & UTILITY_CLOCK_WEATHER_FOCUS ? 1 : 0;
+        if (page == CLOCK_MODE_PAGE) {
+            for (unsigned index = 0; index < 3; ++index) {
+                if (index == mode)
+                    lv_obj_add_state(clock_option_rows[index], LV_STATE_CHECKED);
+                else
+                    lv_obj_clear_state(clock_option_rows[index], LV_STATE_CHECKED);
+                Visible(lv_obj_get_child(clock_option_rows[index], 2), index == mode);
+            }
+            break;
+        }
+        static const char *const names[] = {"Часы", "Погода", "Часы ↔ погода"}; // Текущее значение режима
+        WeatherStatus_t preview_weather;
+        Weather_Status(&preview_weather);
+        bool show_temp = mode == 2 && preview_weather.available;
+        Visible(clock_preview_temp.object, show_temp);
+        lv_obj_set_x(clock_preview_value.object, (show_temp ? 141 : 180) - 90);
+        lv_obj_set_y(clock_preview_value.object, (mode == 2 ? 104 : 118) - petbox_ui_counter_font.line_height / 2);
+        Ui_Text(&clock_preview_value, "%02d:%02d", date->tm_hour, date->tm_min);
+        if (show_temp) {
+            int value = preview_weather.forecast.current_deci_c;
+            DesignTemperature(&clock_preview_temp, value, "");
+        }
+        Ui_Text(&clock_mode_value, "%s", names[mode]);
+        Ui_Text(&clock_interval_value, "%u / %u с", Settings_ClockInterval(&app->settings, false),
+            Settings_ClockInterval(&app->settings, true));
+        Visible(clock_options_preview, mode == 2);
+        lv_obj_set_y(clock_options_mode, mode == 2 ? 139 : 166);
+        lv_obj_set_y(clock_options_preview, 190);
+        lv_obj_set_y(clock_new_location, (mode == 2 ? 268 : 253) - 23);
         break;
     }
     case EDITOR:
         RefreshClockEditor(view);
         break;
     case TIMER: {
-        static const char *const modes[TIMER_MODE_COUNT] = { "Таймер", "Секундомер", "Помодоро" };
-        Ui_Text(&view->value, "%s", modes[timer_view]);
-        bool adjust = timer_view == TIMER_COUNTDOWN ||
-            (timer_view == TIMER_POMODORO && app->pomodoro.state == POMODORO_READY);
-        Visible(timer_minus, adjust);
-        Visible(timer_plus, adjust);
-        if (timer_view == TIMER_STOPWATCH) {
-            int64_t elapsed = Stopwatch_Elapsed(&app->stopwatch, App_Now()) / 1000;
-            Visible(timer_reset, elapsed > 0 || app->stopwatch.running);
-            TimerArt_Update(view->root, (unsigned)(elapsed % 3600), 0, app->stopwatch.running);
-            if (elapsed >= 3600)
-                Ui_Text(&view->detail, "%lld ч", (long long)(elapsed / 3600));
-            else
-                Ui_Text(&view->detail, "");
-            Ui_TransportUpdate(&timer_control, app->stopwatch.running ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
-            Ui_Text(&view->action, "%s", app->stopwatch.running ? "Пауза" : "Старт");
-            break;
+        bool finished = app->finished;
+        bool watch = !finished && timer_view == TIMER_STOPWATCH;
+        bool running = watch ? app->stopwatch.running : app->running;
+        unsigned shown = watch ? (unsigned)(Stopwatch_Elapsed(&app->stopwatch, now) / 1000) : seconds;
+        bool adjustable = !watch && !running && !finished && seconds == app->duration_seconds;
+        bool reset = finished || (watch ? shown || running : !adjustable);
+        Ui_Text(&view->detail, "%s", finished ? "Время вышло" : "Отсчёт");
+        bool fit = shown / 60u < 100;
+        Visible(view->value.object, !adjustable && !fit);
+        Ui_Text(&view->value, "%02u:%02u", shown / 60, shown % 60);
+        for (unsigned index = 0; index < 5; ++index)
+            Visible(timer_digits[index], !adjustable && fit);
+        if (!adjustable && fit)
+            DesignDigitsShow(timer_digits, finished ? 181 : watch ? 188 : 199, shown / 60, shown % 60);
+        Visible(timer_badge, finished);
+        Visible(timer_tab_track, !finished);
+        Visible(timer_ring, running && !watch);
+        if (running && !watch)
+            lv_arc_set_value(timer_ring, (1000u * seconds) / app->duration_seconds);
+        for (unsigned index = 0; index < 2; ++index) {
+            Visible(timer_rolls[index], adjustable);
+            Visible(timer_units[index], adjustable);
+            lv_obj_set_style_bg_opa(timer_tabs[index], (unsigned)watch == index ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         }
-        if (timer_view == TIMER_POMODORO) {
-            const Pomodoro_t *pomodoro = &app->pomodoro;
-            bool running = pomodoro->state == POMODORO_RUNNING;
-            Visible(timer_reset, pomodoro->state != POMODORO_READY || pomodoro->phase != POMODORO_WORK ||
-                pomodoro->work_done != 0);
-            unsigned left = (Pomodoro_Remaining(pomodoro, App_Now()) + 999) / 1000;
-            TimerArt_Update(view->root, left, pomodoro->minutes[pomodoro->phase], running);
-            if (pomodoro->phase == POMODORO_WORK)
-                Ui_Text(&view->detail, "Работа %u/%u", pomodoro->work_done + 1, (unsigned)POMODORO_WORK_COUNT);
-            else
-                Ui_Text(&view->detail, "%s", pomodoro->phase == POMODORO_SHORT_BREAK ? "Перерыв" : "Длинный перерыв");
-            Ui_TransportUpdate(&timer_control, running ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
-            Ui_Text(&view->action, "%s", running ? "Пауза" : "Старт");
-            break;
+        Visible(timer_separator, adjustable);
+        Visible(timer_band, adjustable);
+        Visible(timer_control.button, !finished);
+        Visible(timer_reset, reset);
+        lv_obj_set_pos(timer_control.button, reset ? 188 : 150, watch ? 246 : 252);
+        int stop_size = finished ? 60 : watch ? 52 : 50;
+        lv_obj_set_size(timer_reset, stop_size, stop_size);
+        lv_obj_set_pos(timer_reset, (finished ? 180 : 142) - stop_size / 2,
+            (finished || watch ? 276 : 282) - stop_size / 2);
+        if (finished) {
+            lv_obj_add_state(timer_reset, LV_STATE_USER_1);
+            lv_obj_add_state(timer_secondary_icon, LV_STATE_USER_1);
+        } else {
+            lv_obj_clear_state(timer_reset, LV_STATE_USER_1);
+            lv_obj_clear_state(timer_secondary_icon, LV_STATE_USER_1);
         }
-        TimerArt_Update(view->root, seconds, app->duration_min, app->running);
-        Visible(timer_reset, app->running || app->finished || seconds != app->duration_min * 60u);
-        if (app->finished)
-            Ui_Text(&view->detail, "Время вышло");
-        else if (app->running || seconds == app->duration_min * 60u)
-            Ui_Text(&view->detail, "");
-        else
-            Ui_Text(&view->detail, "На паузе");
-        Ui_TransportUpdate(&timer_control, app->running ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
-        Ui_Text(&view->action, "%s", app->running ? "Пауза" : "Старт");
+        lv_img_set_src(timer_primary_icon, running ? &pause_icon : &play_icon);
+        lv_img_set_src(timer_secondary_icon, watch ? &reset_icon : &stop_icon);
         break;
     }
     case PLAYER: {
@@ -2030,16 +2997,10 @@ static void Refresh(View_t *view, int64_t now)
         bool known = HostedMusic_Account(app->audio.music_origin, &connected);
         bool missing_account = service && (!app->audio.music_service_configured || (known && !connected));
         RefreshPlayerCover(app->audio.music_cover_revision);
-        Ui_TransportUpdate(&player_repeat, app->audio.play_order == PLAY_ORDER_REPEAT ?
-            TRANSPORT_REPEAT_ONE : TRANSPORT_REPEAT);
-        if (app->audio.music_shuffle)
-            lv_obj_add_state(player_shuffle.button, LV_STATE_CHECKED);
-        else
-            lv_obj_clear_state(player_shuffle.button, LV_STATE_CHECKED);
-        if (app->audio.play_order != PLAY_ORDER_SINGLE)
-            lv_obj_add_state(player_repeat.button, LV_STATE_CHECKED);
-        else
-            lv_obj_clear_state(player_repeat.button, LV_STATE_CHECKED);
+        PlayerToggle(player_shuffle.button, app->audio.music_shuffle);
+        Visible(player_repeat_one, app->audio.play_order == PLAY_ORDER_REPEAT);
+        PlayerToggle(player_repeat.button, app->audio.play_order == PLAY_ORDER_REPEAT ||
+            app->audio.play_order == PLAY_ORDER_REPEAT_ALL);
         bool several = service ? !missing_account : app->audio.track_total > 1;
         if (app->audio.ready && (!service || app->audio.music_service_selected))
             lv_obj_clear_state(player_control.button, LV_STATE_DISABLED);
@@ -2053,24 +3014,26 @@ static void Refresh(View_t *view, int64_t now)
             lv_obj_clear_state(player_next.button, LV_STATE_DISABLED);
         else
             lv_obj_add_state(player_next.button, LV_STATE_DISABLED);
-        if (app->audio.music_seekable) {
-            lv_obj_clear_state(player_seek_back, LV_STATE_DISABLED);
-            lv_obj_clear_state(player_seek_forward, LV_STATE_DISABLED);
-        }
-        else {
-            lv_obj_add_state(player_seek_back, LV_STATE_DISABLED);
-            lv_obj_add_state(player_seek_forward, LV_STATE_DISABLED);
-        }
         bool show_tracks = app->audio.ready && (!service || app->audio.music_service_configured);
         Visible(player_list, show_tracks);
-        lv_obj_set_x(lv_obj_get_parent(player_volume.object), show_tracks ? 192 : 138);
+
+        char track[sizeof(app->audio.title)], artist[sizeof(app->audio.title)];
+        const char *separator = strstr(app->audio.title, " - ");
+        artist[0] = 0;
+        if (separator && separator != app->audio.title && separator[3]) {
+            snprintf(artist, sizeof(artist), "%.*s", (int)(separator - app->audio.title), app->audio.title);
+            snprintf(track, sizeof(track), "%s", separator + 3);
+        } else
+            snprintf(track, sizeof(track), "%s", app->audio.title);
         RefreshPlayerTitle(&view->value, service && !app->audio.music_service_selected ? "Выберите трек" :
-            *app->audio.title ? app->audio.title : "Нет трека");
+            *track ? track : "Нет трека");
         HostedMusicStatus_t status = service ? HostedMusic_Status() : HOSTED_MUSIC_IDLE;
         if (status == HOSTED_MUSIC_PENDING)
             Ui_Text(&view->detail, "Загрузка");
         else if (missing_account)
             Ui_Text(&view->detail, "Нет аккаунта");
+        else if (status == HOSTED_MUSIC_TRACK_UNAVAILABLE)
+            Ui_Text(&view->detail, "Трек недоступен");
         else if (status == HOSTED_MUSIC_FAILED || app->audio.error)
             Ui_Text(&view->detail, "Ошибка");
         else if (!app->audio.ready)
@@ -2082,23 +3045,21 @@ static void Refresh(View_t *view, int64_t now)
         else if (app->audio.music_buffering)
             Ui_Text(&view->detail, "Ожидание");
         else
-            Ui_Text(&view->detail, "");
-        /* Длительность отсутствует у эфира, но его прошедшее время доступно. */
-        bool show_time = app->audio.mode == AUDIO_MUSIC || app->audio.music_paused ||
-            app->audio.music_elapsed_s || app->audio.music_duration_s;
-        uint32_t elapsed = app->audio.music_elapsed_s, duration = app->audio.music_duration_s;
-        Visible(player_progress, show_time && duration);
-        bool show_labels = show_time && (!view->detail.text[0] || (elapsed < 3600 && duration < 3600));
-        Visible(player_elapsed.object, show_labels);
-        Visible(player_duration.object, show_labels && duration);
-        if (show_time)
-            Ui_Text(&player_elapsed, "%u:%02u", (unsigned)(elapsed / 60), (unsigned)(elapsed % 60));
+            Ui_Text(&view->detail, "%s", artist);
+        unsigned duration = app->audio.music_duration_s;
+        unsigned elapsed = app->audio.music_elapsed_s;
+        Visible(player_progress, duration > 0);
+        Visible(player_elapsed.object, duration > 0);
+        Visible(player_duration.object, duration > 0);
         if (duration) {
-            Ui_Text(&player_duration, "%u:%02u", (unsigned)(duration / 60), (unsigned)(duration % 60));
-            lv_bar_set_value(player_progress, elapsed >= duration ? 1000 : (uint64_t)elapsed * 1000 / duration,
-                LV_ANIM_OFF);
+            unsigned position = LV_MIN(elapsed, duration);
+            lv_bar_set_value(player_progress, (1000ULL * position) / duration, LV_ANIM_OFF);
+            PlayerTime(&player_elapsed, position);
+            PlayerTime(&player_duration, duration);
         }
-        Ui_TransportUpdate(&player_control, app->audio.mode == AUDIO_MUSIC ? TRANSPORT_PAUSE : TRANSPORT_PLAY);
+        const lv_img_dsc_t *transport = app->audio.mode == AUDIO_MUSIC ? &pause_icon : &play_icon;
+        if (lv_img_get_src(player_action_icon) != transport)
+            lv_img_set_src(player_action_icon, transport);
         break;
     }
     case RECORDER: {
@@ -2140,8 +3101,8 @@ static void Refresh(View_t *view, int64_t now)
             lv_obj_add_state(settings_title.object, LV_STATE_USER_1);
         else
             lv_obj_clear_state(settings_title.object, LV_STATE_USER_1);
-        Visible(pet_name_button, setting_field == SET_TEMPERAMENT);
-        Visible(night_button, setting_field == SET_SLEEP);
+        Visible(pet_name_button, false);
+        Visible(night_button, false);
         if (setting_field >= SET_COUNT) {
             unsigned sample = setting_field - SET_COUNT;
             unsigned speed = app->settings.pace[sample];
@@ -2193,6 +3154,49 @@ static void Refresh(View_t *view, int64_t now)
         else
             Ui_Text(&view->action, "");
         break;
+    case CONNECTIONS: {
+        static const char *const phases[] = { "Wi-Fi выключен", "Wi-Fi не настроен", "Настройка",
+            "Подключение", "Wi-Fi подключён", "Повтор подключения", "Ошибка Wi-Fi" };
+        NetworkStatus_t network;
+        Network_Status(&network);
+        Ui_Text(&connection_state, "%s", phases[network.phase]);
+        Ui_Text(&connection_name, "%s", network.home_ssid);
+        break;
+    }
+    case SETTINGS_SOUND:
+        RefreshLevel(sound_slider, &sound_value, SET_VOLUME);
+        RefreshSettingSwitch(settings_switch[0], Setting_Value(&app->settings, SET_SOUNDS));
+        RefreshSettingSwitch(settings_switch[1], app->settings.dnd);
+        break;
+    case SETTINGS_DEVICE:
+        RefreshLevel(light_slider, &light_value, SET_LIGHT);
+        break;
+    case SETTINGS_PET:
+        Ui_Text(&view->action, "%s", *app->settings.pet_name ? app->settings.pet_name : "Имя");
+        Ui_Text(&pet_character_value, "%s", temperament[Setting_Value(&app->settings, SET_TEMPERAMENT)]);
+        if (Setting_Value(&app->settings, SET_SLEEP))
+            Ui_Text(&pet_sleep_value, "%u мин", Setting_Value(&app->settings, SET_SLEEP));
+        else
+            Ui_Text(&pet_sleep_value, "Никогда");
+        break;
+    case PLAYER_SOUND: {
+        static const char *const source_names[MUSIC_ORIGIN_COUNT] = {
+            [MUSIC_ORIGIN_LOCAL] = "Локально", [MUSIC_ORIGIN_YANDEX] = "Яндекс Музыка", [MUSIC_ORIGIN_VK] = "VK Музыка"
+        };
+        static const lv_img_dsc_t *const source_icons[MUSIC_ORIGIN_COUNT] = {
+            [MUSIC_ORIGIN_LOCAL] = &player_sd, [MUSIC_ORIGIN_YANDEX] = &player_yandex, [MUSIC_ORIGIN_VK] = &player_vk
+        };
+        MusicOrigin_t source = app->settings.music_origin;
+        RefreshLevel(music_slider, &music_value, SET_VOLUME);
+        if (lv_img_get_src(player_source_icon) != source_icons[source]) {
+            lv_img_set_src(player_source_icon, source_icons[source]);
+            lv_obj_set_style_img_recolor_opa(player_source_icon,
+                source == MUSIC_ORIGIN_LOCAL ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_MAIN);
+        }
+        Ui_Text(&player_source_value, "%s", source_names[source]);
+        RefreshSettingSwitch(player_backdrop_switch, !(app->settings.utility_flags & UTILITY_PLAYER_PLAIN));
+        break;
+    }
     case DIAGNOSTICS: {
         if (device_has_personal != PersonalAvailable())
             ApplyUtilityStyle(DIAGNOSTICS);
@@ -2239,6 +3243,7 @@ static void Refresh(View_t *view, int64_t now)
 /* Лицо, приборы и диагностика получают снимки с разными периодами */
 void Ui_Update(void)
 {
+    Ui_ThemeSet(Settings_Color(&app->settings, COLOR_BACKGROUND));
     AudioMessageDeletion_t deletion;
     if (Audio_TakeMessageDeletion(&deletion) && deletion.removed) {
         Messages_Forget(&app->messages, deletion.id);
@@ -2257,14 +3262,14 @@ void Ui_Update(void)
     static bool was_finished;
     static bool was_ringing;
     static bool was_music; // Предыдущий снимок воспроизведения
-    if (app->finished && !was_finished)
-        target = FACE;
+    if (app->finished && !was_finished && !app->alarms.ringing)
+        target = TIMER;
     was_finished = app->finished;
     bool ringing = app->alarms.ringing != 0;
     bool music = app->audio.mode == AUDIO_MUSIC;
     bool manual_music = target == SPEECH_PAGE && !wake_speech && !app->message_composing &&
         App_SpeechStatus(app) == SPEECH_STATUS_APPLIED;
-    if (music && !was_music && !ringing && (target == PLAYER || target == TRACKS_PAGE || manual_music))
+    if (music && !was_music && !ringing && manual_music)
         target = FACE;
     was_music = music;
     bool wake_finished = false; // Естественный возврат сохраняет короткий разговор
@@ -2305,8 +3310,7 @@ void Ui_Update(void)
             [VOICE_VIEW_RECORDER] = RECORDER,
             [VOICE_VIEW_PLAYER] = PLAYER,
             [VOICE_VIEW_MESSAGES] = MESSAGE_HISTORY,
-            [VOICE_VIEW_SETTINGS] = SETTINGS,
-            [VOICE_VIEW_GAMES] = GAME_LIST,
+            [VOICE_VIEW_SETTINGS] = SETTINGS_HOME,
             [VOICE_VIEW_WEATHER] = WEATHER_PAGE
         };
         if (target == SPEECH_PAGE && !app->message_composing) {
@@ -2360,13 +3364,32 @@ void Ui_Update(void)
             }
         }
     }
+    if (music && !ringing && !app->finished && target == page && !touch.down &&
+        (page == PLAYER || page == TRACKS_PAGE)) {
+        const struct tm *date = &app->sensors.date;
+        bool night = app->sensors.clock_valid && Settings_NightAt(&app->settings, date->tm_hour, date->tm_min);
+        unsigned sleep = Setting_Value(&app->settings, SET_SLEEP);
+        if (sleep && now - player_activity_ms >= (int64_t)sleep * (night ? 30000 : 60000))
+            target = FACE;
+    }
     if (target == PERSONAL_PAGE && !PersonalAvailable()) {
         if (page == PERSONAL_PAGE)
             PersonalScreen_Update(&(PersonalScreenSnapshot_t){0});
         target = DIAGNOSTICS;
     }
+    if (page == PLAYER && target == page && player_seek.seconds && !touch.down) {
+        if (!PlayerSeekSameTrack())
+            PlayerSeekCancel();
+        else if (now >= player_seek.until_ms) {
+            if (!App_SeekMusic(app, player_seek.seconds))
+                PlayerSeekCancel();
+            player_seek.seconds = 0;
+        }
+    }
     if (target != page) {
         lv_obj_t *previous_root = pages[page].root;
+        if (page == PLAYER)
+            PlayerSeekCancel();
         if (page == NETWORK_PAGE)
             NetworkScreen_Leave();
         if (page == NETWORK_SETUP_PAGE)
@@ -2390,22 +3413,25 @@ void Ui_Update(void)
         }
         if (page == PERSONAL_PAGE)
             App_Audio(app, AUDIO_PERSONAL_STOP);
+        if (page == ALARMS)
+            Audio_AlarmPreview(0);
         screen_loading = true;
         Gesture_Reset(&touch, true);
         App_ReleaseTouch(app, now, true);
         lv_scr_load_anim_t transition = LV_SCR_LOAD_ANIM_FADE_ON;
-        if ((page == FACE && IsUtility(target)) || (page == GAME_LIST && target == FACE))
+        if ((page == FACE && IsUtility(target)) ||
+            (page == MESSAGE_HISTORY && target == FACE))
             transition = LV_SCR_LOAD_ANIM_MOVE_RIGHT;
-        else if (target == FACE || (page == FACE && target == GAME_LIST))
+        else if (target == FACE || (page == FACE && target == MESSAGE_HISTORY))
             transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
         else if (IsUtility(page) && IsUtility(target))
             transition = target == NextUtility(page, 1) ? LV_SCR_LOAD_ANIM_MOVE_TOP : LV_SCR_LOAD_ANIM_MOVE_BOTTOM;
-        bool discard = page == GAME_LIST || page == GAME_PLAY;
-        if (discard)
-            pages[page].root = NULL;
+        CarouselDotsSelect(target, IsUtility(page) && IsUtility(target));
         page = target;
-        if (IsUtility(page))
-            last_utility = page;
+        if (page == PLAYER || page == TRACKS_PAGE)
+            player_activity_ms = now;
+        if (IsUtility(page) && !welcome_active)
+            last_carousel_page = page;
         if (!pages[page].root) {
             pages[page] = (View_t){0};
             Build(page);
@@ -2427,8 +3453,8 @@ void Ui_Update(void)
             RefreshUtilityPrefs();
         if (page == CLOCK) {
             clock_slide_started_ms = now;
-            clock_weather_focus = clock_weather_target = false;
-            ClockFace_ResetTransition();
+            clock_weather_target = false;
+            clock_morph_started = 0;
         }
         if (page == WEATHER_PAGE)
             WeatherScreen_SetCompact((app->settings.utility_flags & UTILITY_WEATHER_COMPACT) != 0);
@@ -2436,14 +3462,20 @@ void Ui_Update(void)
             Settings_GetPalette(&app->settings, draft_colors);
             ShowPalette();
         }
-        if (page == GAME_PLAY)
-            GameScreen_Start(now);
         if (page == PACE_METER) {
             measuring = false;
             short_sample = false;
         }
         if (page == ALARMS)
             AlarmScreen_Open();
+        if (page == TIMER) {
+            lv_roller_set_selected(timer_rolls[0], app->duration_seconds / 60, LV_ANIM_OFF);
+            lv_roller_set_selected(timer_rolls[1], app->duration_seconds % 60, LV_ANIM_OFF);
+        }
+        if (page == CLOCK_INTERVAL_PAGE)
+            for (unsigned index = 0; index < 2; ++index)
+                lv_roller_set_selected(clock_intervals[index],
+                    Settings_ClockInterval(&app->settings, index != 0) - CLOCK_INTERVAL_MIN, LV_ANIM_OFF);
         if (page == PET_NAME_PAGE)
             PetNameScreen_Open(app->settings.pet_name);
         if (page == NIGHT_PAGE)
@@ -2462,7 +3494,7 @@ void Ui_Update(void)
             date_field = DATE_YEAR;
         }
         if (pages[page].root != previous_root)
-            lv_scr_load_anim(pages[page].root, transition, 170, 0, discard);
+            lv_scr_load_anim(pages[page].root, transition, CAROUSEL_TRANSITION_MS, 0, false);
         else
             screen_loading = false;
         next_frame = 0;
@@ -2475,8 +3507,6 @@ void Ui_Update(void)
         if (practice_hint)
             Visible(practice_hint, welcome_active);
     }
-    if (page == GAME_PLAY && !screen_loading)
-        GameScreen_Update(now);
     bool show_sleep_clock = Ui_FaceVisible() && app->pet.mood == PET_SLEEP && !ringing && !app->finished &&
         now - app->pet.since_ms >= SLEEP_FACE_MS;
     if (show_sleep_clock != sleep_clock_visible) {
@@ -2501,7 +3531,7 @@ void Ui_Update(void)
             app->audio.message_attempt == app->messages.attempt;
         Face_Speech(current != NULL, talking, current && current->type == SPEECH_MESSAGE_WISH,
             app->audio.speech_output_level);
-        Face_Messages(!ringing, next ? Messages_Unheard(&app->messages) : 0,
+        Face_Messages(!ringing, Messages_Unheard(&app->messages),
             next && next->type == SPEECH_MESSAGE_WISH, current != NULL,
             app->message_actions && Messages_Last(&app->messages), App_MessageCanCompose(app, true), app->message_error);
         Face_Draw();
@@ -2528,6 +3558,22 @@ void Ui_Update(void)
         static AudioMessageHistory_t history; // Последняя полученная страница
         MessageHistory_Storage(app->audio.card_checked, app->audio.card);
         MessageHistory_Pair(MessageService_PairState());
+        const char *voice_id = MessageHistory_VoiceId();
+        if (voice_id) {
+            static uint32_t previous_attempt; // Попытка, для которой измеряется позиция
+            static int64_t playback_started;  // Начало активного вывода, мс
+            const Message_t *current = Messages_Current(&app->messages);
+            const Message_t *last = Messages_Last(&app->messages);
+            bool playing = current && !strcmp(current->id, voice_id) &&
+                app->audio.message_status == AUDIO_MESSAGE_PLAYING &&
+                app->audio.message_attempt == app->messages.attempt;
+            if (playing && previous_attempt != app->messages.attempt) {
+                previous_attempt = app->messages.attempt;
+                playback_started = now;
+            }
+            bool reply = last && !strcmp(last->id, voice_id) && App_MessageCanCompose(app, true);
+            MessageHistory_Playback(playing, playing ? (unsigned)(now - playback_started) : 0, reply);
+        }
         if (message_event_pending && app->audio.message_event_serial == message_event_serial) {
             message_event_pending = false;
             MessageHistory_EventResult(app->audio.message_event_saved);
@@ -2561,10 +3607,10 @@ void Ui_Update(void)
         Face_Draw();
         SpeechScreen_Show(App_SpeechStatus(app), app->audio.speech_playing,
             App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer, app->speech_kind, wake_speech,
-            app->audio.voice_level, app->audio.speech_output_level);
+            app->audio.voice_level, app->audio.speech_output_level, app->message_composing, app->audio.speech_ms);
     }
     else
         Refresh(&pages[page], now);
-    bool animated = page == SPEECH_PAGE || (page == CLOCK && ClockFace_Animating());
+    bool animated = page == SPEECH_PAGE || (page == CLOCK && clock_morph_started && now - clock_morph_started < 420);
     next_frame = now + (page == FACE ? 16 : animated ? 25 : page == DIAGNOSTICS ? 500 : 80);
 }

@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 enum { TOUCH_SETTLE_MS = 550, TOUCH_HOLD_MS = 750, TOUCH_MOTION_IDLE_MS = 350,
+    TOUCH_DOUBLE_MS = 350,
     TAP_BURST_COUNT = 3, TAP_BURST_INTERVAL_MS = 300,
     TAP_BURST_KEEP_MS = 420, STROKE_PX = 72,
     STROKE_PX_PER_S = 520, CIRCLE_PX_PER_S = 420, SCRATCH_PX_PER_S = 350, TRACK_PX_PER_S = 320, NAV_PX_PER_S = 210, MENU_SWIPE_PX = 150, TRACE_POINTS = 160 };
@@ -33,7 +34,7 @@ typedef struct {
     uint32_t at_last_ms;      // Последний отсчет на месте последней принятой точки, мс
     EyeHit_t first_eye;       // Глаз под пальцем при первом отсчете
     int64_t start_ms;         // Время касания, мс
-    int64_t tap_ms;           // Время первого короткого касания вне глаз, мс
+    int64_t tap_ms;           // Время первого короткого касания в текущей области, мс
     unsigned burst_count;     // Число быстрых касаний подряд до порога смеха
     int64_t burst_ms;         // Время последнего отпускания в серии, мс
     int tap_x, tap_y;         // Место первого касания, пиксели

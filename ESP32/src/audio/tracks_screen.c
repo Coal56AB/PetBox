@@ -3,25 +3,39 @@
 #include <string.h>
 
 #include "ui/widgets.h"
+#include "ui/media_layout.h"
+#include "tracks_assets.inc"
 
-enum { TRACK_WIDTH = 254, TRACK_TEXT_WIDTH = 222 };
-enum { TAB_STRIP_WIDTH = 246, TAB_WIDTH = 158, TAB_GAP = 12, TAB_HEIGHT = 38,
-    TAB_CENTER_X = (TAB_STRIP_WIDTH - TAB_WIDTH) / 2, TAB_PITCH = TAB_WIDTH + TAB_GAP,
-    TAB_SLIDE_MS = 190, TAB_TEXT_FADE_PX = 42, LIST_SLIDE_PX = 26, LIST_TOP = 112, LIST_HEIGHT = 168 };
+enum { TRACK_WIDTH = 250, TRACK_TEXT_WIDTH = 194, TRACK_X = 55 };
+enum { TAB_STRIP_WIDTH = 242, TAB_HEIGHT = 40,
+    TAB_SLIDE_MS = 190, LIST_SLIDE_PX = 26, LIST_TOP = 135, LIST_BOTTOM = 360,
+    LIST_HEIGHT = LIST_BOTTOM - LIST_TOP, LIST_READABLE_HEIGHT = 310 - LIST_TOP };
+enum { ROW_STEP = 45, ROW_HEIGHT = 39, SPACIOUS_STEP = 57, SPACIOUS_HEIGHT = 50,
+    TRACK_ROW_COUNT = (LIST_HEIGHT + ROW_STEP - 1) / ROW_STEP + 1 };
+enum { SCROLL_X = 311, SCROLL_Y = 137 };
 
-static Label_t rows[AUDIO_TRACK_PAGE_SIZE]; // Подпись по номеру строки страницы
-static lv_obj_t *track_buttons[AUDIO_TRACK_PAGE_SIZE]; // Кнопка по номеру строки страницы
-static lv_obj_t *previous_button, *next_button;
-static lv_obj_t *tab_strip, *saved_tab, *playlists_tab; // Видимое окно и вкладки библиотеки
-static lv_obj_t *track_list; // Единственный список, сдвигаемый внутри окна
-static Label_t page_label, title_label, status_label;
-static void (*change_page)(int step);
+typedef struct {
+    lv_obj_t *button, *icon; // Переиспользуемые карточка и значок
+    Label_t title;          // Название текущей строки
+    unsigned number;       // Номер композиции от единицы либо ноль
+    unsigned pressed;      // Номер композиции в момент нажатия
+} TrackRow_t;
+
+static TrackRow_t rows[TRACK_ROW_COUNT]; // Карточки по позиции в видимой области
+static lv_obj_t *retry_button, *scroll_thumb, *track_scroll, *list_spacer;
+static lv_obj_t *tab_strip, *saved_tab_button, *playlists_tab_button, *saved_mask, *playlists_mask;
+static lv_obj_t *track_list; // Общая область со сдвигом при смене вкладки
+static Label_t title_label, status_label;
+static void (*report_visible)(unsigned first, unsigned last);
 static void (*select_track)(unsigned number);
 static void (*change_tab)(TracksView_t view);
-static void (*go_back)(void);
-static unsigned first_track, visible_rows, page, pages;
-static TracksView_t current_view; // Назначение, выбранное владельцем экрана
-static int32_t tab_x, list_x; // Текущие горизонтальные положения в пикселях
+static void (*retry_page)(void);
+static const char *(*track_title)(unsigned number);
+static unsigned track_total, selected_track;
+static unsigned first_visible, last_visible; // Предыдущая видимая область в номерах строк
+static int last_scroll; // Предыдущее вертикальное смещение, пиксели
+static TracksView_t current_view;
+static int32_t list_x; // Положение общего списка по горизонтали, пиксели
 
 static void PlaceList(void *object, int32_t x)
 {
@@ -29,41 +43,24 @@ static void PlaceList(void *object, int32_t x)
     lv_obj_set_x(object, (lv_coord_t)x);
 }
 
-/* Номер вычисляется по последнему показанному снимку */
+/* Прокрутка переиспользует карточку, поэтому нажатие запоминает номер строки. */
 static void Select(lv_event_t *event)
 {
-    unsigned row = (unsigned)(uintptr_t)lv_event_get_user_data(event);
-    if (!list_x && row < visible_rows && select_track)
-        select_track(first_track + row);
-}
-
-static void Step(lv_event_t *event)
-{
-    int step = (int)(intptr_t)lv_event_get_user_data(event);
-    if (!list_x && change_page && ((step < 0 && page > 1) || (step > 0 && page < pages)))
-        change_page(step);
-}
-
-static lv_obj_t *PageButton(lv_obj_t *root, int x, const char *caption, int step)
-{
-    lv_obj_t *label = Ui_Button(root, x, 305, 44, caption);
-    lv_obj_t *button = lv_obj_get_parent(label);
-    Ui_ThemeStyle(button, UI_TONE_SCREEN, LV_STATE_DISABLED);
-    Ui_ThemeStyle(label, UI_TONE_MUTED, LV_STATE_DISABLED);
-    lv_obj_add_event_cb(button, Step, LV_EVENT_CLICKED, (void *)(intptr_t)step);
-    return button;
+    TrackRow_t *row = lv_event_get_user_data(event);
+    bool available = row->number && !lv_obj_has_state(row->button, LV_STATE_DISABLED);
+    if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
+        row->pressed = available ? row->number : 0;
+        return;
+    }
+    if (!list_x && available && row->number == row->pressed && select_track)
+        select_track(row->number);
 }
 
 /* Вкладка передает намерение владельцу интерфейса. */
 static void Tab(lv_event_t *event)
 {
-    change_tab((TracksView_t)(uintptr_t)lv_event_get_user_data(event));
-}
-
-static void Back(lv_event_t *event)
-{
-    (void)event;
-    go_back();
+    if (change_tab)
+        change_tab((TracksView_t)(uintptr_t)lv_event_get_user_data(event));
 }
 
 static void Visible(lv_obj_t *object, bool visible)
@@ -72,31 +69,6 @@ static void Visible(lv_obj_t *object, bool visible)
         lv_obj_clear_flag(object, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
-}
-
-/* Названия плавно затухают у боковых границ окна. */
-static void PositionTab(lv_obj_t *tab, int32_t x, bool active)
-{
-    lv_obj_set_x(tab, (lv_coord_t)x);
-    int32_t center = x + TAB_WIDTH / 2;
-    int32_t edge = LV_MIN(center, TAB_STRIP_WIDTH - center);
-    lv_opa_t opacity = (lv_opa_t)(LV_CLAMP(0, edge, TAB_TEXT_FADE_PX) * LV_OPA_COVER / TAB_TEXT_FADE_PX);
-    lv_obj_t *label = lv_obj_get_child(tab, 0);
-    lv_obj_set_style_text_opa(label, opacity, LV_PART_MAIN);
-    Visible(label, opacity != LV_OPA_TRANSP);
-    if (active)
-        lv_obj_add_state(tab, LV_STATE_CHECKED);
-    else
-        lv_obj_clear_state(tab, LV_STATE_CHECKED);
-}
-
-static void PlaceTabs(void *object, int32_t x)
-{
-    (void)object;
-    tab_x = x;
-    bool saved_active = x > TAB_CENTER_X - TAB_PITCH / 2;
-    PositionTab(saved_tab, x, saved_active);
-    PositionTab(playlists_tab, x + TAB_PITCH, !saved_active);
 }
 
 /* Обратный жест берет фактическую позицию незавершенного перехода. */
@@ -117,26 +89,38 @@ static void Slide(lv_obj_t *object, lv_anim_exec_xcb_t place, int32_t from, int3
     lv_anim_start(&movement);
 }
 
-void TracksScreen_Build(lv_obj_t *root, void (*page_step)(int step), void (*choose)(unsigned one_based_number),
-    void (*switch_tab)(TracksView_t view), void (*back)(void))
+static void Retry(lv_event_t *event)
 {
-    change_page = page_step;
+    (void)event;
+    if (retry_page)
+        retry_page();
+}
+
+static void Scrolled(lv_event_t *event);
+
+void TracksScreen_Build(lv_obj_t *root, void (*visible)(unsigned first, unsigned last), void (*choose)(unsigned one_based_number),
+    void (*switch_tab)(TracksView_t view), void (*retry)(void))
+{
+    report_visible = visible;
     select_track = choose;
     change_tab = switch_tab;
-    go_back = back;
-    title_label.object = Ui_Label(root, 82, 244, "");
+    retry_page = retry;
+    MediaColor(root, MEDIA_BACKGROUND);
+    MediaMask(root, 180, 53, &library_title, MEDIA_TEXT);
+    title_label.object = Ui_Label(root, 103, 226, "");
+    MediaLabel(title_label.object, &petbox_ui_font, MEDIA_MUTED);
     lv_label_set_long_mode(title_label.object, LV_LABEL_LONG_SCROLL);
-    tab_strip = lv_obj_create(root);
-    lv_obj_remove_style_all(tab_strip);
-    lv_obj_set_size(tab_strip, TAB_STRIP_WIDTH, TAB_HEIGHT);
-    lv_obj_align(tab_strip, LV_ALIGN_TOP_MID, 0, 60);
-    lv_obj_clear_flag(tab_strip, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    saved_tab = lv_obj_get_parent(Ui_Button(tab_strip, TAB_STRIP_WIDTH / 2, 21, TAB_WIDTH, "Сохранённые"));
-    playlists_tab = lv_obj_get_parent(Ui_Button(tab_strip, TAB_STRIP_WIDTH / 2, 21, TAB_WIDTH, "Плейлисты"));
-    lv_obj_set_height(saved_tab, TAB_HEIGHT);
-    lv_obj_set_height(playlists_tab, TAB_HEIGHT);
-    lv_obj_add_event_cb(saved_tab, Tab, LV_EVENT_CLICKED, (void *)(uintptr_t)TRACKS_SAVED);
-    lv_obj_add_event_cb(playlists_tab, Tab, LV_EVENT_CLICKED, (void *)(uintptr_t)TRACKS_PLAYLISTS);
+    tab_strip = MediaShape(root, 59, 83, TAB_STRIP_WIDTH, TAB_HEIGHT, 20, MEDIA_SURFACE);
+    saved_tab_button = MediaShape(tab_strip, 2, 2, 130, 36, 18, MEDIA_SELECTED);
+    playlists_tab_button = MediaShape(tab_strip, 132, 2, 108, 36, 18, MEDIA_SELECTED);
+    lv_obj_add_flag(saved_tab_button, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(playlists_tab_button, LV_OBJ_FLAG_CLICKABLE);
+    saved_mask = MediaMask(saved_tab_button, 65, 18, &saved_tab, MEDIA_MUTED);
+    playlists_mask = MediaMask(playlists_tab_button, 54, 18, &playlists_tab, MEDIA_MUTED);
+    MediaStyle(saved_mask, MEDIA_TEXT, LV_STYLE_IMG_RECOLOR, LV_STATE_CHECKED);
+    MediaStyle(playlists_mask, MEDIA_TEXT, LV_STYLE_IMG_RECOLOR, LV_STATE_CHECKED);
+    lv_obj_add_event_cb(saved_tab_button, Tab, LV_EVENT_CLICKED, (void *)(uintptr_t)TRACKS_SAVED);
+    lv_obj_add_event_cb(playlists_tab_button, Tab, LV_EVENT_CLICKED, (void *)(uintptr_t)TRACKS_PLAYLISTS);
     lv_obj_t *list_window = lv_obj_create(root);
     lv_obj_remove_style_all(list_window);
     lv_obj_set_size(list_window, 360, LIST_HEIGHT);
@@ -146,30 +130,50 @@ void TracksScreen_Build(lv_obj_t *root, void (*page_step)(int step), void (*choo
     lv_obj_remove_style_all(track_list);
     lv_obj_set_size(track_list, 360, LIST_HEIGHT);
     lv_obj_clear_flag(track_list, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    track_scroll = lv_obj_create(track_list);
+    lv_obj_remove_style_all(track_scroll);
+    lv_obj_set_pos(track_scroll, TRACK_X, 0);
+    lv_obj_set_size(track_scroll, TRACK_WIDTH, LIST_HEIGHT);
+    lv_obj_add_flag(track_scroll, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_MOMENTUM | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(track_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+    lv_obj_set_scroll_dir(track_scroll, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(track_scroll, LV_SCROLLBAR_MODE_OFF);
+    list_spacer = lv_obj_create(track_scroll);
+    lv_obj_remove_style_all(list_spacer);
+    lv_obj_clear_flag(list_spacer, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(list_spacer, 0, 0);
+    lv_obj_set_size(list_spacer, 1, 1);
+    lv_obj_add_event_cb(track_scroll, Scrolled, LV_EVENT_SCROLL, NULL);
+
     status_label.object = Ui_Label(track_list, 180 - LIST_TOP, 238, "");
-    Ui_ThemeStyle(status_label.object, UI_TONE_MUTED, LV_PART_MAIN);
-    for (unsigned row = 0; row < AUDIO_TRACK_PAGE_SIZE; ++row) {
-        int center_y = 135 + (int)row * 41 - LIST_TOP;
-        lv_obj_t *label = Ui_Button(track_list, 180, center_y, TRACK_WIDTH, "");
-        lv_obj_t *button = lv_obj_get_parent(label);
-        lv_obj_set_y(button, center_y - 19);
-        lv_obj_set_height(button, 38);
+    MediaLabel(status_label.object, &petbox_ui_font, MEDIA_MUTED);
+    retry_button = MediaShape(track_list, 112, 78, 136, 42, 21, MEDIA_SELECTED);
+    lv_obj_add_flag(retry_button, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(retry_button, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(retry_button, Retry, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *retry_label = lv_label_create(retry_button);
+    MediaLabel(retry_label, &petbox_ui_font, MEDIA_TEXT);
+    lv_label_set_text_static(retry_label, "Повторить");
+    lv_obj_center(retry_label);
+    for (unsigned index = 0; index < TRACK_ROW_COUNT; ++index) {
+        TrackRow_t *row = &rows[index];
+        lv_obj_t *button = MediaShape(track_scroll, 0, 0, TRACK_WIDTH, ROW_HEIGHT, 17, MEDIA_SURFACE);
+        row->button = button;
+        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+        row->icon = MediaMask(button, 23, 19, &music_note_icon, MEDIA_MUTED);
+        MediaStyle(button, MEDIA_SELECTED, LV_STYLE_BG_COLOR, LV_STATE_CHECKED);
+        MediaStyle(row->icon, MEDIA_ACCENT, LV_STYLE_IMG_RECOLOR, LV_STATE_CHECKED);
+        lv_obj_t *label = lv_label_create(button);
         lv_obj_set_width(label, TRACK_TEXT_WIDTH);
         lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
+        MediaLabel(label, &petbox_ui_font, MEDIA_TEXT);
         lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
-        lv_obj_add_event_cb(button, Select, LV_EVENT_CLICKED, (void *)(uintptr_t)row);
-        rows[row].object = label;
-        track_buttons[row] = button;
-        lv_obj_add_flag(button, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(label, LV_ALIGN_LEFT_MID, 44, 0);
+        lv_obj_add_event_cb(button, Select, LV_EVENT_PRESSED, row);
+        lv_obj_add_event_cb(button, Select, LV_EVENT_CLICKED, row);
+        row->title.object = label;
     }
-    previous_button = PageButton(root, 112, "<", -1);
-    next_button = PageButton(root, 248, ">", 1);
-    lv_obj_t *back_button = lv_obj_get_parent(Ui_Button(root, 180, 305, 86, "Назад"));
-    lv_obj_add_event_cb(back_button, Back, LV_EVENT_CLICKED, NULL);
-    page_label.object = Ui_Label(root, 339, 110, "");
-    Ui_ThemeStyle(page_label.object, UI_TONE_MUTED, LV_PART_MAIN);
-    lv_obj_add_flag(previous_button, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(next_button, LV_OBJ_FLAG_HIDDEN);
+    scroll_thumb = MediaScrollIndicator(root, SCROLL_X, SCROLL_Y);
     current_view = TRACKS_LOCAL;
     TracksScreen_View(current_view, "", false);
 }
@@ -181,38 +185,45 @@ void TracksScreen_View(TracksView_t view, const char *name, bool animate)
     bool previous_tabs = current_view == TRACKS_SAVED || current_view == TRACKS_PLAYLISTS;
     Visible(tab_strip, tabs);
     Visible(title_label.object, !tabs);
-    int32_t destination = view == TRACKS_PLAYLISTS ? TAB_CENTER_X - TAB_PITCH : TAB_CENTER_X;
+    bool saved = view == TRACKS_SAVED;
+    lv_obj_set_style_bg_opa(saved_tab_button, saved ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(playlists_tab_button, saved ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+    if (saved) {
+        lv_obj_add_state(saved_mask, LV_STATE_CHECKED);
+        lv_obj_clear_state(playlists_mask, LV_STATE_CHECKED);
+    } else {
+        lv_obj_clear_state(saved_mask, LV_STATE_CHECKED);
+        lv_obj_add_state(playlists_mask, LV_STATE_CHECKED);
+    }
     if (animate && tabs && previous_tabs && view != current_view) {
         int32_t incoming = view == TRACKS_PLAYLISTS ? LIST_SLIDE_PX : -LIST_SLIDE_PX;
-        Slide(tab_strip, PlaceTabs, tab_x, destination);
         Slide(track_list, PlaceList, list_x ? list_x : incoming, 0);
     }
     else {
-        lv_anim_del(tab_strip, PlaceTabs);
         lv_anim_del(track_list, PlaceList);
-        PlaceTabs(tab_strip, destination);
         PlaceList(track_list, 0);
     }
     current_view = view;
-    Ui_Text(&title_label, "%s", view == TRACKS_LOCAL ? "Треки" : *name ? name : "Плейлист");
+    TracksScreen_Show(0, 0, NULL);
+    Ui_Text(&title_label, "%s", view == TRACKS_LOCAL ? "" : *name ? name : "Плейлист");
 }
 
 /* Состояние пустого списка не перекрывает строки. */
-void TracksScreen_Status(const char *text)
+static void SetStatus(const char *text, bool retry)
 {
     Ui_Text(&status_label, "%s", text);
     Visible(status_label.object, *text != '\0');
+    Visible(retry_button, retry);
 }
 
-void TracksScreen_Selected(unsigned selected)
+void TracksScreen_Status(const char *text)
 {
-    for (unsigned row = 0; row < visible_rows; ++row) {
-        lv_obj_t *button = track_buttons[row];
-        if (first_track + row == selected)
-            lv_obj_add_state(button, LV_STATE_CHECKED);
-        else
-            lv_obj_clear_state(button, LV_STATE_CHECKED);
-    }
+    SetStatus(text, false);
+}
+
+void TracksScreen_Error(const char *text)
+{
+    SetStatus(text, true);
 }
 
 /* При обрезке многобайтный символ целиком уступает место троеточию */
@@ -247,46 +258,128 @@ static void ShowTitle(Label_t *label, const char title[AUDIO_TRACK_TITLE_BYTES])
     Ui_Text(label, "%s", text);
 }
 
-static void PageArrow(lv_obj_t *button, bool enabled)
+/* Три плейлиста сохраняют увеличенные карточки согласованного макета. */
+static bool Spacious(void)
 {
-    if (pages <= 1 || !page)
-        lv_obj_add_flag(button, LV_OBJ_FLAG_HIDDEN);
-    else
-        lv_obj_clear_flag(button, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_t *label = lv_obj_get_child(button, 0);
-    if (enabled) {
-        lv_obj_clear_state(button, LV_STATE_DISABLED);
-        lv_obj_clear_state(label, LV_STATE_DISABLED);
+    return current_view == TRACKS_PLAYLISTS && track_total <= 3;
+}
+
+static int RowStep(void)
+{
+    return Spacious() ? SPACIOUS_STEP : ROW_STEP;
+}
+
+static int RowHeight(void)
+{
+    return Spacious() ? SPACIOUS_HEIGHT : ROW_HEIGHT;
+}
+
+static int ContentHeight(void)
+{
+    int rows_height = track_total ? (track_total - 1) * RowStep() + RowHeight() : 0;
+    /* Нижний отступ поднимает последнюю карточку целиком внутрь круга. */
+    return rows_height > LIST_READABLE_HEIGHT ? rows_height + LIST_HEIGHT - LIST_READABLE_HEIGHT : rows_height;
+}
+
+static void BindRow(TrackRow_t *row, unsigned number, int step, int height)
+{
+    if (row->number != number)
+        row->pressed = 0;
+    row->number = number;
+    Visible(row->button, number != 0);
+    if (!number)
+        return;
+
+    lv_obj_set_y(row->button, (number - 1) * step);
+    lv_obj_set_height(row->button, height);
+    const char *title = track_title ? track_title(number) : NULL;
+    Visible(row->icon, title != NULL);
+    if (!title) {
+        lv_obj_add_state(row->button, LV_STATE_DISABLED);
+        lv_obj_clear_state(row->button, LV_STATE_CHECKED);
+        Ui_Text(&row->title, "");
+        return;
     }
-    else {
-        lv_obj_add_state(button, LV_STATE_DISABLED);
-        lv_obj_add_state(label, LV_STATE_DISABLED);
+
+    lv_obj_clear_state(row->button, LV_STATE_DISABLED);
+    if (number == selected_track) {
+        lv_obj_add_state(row->button, LV_STATE_CHECKED);
+        lv_obj_add_state(row->icon, LV_STATE_CHECKED);
+    } else {
+        lv_obj_clear_state(row->button, LV_STATE_CHECKED);
+        lv_obj_clear_state(row->icon, LV_STATE_CHECKED);
+    }
+    const lv_img_dsc_t *icon = number == selected_track ? &levels_icon :
+        current_view == TRACKS_PLAYLISTS ? &playlist_icon : &music_note_icon;
+    if (lv_img_get_src(row->icon) != icon)
+        lv_img_set_src(row->icon, icon);
+    lv_obj_set_pos(row->icon, 23 - icon->header.w / 2, height / 2 - icon->header.h / 2);
+    ShowTitle(&row->title, title);
+}
+
+/* Карточки сопоставляются с абсолютными строками без выделения памяти при прокрутке. */
+static void RefreshRows(bool force)
+{
+    int content = ContentHeight();
+    int scroll = LV_CLAMP(0, lv_obj_get_scroll_y(track_scroll), LV_MAX(0, content - LIST_HEIGHT));
+    int step = RowStep(), height = RowHeight();
+    unsigned first = track_total ? (unsigned)scroll / step + 1 : 0;
+    unsigned last = track_total ? LV_MIN(track_total, (unsigned)(scroll + LIST_HEIGHT - 1) / step + 1) : 0;
+    bool changed = first != first_visible || last != last_visible;
+    bool moved = scroll != last_scroll;
+    last_scroll = scroll;
+    first_visible = first;
+    last_visible = last;
+    if (changed || force) {
+        for (unsigned index = 0; index < TRACK_ROW_COUNT; ++index) {
+            unsigned number = first && first + index <= last ? first + index : 0;
+            BindRow(&rows[index], number, step, height);
+        }
+    }
+    MediaScrollPosition(scroll_thumb, scroll, LIST_HEIGHT, content);
+    if (moved && changed && first && report_visible)
+        report_visible(first, last);
+}
+
+static void Scrolled(lv_event_t *event)
+{
+    (void)event;
+    RefreshRows(false);
+}
+
+void TracksScreen_Show(unsigned total, unsigned selected, const char *(*title)(unsigned number))
+{
+    unsigned count = LV_MIN(total, (unsigned)LV_COORD_MAX / ROW_STEP);
+    bool resized = count != track_total;
+    track_total = count;
+    selected_track = selected;
+    track_title = title;
+    if (resized) {
+        int content = ContentHeight();
+        int end = LV_MAX(0, content - LIST_HEIGHT);
+        lv_obj_set_height(list_spacer, LV_MAX(1, content));
+        lv_obj_update_layout(track_scroll);
+        if (lv_obj_get_scroll_y(track_scroll) > end)
+            lv_obj_scroll_to_y(track_scroll, end, LV_ANIM_OFF);
+    }
+    RefreshRows(true);
+}
+
+/* Возврат в плейлисты восстанавливает выбранную карточку внутри окна. */
+void TracksScreen_ScrollTo(unsigned number)
+{
+    if (!number || number > track_total)
+        return;
+    int y = (number - 1) * RowStep();
+    int current = lv_obj_get_scroll_y(track_scroll);
+    int end = LV_MAX(0, ContentHeight() - LIST_HEIGHT);
+    if (y < current || y + RowHeight() > current + LIST_READABLE_HEIGHT) {
+        lv_obj_scroll_to_y(track_scroll, LV_MIN(y, end), LV_ANIM_OFF);
+        RefreshRows(false);
     }
 }
 
-void TracksScreen_Show(unsigned first, unsigned total, unsigned selected,
-    const char titles[AUDIO_TRACK_PAGE_SIZE][AUDIO_TRACK_TITLE_BYTES])
+bool TracksScreen_DragAt(int x, int y, bool horizontal)
 {
-    first_track = first;
-    visible_rows = first && first <= total ? LV_MIN(total - first + 1, (unsigned)AUDIO_TRACK_PAGE_SIZE) : 0;
-    pages = total ? (total - 1) / AUDIO_TRACK_PAGE_SIZE + 1 : 0;
-    page = visible_rows ? (first - 1) / AUDIO_TRACK_PAGE_SIZE + 1 : 0;
-
-    for (unsigned row = 0; row < AUDIO_TRACK_PAGE_SIZE; ++row) {
-        lv_obj_t *button = track_buttons[row];
-        if (row >= visible_rows) {
-            lv_obj_add_flag(button, LV_OBJ_FLAG_HIDDEN);
-            continue;
-        }
-        lv_obj_clear_flag(button, LV_OBJ_FLAG_HIDDEN);
-        ShowTitle(&rows[row], titles[row]);
-    }
-    TracksScreen_Selected(selected);
-
-    PageArrow(previous_button, page > 1);
-    PageArrow(next_button, page && page < pages);
-    if (pages > 1 && page)
-        Ui_Text(&page_label, "%u / %u", page, pages);
-    else
-        Ui_Text(&page_label, "");
+    return !horizontal && x >= TRACK_X && x < TRACK_X + TRACK_WIDTH && y >= LIST_TOP && y < LIST_BOTTOM;
 }

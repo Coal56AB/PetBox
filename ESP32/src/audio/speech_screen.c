@@ -2,16 +2,27 @@
 
 #include <string.h>
 #include "ui/widgets.h"
+#include "ui/media_layout.h"
+#include "speech_assets.inc"
 
 enum { PRIMARY_WIDTH = 116, PRIMARY_Y = 315, READY_Y = 307,
     DRAFT_CONTROL_Y = 55, DRAFT_CONTROL_HEIGHT = 36,
     ANSWER_Y = 258, ANSWER_HEIGHT = 57, ANSWER_ACTION_Y = 54,
-    LISTEN_RING_DIAMETER = 352, LISTEN_RING_WIDTH = 3, LISTEN_RING_UPDATE_MS = 90 };
+    LISTEN_RING_DIAMETER = 352, LISTEN_RING_WIDTH = 3, LISTEN_RING_UPDATE_MS = 90,
+    VOICE_METER_COLUMNS = 13, VOICE_METER_STEP_MS = 70 };
 static Label_t caption, capture_label, send_label, answer_label, kind_label;
 static lv_obj_t *overlay, *send_button, *answer_panel, *listen_ring;
 static uint32_t listen_ring_tick; // Последнее обновление яркости, мс
 static unsigned listen_ring_level; // Сглаженный уровень, 0-100
 static TransportButton_t replay;
+static lv_obj_t *personal_panel, *personal_dot, *personal_mic, *personal_meter, *personal_progress;
+static lv_obj_t *personal_send;
+static Label_t personal_time, personal_notice;
+static lv_obj_t *personal_record_title, *personal_ready_title;
+static lv_obj_t *personal_capture, *personal_replay, *personal_capture_icon, *personal_replay_icon;
+static uint8_t personal_levels[VOICE_METER_COLUMNS]; // Последние уровни от старого к новому
+static uint32_t personal_meter_tick, personal_replay_tick, personal_capture_tick; // Метки плавного индикатора и предпрослушивания
+static bool speech_visible, personal_prev_capturing, personal_prev_playing;
 static void (*capture_action)(void);
 static void (*replay_action)(void);
 static void (*send_action)(void);
@@ -26,15 +37,13 @@ static void Capture(lv_event_t *event)
 
 static void Replay(lv_event_t *event)
 {
-    (void)event;
-    if (!lv_obj_has_flag(replay.button, LV_OBJ_FLAG_HIDDEN) && replay_action)
+    if (!lv_obj_has_flag(lv_event_get_target(event), LV_OBJ_FLAG_HIDDEN) && replay_action)
         replay_action();
 }
 
 static void Send(lv_event_t *event)
 {
-    (void)event;
-    if (!lv_obj_has_flag(send_button, LV_OBJ_FLAG_HIDDEN) && send_action)
+    if (!lv_obj_has_flag(lv_event_get_target(event), LV_OBJ_FLAG_HIDDEN) && send_action)
         send_action();
 }
 
@@ -43,6 +52,69 @@ static void ChangeKind(lv_event_t *event)
     (void)event;
     if (kind_action)
         kind_action();
+}
+
+static void DrawVoiceMeter(lv_event_t *event)
+{
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
+    lv_draw_rect_dsc_t fill;
+    lv_draw_rect_dsc_init(&fill);
+    fill.bg_opa = LV_OPA_COVER;
+    fill.radius = LV_RADIUS_CIRCLE;
+    for (unsigned index = 0; index < VOICE_METER_COLUMNS; ++index) {
+        unsigned level = personal_levels[index];
+        int height = 6 + (int)(level * 35 / 100);
+        int x = box.x1 + (int)index * 12;
+        int y = box.y1 + (42 - height) / 2;
+        lv_area_t column = {x, y, x + 5, y + height - 1}; // Область столбца
+        fill.bg_color = MediaTone(height >= 19 ? MEDIA_ACCENT : MEDIA_TRACK);
+        lv_draw_rect(context, &fill, &column);
+    }
+}
+
+static void BuildPersonal(lv_obj_t *root)
+{
+    personal_panel = MediaShape(root, 0, 0, 360, 360, 0, MEDIA_BACKGROUND);
+    lv_obj_add_flag(personal_panel, LV_OBJ_FLAG_HIDDEN);
+    personal_record_title = MediaMask(personal_panel, 180, 53, &recording_title, MEDIA_TEXT);
+    personal_ready_title = MediaMask(personal_panel, 180, 53, &recording_ready_title, MEDIA_TEXT);
+    personal_time.object = Ui_Label(personal_panel, 151, 190, "");
+    MediaLabel(personal_time.object, &petbox_ui_counter_font, MEDIA_TEXT);
+    personal_notice.object = Ui_Label(personal_panel, 183, 224, "");
+    MediaLabel(personal_notice.object, &petbox_ui_font, MEDIA_MUTED);
+
+    personal_dot = MediaShape(personal_panel, 228, 50, 8, 8, 4, MEDIA_RECORDING);
+    personal_mic = MediaMask(personal_panel, 180, 105, &mic_icon, MEDIA_ACCENT);
+    personal_meter = MediaShape(personal_panel, 105, 191, 150, 42, 0, MEDIA_BACKGROUND);
+    lv_obj_add_event_cb(personal_meter, DrawVoiceMeter, LV_EVENT_DRAW_MAIN_END, NULL);
+
+    personal_progress = lv_slider_create(personal_panel);
+    lv_obj_remove_style_all(personal_progress);
+    lv_obj_clear_flag(personal_progress, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(personal_progress, 78, 156);
+    lv_obj_set_size(personal_progress, 204, 8);
+    lv_obj_set_style_radius(personal_progress, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_radius(personal_progress, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(personal_progress, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(personal_progress, 8, LV_PART_KNOB);
+    MediaStyle(personal_progress, MEDIA_TRACK, LV_STYLE_BG_COLOR, LV_PART_MAIN);
+    MediaStyle(personal_progress, MEDIA_ACCENT, LV_STYLE_BG_COLOR, LV_PART_INDICATOR);
+    MediaStyle(personal_progress, MEDIA_ACCENT, LV_STYLE_BG_COLOR, LV_PART_KNOB);
+    lv_obj_set_style_bg_opa(personal_progress, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(personal_progress, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(personal_progress, LV_OPA_COVER, LV_PART_KNOB);
+
+    personal_capture = MediaControl(personal_panel, 180, 281, 60, &mic_icon, true, &personal_capture_icon, Capture);
+    MediaStyle(personal_capture, MEDIA_SELECTED, LV_STYLE_BG_COLOR, LV_STATE_CHECKED);
+    MediaStyle(personal_capture_icon, MEDIA_TEXT, LV_STYLE_IMG_RECOLOR, LV_STATE_CHECKED);
+    personal_replay = MediaControl(personal_panel, 220, 216, 52, &play_icon, false, &personal_replay_icon, Replay);
+    personal_send = MediaShape(personal_panel, 104, 269, 152, 49, 24, MEDIA_ACCENT);
+    lv_obj_add_flag(personal_send, LV_OBJ_FLAG_CLICKABLE);
+    MediaMask(personal_send, 27, 24, &send_icon, MEDIA_ON_ACCENT);
+    MediaMask(personal_send, 89, 24, &send_text, MEDIA_ON_ACCENT);
+    lv_obj_add_event_cb(personal_send, Send, LV_EVENT_CLICKED, NULL);
 }
 
 /* Управление остается в краевых зонах полноэкранного лица. */
@@ -103,14 +175,19 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     lv_obj_set_y(kind_button, DRAFT_CONTROL_Y - DRAFT_CONTROL_HEIGHT / 2);
     lv_obj_set_height(kind_button, DRAFT_CONTROL_HEIGHT);
     lv_obj_add_event_cb(kind_button, ChangeKind, LV_EVENT_CLICKED, NULL);
+    BuildPersonal(root);
 }
 
 void SpeechScreen_Visible(bool visible)
 {
-    if (visible)
+    speech_visible = visible;
+    if (visible) {
         lv_obj_clear_flag(overlay, LV_OBJ_FLAG_HIDDEN);
-    else
+    } else {
         lv_obj_add_flag(overlay, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(personal_panel, LV_OBJ_FLAG_HIDDEN);
+        personal_prev_capturing = personal_prev_playing = false;
+    }
 }
 
 /* Вертикальная прокрутка принадлежит доступному текстовому ответу. */
@@ -133,10 +210,86 @@ static void Visible(lv_obj_t *object, bool visible)
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* Личное голосовое отделяет захват, проверку фразы и явную отправку. */
+static void ShowPersonal(SpeechStatus_t status, bool playing, bool can_send, unsigned level, unsigned duration_ms)
+{
+    bool capturing = status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE;
+    bool reviewing = status == SPEECH_STATUS_READY || can_send;
+    bool delivery = status == SPEECH_STATUS_DRAFT_SAVED || status == SPEECH_STATUS_DRAFT_SENT ||
+        status == SPEECH_STATUS_DRAFT_DELIVERED;
+    Visible(personal_record_title, !reviewing);
+    Visible(personal_ready_title, reviewing);
+    const char *notice = status == SPEECH_STATUS_EMPTY ? "Не услышал" :
+        status == SPEECH_STATUS_ERROR ? "Ошибка записи" :
+        status == SPEECH_STATUS_INTERRUPTED ? "Запись прервана" :
+        status == SPEECH_STATUS_DRAFT_SAVED ? "В очереди" :
+        status == SPEECH_STATUS_DRAFT_SENT ? "Отправлено" :
+        status == SPEECH_STATUS_DRAFT_DELIVERED ? "Доставлено" : "";
+    Ui_Text(&personal_notice, "%s", notice);
+    Visible(personal_notice.object, *notice);
+    Visible(personal_dot, capturing);
+    Visible(personal_mic, !reviewing && !delivery);
+    Visible(personal_meter, capturing);
+    Visible(personal_time.object, capturing || reviewing);
+    if (capturing && !personal_prev_capturing)
+        personal_capture_tick = lv_tick_get();
+    if (capturing || reviewing) {
+        if (capturing && !duration_ms)
+            duration_ms = lv_tick_elaps(personal_capture_tick);
+        unsigned seconds = duration_ms / 1000;
+        lv_obj_set_style_text_font(personal_time.object,
+            reviewing ? &petbox_ui_number_font : &petbox_ui_counter_font, LV_PART_MAIN);
+        Ui_Text(&personal_time, "%u:%02u", seconds / 60, seconds % 60);
+        lv_obj_align(personal_time.object, LV_ALIGN_CENTER, 0, reviewing ? -68 : -29);
+    }
+
+    if (capturing && (!personal_prev_capturing || lv_tick_elaps(personal_meter_tick) >= VOICE_METER_STEP_MS)) {
+        if (!personal_prev_capturing)
+            memset(personal_levels, 0, sizeof(personal_levels));
+        memmove(personal_levels, personal_levels + 1, sizeof(personal_levels) - 1);
+        personal_levels[VOICE_METER_COLUMNS - 1] = LV_MIN(level * 5u, 100u);
+        personal_meter_tick = lv_tick_get();
+        lv_obj_invalidate(personal_meter);
+    }
+    personal_prev_capturing = capturing;
+
+    int size = reviewing ? 52 : 60;
+    lv_obj_set_pos(personal_capture, reviewing ? 114 : 150, reviewing ? 190 : 251);
+    lv_obj_set_size(personal_capture, size, size);
+    if (reviewing) {
+        lv_obj_add_state(personal_capture, LV_STATE_CHECKED);
+        lv_obj_add_state(personal_capture_icon, LV_STATE_CHECKED);
+    } else {
+        lv_obj_clear_state(personal_capture, LV_STATE_CHECKED);
+        lv_obj_clear_state(personal_capture_icon, LV_STATE_CHECKED);
+    }
+    lv_img_set_src(personal_capture_icon, reviewing ? &reset_icon : capturing ? &stop_icon : &mic_icon);
+    lv_obj_center(personal_capture_icon);
+    Visible(personal_capture, !playing && !delivery);
+    Visible(personal_replay, reviewing);
+    lv_img_set_src(personal_replay_icon, playing ? &pause_icon : &play_icon);
+    Visible(personal_send, can_send && !playing);
+    Visible(personal_progress, reviewing);
+    if (playing && !personal_prev_playing)
+        personal_replay_tick = lv_tick_get();
+    if (reviewing) {
+        unsigned elapsed = playing ? lv_tick_elaps(personal_replay_tick) : 0;
+        lv_bar_set_value(personal_progress, duration_ms ? LV_MIN((uint64_t)elapsed * 100u / duration_ms, 100u) : 0,
+            LV_ANIM_OFF);
+    }
+    personal_prev_playing = playing;
+}
+
 void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
     bool replying, const char *answer, SpeechMessageKind_t kind, bool conversation,
-    unsigned microphone_level, unsigned playback_level)
+    unsigned microphone_level, unsigned playback_level, bool personal, unsigned duration_ms)
 {
+    Visible(overlay, speech_visible && !personal);
+    Visible(personal_panel, speech_visible && personal);
+    if (personal) {
+        ShowPersonal(status, playing, can_send, microphone_level, duration_ms);
+        return;
+    }
     static const char *const labels[] = { // Ошибки и подтверждения доставки
         [SPEECH_STATUS_EMPTY] = "Не услышал",
         [SPEECH_STATUS_BUSY] = "Занято",
