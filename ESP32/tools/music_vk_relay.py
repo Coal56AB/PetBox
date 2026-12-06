@@ -1,7 +1,7 @@
 """Поток MP3 из обычного HLS VK через локальный фильтр сетевых запросов."""
 
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import os
 import re
 import shutil
@@ -9,7 +9,8 @@ import subprocess
 import threading
 import time
 from urllib.parse import urljoin, urlsplit
-from urllib.request import build_opener
+from urllib.error import HTTPError
+from urllib.request import Request, build_opener
 
 from music_vk import NoRedirect, media_url
 from music_yandex import MusicError, https_url
@@ -115,6 +116,42 @@ class HLSHandler(BaseHTTPRequestHandler):
             self.close_connection = True
 
 
+class MP3Handler(BaseHTTPRequestHandler):
+    def log_message(self, _format, *_args):
+        pass
+
+    def do_GET(self):
+        if self.path != "/track.mp3":
+            self.send_error(404)
+            return
+        headers = {}
+        byte_range = self.headers.get("Range")
+        if byte_range:
+            if not re.fullmatch(r"bytes=[0-9]+-[0-9]*", byte_range):
+                self.send_error(416)
+                return
+            headers["Range"] = byte_range
+        try:
+            request = Request(self.server.source, headers=headers)
+            with self.server.opener(request, timeout=8) as response:
+                self.send_response(response.status)
+                self.send_header("Content-Type", "audio/mpeg")
+                for name in ("Content-Range", "Content-Length", "Accept-Ranges"):
+                    if response.headers.get(name):
+                        self.send_header(name, response.headers[name])
+                self.end_headers()
+                while True:
+                    block = response.read1(65536)
+                    if not block:
+                        break
+                    self.wfile.write(block)
+        except HTTPError as error:
+            error.close()
+            self.send_error(502)
+        except OSError:
+            self.close_connection = True
+
+
 class VKRelay:
     def __init__(self, origin, ffmpeg):
         if not media_url_origin(origin):
@@ -126,21 +163,42 @@ class VKRelay:
         # Прежний поток может закрываться, пока PetBox открывает следующий трек.
         self.playing = threading.BoundedSemaphore(2)
 
-    @contextmanager
     def stream(self, source):
+        return self._stream(source, hls=True, position_s=0)
+
+    def seek_stream(self, source, hls, position_s):
+        return self._stream(source, hls, position_s)
+
+    @contextmanager
+    def _stream(self, source, hls, position_s):
+        if not media_url(source, web_mp3=not hls):
+            raise MusicError(404, "vk_track_unavailable")
         if not self.playing.acquire(blocking=False):
             raise MusicError(503, "vk_player_busy")
         try:
-            with HTTPServer(("127.0.0.1", 0), HLSHandler) as server:
-                server.hls = HLS(source)
+            handler = HLSHandler if hls else MP3Handler
+            server_type = HTTPServer if hls else ThreadingHTTPServer
+            path = "/0/index.m3u8" if hls else "/track.mp3"
+            with server_type(("127.0.0.1", 0), handler) as server:
+                if hls:
+                    server.hls = HLS(source)
+                else:
+                    server.source = source
+                    server.opener = build_opener(NoRedirect()).open
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 try:
                     port = server.server_port
                     args = [self.ffmpeg, "-nostdin", "-loglevel", "error", "-protocol_whitelist", "http,tcp,crypto",
                             "-analyzeduration", "1000000",
-                            "-rw_timeout", "8000000", "-i", f"http://127.0.0.1:{port}/0/index.m3u8",
-                            "-vn", "-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", "pipe:1"]
+                            "-rw_timeout", "8000000"]
+                    if position_s and not hls:
+                        args += ["-ss", str(position_s)]
+                    args += ["-i", f"http://127.0.0.1:{port}{path}"]
+                    # HLS input seeking rounds to a segment boundary. Decode to the requested point.
+                    if position_s and hls:
+                        args += ["-ss", str(position_s)]
+                    args += ["-vn", "-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", "pipe:1"]
                     env = dict(os.environ, no_proxy="127.0.0.1", NO_PROXY="127.0.0.1")
                     with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                           stderr=subprocess.DEVNULL, env=env) as process:

@@ -271,6 +271,7 @@ static Label_t sound_value, light_value, music_value, connection_state, connecti
 
 
 static lv_obj_t *player_progress; // Шкала показывает положение при известной длительности
+static lv_obj_t *player_error_shade; // Затемнение и сообщение поверх плеера
 static lv_obj_t *player_note, *player_cover; // Заглушка и обложка текущего трека
 static lv_img_dsc_t player_cover_image; // Дескриптор и буфер принадлежат графическому потоку
 static uint64_t player_cover_revision; // Номер загруженной в буфер обложки
@@ -870,7 +871,7 @@ static void ChooseTrack(unsigned number)
         track_catalog_row = track_visible_first;
         ShowTrackView(TRACKS_PLAYLIST, number, 1, name, false);
     } else if (track_origin == MUSIC_ORIGIN_LOCAL ? App_SelectTrack(app, number) :
-        HostedMusic_PlayIndex(number, track_playlist))
+        Audio_PlayHostedTrack(track_origin, number, track_playlist))
         target = PLAYER;
 }
 
@@ -2107,6 +2108,8 @@ static void Build(Page_t id)
         lv_label_set_long_mode(view->value.object, LV_LABEL_LONG_SCROLL);
         lv_obj_set_style_anim_speed(view->value.object, 20, LV_PART_MAIN);
         view->detail.object = DesignLabel(view->root, 180, 192, 230, "", &petbox_ui_font, MEDIA_MUTED);
+        lv_obj_set_height(view->detail.object, petbox_ui_font.line_height);
+        lv_obj_set_style_anim_speed(view->detail.object, 20, LV_PART_MAIN);
 
         lv_obj_t *art = MediaShape(view->root, 114, 25, 132, 124, 13, MEDIA_SELECTED);
         lv_obj_set_style_clip_corner(art, true, LV_PART_MAIN);
@@ -2147,6 +2150,13 @@ static void Build(Page_t id)
         lv_obj_set_style_bg_opa(player_progress, LV_OPA_COVER, LV_PART_MAIN);
         lv_obj_set_style_bg_opa(player_progress, LV_OPA_COVER, LV_PART_INDICATOR);
         lv_bar_set_range(player_progress, 0, 1000);
+
+        /* Центральное окно лежит над всеми элементами плеера. */
+        player_error_shade = MediaShape(view->root, 0, 0, 360, 360, 0, 0x000000);
+        lv_obj_set_style_bg_opa(player_error_shade, LV_OPA_40, LV_PART_MAIN);
+        lv_obj_t *notice = MediaShape(player_error_shade, 106, 154, 148, 52, 18, MEDIA_SELECTED);
+        DesignLabel(notice, 74, 26, 132, "Ошибка", &petbox_ui_title_font, MEDIA_TEXT);
+        Visible(player_error_shade, false);
     }
     else if (id == SETTINGS) {
         UtilityArt_Attach(view->root, ART_SETTINGS);
@@ -2232,13 +2242,13 @@ static void Visible(lv_obj_t *object, bool visible)
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
 
-/* Название нового трека начинает прокрутку с первого символа и останавливается на краях. */
-static void RefreshScrollingTitle(Label_t *label, const char *title)
+/* Новый текст начинает прокрутку с первого символа и останавливается на краях. */
+static void RefreshScrollingText(Label_t *label, const char *text)
 {
-    if (!strcmp(label->text, title))
+    if (!strcmp(label->text, text))
         return;
     lv_label_set_long_mode(label->object, LV_LABEL_LONG_CLIP);
-    Ui_Text(label, "%s", title);
+    Ui_Text(label, "%s", text);
     lv_label_set_long_mode(label->object, LV_LABEL_LONG_SCROLL);
     lv_anim_t *scroll = lv_anim_get(label->object, NULL);
     if (scroll) {
@@ -3285,6 +3295,7 @@ static void Refresh(Page_t id, int64_t now)
     }
     case PLAYER: {
         bool service = app->audio.music_origin != MUSIC_ORIGIN_LOCAL;
+        bool track_error = app->audio.music_track_error;
         bool connected;
         bool known = HostedMusic_Account(app->audio.music_origin, &connected);
         bool missing_account = service && (!app->audio.music_service_configured || (known && !connected));
@@ -3311,27 +3322,29 @@ static void Refresh(Page_t id, int64_t now)
 
         char artist[AUDIO_TRACK_TITLE_BYTES]; // Исполнитель по позиции байта UTF-8
         const char *track = SplitTrackTitle(app->audio.title, artist);
-        RefreshScrollingTitle(&view->value, service && !app->audio.music_service_selected ? "Выберите трек" :
+        RefreshScrollingText(&view->value, !track_error && service && !app->audio.music_service_selected ? "Выберите трек" :
             *track ? track : "Нет трека");
         HostedMusicStatus_t status = service ? HostedMusic_Status() : HOSTED_MUSIC_IDLE;
-        if (status == HOSTED_MUSIC_PENDING)
-            Ui_Text(&view->detail, "Загрузка");
-        else if (missing_account)
-            Ui_Text(&view->detail, "Нет аккаунта");
-        else if (status == HOSTED_MUSIC_TRACK_UNAVAILABLE)
-            Ui_Text(&view->detail, "Трек недоступен");
-        else if (status == HOSTED_MUSIC_FAILED || app->audio.error)
-            Ui_Text(&view->detail, "Ошибка");
-        else if (!app->audio.ready)
-            Ui_Text(&view->detail, "Нет звука");
-        else if (service && !app->audio.music_service_selected)
-            Ui_Text(&view->detail, "Откройте треки");
-        else if (app->audio.music_seeking && !app->audio.music_paused)
-            Ui_Text(&view->detail, "Перемотка");
-        else if (app->audio.music_buffering)
-            Ui_Text(&view->detail, "Ожидание");
-        else
-            Ui_Text(&view->detail, "%s", artist);
+        const char *detail = artist;
+        if (!track_error) {
+            if (status == HOSTED_MUSIC_PENDING)
+                detail = "Загрузка";
+            else if (missing_account)
+                detail = "Нет аккаунта";
+            else if (status == HOSTED_MUSIC_TRACK_UNAVAILABLE)
+                detail = "Трек недоступен";
+            else if (status == HOSTED_MUSIC_FAILED || app->audio.error)
+                detail = "Ошибка";
+            else if (!app->audio.ready)
+                detail = "Нет звука";
+            else if (service && !app->audio.music_service_selected)
+                detail = "Откройте треки";
+            else if (app->audio.music_seeking && !app->audio.music_paused)
+                detail = "Перемотка";
+            else if (app->audio.music_buffering)
+                detail = "Ожидание";
+        }
+        RefreshScrollingText(&view->detail, detail);
         unsigned duration = app->audio.music_duration_s;
         unsigned elapsed = app->audio.music_elapsed_s;
         Visible(player_progress, duration > 0);
@@ -3346,6 +3359,7 @@ static void Refresh(Page_t id, int64_t now)
         const lv_img_dsc_t *transport = app->audio.mode == AUDIO_MUSIC ? &pause_icon : &play_icon;
         if (lv_img_get_src(player_action_icon) != transport)
             lv_img_set_src(player_action_icon, transport);
+        Visible(player_error_shade, track_error);
         break;
     }
     case RECORDER: {
@@ -3848,7 +3862,7 @@ void Ui_Update(void)
         Visible(face_track.object, show_track);
         char artist[AUDIO_TRACK_TITLE_BYTES]; // Исполнитель по позиции байта UTF-8
         if (show_track) {
-            RefreshScrollingTitle(&face_track, SplitTrackTitle(app->audio.title, artist));
+            RefreshScrollingText(&face_track, SplitTrackTitle(app->audio.title, artist));
             Ui_Text(&face_artist, "%s", artist);
         }
         Visible(face_artist.object, show_track && *artist);

@@ -93,9 +93,9 @@ class Client:
 
 
 @contextmanager
-def portal(provider, last_yandex_path=None):
+def portal(provider, last_yandex_path=None, **options):
     with MusicPortal(("127.0.0.1", 0), provider, "o" * 32, "d" * 32,
-                     last_yandex_path=last_yandex_path) as server:
+                     last_yandex_path=last_yandex_path, **options) as server:
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:
@@ -422,6 +422,65 @@ class MusicPortalTest(unittest.TestCase):
                 return selection
             time.sleep(0.01)
         self.fail("device selection was not published")
+
+    def test_vk_remembers_track_seeks_and_skips_failed_candidates_in_both_directions(self):
+        state = self.path.with_suffix(".vk-last-track")
+        ids = ("-5_1", "-5_2", "-5_3")
+        rows = [{"id": track_id, "title": f"Трек {number}", "artist": "VK", "duration_s": 120,
+                 "url": "https://audio.vkuseraudio.ru/track.mp3"} for number, track_id in enumerate(ids, 1)]
+        calls = []
+
+        def stream(track_id):
+            calls.append(track_id)
+            if track_id == ids[1]:
+                raise MusicError(404, "vk_track_unavailable")
+            return rows[ids.index(track_id)]
+
+        vk = SimpleNamespace(session=True, stream=stream,
+                             library=lambda *_: {"tracks": rows, "playlists": []},
+                             disconnect=lambda: setattr(vk, "session", False))
+        relay = SimpleNamespace(origin="https://music.example")
+
+        def play(server, **body):
+            command = server.device_play(provider="vk", **body)
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                status = server.device_play_status(command)
+                if status["state"] != "pending":
+                    self.assertEqual(status["state"], "ready")
+                    return server.device_selection(status["revision"] - 1, "box", "vk", pending=True)
+                time.sleep(0.01)
+            self.fail("VK command did not complete")
+
+        with portal(self.provider, vk=vk, vk_relay=relay, last_vk_path=state) as server:
+            first = play(server, index=1)
+            self.assertTrue(first["seekable"])
+            failure = play(server, step=1)
+            self.assertEqual((failure["title"], failure["failed"], failure["queue_total"]), ("VK - Трек 2", True, 3))
+            self.assertNotIn("url", failure)
+            self.assertTrue(server.device_selection(0, "box", "vk")["remembered"])
+            self.assertEqual(play(server, step=1)["title"], "VK - Трек 3")
+            self.assertTrue(play(server, step=-1)["failed"])
+            self.assertEqual(play(server, step=-1)["title"], "VK - Трек 1")
+            sought = play(server, seek=500)
+            self.assertEqual(sought["position_s"], 119)
+            code = sought["url"].rsplit("/", 1)[-1]
+            self.assertEqual(server.relay_source(code, "box"), (rows[0]["url"], 119, False))
+            with self.assertRaises(MusicError):
+                server.relay_source(code, "another-box")
+
+        with portal(self.provider, vk=vk, last_vk_path=state) as server:
+            calls.clear()
+            remembered = server.device_selection(0, "box", "vk")
+            self.assertTrue(remembered["remembered"])
+            self.assertEqual(remembered["title"], "VK - Трек 1")
+            self.assertNotIn("url", remembered)
+            self.assertEqual(calls, [])
+            self.assertEqual(play(server, step=0)["title"], remembered["title"])
+            self.assertEqual(calls, [ids[0]])
+            server.disconnect("vk")
+            self.assertIsNone(server.device_selection(0, "box", "vk"))
+            self.assertIsNone(json.loads(state.read_text(encoding="utf-8")))
 
     def test_device_library_and_play_commands(self):
         with portal(self.provider) as server:

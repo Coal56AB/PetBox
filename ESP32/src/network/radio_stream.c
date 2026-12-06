@@ -1,10 +1,12 @@
 #include "radio_stream.h"
 
+#include <inttypes.h>
 #include <string.h>
 #include <strings.h>
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
@@ -229,8 +231,12 @@ static RadioState_t Receive(esp_http_client_handle_t client, uint32_t generation
     bool idle = false;
     for (;;) {
         int room = Room(generation);
-        if (room < 0 || !Online())
+        if (room < 0)
             return RADIO_FAILED;
+        if (!Online()) {
+            ESP_LOGW("radio_stream", "Network lost during audio");
+            return RADIO_FAILED;
+        }
         if (!room) {
             int64_t now = Now();
             if (full_since < 0)
@@ -251,8 +257,11 @@ static RadioState_t Receive(esp_http_client_handle_t client, uint32_t generation
                 Network_RadioActive(true);
             }
         }
-        if (!PrepareIo(client, generation, deadline, IO_TIMEOUT_MS))
+        if (!PrepareIo(client, generation, deadline, IO_TIMEOUT_MS)) {
+            if (Room(generation) >= 0)
+                ESP_LOGW("radio_stream", "Audio read deadline");
             return RADIO_FAILED;
+        }
         if (room > READ_BYTES)
             room = READ_BYTES;
         int got = esp_http_client_read(client, (char *)data, room);
@@ -260,18 +269,28 @@ static RadioState_t Receive(esp_http_client_handle_t client, uint32_t generation
             if (got > room || (framing == RADIO_LENGTH && got > length - received) ||
                 !Publish(generation, data, (size_t)got))
                 return RADIO_FAILED;
-            if (framing == RADIO_LENGTH)
+            if (framing == RADIO_LENGTH) {
                 received += got;
+                if (received == length)
+                    return RADIO_EOF;
+            }
             deadline = Now() + QUIET_TIMEOUT_MS;
         } else if (got != -ESP_ERR_HTTP_EAGAIN) {
-            if (got < 0)
+            if (got < 0) {
+                ESP_LOGW("radio_stream", "Audio HTTP read failed (%d)", got);
                 return RADIO_FAILED;
+            }
             // При отсутствии границ FIN завершает поток. Для chunked обязателен последний чанк.
             if (framing == RADIO_CLOSE)
                 return RADIO_EOF;
-            if (framing == RADIO_LENGTH && received != length)
+            if (framing == RADIO_LENGTH && received != length) {
+                ESP_LOGW("radio_stream", "Incomplete audio body: %" PRId64 "/%" PRId64 " bytes", received, length);
                 return RADIO_FAILED;
-            return esp_http_client_is_complete_data_received(client) ? RADIO_EOF : RADIO_FAILED;
+            }
+            if (esp_http_client_is_complete_data_received(client))
+                return RADIO_EOF;
+            ESP_LOGW("radio_stream", "Incomplete chunked audio body");
+            return RADIO_FAILED;
         }
     }
 }
@@ -305,6 +324,7 @@ static RadioState_t Run(const char *url, const char *ca_pem, uint32_t generation
         return RADIO_FAILED;
 
     RadioState_t result = RADIO_FAILED;
+    bool accepted = false; // Заголовки пригодны для передачи MP3
     /* Соединение и первые заголовки делят один срок, чтение потока идет короткими интервалами. */
     int64_t deadline = Now() + SETUP_TIMEOUT_MS;
     if (esp_http_client_set_header(client, "Accept-Encoding", "identity") == ESP_OK &&
@@ -317,11 +337,15 @@ static RadioState_t Run(const char *url, const char *ca_pem, uint32_t generation
             esp_http_client_get_status_code(client) == 200 && headers.typeSeen && !headers.rejected &&
             !(headers.chunked && headers.lengthSeen)) {
             // SDK помечает оба варианта без Content-Length как chunked, даже когда TE отсутствует.
+            accepted = true;
             RadioFraming_t framing = headers.lengthSeen ? RADIO_LENGTH : headers.chunked ? RADIO_CHUNKED : RADIO_CLOSE;
             result = headers.lengthSeen && !length ? RADIO_EOF :
                 Receive(client, generation, framing, length);
         }
     }
+    if (!accepted && Room(generation) >= 0)
+        ESP_LOGW("radio_stream", "Audio HTTP setup failed: status=%d headers=%u type=%u rejected=%u",
+            esp_http_client_get_status_code(client), headers.finished, headers.typeSeen, headers.rejected);
     esp_http_client_cleanup(client);
     return result;
 }

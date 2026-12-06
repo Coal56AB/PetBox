@@ -10,8 +10,10 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
 
 import music_portal_check
 from music_portal import MusicPortal
@@ -151,6 +153,51 @@ class VKMusicTest(unittest.TestCase):
                      playlist.replace(b'URI="track.key"', denied + b',URI="track.key"'))
             with self.subTest(denied=denied), self.assertRaises(ValueError):
                 hls.manifest(src, extra)
+
+    def test_mp3_seek_range_can_start_while_first_cdn_request_waits(self):
+        started = threading.Event()
+        release = threading.Event()
+        first_received = []
+
+        def open_cdn(request, timeout):
+            first = request.get_header("Range") == "bytes=0-"
+            if first:
+                started.set()
+                if not release.wait(5):
+                    raise TimeoutError("original request was not released")
+            body = io.BytesIO(b"first" if first else b"tail")
+            body.status = 206
+            body.headers = {"Content-Length": "5" if first else "4"}
+            return body
+
+        @contextmanager
+        def fake_ffmpeg(args, **_kwargs):
+            endpoint = args[args.index("-i") + 1]
+
+            def first_request():
+                request = Request(endpoint, headers={"Range": "bytes=0-"})
+                with urlopen(request, timeout=5) as response:
+                    first_received.append(response.read())
+
+            first = threading.Thread(target=first_request)
+            first.start()
+            try:
+                self.assertTrue(started.wait(2))
+                request = Request(endpoint, headers={"Range": "bytes=500-"})
+                with urlopen(request, timeout=2) as response:
+                    self.assertEqual((response.status, response.read()), (206, b"tail"))
+            finally:
+                release.set()
+                first.join()
+            self.assertEqual(first_received, [b"first"])
+            yield SimpleNamespace(stdout=io.BytesIO(), poll=lambda: 0, kill=lambda: None)
+
+        with patch("music_vk_relay.shutil.which", return_value="ffmpeg"), \
+                patch("music_vk_relay.build_opener", return_value=SimpleNamespace(open=open_cdn)), \
+                patch("music_vk_relay.subprocess.Popen", side_effect=fake_ffmpeg):
+            relay = VKRelay("https://petbox.example", "ffmpeg")
+            with relay.seek_stream(CDN + "/track.mp3", False, 32):
+                pass
 
     @unittest.skipUnless(os.environ.get("PETBOX_TEST_FFMPEG"), "FFmpeg unavailable")
     def test_hls_transcodes_with_ffmpeg(self):

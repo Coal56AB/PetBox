@@ -43,6 +43,7 @@
 #include "pet_voice.h"
 #include "sensors/services.h"
 #include "wav.h"
+#include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -61,7 +62,7 @@ enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3, CUE_FRAMES 
 enum { WAKE_CUE_FRAMES = RATE * 12 / 100, WAKE_CUE_TAIL_US = 60000 };
 enum { DIALOGUE_PURR_OFFSET = RATE * 18 / 100, DIALOGUE_PURR_FRAMES = RATE * 12 / 100, DIALOGUE_PURR_GAIN = 65 };
 enum { PERSONAL_NOTE_BYTES = 360, PERSONAL_AUDIO_FRAMES = RATE * 60 };
-enum { HOSTED_SELECTION_MAX_US = 120000000 };
+enum { HOSTED_SELECTION_MAX_US = 120000000, MUSIC_ERROR_US = 2500000, MUSIC_END_TOLERANCE_S = 5 };
 typedef struct {
     AudioCommand_t command; // Операция рабочего потока
     int value;              // Параметр операции, для перемотки в секундах
@@ -74,6 +75,10 @@ typedef struct {
     union {
         char message_audio[MESSAGE_ID_BYTES]; // ID вложения по позиции байта
         char music_ticket[MUSIC_TICKET_BYTES]; // Разрешение поиска по позиции байта
+        struct {
+            MusicOrigin_t origin; // Источник открытого списка
+            unsigned playlist; // Номер списка либо избранное при нуле
+        } hosted_track;
     };
     char message_id[MESSAGE_ID_BYTES]; // ID сообщения по позиции байта
 } Request_t;
@@ -107,15 +112,18 @@ static uint32_t track_generation = 1; // Поколение списка в те
 static Codec_t codec;
 static AudioStatus_t state;
 static MusicBeat_t music_beat; // Детектор ударов текущей композиции
+static int music_direction = 1; // Направление ручного или автоматического перехода
+static unsigned failed_music_tracks; // Число ошибок подряд от последней команды
+static int64_t music_error_until; // Момент завершения показа ошибки, мкс
 static bool hosted_resume_pending; // Команда пуска ждет обновленного адреса
 static HostedMusicSelection_t hosted_selection; // Последний выбор текущего сервиса
 static struct {
     char title[AUDIO_TRACK_TITLE_BYTES]; // Последнее название и исполнитель, UTF-8 по байту
-    uint64_t revision;                  // Номер последнего выбора Яндекса
+    uint64_t revision;                  // Номер последнего выбора сервиса
     uint64_t cover_revision;            // Номер обложки либо ноль
     uint32_t duration_s;                // Длительность, с
     unsigned playlist;                  // Номер плейлиста либо избранное при нуле
-} last_yandex;
+} last_track[MUSIC_ORIGIN_COUNT]; // Метаданные по источнику музыки
 static int volume, sensitivity;
 static unsigned selected, track_count, record_number, last_number;
 static uint64_t shuffled_tracks; // Бит номера трека от 0, прозвучавшего в цикле
@@ -715,7 +723,7 @@ static void StartStation(FILE *playlist)
     bool valid = ReadMediaUrl(playlist, url, sizeof(url));
     fclose(playlist);
     stream = NULL;
-    music.radio = valid && RadioPlayback_Start(&station, url, NULL);
+    music.radio = valid && RadioPlayback_Start(&station, url, NULL, true);
 }
 
 /* Название сохраняет целую строку UTF-8 по границе буфера. */
@@ -1089,29 +1097,48 @@ static bool HostedSelectionFresh(void)
 static bool HostedSelectionKnown(void)
 {
     return hosted_selection.origin == state.music_origin &&
-        (HostedSelectionFresh() || (state.music_origin == MUSIC_ORIGIN_YANDEX && hosted_selection.revision));
+        hosted_selection.revision;
 }
 
-static void RememberYandex(const HostedMusicSelection_t *command)
+/* Смена сервиса сохраняет метаданные без старого адреса воспроизведения. */
+static void RememberHostedTrack(const HostedMusicSelection_t *command)
 {
-    if (command->origin != MUSIC_ORIGIN_YANDEX || command->revision < last_yandex.revision)
+    MusicOrigin_t origin = command->origin; // Сервис принятого выбора
+    if (command->revision < last_track[origin].revision)
         return;
-    strlcpy(last_yandex.title, command->title, sizeof(last_yandex.title));
-    last_yandex.revision = command->revision;
-    last_yandex.cover_revision = command->cover_revision;
-    last_yandex.duration_s = command->duration_s;
-    last_yandex.playlist = command->playlist;
+    strlcpy(last_track[origin].title, command->title, sizeof(last_track[origin].title));
+    last_track[origin].revision = command->revision;
+    last_track[origin].cover_revision = command->cover_revision;
+    last_track[origin].duration_s = command->duration_s;
+    last_track[origin].playlist = command->playlist;
 }
 
-/* Смена сервиса сохраняет метаданные Яндекса без старого адреса воспроизведения. */
-static void RestoreYandex(void)
+/* Кнопка пуска получает новый адрес по сохранённому выбору сервиса. */
+static void RestoreHostedTrack(MusicOrigin_t origin)
 {
-    if (!last_yandex.revision)
+    if (!last_track[origin].revision)
         return;
-    hosted_selection = (HostedMusicSelection_t){ .origin = MUSIC_ORIGIN_YANDEX,
-        .revision = last_yandex.revision, .cover_revision = last_yandex.cover_revision,
-        .duration_s = last_yandex.duration_s, .playlist = last_yandex.playlist, .remembered = true };
-    strlcpy(hosted_selection.title, last_yandex.title, sizeof(hosted_selection.title));
+    hosted_selection = (HostedMusicSelection_t){ .origin = origin,
+        .revision = last_track[origin].revision, .cover_revision = last_track[origin].cover_revision,
+        .duration_s = last_track[origin].duration_s, .playlist = last_track[origin].playlist, .remembered = true };
+    strlcpy(hosted_selection.title, last_track[origin].title, sizeof(hosted_selection.title));
+}
+
+/* Новая явная команда или штатный конец начинают новый проход списка. */
+static void SetMusicDirection(int direction)
+{
+    music_direction = direction;
+    failed_music_tracks = 0;
+    music_error_until = 0;
+    state.music_track_error = false;
+}
+
+/* Снимок сохраняет название проблемного трека до следующего перехода. */
+static void MusicTrackFailed(void)
+{
+    ++failed_music_tracks;
+    music_error_until = Now() + MUSIC_ERROR_US;
+    state.music_track_error = true;
 }
 
 /* Выбранный сервис использует тот же декодер потока, что и интернет-радио. */
@@ -1122,22 +1149,27 @@ static void StartHostedSelection(void)
             HostedMusic_Step(0) : HostedMusic_PlayIndex(1, 0);
         return;
     }
-    state.error = !RadioPlayback_Start(&station, hosted_selection.url, hosted_selection.ca_pem);
-    if (!state.error) {
-        music.radio = true;
-        state.mode = AUDIO_MUSIC;
+    state.error = !RadioPlayback_Start(&station, hosted_selection.url, hosted_selection.ca_pem, false);
+    if (state.error) {
+        MusicTrackFailed();
+        return;
     }
+    music.radio = true;
+    state.mode = AUDIO_MUSIC;
 }
 
 /* Начало выбранной композиции используется для команды и автоматического перехода. */
 static void StartSelectedMusic(void)
 {
     CopyTrackTitle(selected, state.title);
+    state.error = false;
     if (selected)
         state.error = !StartTrack(tracks[selected - 1]);
     else
         StartTone(SOUND_MELODY);
-    if (!state.error && !music.radio && state.music_shuffle)
+    if (state.error)
+        MusicTrackFailed();
+    else if (!music.radio && state.music_shuffle)
         shuffled_tracks |= UINT64_C(1) << selected;
 }
 
@@ -1227,12 +1259,13 @@ static void SelectMusicOrigin(MusicOrigin_t origin)
     if ((unsigned)origin >= MUSIC_ORIGIN_COUNT || state.music_origin == origin)
         return;
     StopMusic();
+    SetMusicDirection(1);
     state.music_origin = origin;
     HostedMusic_SetOrigin(origin);
     if (origin != hosted_selection.origin) {
         hosted_selection = (HostedMusicSelection_t){0};
-        if (origin == MUSIC_ORIGIN_YANDEX)
-            RestoreYandex();
+        if (origin != MUSIC_ORIGIN_LOCAL)
+            RestoreHostedTrack(origin);
     }
     if (origin == MUSIC_ORIGIN_LOCAL)
         CopyTrackTitle(selected, state.title);
@@ -1247,17 +1280,29 @@ static void PollHostedMusic(void)
     if (hosted_resume_pending && (status == HOSTED_MUSIC_FAILED || status == HOSTED_MUSIC_TRACK_UNAVAILABLE ||
         status == HOSTED_MUSIC_QUEUE_END))
         hosted_resume_pending = false;
-    bool connected;
-    if (last_yandex.revision && HostedMusic_Account(MUSIC_ORIGIN_YANDEX, &connected) && !connected) {
-        memset(&last_yandex, 0, sizeof(last_yandex));
-        if (state.music_origin == MUSIC_ORIGIN_YANDEX && state.mode != AUDIO_MUSIC && !state.music_paused)
-            hosted_selection = (HostedMusicSelection_t){0};
+    // Подтверждённое отключение очищает выбор соответствующего сервиса.
+    for (MusicOrigin_t origin = MUSIC_ORIGIN_YANDEX; origin < MUSIC_ORIGIN_COUNT; ++origin) {
+        bool connected;
+        if (last_track[origin].revision && HostedMusic_Account(origin, &connected) && !connected) {
+            memset(&last_track[origin], 0, sizeof(last_track[origin]));
+            if (state.music_origin == origin && state.mode != AUDIO_MUSIC && !state.music_paused)
+                hosted_selection = (HostedMusicSelection_t){0};
+        }
     }
     HostedMusicSelection_t command;
     if ((!AudioIdle() && state.mode != AUDIO_MUSIC) || !HostedMusic_Take(&command) ||
         (!command.remembered && Now() - command.received_us > HOSTED_SELECTION_MAX_US))
         return;
-    RememberYandex(&command);
+    if (command.failed) {
+        if (state.music_origin == command.origin) {
+            StopMusic();
+            hosted_selection = command;
+            strlcpy(state.title, command.title, sizeof(state.title));
+            MusicTrackFailed();
+        }
+        return;
+    }
+    RememberHostedTrack(&command);
     if (command.remembered) {
         if (state.music_origin == command.origin && state.mode != AUDIO_MUSIC && !hosted_resume_pending) {
             hosted_selection = command;
@@ -1265,6 +1310,8 @@ static void PollHostedMusic(void)
         }
         return;
     }
+    music_error_until = 0;
+    state.music_track_error = false;
     bool keep_idle = command.preserve_state && state.mode != AUDIO_MUSIC && !hosted_resume_pending;
     bool paused = state.music_origin == command.origin && state.music_paused;
     StopMusic();
@@ -1389,9 +1436,30 @@ static void PlayLocalTrack(uint32_t generation, unsigned index)
     if (state.music_origin != MUSIC_ORIGIN_LOCAL || generation != track_generation ||
         index > track_count || PlaybackBlocked())
         return;
+    SetMusicDirection(1);
     SelectMusic(index);
     if (state.mode != AUDIO_MUSIC)
         ToggleMusic();
+}
+
+/* Один проход очереди ограничивает повтор при нескольких неисправных треках. */
+static void PollMusicError(void)
+{
+    if (!music_error_until || Now() < music_error_until || !AudioIdle())
+        return;
+    music_error_until = 0;
+    state.music_track_error = false;
+    if (state.music_origin != MUSIC_ORIGIN_LOCAL) {
+        unsigned limit = hosted_selection.queue_total ? hosted_selection.queue_total : HOSTED_MUSIC_TRACK_LIMIT;
+        if (failed_music_tracks < limit)
+            hosted_resume_pending = HostedMusic_Step(music_direction);
+        return;
+    }
+    if (failed_music_tracks >= track_count + 1)
+        return;
+    selected = music_direction < 0 ? (selected ? selected - 1 : track_count) :
+        (selected + 1) % (track_count + 1);
+    StartSelectedMusic();
 }
 
 /* Повтор списка перебирает локальные источники в порядке плеера. */
@@ -1446,14 +1514,24 @@ static void FinishPlayback(bool error)
     bool wink = !advance && pending_wink && !error && !PlaybackBlocked() &&
         atomic_load_explicit(&pet_on_face, memory_order_relaxed) &&
         atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
+    bool failed_track = error && state.mode == AUDIO_MUSIC;
+    if (failed_track && hosted)
+        ESP_LOGW("music", "Track stopped: source=%u position=%u/%u s transport_failed=%u",
+            (unsigned)state.music_origin, position / RATE + hosted_selection.position_s,
+            hosted_selection.duration_s, station.transport_failed);
     state.error = error;
     Stop();
+    if (failed_track) {
+        MusicTrackFailed();
+        return;
+    }
     if (wink) {
         StartPet(SOUND_WINK, false);
         return;
     }
     if (!advance)
         return;
+    SetMusicDirection(1);
     if (hosted) {
         if (repeat_track)
             hosted_resume_pending = HostedMusic_Step(0);
@@ -1624,6 +1702,11 @@ static void Command(Request_t request)
     case AUDIO_TRACK_PLAY:
         PlayLocalTrack(request.track_generation, request.value);
         return;
+    case AUDIO_HOSTED_TRACK_PLAY:
+        if (state.music_origin == request.hosted_track.origin && !PlaybackBlocked() &&
+            HostedMusic_PlayIndex(request.value, request.hosted_track.playlist))
+            SetMusicDirection(1);
+        return;
     case AUDIO_MUSIC_SEEK:
         SeekMusic(request.value);
         return;
@@ -1632,6 +1715,7 @@ static void Command(Request_t request)
         return;
     case AUDIO_MUSIC_START_SOURCE:
         if ((unsigned)request.value < MUSIC_ORIGIN_COUNT && !PlaybackBlocked()) {
+            SetMusicDirection(1);
             SelectMusicOrigin(request.value);
             if (state.mode != AUDIO_MUSIC)
                 ToggleMusic();
@@ -1639,6 +1723,7 @@ static void Command(Request_t request)
         return;
     case AUDIO_MUSIC_FIND:
         if (!PlaybackBlocked()) {
+            SetMusicDirection(1);
             SelectMusicOrigin(MUSIC_ORIGIN_YANDEX);
             HostedMusic_PlayFound(request.music_ticket);
         }
@@ -1689,16 +1774,19 @@ static void Command(Request_t request)
     }
     if (request.command == AUDIO_MUSIC_TOGGLE || request.command == AUDIO_MUSIC_PLAY ||
         request.command == AUDIO_MUSIC_PAUSE) {
+        SetMusicDirection(1);
         if (request.command == AUDIO_MUSIC_TOGGLE ||
             (request.command == AUDIO_MUSIC_PLAY) != (state.mode == AUDIO_MUSIC))
             ToggleMusic();
         return;
     }
     if (request.command == AUDIO_MUSIC_STOP) {
+        SetMusicDirection(1);
         StopMusic();
         return;
     }
     if (request.command == AUDIO_NEXT || request.command == AUDIO_PREVIOUS) {
+        SetMusicDirection(request.command == AUDIO_PREVIOUS ? -1 : 1);
         NavigateMusic(request.command == AUDIO_PREVIOUS);
         return;
     }
@@ -2146,6 +2234,13 @@ static void PlayBlock(void)
     } else if (music.radio) {
         count = RadioPlayback_Read(&station, mono, BLOCK, Now(), &ended, &failed);
         position += count;
+        // Преждевременный конец конечного сетевого файла отличается от штатного конца.
+        if (ended && state.music_origin != MUSIC_ORIGIN_LOCAL && hosted_selection.duration_s &&
+            position / RATE + (uint64_t)hosted_selection.position_s + MUSIC_END_TOLERANCE_S < hosted_selection.duration_s) {
+            if (!failed)
+                ESP_LOGW("music", "Decoded audio ended before track duration");
+            failed = true;
+        }
     } else if (music.mp3) {
         count = Mp3Source_Read(music.mp3, mono, BLOCK, &ended, &failed);
     } else if (music.wav) {
@@ -2165,8 +2260,7 @@ static void PlayBlock(void)
                 file_read_us = elapsed;
 #endif
             if (read != count) {
-                state.error = true;
-                Stop();
+                FinishPlayback(true);
                 return;
             }
         }
@@ -2190,7 +2284,11 @@ static void PlayBlock(void)
     memset(mono + count, 0, (BLOCK - count) * sizeof(*mono));
     AcousticBlock_t measured = Acoustics_Measure(mono, BLOCK);
     Analyze(measured, false);
-    state.error = !WritePlayback(mono, track_fade) || failed;
+    bool output_failed = !WritePlayback(mono, track_fade);
+    if (state.mode == AUDIO_MUSIC && output_failed)
+        ESP_LOGW("music", "PCM output failed: tx_errors=%u partial=%u max_wait_us=%u",
+            (unsigned)codec.tx_io.errors, (unsigned)codec.tx_io.partial, (unsigned)codec.tx_io.wait_max_us);
+    state.error = output_failed || failed;
     if (state.mode == AUDIO_MUSIC && !state.error) {
         if (MusicBeat_Update(&music_beat, mono, count, Now() / 1000)) {
             /* Плата выдает начало блока примерно через половину его длительности. */
@@ -2337,7 +2435,7 @@ static void PublishAudio(void)
         (service && (state.mode == AUDIO_MUSIC || state.music_paused));
     state.music_cover_revision = service && state.music_service_selected ? hosted_selection.cover_revision : 0;
     if (service && !state.music_service_selected)
-        state.title[0] = ' ';
+        state.title[0] = '\0';
     state.track_number = service ? state.music_service_selected : selected + 1;
     state.track_total = service ? state.music_service_selected : track_count + 1;
     state.track_generation = track_generation;
@@ -2653,8 +2751,10 @@ static void AudioTask(void *context)
                 SpeechGateway_Probe(speech_url, speech_ca, speech_key))
                 voice_probe_pending = false;
         }
-        if (!PlaybackBlocked())
+        if (!PlaybackBlocked()) {
             PollHostedMusic();
+            PollMusicError();
+        }
         bool stop_personal = atomic_exchange_explicit(&personal_stop, false, memory_order_acquire);
         if (state.personal_playing && (stop_personal || !PersonalAvailableNow()))
             Stop();
@@ -3082,4 +3182,13 @@ bool Audio_PlayTrack(uint32_t generation, unsigned index)
 {
     Request_t request = { .command = AUDIO_TRACK_PLAY, .value = index, .track_generation = generation };
     return requests && generation && index < AUDIO_TRACK_LIMIT && xQueueSend(requests, &request, 0) == pdTRUE;
+}
+
+bool Audio_PlayHostedTrack(MusicOrigin_t origin, unsigned index, unsigned playlist)
+{
+    Request_t request = { .command = AUDIO_HOSTED_TRACK_PLAY, .value = index,
+        .hosted_track = { .origin = origin, .playlist = playlist } };
+    return requests && origin > MUSIC_ORIGIN_LOCAL && origin < MUSIC_ORIGIN_COUNT &&
+        index && index <= HOSTED_MUSIC_TRACK_LIMIT && playlist <= HOSTED_MUSIC_TRACK_LIMIT &&
+        xQueueSend(requests, &request, 0) == pdTRUE;
 }

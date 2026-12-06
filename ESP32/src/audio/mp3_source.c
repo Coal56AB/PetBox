@@ -3,6 +3,7 @@
 #include <limits.h>
 #include "esp_audio_simple_dec.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_mp3_dec.h"
 #include "mp3_index.h"
 #include "src16.h"
@@ -44,6 +45,7 @@ struct Mp3Source {
     unsigned channels;                     // Число каналов PCM декодера
     unsigned inputPos;                     // Позиция декодера в сжатом блоке, байты
     unsigned inputCount;                   // Сжатый блок без просмотра вперед, байты
+    uint64_t inputBytes;                   // Принятая позиция входа, байты
     unsigned stagedBytes;                 // Накопленные байты с просмотром вперед
     unsigned pcmPos;                       // Позиция в монофоническом блоке, отсчеты
     unsigned pcmCount;                     // Число готовых монофонических отсчетов
@@ -236,6 +238,7 @@ static bool FillInput(Mp3Source_t *source, unsigned *calls)
         }
         FeedIndex(source->seek, input + source->stagedBytes, count, ended);
         source->stagedBytes += count;
+        source->inputBytes += count;
         source->inputEnded = ended;
         if (!count && !ended)
             return false;
@@ -293,12 +296,17 @@ static void Decode(Mp3Source_t *source)
     }
     if (status != ESP_AUDIO_ERR_OK || raw.consumed > raw.len || out.decoded_size > out.len ||
         (!raw.consumed && !out.decoded_size)) {
+        ESP_LOGW("mp3_source", "Decode failed: status=%d bytes=%llu input=%u consumed=%u pcm=%u eos=%u",
+            status, (unsigned long long)source->inputBytes, (unsigned)raw.len, (unsigned)raw.consumed, (unsigned)out.decoded_size, raw.eos);
         source->failed = true;
         return;
     }
     source->inputPos += raw.consumed;
-    if (out.decoded_size)
+    if (out.decoded_size) {
         source->failed = !PreparePcm(source, out.decoded_size);
+        if (source->failed)
+            ESP_LOGW("mp3_source", "Unsupported decoded PCM format");
+    }
 }
 
 /* Ограничение числа вызовов декодера оставляет аудиозадаче время на команды. */
@@ -361,6 +369,7 @@ static void RestartAt(Mp3Source_t *source, uint32_t offset)
         return;
     }
     source->inputCount = source->inputPos = source->stagedBytes = 0;
+    source->inputBytes = offset;
     source->pcmCount = source->pcmPos = 0;
     source->rate = source->channels = 0;
     source->inputEnded = source->finished = source->failed = false;

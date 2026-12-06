@@ -13,12 +13,13 @@ typedef struct {
     int64_t retry_limit_us;      // Срок получения новых кадров, мкс
     int64_t paused_at_us;        // Время начала паузы, мкс
     bool played;                 // Станция уже выдала кадры PCM
+    bool reconnect;              // Прямой эфир может открыться повторно
     bool retried;                // Повторное подключение в этой сессии израсходовано
     bool transport_failed;       // Декодер получил ошибку от сетевого транспорта
 } RadioPlayback_t;
 
 /* Выбирает станцию и начинает отдельную сессию воспроизведения. */
-bool RadioPlayback_Start(RadioPlayback_t *station, const char *url, const char *ca_pem);
+bool RadioPlayback_Start(RadioPlayback_t *station, const char *url, const char *ca_pem, bool reconnect);
 /* Отменяет подключение и освобождает декодер. */
 void RadioPlayback_Stop(RadioPlayback_t *station);
 /* Учитывает ручную паузу в сроке повторной попытки. */

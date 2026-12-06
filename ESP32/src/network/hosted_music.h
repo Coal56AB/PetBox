@@ -29,6 +29,8 @@ typedef struct {
     unsigned playlist; // Ноль для избранного либо номер плейлиста
     bool preserve_state; // Команда с колонки сохраняет состояние пуска или паузы
     bool remembered; // Метаданные сохранённого выбора без команды запуска
+    bool failed; // Ошибка подготовки выбранного трека
+    unsigned queue_total; // Число треков в списке либо ноль
     bool seekable; // Сервер поддерживает выбор позиции для этой композиции
 } HostedMusicSelection_t;
 

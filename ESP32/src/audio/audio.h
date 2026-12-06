@@ -22,7 +22,7 @@ typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUD
     AUDIO_TRACK_PAGE, AUDIO_TRACK_SELECT, AUDIO_MUSIC_ORDER_NEXT, AUDIO_MUSIC_SEEK,
     AUDIO_SPEECH_START, AUDIO_SPEECH_WAKE, AUDIO_SPEECH_CANCEL, AUDIO_SPEECH_REPLAY, AUDIO_SPEECH_SEND, AUDIO_SPEECH_REPLY,
     AUDIO_PERSONAL_TOGGLE, AUDIO_PERSONAL_STOP, AUDIO_MESSAGE_PLAY, AUDIO_MESSAGE_STOP, AUDIO_MESSAGE_DRAFT,
-    AUDIO_MESSAGE_EVENT, AUDIO_DIALOGUE_PURR, AUDIO_TRACK_PLAY, AUDIO_MUSIC_ORDER_SET, AUDIO_MUSIC_SOURCE,
+    AUDIO_MESSAGE_EVENT, AUDIO_DIALOGUE_PURR, AUDIO_TRACK_PLAY, AUDIO_HOSTED_TRACK_PLAY, AUDIO_MUSIC_ORDER_SET, AUDIO_MUSIC_SOURCE,
     AUDIO_MUSIC_SHUFFLE_TOGGLE, AUDIO_MUSIC_REPEAT_NEXT, AUDIO_MUSIC_START_SOURCE, AUDIO_MUSIC_FIND,
     AUDIO_MUSIC_PLAY, AUDIO_MUSIC_PAUSE, AUDIO_SPEECH_FINISH } AudioCommand_t;
 
@@ -105,6 +105,7 @@ typedef struct {
     unsigned music_period_ms; // Период зафиксированного ритма, мс, ноль без темпа
     uint32_t music_elapsed_s; // Позиция композиции, секунды
     uint32_t music_duration_s; // Длительность композиции, секунды, ноль если неизвестна
+    bool music_track_error; // Плашка ошибки текущей композиции
     bool music_paused;        // Позиция выбранной композиции сохранена
     bool music_buffering;     // Сетевой поток временно без звуковых данных
     bool music_seekable;      // Источник плеера поддерживает смещение позиции
@@ -177,4 +178,5 @@ bool Audio_TrackPage(AudioTrackPage_t *page);
 bool Audio_MusicCatalog(AudioMusicCatalog_t *catalog);
 /* Ставит команду запуска трека только для указанного поколения списка. */
 bool Audio_PlayTrack(uint32_t generation, unsigned index);
+bool Audio_PlayHostedTrack(MusicOrigin_t origin, unsigned index, unsigned playlist);
 bool Audio_PlayFoundTrack(const char *ticket);

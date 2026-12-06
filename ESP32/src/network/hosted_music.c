@@ -116,15 +116,17 @@ static bool ParseSelection(char *body, uint64_t *after, HostedMusicSelection_t *
     const cJSON *duration = cJSON_GetObjectItemCaseSensitive(root, "duration_s");
     const cJSON *provider = cJSON_GetObjectItemCaseSensitive(root, "provider");
     bool remembered = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "remembered"));
+    bool failed = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "failed"));
     bool yandex = cJSON_IsString(provider) && !strcmp(provider->valuestring, "yandex");
+    bool vk = cJSON_IsString(provider) && !strcmp(provider->valuestring, "vk");
     bool valid_url = cJSON_IsString(link) && !strncmp(link->valuestring, "https://", 8) &&
         RadioStream_ValidUrl(link->valuestring);
     double id = cJSON_IsNumber(revision) ? revision->valuedouble : 0;
     bool valid = id > (double)*after && id <= 9007199254740991.0 && id == (double)(uint64_t)id &&
-        (remembered ? yandex && !link : valid_url) &&
+        ((remembered || failed) ? (yandex || vk) && !link && !(remembered && failed) : valid_url) &&
         cJSON_IsString(title) && title->valuestring[0] && strlen(title->valuestring) < sizeof(selection->title);
     if (valid) {
-        if (remembered)
+        if (remembered || failed)
             selection->url[0] = 0;
         else
             strlcpy(selection->url, link->valuestring, sizeof(selection->url));
@@ -135,8 +137,7 @@ static bool ParseSelection(char *body, uint64_t *after, HostedMusicSelection_t *
         double start = cJSON_IsNumber(position) ? position->valuedouble : 0;
         selection->position_s = start >= 0 && start <= UINT32_MAX && start == (uint32_t)start ? (uint32_t)start : 0;
         selection->seekable = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "seekable"));
-        selection->origin = cJSON_IsString(provider) && !strcmp(provider->valuestring, "vk") ?
-            MUSIC_ORIGIN_VK : MUSIC_ORIGIN_YANDEX;
+        selection->origin = vk ? MUSIC_ORIGIN_VK : MUSIC_ORIGIN_YANDEX;
         const cJSON *playlist = cJSON_GetObjectItemCaseSensitive(root, "playlist");
         double list_id = cJSON_IsNumber(playlist) ? playlist->valuedouble : -1;
         selection->playlist = !playlist || cJSON_IsNull(playlist) ? 0 :
@@ -151,6 +152,10 @@ static bool ParseSelection(char *body, uint64_t *after, HostedMusicSelection_t *
         selection->cover_revision = cJSON_IsTrue(cover) ? (uint64_t)image : 0;
         selection->preserve_state = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "preserve_state"));
         selection->remembered = remembered;
+        selection->failed = failed;
+        const cJSON *queue_size = cJSON_GetObjectItemCaseSensitive(root, "queue_total");
+        int tracks = cJSON_IsNumber(queue_size) ? queue_size->valueint : 0;
+        selection->queue_total = tracks > 0 && tracks <= HOSTED_MUSIC_TRACK_LIMIT ? (unsigned)tracks : 0;
         selection->received_us = esp_timer_get_time();
         *after = (uint64_t)id;
     }
@@ -558,12 +563,17 @@ static NetworkHttpsResult_t PollSelection(const MusicSettings_t *settings, const
     uint64_t *after, uint64_t *live_revision, uint64_t covers[MUSIC_ORIGIN_COUNT], MusicOrigin_t origin,
     bool awaiting_play, bool *restoring)
 {
-    char url[URL_BYTES + 40]; // Адрес с отметкой команды и выбранным сервисом по позиции байта
+    char url[URL_BYTES + 56]; // Адрес опроса выбора по позиции байта
     char *body = settings->response;
     size_t received;
     int status;
-    snprintf(url, sizeof(url), "%s?after=%" PRIu64 "&provider=%s", settings->url, *after, ProviderName(origin));
+    snprintf(url, sizeof(url), "%s?after=%" PRIu64 "&provider=%s%s", settings->url, *after, ProviderName(origin),
+        awaiting_play ? "&pending=1" : "");
     NetworkHttpsResult_t result = NetworkHttps_GetAuth(url, auth, body, RESPONSE_BYTES, &received, &status);
+    if (result == NETWORK_HTTPS_HTTP_ERROR && status == 400 && awaiting_play) {
+        snprintf(url, sizeof(url), "%s?after=%" PRIu64 "&provider=%s", settings->url, *after, ProviderName(origin));
+        result = NetworkHttps_GetAuth(url, auth, body, RESPONSE_BYTES, &received, &status);
+    }
     if (result == NETWORK_HTTPS_HTTP_ERROR && status == 400 && origin != MUSIC_ORIGIN_VK) {
         snprintf(url, sizeof(url), "%s?after=%" PRIu64, settings->url, *after);
         result = NetworkHttps_GetAuth(url, auth, body, RESPONSE_BYTES, &received, &status);
@@ -577,14 +587,16 @@ static NetworkHttpsResult_t PollSelection(const MusicSettings_t *settings, const
         uint64_t received_revision = *after;
         if (ParseSelection(body, &received_revision, &selection) &&
             (origin == MUSIC_ORIGIN_LOCAL || origin == selection.origin) &&
-            (!selection.remembered || !awaiting_play)) {
-            bool metadata_only = *restoring && !awaiting_play && selection.origin == MUSIC_ORIGIN_YANDEX;
+            (!selection.remembered || !awaiting_play) && (!selection.failed || awaiting_play)) {
+            bool metadata_only = *restoring && !awaiting_play && !selection.failed &&
+                (selection.origin == MUSIC_ORIGIN_YANDEX || origin == MUSIC_ORIGIN_VK);
             *after = received_revision;
             *restoring = false;
             if (!selection.remembered) {
-                if (received_revision <= *live_revision)
+                if (!metadata_only && received_revision <= *live_revision)
                     return result;
-                *live_revision = received_revision;
+                if (received_revision > *live_revision)
+                    *live_revision = received_revision;
                 if (metadata_only) {
                     selection.remembered = true;
                     selection.url[0] = 0;
@@ -615,7 +627,7 @@ static void PollMusic(void *argument)
     int64_t status_at = 0; // Срок следующей проверки ошибки команды, мкс
     unsigned ticket = 0; // Номер принятой сервером команды
     MusicOrigin_t last_origin = MUSIC_ORIGIN_COUNT;
-    bool restoring = true; // Первый снимок выбранного источника не запускает Яндекс
+    bool restoring = true; // Первый снимок сервиса содержит выбранный трек без пуска
     HostedMusicLoginPoll_t login = {0}; // Сроки и поколение отдельного сеанса входа
     for (;;) {
         MusicOrigin_t origin = atomic_load(&selected_origin);

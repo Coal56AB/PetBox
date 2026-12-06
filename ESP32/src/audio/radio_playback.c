@@ -28,13 +28,14 @@ static bool Connect(RadioPlayback_t *station)
     return station->decoder != NULL;
 }
 
-bool RadioPlayback_Start(RadioPlayback_t *station, const char *url, const char *ca_pem)
+bool RadioPlayback_Start(RadioPlayback_t *station, const char *url, const char *ca_pem, bool reconnect)
 {
     size_t length = strnlen(url, sizeof(station->url));
     if (station->url[0] || !length || length == sizeof(station->url))
         return false;
     memcpy(station->url, url, length + 1);
     station->ca_pem = ca_pem;
+    station->reconnect = reconnect;
     if (Connect(station))
         return true;
     *station = (RadioPlayback_t){0};
@@ -87,7 +88,7 @@ unsigned RadioPlayback_Read(RadioPlayback_t *station, int16_t *mono, unsigned ca
     }
     if (*ended && (station->transport_failed || station->retry_limit_us))
         *failed = true;
-    if (*failed && station->played && !station->retried && station->transport_failed) {
+    if (*failed && station->reconnect && station->played && !station->retried && station->transport_failed) {
         /* Повтор не склеивает байты, оставшиеся после обрыва. */
         RadioStream_Stop();
         Mp3Source_Close(station->decoder);
