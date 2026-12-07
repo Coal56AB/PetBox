@@ -11,10 +11,13 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_st77916.h"
+#ifdef PETBOX_AUDIO_DIAG
+#include "esp_timer.h"
+#endif
 #include "panel_table.inc"
 
-/* Две полосы по 12 строк оставляют внутреннюю память для Wi-Fi и сокетов. */
-enum { WIDTH = 360, STRIPE = 12 };
+/* Две полосы по шесть строк оставляют внутреннюю DMA-память для Wi-Fi и microSD. */
+enum { WIDTH = 360, STRIPE = 6 };
 static esp_lcd_panel_handle_t panel;
 static esp_lcd_panel_io_handle_t pixel_io;
 static lv_disp_drv_t display;
@@ -25,6 +28,74 @@ static TouchSample_t touch_sample;
 static TaskHandle_t graphics_task;
 static bool panel_showing = true; // Состояние выдачи изображения и инвалидирования LVGL
 static atomic_bool transferred;
+
+#ifdef PETBOX_AUDIO_DIAG
+typedef struct {
+    int x, y;                  // Начальная точка, пиксели
+    int end_x, end_y;           // Конечная точка, пиксели
+    unsigned duration_ms;      // Длительность удержания, мс
+    unsigned id;               // Номер принятого контакта
+} ProbeGesture_t;
+
+static ProbeGesture_t probe_gesture;
+static portMUX_TYPE probe_lock = portMUX_INITIALIZER_UNLOCKED;
+static atomic_uint probe_done;
+static bool probe_pressed; // Последний отсчет синтетического контакта в задаче графики
+
+unsigned Display_ProbeGesture(int x, int y, int end_x, int end_y, unsigned duration_ms)
+{
+    if ((unsigned)x >= WIDTH || (unsigned)y >= WIDTH || (unsigned)end_x >= WIDTH ||
+        (unsigned)end_y >= WIDTH || duration_ms < 70 || duration_ms > 3000 || !Display_HasTransfer())
+        return 0;
+    portENTER_CRITICAL(&probe_lock);
+    unsigned id = 0;
+    if (probe_gesture.id == atomic_load(&probe_done)) {
+        id = probe_gesture.id + 1;
+        if (!id)
+            id = 1;
+        probe_gesture = (ProbeGesture_t){x, y, end_x, end_y, duration_ms, id};
+    }
+    portEXIT_CRITICAL(&probe_lock);
+    return id;
+}
+
+unsigned Display_ProbeGestureDone(void)
+{
+    return atomic_load(&probe_done);
+}
+
+bool Display_ProbeTouchDown(void)
+{
+    return probe_pressed;
+}
+
+/* Первый опрос начинает отсчет. Физический контакт заканчивается до подмены. */
+static unsigned ReadProbeGesture(bool last_down, int *x, int *y, bool *down, uint32_t *contact)
+{
+    static int64_t started_ms;
+    portENTER_CRITICAL(&probe_lock);
+    ProbeGesture_t gesture = probe_gesture;
+    portEXIT_CRITICAL(&probe_lock);
+    if (gesture.id == atomic_load(&probe_done) || (!started_ms && (last_down || *down)))
+        return 0;
+
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if (!started_ms)
+        started_ms = now_ms;
+    int elapsed = now_ms - started_ms;
+    int duration = gesture.duration_ms;
+    probe_pressed = elapsed < duration;
+    *down = probe_pressed;
+    if (!*down) {
+        started_ms = 0;
+        elapsed = duration;
+    }
+    *x = gesture.x + (gesture.end_x - gesture.x) * elapsed / duration;
+    *y = gesture.y + (gesture.end_y - gesture.y) * elapsed / duration;
+    *contact = gesture.id;
+    return gesture.id;
+}
+#endif
 
 /* Завершение DMA возвращает буфер библиотеке LVGL */
 static bool TransferDone(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *event, void *ctx)
@@ -72,6 +143,9 @@ static void ReadTouch(lv_indev_drv_t *driver, lv_indev_data_t *data)
     int x, y;
     uint32_t contact;
     bool down = Services_Touch(&x, &y, &contact);
+#ifdef PETBOX_AUDIO_DIAG
+    unsigned probe_id = ReadProbeGesture(last_down, &x, &y, &down, &contact);
+#endif
     if (down && last_down && contact != last_contact) {
         /* Между опросами LVGL сенсор уже успел начать новое касание */
         data->point = last;
@@ -88,6 +162,10 @@ static void ReadTouch(lv_indev_drv_t *driver, lv_indev_data_t *data)
     data->point = last;
     data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     touch_sample(down, last.x, last.y);
+#ifdef PETBOX_AUDIO_DIAG
+    if (probe_id && !down)
+        atomic_store(&probe_done, probe_id);
+#endif
 }
 
 /* Настраивает частоту чтения ID отдельно от частоты передачи изображения */

@@ -113,15 +113,11 @@ static MessageArchiveResult_t SaveVoice(const char *path, const uint8_t *wav, si
     int fd = CreateVoiceTemp(path, temporary);
     if (fd < 0)
         return MESSAGE_ARCHIVE_IO;
-    if (WriteVoiceTemp(fd, wav, size)) {
-        existing = MatchVoice(path, wav, size);
-        if (existing == MESSAGE_ARCHIVE_NOT_FOUND && !rename(temporary, path))
-            return MESSAGE_ARCHIVE_OK;
-    } else {
-        existing = MESSAGE_ARCHIVE_IO;
-    }
+    /* Единственный владелец архива сохраняет свободное имя до публикации. */
+    if (WriteVoiceTemp(fd, wav, size) && !rename(temporary, path))
+        return MESSAGE_ARCHIVE_OK;
     unlink(temporary);
-    return existing == MESSAGE_ARCHIVE_NOT_FOUND ? MESSAGE_ARCHIVE_IO : existing;
+    return MESSAGE_ARCHIVE_IO;
 }
 
 /* ID опубликованного сообщения связывает прежнее вложение с теми же метаданными. */
@@ -130,6 +126,26 @@ static bool SameMessage(const Message_t *old, const Message_t *entry)
     return !strcmp(old->sender_id, entry->sender_id) && !strcmp(old->audio_id, entry->audio_id) &&
         !strcmp(old->text, entry->text) && old->type == entry->type && old->created_at == entry->created_at &&
         old->duration_ms == entry->duration_ms;
+}
+
+typedef struct {
+    const void *wav; // Данные входящего WAV
+    size_t size;    // Размер WAV, байты
+} MessageAttachment_t;
+
+/* Повтор может восстановить вложение, если метаданные уже сохранены. */
+static MessageArchiveResult_t SaveAttachment(const char *directory, const Message_t *entry,
+    const Message_t *previous, const void *context)
+{
+    if (previous && !SameMessage(previous, entry))
+        return MESSAGE_ARCHIVE_INVALID;
+    if (!entry->audio_id[0])
+        return MESSAGE_ARCHIVE_OK;
+    char path[STORAGE_PATH_BYTES]; // Путь опубликованного WAV по позиции символа
+    if (!Messages_AudioPath(path, sizeof(path), directory, entry->audio_id))
+        return MESSAGE_ARCHIVE_INVALID;
+    const MessageAttachment_t *attachment = context;
+    return SaveVoice(path, attachment->wav, attachment->size);
 }
 
 MessageArchiveResult_t MessageStorage_Save(const char *directory, const Message_t *entry,
@@ -148,25 +164,6 @@ MessageArchiveResult_t MessageStorage_Save(const char *directory, const Message_
         return MESSAGE_ARCHIVE_INVALID;
     }
 
-    MessageArchiveEntry_t previous;
-    MessageArchiveResult_t known = MessageArchive_Get(directory, accepted.id, &previous);
-    if (known == MESSAGE_ARCHIVE_DELETED)
-        return MESSAGE_ARCHIVE_DUPLICATE;
-    if (known == MESSAGE_ARCHIVE_OK && !SameMessage(&previous.message, &accepted))
-        return MESSAGE_ARCHIVE_INVALID;
-    if (known != MESSAGE_ARCHIVE_OK && known != MESSAGE_ARCHIVE_NOT_FOUND && known != MESSAGE_ARCHIVE_INVALID)
-        return known;
-    if (has_audio) {
-        char path[STORAGE_PATH_BYTES]; // Путь опубликованного звука по позиции символа
-        if (!Messages_AudioPath(path, sizeof(path), directory, accepted.audio_id))
-            return MESSAGE_ARCHIVE_INVALID;
-        if (mkdir(directory, 0777) && errno != EEXIST)
-            return MESSAGE_ARCHIVE_IO;
-        MessageArchiveResult_t saved = SaveVoice(path, wav, size);
-        if (saved != MESSAGE_ARCHIVE_OK)
-            return saved;
-    }
-
-    /* Готовое вложение сохраняется при сбое метаданных для следующей попытки. */
-    return known == MESSAGE_ARCHIVE_OK ? MESSAGE_ARCHIVE_DUPLICATE : MessageArchive_Save(directory, &accepted);
+    const MessageAttachment_t attachment = {.wav = wav, .size = size};
+    return MessageArchive_SaveAttached(directory, &accepted, SaveAttachment, &attachment);
 }

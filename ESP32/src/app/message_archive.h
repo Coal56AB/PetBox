@@ -15,6 +15,12 @@ typedef struct {
 
 /* Вызывает только владелец microSD. Родитель каталога и указанный audio_id уже существуют. */
 MessageArchiveResult_t MessageArchive_Save(const char *directory, const Message_t *entry);
+/* Сохраняет вложение перед метаданными, используя результат того же поиска в архиве. */
+typedef MessageArchiveResult_t (*MessageArchiveAttachment_t)(const char *directory, const Message_t *entry,
+    const Message_t *previous, const void *context);
+MessageArchiveResult_t MessageArchive_SaveAttached(const char *directory, const Message_t *entry,
+    MessageArchiveAttachment_t save_attachment, const void *context);
+
 /* Читает одну опубликованную запись вместе с отметкой прослушивания. */
 MessageArchiveResult_t MessageArchive_Get(const char *directory, const char *id, MessageArchiveEntry_t *entry);
 /* Ищет прежнее имя вложения с посимвольной сверкой регистра на FAT. */

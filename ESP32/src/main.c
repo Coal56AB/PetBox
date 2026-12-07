@@ -5,10 +5,11 @@
 #include "diagnostics/ota_boot.h"
 #include "network/network.h"
 #include "network/weather_service.h"
-#include "network/speech_gateway.h"
 #include "ui/ui.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 
 static Board_t board;
@@ -65,7 +66,7 @@ static void UiTask(void *unused)
             lv_tick_inc((uint32_t)(now - previous_ms));
             Ui_Update();
             lv_timer_handler();
-            OtaBoot_Check(startup_ok && app.audio.ready && Display_HasTransfer());
+            OtaBoot_ReportHealth(startup_ok && app.audio.ready && Display_HasTransfer());
             unsigned level = BacklightLevel(now);
             Display_Brightness(level);
             Performance_Report();
@@ -84,21 +85,22 @@ void app_main(void)
         ESP_LOGW("board", "Peripheral reset unavailable");
     App_Init(&app);
     bool settings_ready = Services_LoadSettings(&app.settings);
-    SpeechGateway_SetName(app.settings.pet_name);
-    bool audio_started = Audio_Init(&board, app.settings.values[SET_VOLUME], app.settings.values[SET_SENSE],
-        app.settings.music_origin);
-    if (!audio_started)
-        ESP_LOGE("audio", "Audio task unavailable");
+    App_ApplyPetName(&app);
     if (!Services_Init(&board)) {
         ESP_LOGE("board", "Input service unavailable");
         return;
     }
+    bool audio_started = Audio_Init(&board, app.settings.values[SET_VOLUME], app.settings.values[SET_SENSE],
+        app.settings.music_origin);
+    if (!audio_started)
+        ESP_LOGE("audio", "Audio task unavailable");
     startup_ok = board_ready && settings_ready && audio_started;
-    AudioProbe_Init();
-    if (xTaskCreatePinnedToCore(UiTask, "ui", 8192, NULL, 4, NULL, 1) != pdPASS)
+    if (xTaskCreatePinnedToCoreWithCaps(UiTask, "ui", 8192, NULL, 4, NULL, 1,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
         ESP_LOGE("ui", "UI task unavailable");
     if (!Network_Init())
         ESP_LOGW("net", "Wi-Fi task unavailable");
     if (!Weather_Init())
         ESP_LOGW("net", "Weather task unavailable");
+    AudioProbe_Init();
 }

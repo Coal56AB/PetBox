@@ -3,6 +3,8 @@
 
 #include <math.h>
 #include <string.h>
+#include "audio/name_model/name_wake.h"
+#include "audio/wake_word.h"
 #include "input/gesture.h"
 #include "network/network.h"
 #include "network/hosted_music.h"
@@ -179,6 +181,12 @@ void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT])
     Services_Save(&app->settings);
 }
 
+void App_ApplyPetName(const App_t *app)
+{
+    WakeWord_SetName(app->settings.pet_name);
+    SpeechGateway_SetName(app->settings.pet_name);
+}
+
 bool App_SetPetName(App_t *app, const char *name, uint32_t *write_serial)
 {
     if (!Settings_PetNameValid(name))
@@ -188,7 +196,7 @@ bool App_SetPetName(App_t *app, const char *name, uint32_t *write_serial)
         memset(app->settings.pet_name, 0, sizeof(app->settings.pet_name));
         memcpy(app->settings.pet_name, name, strlen(name) + 1);
         written = Services_Save(&app->settings);
-        SpeechGateway_SetName(name);
+        App_ApplyPetName(app);
     }
     if (write_serial)
         *write_serial = written;
@@ -534,7 +542,7 @@ void App_ToggleSpeech(App_t *app)
         app->speech_report = SPEECH_STATUS_IDLE;
         app->speech_answer[0] = 0;
         app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
-        App_Audio(app, AUDIO_SPEECH_START);
+        App_Audio(app, app->message_composing ? AUDIO_MESSAGE_RECORD : AUDIO_SPEECH_START);
     }
 }
 
@@ -543,7 +551,7 @@ bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button, boo
 {
     uint32_t request = app->speech_serial == INT32_MAX ? 1 : app->speech_serial + 1;
     AudioWakeMusic_t music = music_button ? AUDIO_WAKE_STOP_MUSIC :
-        wake_over_music ? AUDIO_WAKE_PAUSE_MUSIC : AUDIO_WAKE_QUIET;
+        wake_over_music ? AUDIO_WAKE_DUCK_MUSIC : AUDIO_WAKE_QUIET;
     bool ready = app->audio.mode == AUDIO_QUIET || (music != AUDIO_WAKE_QUIET && app->audio.mode == AUDIO_MUSIC);
     bool sounds = PetSounds(app);
     if (!app->audio.speech_gateway || !ready ||
@@ -562,6 +570,18 @@ bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button, boo
     return true;
 }
 
+/* Аудиозадача уже сохраняет начало реплики, токен разговора остаётся у шлюза. */
+void App_ContinueAfterBarge(App_t *app)
+{
+    app->speech_kind = SPEECH_MESSAGE_AUTO;
+    app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
+    app->speech_answer[0] = 0;
+    app->speech_report = SPEECH_STATUS_IDLE;
+    app->speech_pending = false;
+    app->speech_auto_send = true;
+    app->speech_clock_until_ms = 0;
+}
+
 bool App_CanSendSpeech(const App_t *app)
 {
     SpeechStatus_t status = App_SpeechStatus(app);
@@ -575,7 +595,8 @@ bool App_CanSendSpeech(const App_t *app)
 /* Готовая автоматическая реплика ждёт подтверждения UTC только при действующем Wi-Fi. */
 static bool AutoSpeechReady(App_t *app)
 {
-    if (app->message_composing)
+    // Буфер новой реплики ждёт, пока прерванный поток освободит голосовое соединение.
+    if (app->message_composing || SpeechGateway_Busy())
         return false;
     enum { WAIT_FOR_CLOCK_MS = 16000 }; // Срок ожидания UTC после окончания записи, мс
     time_t utc;
@@ -616,11 +637,11 @@ MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry)
     return result;
 }
 
-static bool PlayMessageEntry(App_t *app, const Message_t *entry)
+static bool PlayMessageEntry(App_t *app, const Message_t *entry, bool archive)
 {
     if (!entry || Messages_Current(&app->messages))
         return false;
-    uint32_t attempt = Messages_Start(&app->messages, entry->id);
+    uint32_t attempt = archive ? Messages_StartArchive(&app->messages, entry) : Messages_Start(&app->messages, entry->id);
     if (!attempt)
         return false;
     if (!Audio_PlayMessage(attempt, entry)) {
@@ -638,19 +659,12 @@ static bool PlayMessageEntry(App_t *app, const Message_t *entry)
 
 bool App_MessagePlay(App_t *app, bool repeat)
 {
-    return PlayMessageEntry(app, repeat ? Messages_Last(&app->messages) : Messages_Next(&app->messages));
+    return PlayMessageEntry(app, repeat ? Messages_Last(&app->messages) : Messages_Next(&app->messages), false);
 }
 
 bool App_MessagePlayArchive(App_t *app, const MessageArchiveEntry_t *entry)
 {
-    if (!entry || Messages_Current(&app->messages))
-        return false;
-    MessageReceive_t result = Messages_Receive(&app->messages, &entry->message);
-    if (result != MESSAGE_ACCEPTED && result != MESSAGE_DUPLICATE)
-        return false;
-    if (result == MESSAGE_ACCEPTED)
-        app->messages.entries[app->messages.count - 1].heard = entry->message.heard;
-    return PlayMessageEntry(app, &entry->message);
+    return entry && PlayMessageEntry(app, &entry->message, true);
 }
 
 bool App_MessageStop(App_t *app)
@@ -673,7 +687,7 @@ bool App_MessageCompose(App_t *app, bool reply)
 {
     if (!App_MessageCanCompose(app, reply) || app->speech_pending || Messages_Current(&app->messages) ||
         app->audio.mode != AUDIO_QUIET || app->audio.speech_reply || app->audio.speech_playing ||
-        !Audio_Command(AUDIO_SPEECH_START, 0))
+        !Audio_Command(AUDIO_MESSAGE_RECORD, 0))
         return false;
     app->message_composing = true;
     app->message_reply_to[0] = 0;
@@ -981,7 +995,11 @@ static void UpdateSpeech(App_t *app)
     if (received && response.music_only && response.result == NETWORK_HTTPS_OK &&
         response.request == app->audio.music_command_request) {
         VoiceMusicAction_t action = VoiceCommand_Music(response.text);
-        if (!strncmp(response.text, "PLAN ", sizeof("PLAN ") - 1))
+        if (!strncmp(response.text, "HEARD:", sizeof("HEARD:") - 1)) {
+            if (app->audio.mode == AUDIO_MUSIC && !app->speech_auto_send && !app->speech_pending &&
+                NameWake_MatchesText(app->settings.pet_name, response.text + sizeof("HEARD:") - 1))
+                Audio_ConfirmMusicWake();
+        } else if (!strncmp(response.text, "PLAN ", sizeof("PLAN ") - 1))
             ApplyVoicePlan(app, response.text, true);
         else if (action.kind != VOICE_MUSIC_NONE)
             ApplyVoiceMusic(app, action);

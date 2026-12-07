@@ -16,12 +16,13 @@
 #include "network.h"
 #include "network_clock.h"
 #include "network_https.h"
-#include "nvs.h"
+#include "freertos/idf_additions.h"
+#include "sensors/services.h"
 #include "mbedtls/platform_util.h"
 
 enum { URL_BYTES = 256, SECRET_BYTES = 97, ARCHIVE_BODY_BYTES = 1024, RETRY_MS = 5000,
     SYNC_MS = 60000, PAIR_SYNC_MS = 5000, PAIR_ACTIVE_SYNC_MS = 30000,
-    CURSOR_BYTES = 12, PUBLISH_RESPONSE_MS = 12000 };
+    PUBLISH_RESPONSE_MS = 12000 };
 
 typedef struct {
     char device[MESSAGE_ID_BYTES]; // ID владельца соединения
@@ -152,28 +153,6 @@ static uint32_t PairTag(const MessageConfig_t *config)
         } while (*ch++);
     }
     return tag;
-}
-
-static uint64_t LoadCursor(nvs_handle_t nvs, uint32_t tag)
-{
-    unsigned char bytes[CURSOR_BYTES];
-    size_t length = sizeof(bytes);
-    uint32_t saved;
-    uint64_t cursor;
-    if (nvs_get_blob(nvs, "cursor", bytes, &length) != ESP_OK || length != sizeof(bytes))
-        return 0;
-    memcpy(&saved, bytes, sizeof(saved));
-    memcpy(&cursor, bytes + sizeof(saved), sizeof(cursor));
-    return saved == tag ? cursor : 0;
-}
-
-static void SaveCursor(nvs_handle_t nvs, uint32_t tag, uint64_t cursor)
-{
-    unsigned char bytes[CURSOR_BYTES];
-    memcpy(bytes, &tag, sizeof(tag));
-    memcpy(bytes + sizeof(tag), &cursor, sizeof(cursor));
-    if (nvs_set_blob(nvs, "cursor", bytes, sizeof(bytes)) == ESP_OK)
-        nvs_commit(nvs);
 }
 
 static bool NetworkReady(void)
@@ -316,12 +295,11 @@ static void MessageTask(void *context)
     NetworkHttpsAuth_t auth = { config->device, config->api_token, config->ca };
     MessageTransportConfig_t mqtt = { config->mqtt_uri, config->device, config->mqtt_user,
         config->mqtt_password, config->inbox, config->outbox, config->ca };
-    nvs_handle_t nvs;
-    bool has_nvs = nvs_open("petboxmsg", NVS_READWRITE, &nvs) == ESP_OK;
     uint32_t tag = PairTag(config);
-    uint64_t cursor = has_nvs ? LoadCursor(nvs, tag) : 0;
-    uint32_t saved_revoke;
-    bool revoke_saved = has_nvs && nvs_get_u32(nvs, "revoke", &saved_revoke) == ESP_OK && saved_revoke == tag;
+    MessageNvs_t saved = { .action = MESSAGE_NVS_READ, .tag = tag };
+    bool has_nvs = Services_MessageNvs(&saved);
+    uint64_t cursor = saved.cursor;
+    bool revoke_saved = saved.revoked;
     if (revoke_saved)
         atomic_store(&pair_action, PAIR_REVOKE);
     PairSnapshot_t pair = {0};
@@ -358,7 +336,8 @@ static void MessageTask(void *context)
         }
         PairAction_t action = atomic_load(&pair_action);
         if (action == PAIR_REVOKE && has_nvs && !revoke_saved && now >= save_revoke_at) {
-            revoke_saved = nvs_set_u32(nvs, "revoke", tag) == ESP_OK && nvs_commit(nvs) == ESP_OK;
+            MessageNvs_t record = { .action = MESSAGE_NVS_REVOKE, .tag = tag };
+            revoke_saved = Services_MessageNvs(&record);
             save_revoke_at = now + RETRY_MS;
         }
         if (!ready) {
@@ -372,9 +351,10 @@ static void MessageTask(void *context)
                 if (!done)
                     pair_known = false;
                 if (done || action == PAIR_ACCEPT) {
-                    if (action == PAIR_REVOKE && has_nvs &&
-                            nvs_erase_key(nvs, "revoke") == ESP_OK)
-                        nvs_commit(nvs);
+                    if (action == PAIR_REVOKE && has_nvs) {
+                        MessageNvs_t record = { .action = MESSAGE_NVS_CLEAR, .tag = tag };
+                        Services_MessageNvs(&record);
+                    }
                     revoke_saved = false;
                     atomic_store(&pair_action, PAIR_IDLE);
                     action = PAIR_IDLE;
@@ -406,8 +386,10 @@ static void MessageTask(void *context)
             if (confirm) {
                 if (Confirm(config, &auth, delivery->envelope.message.id)) {
                     cursor = delivery->cursor;
-                    if (has_nvs)
-                        SaveCursor(nvs, tag, cursor);
+                    if (has_nvs) {
+                        MessageNvs_t record = { .action = MESSAGE_NVS_CURSOR, .tag = tag, .cursor = cursor };
+                        Services_MessageNvs(&record);
+                    }
                     confirm = false;
                     sync_at = now;
                 } else {
@@ -477,7 +459,8 @@ bool MessageService_Configure(const char *json, const char *ca_pem)
             memcpy(config->ca, ca_pem, length);
     }
     if ((!ca_pem || config->ca) && ParseConfig(json, config) &&
-        xTaskCreate(MessageTask, "message_net", 6144, work, 3, NULL) == pdPASS) {
+        xTaskCreateWithCaps(MessageTask, "message_net", 6144, work, 3, NULL,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
         atomic_store_explicit(&configured, config, memory_order_release);
         return true;
     }

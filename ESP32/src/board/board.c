@@ -4,18 +4,24 @@
 #include "driver/temperature_sensor.h"
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
+#include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_memory_utils.h"
 #include "esp_vfs_fat.h"
 #include "driver/sdmmc_host.h"
 #include "sdmmc_cmd.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
+#include <string.h>
 
-enum { RTC_FORMAT_2000 = 0xb2 };
+enum { RTC_FORMAT_2000 = 0xb2, CARD_SECTOR_BYTES = 512, CARD_RETRY_MS = 150 };
 static adc_oneshot_unit_handle_t adc;
 static adc_cali_handle_t calibration;
 static temperature_sensor_handle_t temperature;
+static DMA_ATTR uint8_t card_sector[CARD_SECTOR_BYTES]; // Внутренний буфер по позиции байта сектора
+static StaticSemaphore_t card_sector_lock_storage; // Память общего мьютекса чтения и записи
+static SemaphoreHandle_t card_sector_lock; // Владелец буфера до конца синхронного обмена
 
 /* Добавляет устройство с семибитным адресом на общую шину */
 static esp_err_t AddDevice(Board_t *board, unsigned address, i2c_master_dev_handle_t *device)
@@ -72,16 +78,70 @@ esp_err_t Board_Init(Board_t *board)
     return err;
 }
 
-/* Буфер из Flash или PSRAM проходит через промежуточный буфер драйвера SDMMC. */
+/* Буфер из Flash или PSRAM проходит через внутренний сектор платы. */
 static bool CardBufferAligned(int slot, const void *buffer, size_t size)
 {
     return esp_ptr_dma_capable(buffer) && sdmmc_host_check_buffer_alignment(slot, buffer, size);
+}
+
+esp_err_t __real_sdmmc_read_sectors(sdmmc_card_t *card, void *target, size_t first, size_t count);
+esp_err_t __real_sdmmc_write_sectors(sdmmc_card_t *card, const void *source, size_t first, size_t count);
+
+/* Выделение временного буфера SDK зависит от свободной DMA-памяти. У платы сектор зарезервирован заранее. */
+static esp_err_t CardTransfer(sdmmc_card_t *card, uint8_t *target, const uint8_t *source,
+    size_t first, size_t count, bool writing)
+{
+    if (!count)
+        return ESP_OK;
+
+    const void *memory = writing ? source : target;
+    size_t bytes = card->csd.sector_size;
+    if (card->host.check_buffer_alignment != CardBufferAligned ||
+        (bytes && count <= SIZE_MAX / bytes && CardBufferAligned(card->host.slot, memory, bytes * count)))
+        return writing ? __real_sdmmc_write_sectors(card, source, first, count) :
+            __real_sdmmc_read_sectors(card, target, first, count);
+    if (!memory)
+        return ESP_ERR_INVALID_ARG;
+    if (!bytes || bytes > sizeof(card_sector) || first > card->csd.capacity || count > card->csd.capacity - first)
+        return ESP_ERR_INVALID_SIZE;
+    if (xSemaphoreTake(card_sector_lock, portMAX_DELAY) != pdTRUE)
+        return ESP_ERR_TIMEOUT;
+
+    esp_err_t result = ESP_OK;
+    for (size_t index = 0; index < count; ++index) {
+        /* Общий сектор остаётся под мьютексом во время передачи и копирования. */
+        if (writing) {
+            memcpy(card_sector, source + index * bytes, bytes);
+            result = __real_sdmmc_write_sectors(card, card_sector, first + index, 1);
+        } else {
+            result = __real_sdmmc_read_sectors(card, card_sector, first + index, 1);
+            if (result == ESP_OK)
+                memcpy(target + index * bytes, card_sector, bytes);
+        }
+        if (result != ESP_OK)
+            break;
+    }
+    xSemaphoreGive(card_sector_lock);
+    return result;
+}
+
+esp_err_t __wrap_sdmmc_read_sectors(sdmmc_card_t *card, void *target, size_t first, size_t count)
+{
+    return CardTransfer(card, target, NULL, first, count, false);
+}
+
+esp_err_t __wrap_sdmmc_write_sectors(sdmmc_card_t *card, const void *source, size_t first, size_t count)
+{
+    return CardTransfer(card, NULL, source, first, count, true);
 }
 
 /* Однобитный SDMMC оставляет остальные линии карты свободными */
 bool Board_MountCard(void)
 {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    card_sector_lock = xSemaphoreCreateMutexStatic(&card_sector_lock_storage);
+    if (!card_sector_lock || !CardBufferAligned(host.slot, card_sector, sizeof(card_sector)))
+        return false;
     host.check_buffer_alignment = CardBufferAligned;
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = 1;
@@ -90,7 +150,13 @@ bool Board_MountCard(void)
     slot.d0 = 16;
     esp_vfs_fat_sdmmc_mount_config_t config = { .max_files = 4, .format_if_mount_failed = false };
     sdmmc_card_t *card;
-    return esp_vfs_fat_sdmmc_mount("/sd", &host, &slot, &config, &card) == ESP_OK;
+    esp_err_t result = esp_vfs_fat_sdmmc_mount("/sd", &host, &slot, &config, &card);
+    // После тёплого сброса питание карты сохраняется, и первой инициализации может не хватить времени.
+    if (result == ESP_ERR_TIMEOUT) {
+        vTaskDelay(pdMS_TO_TICKS(CARD_RETRY_MS));
+        result = esp_vfs_fat_sdmmc_mount("/sd", &host, &slot, &config, &card);
+    }
+    return result == ESP_OK;
 }
 
 /* Декодирует десятичные цифры и отбрасывает поврежденный BCD */

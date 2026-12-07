@@ -266,7 +266,8 @@ MessageArchiveResult_t MessageOutbox_Get(const char *directory, const char *id, 
 }
 
 /* Отбор обеих очередей идет по одному индексу с ограниченной памятью. */
-static MessageArchiveResult_t Peek(const char *directory, bool awaiting_receipt, uint64_t sequence, MessageOutboxEntry_t *entry)
+static MessageArchiveResult_t Peek(const char *directory, bool awaiting_receipt, uint64_t sequence,
+    const char *device, const char *peer, MessageOutboxEntry_t *entry)
 {
     if (!directory || !*directory || !entry)
         return MESSAGE_ARCHIVE_INVALID;
@@ -280,6 +281,8 @@ static MessageArchiveResult_t Peek(const char *directory, bool awaiting_receipt,
         if (!count)
             return MESSAGE_ARCHIVE_NOT_FOUND;
         for (size_t index = 0; index < count; ++index) {
+            if (strcmp(page[index].message.sender_id, device))
+                continue;
             bool server_saved, device_saved;
             result = ReadDelivery(directory, page[index].message.id, &server_saved, &device_saved);
             if (result == MESSAGE_ARCHIVE_INVALID)
@@ -289,6 +292,8 @@ static MessageArchiveResult_t Peek(const char *directory, bool awaiting_receipt,
             if (server_saved != awaiting_receipt || device_saved)
                 continue;
             result = Describe(directory, &page[index], server_saved, device_saved, entry);
+            if (result == MESSAGE_ARCHIVE_OK && strcmp(entry->envelope.recipient_id, peer))
+                continue;
             if (result != MESSAGE_ARCHIVE_INVALID)
                 return result;
         }
@@ -296,14 +301,16 @@ static MessageArchiveResult_t Peek(const char *directory, bool awaiting_receipt,
     }
 }
 
-MessageArchiveResult_t MessageOutbox_Peek(const char *directory, uint64_t after, MessageOutboxEntry_t *entry)
+MessageArchiveResult_t MessageOutbox_Peek(const char *directory, uint64_t after,
+    const char *device, const char *peer, MessageOutboxEntry_t *entry)
 {
-    return Peek(directory, false, after, entry);
+    return Peek(directory, false, after, device, peer, entry);
 }
 
-MessageArchiveResult_t MessageOutbox_PeekAwaitingReceipt(const char *directory, uint64_t after, MessageOutboxEntry_t *entry)
+MessageArchiveResult_t MessageOutbox_PeekAwaitingReceipt(const char *directory, uint64_t after,
+    const char *device, const char *peer, MessageOutboxEntry_t *entry)
 {
-    return Peek(directory, true, after, entry);
+    return Peek(directory, true, after, device, peer, entry);
 }
 
 MessageArchiveResult_t MessageOutbox_ReadWav(const char *directory, const char *id,

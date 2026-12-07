@@ -81,9 +81,52 @@ static void Receive(void)
     assert(!strcmp(Messages_Next(&messages)->text, "Hello"));
 }
 
+/* Открытая запись архива и цель повтора сохраняются при полном окне входящих. */
+static void ArchivePlayback(void)
+{
+    Messages_t messages = {0};
+    Message_t entry = { .sender_id = "sender", .text = "Hi", .type = SPEECH_MESSAGE_MESSAGE };
+    for (unsigned index = 0; index < MESSAGES_CAPACITY; ++index) {
+        snprintf(entry.id, sizeof(entry.id), "message-%u", index);
+        assert(Messages_Receive(&messages, &entry) == MESSAGE_ACCEPTED);
+    }
+    strcpy(entry.id, "archive-first");
+    uint32_t first = Messages_StartArchive(&messages, &entry);
+    assert(first && !strcmp(Messages_Current(&messages)->id, entry.id));
+    assert(Messages_Finish(&messages, first));
+    assert(!Messages_CanReceive(&messages));
+    strcpy(entry.id, "archive-second");
+    uint32_t second = Messages_StartArchive(&messages, &entry);
+    assert(second && !strcmp(Messages_Last(&messages)->id, "archive-first"));
+    assert(Messages_Stop(&messages, second));
+    assert(messages.count == MESSAGES_CAPACITY + 1);
+    second = Messages_StartArchive(&messages, &entry);
+    assert(second && Messages_Finish(&messages, second));
+    assert(!strcmp(Messages_Last(&messages)->id, "archive-second"));
+    strcpy(entry.id, "incoming-while-full");
+    assert(!Messages_CanReceive(&messages));
+    assert(Messages_Receive(&messages, &entry) == MESSAGE_FULL);
+    strcpy(entry.id, "archive-third");
+    uint32_t third = Messages_StartArchive(&messages, &entry);
+    assert(third && Messages_Finish(&messages, third));
+    assert(!strcmp(Messages_Last(&messages)->id, "archive-third"));
+    assert(!strcmp(Messages_Next(&messages)->id, "message-0"));
+    assert(Messages_Unheard(&messages) == MESSAGES_CAPACITY);
+    for (unsigned index = 0; index < 2; ++index) {
+        uint32_t next = Messages_Start(&messages, Messages_Next(&messages)->id);
+        assert(next && Messages_Finish(&messages, next));
+    }
+    strcpy(entry.id, "incoming-after-playback");
+    assert(Messages_CanReceive(&messages));
+    assert(Messages_Receive(&messages, &entry) == MESSAGE_ACCEPTED);
+    assert(messages.count == MESSAGES_CAPACITY);
+    assert(!strcmp(Messages_Next(&messages)->id, "message-2"));
+}
+
 int main(void)
 {
     Playback();
     Receive();
+    ArchivePlayback();
     return 0;
 }

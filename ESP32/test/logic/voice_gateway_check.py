@@ -904,7 +904,9 @@ class VoiceGatewayTest(unittest.TestCase):
                     _, history, response = self.request(phrase, audio=False)
                     self.assertEqual(history, ())
                     self.assertEqual(response[0], "ANSWER Ответ".encode())
-        for ambiguous in ("стоп", "пауза", "следующая", "следующие", "предыдущая", "включи следующую", "включи предыдущую"):
+        for ambiguous in ("стоп", "пауза", "следующая", "следующае", "следующея",
+                          "следущая", "следующие", "предыдущая",
+                          "включи следующую", "включи предыдущую"):
             with self.subTest(ambiguous=ambiguous):
                 _, history, response = self.request(ambiguous, audio=False)
                 self.assertEqual(history, ())
@@ -920,7 +922,9 @@ class VoiceGatewayTest(unittest.TestCase):
             ("ключи следующую", "следующий трек"),
             ("стоп", "останови музыку"), ("пауза", "пауза музыки"),
             ("включи музыку", "включи музыку"), ("продолжи музыку", "включи музыку"),
-            ("следующая", "следующий трек"), ("следующее", "следующий трек"),
+            ("следующая", "следующий трек"), ("следующея", "следующий трек"), ("следующее", "следующий трек"),
+            ("следущая", "следующий трек"), ("следующае", "следующий трек"),
+            ("следующея встреча", None), ("следущая встреча", None), ("следующае встреча", None),
             ("следующие", "следующий трек"), ("следующие задачи", None),
             ("включи следующую", "следующий трек"),
             ("включи следующий трек", "следующий трек"), ("не включай следующий трек", None),
@@ -949,6 +953,11 @@ class VoiceGatewayTest(unittest.TestCase):
         for phrase in ("останови музыку", "выключи музыку", "остановим музыку", "музыка стоп"):
             _, _, reply = self.request(phrase, "new")
             self.assertEqual(reply[0], "останови музыку".encode())
+
+    def test_current_dialogue_accepts_short_next_spelling_during_playback(self):
+        self.music_context()
+        _, _, reply = self.request("следующея", "new", audio=False)
+        self.assertEqual(reply[0], "следующий трек".encode())
 
     def test_background_fallback_requires_the_same_meaning(self):
         self.handler.headers[gateway.VOICE_MODE_HEADER] = "music"

@@ -37,6 +37,14 @@ static Label_t voice_title, voice_date, voice_elapsed, voice_duration;
 static lv_obj_t *voice_play_icon, *history_title, *history_menu;
 static MessageArchiveEntry_t voice_entry; // Снимок открытой записи до возврата в историю
 static bool voice_open, voice_playing;
+#ifdef PETBOX_AUDIO_DIAG
+static unsigned play_clicks; // Число событий кнопки воспроизведения в задаче графики
+
+unsigned MessageHistory_PlayClicks(void)
+{
+    return play_clicks;
+}
+#endif
 static void (*stop_voice_action)(void);
 static void (*reply_voice_action)(void);
 static void Description(Label_t *label, const Message_t *message);
@@ -235,6 +243,9 @@ static void CloseVoice(void)
 static void PlayVoice(lv_event_t *event)
 {
     (void)event;
+#ifdef PETBOX_AUDIO_DIAG
+    ++play_clicks;
+#endif
     if (!voice_open)
         return;
     if (voice_playing) {

@@ -36,6 +36,7 @@ static RTC_NOINIT_ATTR BootGuard_t guard;       // Снимок запуска �
 static RTC_NOINIT_ATTR atomic_uint guard_magic; // Сигнатура опубликованного снимка
 static esp_timer_handle_t deadline;
 static atomic_bool pending;
+static atomic_bool startup_healthy;
 static atomic_bool rolled_back;
 static bool startup_stable;
 static bool storage_ready;
@@ -154,9 +155,14 @@ void OtaBoot_Begin(void)
         Rollback();
 }
 
-void OtaBoot_Check(bool healthy)
+void OtaBoot_ReportHealth(bool healthy)
 {
-    if (!healthy)
+    atomic_store_explicit(&startup_healthy, healthy, memory_order_release);
+}
+
+void OtaBoot_Poll(void)
+{
+    if (!atomic_load_explicit(&startup_healthy, memory_order_acquire))
         return;
     int64_t uptime = esp_timer_get_time();
     if (!startup_stable && uptime >= EARLY_BOOT_US) {
@@ -192,7 +198,12 @@ void OtaBoot_Begin(void)
 {
 }
 
-void OtaBoot_Check(bool healthy)
+void OtaBoot_ReportHealth(bool healthy)
+{
+    (void)healthy;
+}
+
+void OtaBoot_Poll(void)
 {
 }
 

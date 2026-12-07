@@ -113,6 +113,21 @@ int main(void)
     assert(MessageArchive_Get(directory, fourth.id, &page[0]) == MESSAGE_ARCHIVE_OK && page[0].sequence == 4);
     assert(MessageArchive_Delete(directory, fourth.id) == MESSAGE_ARCHIVE_OK);
 
+    /* Полная пачка новых поврежденных файлов оставляет доступной старую запись. */
+    for (unsigned index = 0; index < 12; ++index) {
+        char broken[32]; // Имя файла с номером приема по позиции символа
+        snprintf(broken, sizeof(broken), "%016x-31.msg", index + 10);
+        WriteBroken(directory, broken);
+    }
+    assert(MessageArchive_ReadPage(directory, 0, page, 2, &count) == MESSAGE_ARCHIVE_OK && count == 1);
+    assert(page[0].sequence == 1 && page[0].message.heard);
+    assert(MessageArchive_ReadPage(directory, 1, page, 2, &count) == MESSAGE_ARCHIVE_OK && count == 0);
+    for (unsigned index = 0; index < 12; ++index) {
+        char broken[32]; // Имя файла с номером приема по позиции символа
+        snprintf(broken, sizeof(broken), "%016x-31.msg", index + 10);
+        Remove(directory, broken);
+    }
+
     Remove(directory, "0000000000000003-33.msg");
     Remove(directory, "0000000000000002-6162.del");
     Remove(directory, "0000000000000004-34.del");

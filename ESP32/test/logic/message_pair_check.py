@@ -4,7 +4,6 @@ import base64
 import concurrent.futures
 import functools
 import http.client
-import importlib.util
 import io
 import json
 import sys
@@ -15,12 +14,9 @@ import wave
 from pathlib import Path
 
 
-TOOLS = Path(__file__).resolve().parents[2] / "tools"
-sys.path.insert(0, str(TOOLS))
-SPEC = importlib.util.spec_from_file_location("message_server", TOOLS / "message_server.py")
-server_module = importlib.util.module_from_spec(SPEC)
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "Server"))
 sys.dont_write_bytecode = True
-SPEC.loader.exec_module(server_module)
+from Messages import message_server as server_module
 
 
 def example_wav():
@@ -170,6 +166,39 @@ class PairCheck(unittest.TestCase):
         worker.join()
         self.assertEqual(published, [(topic, server_module.PAIR_SIGNAL) for topic in ("test/b", "test/a", "test/b")])
         with self.server.archive.database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM outbox").fetchone()[0], 0)
+
+    def test_failed_mqtt_topic_does_not_block_other_topics(self):
+        archive = self.server.archive
+        with archive.database(write=True) as db:
+            db.executemany("INSERT INTO outbox(topic,body) VALUES(?, ?)", [
+                ("test/b", server_module.PAIR_SIGNAL),
+                ("test/b", server_module.CHANGE_SIGNAL),
+                ("test/d", server_module.CHANGE_SIGNAL),
+            ])
+        stopped = threading.Event()
+        attempts = []
+
+        def publish(topic, signal):
+            attempts.append((topic, signal))
+            if len(attempts) >= 4:
+                stopped.set()
+            return len(attempts) > 1
+
+        worker = threading.Thread(target=archive.publish_pending, args=(publish, stopped))
+        worker.start()
+        try:
+            worker.join(timeout=5)
+        finally:
+            stopped.set()
+            worker.join()
+        self.assertEqual(attempts, [
+            ("test/b", server_module.PAIR_SIGNAL),
+            ("test/d", server_module.CHANGE_SIGNAL),
+            ("test/b", server_module.PAIR_SIGNAL),
+            ("test/b", server_module.CHANGE_SIGNAL),
+        ])
+        with archive.database() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM outbox").fetchone()[0], 0)
 
     def test_legacy_config(self):

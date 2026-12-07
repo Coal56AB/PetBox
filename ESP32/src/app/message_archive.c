@@ -14,8 +14,14 @@ enum {
     ARCHIVE_PATH_BYTES = 256,                      // Путь с завершающим нулем, байты
     SEQUENCE_DIGITS = 16,                          // Разряды шестнадцатеричного номера
     KEY_BYTES = 2 * (MESSAGE_ID_BYTES - 1) + 1,    // Код ID с завершающим нулем, байты
-    ARCHIVE_NAME_BYTES = SEQUENCE_DIGITS + KEY_BYTES + 7 // Имя с расширением и нулем, байты
+    ARCHIVE_NAME_BYTES = SEQUENCE_DIGITS + KEY_BYTES + 7, // Имя с расширением и нулем, байты
+    PAGE_CANDIDATES = 8 // Имена страницы и запас на поврежденные записи
 };
+
+typedef struct {
+    uint64_t sequence; // Порядковый номер приема сообщения
+    char name[ARCHIVE_NAME_BYTES]; // Имя файла метаданных по позиции байта
+} ArchiveCandidate_t;
 
 typedef struct {
     uint8_t format[4];           // Сигнатура и версия записи по позиции байта
@@ -301,7 +307,8 @@ static bool Publish(const char *path, const char *temporary, const void *data, s
     return false;
 }
 
-MessageArchiveResult_t MessageArchive_Save(const char *directory, const Message_t *entry)
+MessageArchiveResult_t MessageArchive_SaveAttached(const char *directory, const Message_t *entry,
+    MessageArchiveAttachment_t save_attachment, const void *context)
 {
     char path[ARCHIVE_PATH_BYTES], temporary[ARCHIVE_PATH_BYTES]; // Пути по позиции символа
     if (!Messages_Validate(entry) || !BuildPath(temporary, directory, ".message.tmp"))
@@ -317,8 +324,16 @@ MessageArchiveResult_t MessageArchive_Save(const char *directory, const Message_
     if (result == MESSAGE_ARCHIVE_OK) {
         MessageArchiveEntry_t previous;
         result = ReadRecord(directory, name, sequence, &previous);
-        if (result == MESSAGE_ARCHIVE_OK || result == MESSAGE_ARCHIVE_DELETED)
+        if (result == MESSAGE_ARCHIVE_DELETED)
             return MESSAGE_ARCHIVE_DUPLICATE;
+        if (result == MESSAGE_ARCHIVE_OK) {
+            if (save_attachment) {
+                result = save_attachment(directory, entry, &previous.message, context);
+                if (result != MESSAGE_ARCHIVE_OK)
+                    return result;
+            }
+            return MESSAGE_ARCHIVE_DUPLICATE;
+        }
         if (result != MESSAGE_ARCHIVE_INVALID)
             return result;
         replace_invalid = true;
@@ -339,6 +354,12 @@ MessageArchiveResult_t MessageArchive_Save(const char *directory, const Message_
             return MESSAGE_ARCHIVE_IO;
     }
 
+    if (save_attachment) {
+        result = save_attachment(directory, entry, NULL, context);
+        if (result != MESSAGE_ARCHIVE_OK)
+            return result;
+    }
+
     ArchiveRecord_t record = {0};
     memcpy(record.format, record_format, sizeof(record_format));
     PutNumber(record.sequence, sizeof(record.sequence), sequence);
@@ -351,6 +372,11 @@ MessageArchiveResult_t MessageArchive_Save(const char *directory, const Message_
     strcpy(record.text, entry->text);
     PutNumber(record.checksum, sizeof(record.checksum), RecordChecksum(&record));
     return Publish(path, temporary, &record, sizeof(record), replace_invalid) ? MESSAGE_ARCHIVE_OK : MESSAGE_ARCHIVE_IO;
+}
+
+MessageArchiveResult_t MessageArchive_Save(const char *directory, const Message_t *entry)
+{
+    return MessageArchive_SaveAttached(directory, entry, NULL, NULL);
 }
 
 MessageArchiveResult_t MessageArchive_Get(const char *directory, const char *id, MessageArchiveEntry_t *entry)
@@ -481,7 +507,64 @@ static MessageArchiveResult_t ReadPage(const char *directory, uint64_t cursor, b
 MessageArchiveResult_t MessageArchive_ReadPage(const char *directory, uint64_t before_sequence,
     MessageArchiveEntry_t *entries, size_t capacity, size_t *count)
 {
-    return ReadPage(directory, before_sequence, false, entries, capacity, count);
+    if (!directory || !*directory || !entries || !capacity || !count)
+        return MESSAGE_ARCHIVE_INVALID;
+    if (capacity > PAGE_CANDIDATES)
+        return ReadPage(directory, before_sequence, false, entries, capacity, count);
+
+    *count = 0;
+    DIR *listing = opendir(directory);
+    if (!listing)
+        return errno == ENOENT ? MESSAGE_ARCHIVE_OK : MESSAGE_ARCHIVE_IO;
+
+    ArchiveCandidate_t candidates[PAGE_CANDIDATES]; // Имена по убыванию номера приема
+    unsigned used = 0;
+    bool fallback = false;
+    bool failed = false;
+    /* Имена задают порядок, поэтому карта читает содержимое только выбранных записей. */
+    for (;;) {
+        errno = 0;
+        struct dirent *item = readdir(listing);
+        if (!item) {
+            failed = errno != 0;
+            break;
+        }
+        uint64_t sequence = RecordSequence(item->d_name);
+        if (!sequence || strcmp(item->d_name + strlen(item->d_name) - 4, ".msg") ||
+            (before_sequence && sequence >= before_sequence))
+            continue;
+        unsigned position = 0;
+        while (position < used && candidates[position].sequence > sequence)
+            ++position;
+        if (position < used && candidates[position].sequence == sequence) {
+            fallback = true;
+            break;
+        }
+        if (position == PAGE_CANDIDATES)
+            continue;
+        if (used < PAGE_CANDIDATES)
+            ++used;
+        memmove(&candidates[position + 1], &candidates[position], (used - position - 1) * sizeof(*candidates));
+        candidates[position].sequence = sequence;
+        strcpy(candidates[position].name, item->d_name);
+    }
+    if (closedir(listing) || failed)
+        return MESSAGE_ARCHIVE_IO;
+    if (fallback)
+        return ReadPage(directory, before_sequence, false, entries, capacity, count);
+
+    for (unsigned index = 0; index < used && *count < capacity; ++index) {
+        ArchiveCandidate_t *candidate = &candidates[index];
+        MessageArchiveResult_t result = ReadRecord(directory, candidate->name, candidate->sequence, &entries[*count]);
+        if (result == MESSAGE_ARCHIVE_IO)
+            return result;
+        if (result == MESSAGE_ARCHIVE_OK)
+            ++*count;
+    }
+    /* За поврежденными записями полной пачки могут оставаться более старые сообщения. */
+    if (*count < capacity && used == PAGE_CANDIDATES)
+        return ReadPage(directory, before_sequence, false, entries, capacity, count);
+    return MESSAGE_ARCHIVE_OK;
 }
 
 MessageArchiveResult_t MessageArchive_ReadUnheardAfter(const char *directory, uint64_t after_sequence,

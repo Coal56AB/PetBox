@@ -24,6 +24,7 @@ idf_component_register(
          "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c" "display/ui_font.c"
          "diagnostics/audio_probe.c" "diagnostics/ota_boot.c"
          "audio/wake_word.c" "audio/speech_interrupt.c" "audio/speech_echo_fit.c" "audio/speech_afe_probe.c"
+         "audio/name_model/name_wake.c" "audio/name_model/vendor/pww_engine.c" "audio/name_model/vendor/pww_frontend.c"
          "audio/speech_echo_spectrum.c"
          "audio/speech_direction_probe.c"
          "audio/speech_echo_evidence.c"
@@ -33,14 +34,20 @@ idf_component_register(
     REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format
              esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi hal
              esp_http_client esp_http_server esp-tls mbedtls json app_update bootloader_support
-    PRIV_REQUIRES spi_flash mqtt espressif__mdns wake_model espressif__dl_fft)
+    PRIV_REQUIRES spi_flash mqtt espressif__mdns espressif__esp_audio_codec wake_model espressif__dl_fft)
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE PETBOX_MUSIC_VOICE)
+target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=sdmmc_read_sectors" "LINKER:--wrap=sdmmc_write_sectors")
+
+idf_component_get_property(petbox_mqtt mqtt COMPONENT_LIB)
+target_compile_options(${petbox_mqtt} PRIVATE "-include${CMAKE_CURRENT_LIST_DIR}/network/mqtt_task_stack.h")
 
 if(PETBOX_GIFT)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PETBOX_FACE_GIFT)
 endif()
 
 idf_component_get_property(petbox_lvgl lvgl__lvgl COMPONENT_LIB)
+# Пул во внешней памяти вмещает постоянные экраны. Меню LVGL ограничивает размер 128 КиБ.
+target_compile_definitions(${petbox_lvgl} PUBLIC LV_MEM_SIZE=196608)
 target_compile_definitions(${petbox_lvgl} PRIVATE LV_FONT_MONTSERRAT_20=1 LV_FONT_MONTSERRAT_38=1 LV_FONT_MONTSERRAT_48=1 LV_MEM_POOL_ALLOC=Display_LvglPool
     "LV_MEM_POOL_INCLUDE=\"${CMAKE_CURRENT_LIST_DIR}/display/lvgl_pool.h\"")

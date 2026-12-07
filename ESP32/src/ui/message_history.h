@@ -22,6 +22,9 @@ bool MessageHistory_Back(void);
 void MessageHistory_VoiceActions(void (*stop)(void), void (*reply)(void));
 /* ID удерживается до закрытия открытой записи. */
 const char *MessageHistory_VoiceId(void);
+#ifdef PETBOX_AUDIO_DIAG
+unsigned MessageHistory_PlayClicks(void);
+#endif
 /* Кадр показывает только состояние выбранной записи. */
 void MessageHistory_Playback(bool playing, unsigned elapsed_ms, bool reply_available);
 /* Повторно читает показанную страницу после изменения архива. */

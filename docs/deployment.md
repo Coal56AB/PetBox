@@ -33,7 +33,7 @@ curl -fLO "$voice_base/ru_RU-denis-medium.onnx"
 curl -fLO "$voice_base/ru_RU-denis-medium.onnx.json"
 ```
 
-После выбора коммита выполните `git -C /srv/petbox/app submodule update --init Server`. Для общего запуска Яндекс Музыки, VKAPI и голосового шлюза используется [Server/Main](../Server/README.md#общий-запуск). Разделы ниже описывают настройку отдельных служб, сообщений и MQTT.
+После выбора коммита выполните `git -C /srv/petbox/app submodule update --init Server`. Общий запуск [Server/Main](../Server/README.md#общий-запуск) поднимает Яндекс Музыку, VKAPI, голосовой шлюз и, при наличии `messages.config`, сервер сообщений и подарков. Mosquitto настраивается отдельно. Разделы ниже описывают также запуск отдельных служб.
 
 Для местных учётных данных создавайте отдельные значения командой `openssl rand -hex 32`. Закрытые JSON-файлы принадлежат root и группе соответствующей службы, режим `0640`. Файл переменных окружения голосового шлюза принадлежит root, режим `0600`. Рабочий checkout, конфигурации и данные расположены отдельно. [Vosk](https://alphacephei.com/vosk/models) · [Piper](https://github.com/OHF-Voice/piper1-gpl)
 
@@ -256,7 +256,7 @@ Wants=network-online.target mosquitto.service
 User=petbox-messages
 Group=petbox-messages
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/srv/petbox/venv/bin/python -u /srv/petbox/app/ESP32/tools/message_server.py /etc/petbox/messages/config.json
+ExecStart=/srv/petbox/venv/bin/python -u /srv/petbox/app/Server/Messages/message_server.py /etc/petbox/messages/config.json
 Restart=on-failure
 RestartSec=3
 StateDirectory=petbox-messages

@@ -12,7 +12,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "Server" / "VoiceGateway"))
 import voice_cloud
-from message_server import RequestError
+from Messages.message_server import RequestError
 
 
 class Fixture(BaseHTTPRequestHandler):

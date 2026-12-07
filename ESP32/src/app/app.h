@@ -84,6 +84,8 @@ void App_SetPace(App_t *app, PaceSample_t field, uint16_t speed);
 void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT]);
 /* Сохраняет подтвержденное имя питомца. */
 bool App_SetPetName(App_t *app, const char *name, uint32_t *write_serial);
+/* Передает имя из настроек локальному распознавателю и голосовому шлюзу. */
+void App_ApplyPetName(const App_t *app);
 /* Сохраняет границы ночного режима в минутах от полуночи. */
 void App_SetNightSchedule(App_t *app, unsigned start, unsigned end);
 /* Меняет длительность остановленного таймера */
@@ -120,6 +122,7 @@ bool App_SeekMusic(const App_t *app, int seconds);
 /* Явные действия на экране ручного голосового ввода. */
 void App_ToggleSpeech(App_t *app);
 bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button, bool wake_over_music);
+void App_ContinueAfterBarge(App_t *app);
 void App_FinishWakeSpeech(App_t *app, bool cue);
 void App_SendSpeech(App_t *app);
 MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry);

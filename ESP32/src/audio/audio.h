@@ -14,7 +14,8 @@
 
 typedef enum { SOUND_NONE, SOUND_HELLO, SOUND_WAKE, SOUND_JOY, SOUND_SURPRISE, SOUND_PURR,
     SOUND_SLEEP, SOUND_STARTLE, SOUND_WINK, SOUND_CURIOSITY, SOUND_SHY, SOUND_GIGGLE,
-    SOUND_DIZZY, SOUND_DROWSY, SOUND_TIMER, SOUND_MELODY, SOUND_DIALOGUE_END, SOUND_WHEEL_TICK } Sound_t;
+    SOUND_DIZZY, SOUND_DROWSY, SOUND_TIMER, SOUND_MELODY, SOUND_DIALOGUE_END, SOUND_WHEEL_TICK,
+    SOUND_DIALOGUE_START } Sound_t;
 typedef enum { AUDIO_QUIET, AUDIO_EFFECT, AUDIO_MUSIC, AUDIO_RECORD, AUDIO_REPLAY, AUDIO_SPEECH } AudioMode_t;
 typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUDIO_PREVIOUS, AUDIO_CAPTURE, AUDIO_LAST, AUDIO_CHIME,
     AUDIO_VOLUME, AUDIO_SENSITIVITY, AUDIO_NOTICE,
@@ -24,7 +25,7 @@ typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUD
     AUDIO_PERSONAL_TOGGLE, AUDIO_PERSONAL_STOP, AUDIO_MESSAGE_PLAY, AUDIO_MESSAGE_STOP, AUDIO_MESSAGE_DRAFT,
     AUDIO_MESSAGE_EVENT, AUDIO_DIALOGUE_PURR, AUDIO_TRACK_PLAY, AUDIO_HOSTED_TRACK_PLAY, AUDIO_MUSIC_ORDER_SET, AUDIO_MUSIC_SOURCE,
     AUDIO_MUSIC_SHUFFLE_TOGGLE, AUDIO_MUSIC_REPEAT_NEXT, AUDIO_MUSIC_START_SOURCE, AUDIO_MUSIC_FIND,
-    AUDIO_MUSIC_PLAY, AUDIO_MUSIC_PAUSE, AUDIO_SPEECH_FINISH } AudioCommand_t;
+    AUDIO_MUSIC_PLAY, AUDIO_MUSIC_PAUSE, AUDIO_SPEECH_FINISH, AUDIO_MESSAGE_RECORD } AudioCommand_t;
 
 typedef enum {
     AUDIO_MESSAGE_IDLE, AUDIO_MESSAGE_PLAYING, AUDIO_MESSAGE_FINISHED, AUDIO_MESSAGE_INTERRUPTED, AUDIO_MESSAGE_ERROR
@@ -124,7 +125,7 @@ typedef struct {
     char title[AUDIO_TRACK_TITLE_BYTES]; // Байт UTF-8 по позиции в имени композиции
 } AudioStatus_t;
 
-typedef enum { AUDIO_WAKE_QUIET, AUDIO_WAKE_STOP_MUSIC, AUDIO_WAKE_PAUSE_MUSIC } AudioWakeMusic_t;
+typedef enum { AUDIO_WAKE_QUIET, AUDIO_WAKE_STOP_MUSIC, AUDIO_WAKE_DUCK_MUSIC } AudioWakeMusic_t;
 
 /* Открывает очередь и запускает рабочего владельца кодеков */
 bool Audio_Init(Board_t *board, int volume, int sensitivity, MusicOrigin_t origin);
@@ -137,6 +138,9 @@ bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind);
 bool Audio_WakeSpeech(bool announce, uint32_t request, AudioWakeMusic_t music);
 /* Забирает одно локальное срабатывание слова активации. */
 bool Audio_TakeWake(void);
+bool Audio_TakeReplyBarge(void);
+/* Результат шлюза проходит тот же вход в диалог, что и локальная активация. */
+void Audio_ConfirmMusicWake(void);
 /* Запускает сохраненное вложение или останавливает указанную попытку. */
 bool Audio_PlayMessage(uint32_t attempt, const Message_t *entry);
 bool Audio_StopMessage(uint32_t attempt);

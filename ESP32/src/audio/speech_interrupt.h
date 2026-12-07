@@ -4,12 +4,14 @@
 #include <stdint.h>
 
 enum { SPEECH_INTERRUPT_SAMPLES = 160 }; // Отсчётов PCM16 16 кГц, 10 мс
+enum { SPEECH_INTERRUPT_REPLY_HISTORY = 32 }; // Блоков перед проверочной паузой ответа
 
 typedef enum {
     SPEECH_INTERRUPT_PROFILE_SINGLE, // Первый микрофон и цифровая опора
     SPEECH_INTERRUPT_PROFILE_WAKE,   // Отдельный двухмикрофонный выход WakeNet
     SPEECH_INTERRUPT_PROFILE_WAKE_12, // Два микрофона с аппаратными 12 дБ, усиление только для WakeNet
     SPEECH_INTERRUPT_PROFILE_ANALOG, // Два микрофона и аналоговая опора динамика
+    SPEECH_INTERRUPT_PROFILE_REPLY,  // Полнодуплексное эхоподавление ответа с аналоговой опорой
 } SpeechInterruptProfile_t;
 
 bool SpeechInterrupt_ContinuousWake(SpeechInterruptProfile_t profile);
@@ -78,7 +80,7 @@ bool SpeechInterrupt_Feed(const int16_t mic_first[SPEECH_INTERRUPT_SAMPLES],
     const int16_t mic_second[SPEECH_INTERRUPT_SAMPLES],
     const int16_t reference[SPEECH_INTERRUPT_SAMPLES], unsigned sequence, SpeechInterruptProfile_t profile);
 /* Непрерывный выход для WakeNet. Пропущенные блоки или смена сессии отмечены разрывом. */
-bool SpeechInterrupt_ReadClean(int16_t clean[SPEECH_INTERRUPT_SAMPLES], bool *gap, unsigned *sequence);
+bool SpeechInterrupt_ReadClean(int16_t clean[SPEECH_INTERRUPT_SAMPLES], bool *gap, unsigned *sequence, bool *voice);
 /* Однократное подтверждение перебивания делает доступной очищенную предысторию. */
 bool SpeechInterrupt_Triggered(void);
 /* После срабатывания выдаёт очищенные блоки и признак речи по порядку. */

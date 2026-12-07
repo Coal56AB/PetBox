@@ -7,6 +7,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_tls_errors.h"
 #include "freertos/FreeRTOS.h"
@@ -284,8 +285,13 @@ static NetworkHttpsResult_t WritePart(esp_http_client_handle_t client, const voi
         if (result != NETWORK_HTTPS_OK)
             return result;
         // Ноль в SSL transport соответствует истекшему ожиданию готовности сокета.
-        if (!sent || sent == -ESP_ERR_HTTP_EAGAIN)
+        if (!sent || sent == -ESP_ERR_HTTP_EAGAIN) {
+#ifdef PETBOX_AUDIO_DIAG
+            if (payload->voice)
+                ESP_LOGI("voice_https", "Write timed out remaining=%u chunk=%d", (unsigned)size, length);
+#endif
             return NETWORK_HTTPS_TIMEOUT;
+        }
         if (sent < 0 || sent > length)
             return NETWORK_HTTPS_TRANSPORT_ERROR;
         data += sent;
@@ -316,11 +322,19 @@ static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, char *f
             return result;
     }
     int64_t idle = Now() + STREAM_IDLE_MS;
+#ifdef PETBOX_AUDIO_DIAG
+    size_t pcm_written = 0; // Уже отправленные байты PCM
+#endif
     for (;;) {
         int64_t window = idle < deadline ? idle : deadline;
         NetworkHttpsResult_t result = CheckWindow(window, NULL, payload);
-        if (result != NETWORK_HTTPS_OK)
+        if (result != NETWORK_HTTPS_OK) {
+#ifdef PETBOX_AUDIO_DIAG
+            if (payload->voice && result == NETWORK_HTTPS_TIMEOUT)
+                ESP_LOGI("voice_https", "Stream deadline expired after %u PCM bytes", (unsigned)pcm_written);
+#endif
             return result;
+        }
 
         const void *data = NULL;
         size_t size = 0;
@@ -340,6 +354,9 @@ static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, char *f
         result = WriteChunk(client, frame, data, size, window, payload);
         if (result != NETWORK_HTTPS_OK)
             return result;
+#ifdef PETBOX_AUDIO_DIAG
+        pcm_written += size;
+#endif
         idle = Now() + STREAM_IDLE_MS;
     }
 }
@@ -356,8 +373,11 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         esp_err_t header = esp_http_client_set_header(client, "Content-Type", payload->content_type);
         if (header == ESP_OK && payload->voice)
             header = esp_http_client_set_header(client, voice_type_header, payload->voice->request);
-        if (header == ESP_OK && payload->voice && payload->voice->music_only)
+        if (header == ESP_OK && payload->voice && payload->voice->music_only) {
             header = esp_http_client_set_header(client, voice_mode_header, "music");
+            if (header == ESP_OK)
+                header = esp_http_client_set_header(client, "X-PetBox-Voice-Wake", "transcript");
+        }
         if (header == ESP_OK && payload->receive_pcm)
             header = esp_http_client_set_header(client, voice_reply_header, "pcm16");
         if (header == ESP_OK && payload->reply_limit_seconds) {
@@ -409,6 +429,10 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         return result;
     if (opened != ESP_OK) {
         esp_err_t cause = esp_http_client_get_and_clear_last_tls_error(client, NULL, NULL);
+#ifdef PETBOX_AUDIO_DIAG
+        if (payload && payload->voice)
+            ESP_LOGI("voice_https", "Open failed err=%s tls=%s", esp_err_to_name(opened), esp_err_to_name(cause));
+#endif
         return opened == ESP_ERR_TIMEOUT || cause == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT ?
             NETWORK_HTTPS_TIMEOUT : NETWORK_HTTPS_TRANSPORT_ERROR;
     }
@@ -418,6 +442,10 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             return NETWORK_HTTPS_TRANSPORT_ERROR;
         result = WriteStream(client, frame, deadline, payload);
         heap_caps_free(frame);
+#ifdef PETBOX_AUDIO_DIAG
+        if (result != NETWORK_HTTPS_OK && payload->voice)
+            ESP_LOGI("voice_https", "Stream write failed result=%d", result);
+#endif
         if (result != NETWORK_HTTPS_OK)
             return result;
         deadline = *deadline_at = Now() + POST_TIMEOUT_MS;
@@ -445,6 +473,10 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             return result;
         length = esp_http_client_fetch_headers(client);
     } while (wait && length == -ESP_ERR_HTTP_EAGAIN);
+#ifdef PETBOX_AUDIO_DIAG
+    if (length < 0 && payload && payload->voice)
+        ESP_LOGI("voice_https", "Headers unavailable code=%lld", (long long)length);
+#endif
     if (length >= 0)
         *http_status = esp_http_client_get_status_code(client);
     result = CheckWindow(deadline, NULL, payload);

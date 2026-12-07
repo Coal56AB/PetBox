@@ -5,14 +5,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "display/display_port.h"
+#include "ui/ui.h"
 #include "audio/audio.h"
 #include "audio/speech_interrupt.h"
+#include "audio/wake_word.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 
 static atomic_bool paused;
 enum { TRACK_CHUNK_BYTES = 192 }; // Порция PCM меньше входного кольца USB
@@ -78,8 +84,56 @@ static bool ReceiveTrack(uint8_t *data, size_t count)
     return true;
 }
 
+/* Состояние GUI поступает только из снимка задачи графики. */
+static void PrintHealth(void)
+{
+    UiProbeStatus_t ui;
+    Ui_ProbeStatus(&ui);
+    unsigned internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    unsigned external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    unsigned wake_resets, wake_overflows;
+    WakeWord_DiagCounters(&wake_resets, &wake_overflows);
+    char encoded[2 * sizeof(ui.name) + 1]; // Шестнадцатеричные пары без пробелов
+    for (unsigned index = 0; index < sizeof(ui.name); ++index)
+        snprintf(encoded + index * 2, 3, "%02x", (unsigned char)ui.name[index]);
+    printf("PETHEALTH uptime_ms=%lld ui_ms=%lld reset=%u done=%u page=%s carousel=%s"
+        " internal=%u internal_min=%u internal_largest=%u psram=%u psram_min=%u psram_largest=%u"
+        " lvgl=%u lvgl_largest=%u audio=%u speech=%u pair=%u source=%u recordings=%u name=%s"
+        " timer=%u stopwatch=%u ringing=%u sleep=%u card=%u wake_resets=%u wake_overflows=%u"
+        " message_status=%u message_attempt=%u message_count=%u message_current=%u history_voice=%u history_play_clicks=%u\n",
+        (long long)(esp_timer_get_time() / 1000), (long long)ui.sampled_ms,
+        (unsigned)esp_reset_reason(), Display_ProbeGestureDone(),
+        ui.page ? ui.page : "starting", ui.carousel ? ui.carousel : "starting",
+        (unsigned)heap_caps_get_free_size(internal), (unsigned)heap_caps_get_minimum_free_size(internal),
+        (unsigned)heap_caps_get_largest_free_block(internal), (unsigned)heap_caps_get_free_size(external),
+        (unsigned)heap_caps_get_minimum_free_size(external), (unsigned)heap_caps_get_largest_free_block(external),
+        ui.lvgl_free, ui.lvgl_largest, ui.audio, ui.speech, ui.pair, ui.source, ui.recordings, encoded, ui.timer,
+        (unsigned)ui.stopwatch, (unsigned)ui.ringing,
+        (unsigned)ui.sleep, (unsigned)ui.card, wake_resets, wake_overflows, ui.message_status, ui.message_attempt,
+        ui.message_count, ui.message_current, (unsigned)ui.history_voice, ui.history_play_clicks);
+    fflush(stdout);
+}
+
 static void ProbeCommand(const char *line)
 {
+    if (!strcmp(line, "health")) {
+        PrintHealth();
+        return;
+    }
+    if (!strncmp(line, "gesture ", 8)) {
+        int x, y, end_x, end_y;
+        unsigned duration_ms;
+        char extra;
+        unsigned id = 0;
+        if (sscanf(line + 8, "%d %d %d %d %u %c", &x, &y, &end_x, &end_y, &duration_ms, &extra) == 5)
+            id = Display_ProbeGesture(x, y, end_x, end_y, duration_ms);
+        if (id)
+            printf("PETGESTURE id=%u\n", id);
+        else
+            puts("PETERROR gesture");
+        fflush(stdout);
+        return;
+    }
     char name[16] = {0};
     unsigned seconds = 10;
     ProbeSpeechConfig_t config = { .volume = 50, .gain = MIC_GAIN_MUSIC_DB, .mic_delay = -1 };
@@ -272,13 +326,15 @@ static void ProbeTask(void *unused)
 
 void AudioProbe_Init(void)
 {
-    usb_serial_jtag_driver_config_t config = { .tx_buffer_size = 4096, .rx_buffer_size = 256 };
+    usb_serial_jtag_driver_config_t config = { .tx_buffer_size = 2048, .rx_buffer_size = 256 };
     esp_err_t error = usb_serial_jtag_driver_install(&config);
     if (error != ESP_OK) {
         ESP_LOGW("audio_probe", "USB driver unavailable: %s", esp_err_to_name(error));
         return;
     }
-    if (xTaskCreatePinnedToCore(ProbeTask, "audio-probe", 4096, NULL, 2, NULL, 1) != pdPASS) {
+    // Внутренняя память остаётся у Wi-Fi и буферов DMA.
+    if (xTaskCreatePinnedToCoreWithCaps(ProbeTask, "audio-probe", 4096, NULL, 2, NULL, 1,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         usb_serial_jtag_driver_uninstall();
         ESP_LOGW("audio_probe", "USB probe task unavailable");
         return;

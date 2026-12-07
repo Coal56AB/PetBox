@@ -40,13 +40,14 @@ enum {
     INTERRUPT_DIRECTION_POWER_BLOCKS = 10, // Окно энергии очищенного сигнала, блоки
     INTERRUPT_DIRECTION_POWER_NEEDED = 3,  // Минимум блоков выше порога энергии в окне
 #else
-    INTERRUPT_HISTORY_BLOCKS = INTERRUPT_WORKING_HISTORY, // Блоков очищенной предыстории
-    INTERRUPT_OUTPUT_BLOCKS = 36,   // Предыстория и очередь продолжения, блоки
+    INTERRUPT_HISTORY_BLOCKS = SPEECH_INTERRUPT_REPLY_HISTORY, // Блоков очищенной предыстории
+    INTERRUPT_OUTPUT_BLOCKS = SPEECH_INTERRUPT_REPLY_HISTORY + 12, // Предыстория и продолжение, блоки
 #endif
     INTERRUPT_STACK_BYTES = 8192,   // Стек задачи DSP в PSRAM, байт
     INTERRUPT_WARM_BLOCKS = 24,     // Блоки активного вывода для адаптации фильтра
     INTERRUPT_VOTE_BLOCKS = 20,     // Окно оценки речи, блоки
     INTERRUPT_VOTES_NEEDED = 5,     // Минимум речевых блоков в окне
+    INTERRUPT_REPLY_VOTES = 3,      // Блоки для паузы перед проверкой внешнего голоса
     INTERRUPT_MIN_RMS = 95,          // Минимальная амплитуда очищенной речи, PCM16
     INTERRUPT_CLIP_LEVEL = 30000,   // Абсолютная амплитуда клиппинга входа, PCM16
     INTERRUPT_CLIPPED_MAX = 3,      // Допустимое число ограниченных отсчётов в блоке
@@ -158,6 +159,7 @@ typedef struct {
     unsigned votes;                                      // Речь по возрасту блока, младший бит новый
     bool triggered;                                      // История опубликована в этой сессии
     aec_handle_t *wake_aec;                               // Независимое эхоподавление для WakeNet
+    aec_handle_t *reply_aec;                              // Полнодуплексное эхоподавление ответа
     SpeechInterruptProfile_t profile;                    // Текущий рабочий тракт обработки
     vad_handle_t sensitive_vad;                          // VAD для тихого остаточного сигнала
     unsigned stable_echo;                                // Число блоков со слабым остаточным эхом
@@ -281,6 +283,26 @@ static SpatialFit_t *spatial_fit; // Рабочая память оценки в
 #endif
 static const unsigned caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 
+static bool SpeakerReference(SpeechInterruptProfile_t profile)
+{
+    return profile == SPEECH_INTERRUPT_PROFILE_ANALOG || profile == SPEECH_INTERRUPT_PROFILE_REPLY;
+}
+
+static aec_handle_t *CreateDuplexAec(void)
+{
+    aec_config_t config = {
+        .mic_num = 1, .ref_num = 1, .out_num = 1, .filter_length = 4, .sample_rate = INTERRUPT_RATE,
+        .caps = caps, .mode = AEC_MODE_FD_HIGH_PERF, .nlp_level = AEC_NLP_LEVEL_AGGR,
+    };
+    aec_handle_t *aec = aec_create_from_config(&config);
+    int samples = aec ? aec_get_chunksize(aec) : 0;
+    if (samples > 0 && samples <= INTERRUPT_AEC_SAMPLES)
+        return aec;
+    if (aec)
+        aec_destroy(aec);
+    return NULL;
+}
+
 static void ResetWideSpatial(void)
 {
     memset(spatial_history, 0, sizeof(spatial_history));
@@ -380,7 +402,7 @@ static bool UsesSensitiveDetector(const InterruptWorker_t *worker)
     if (worker->mode >= SPEECH_INTERRUPT_DIAG_WIDE_FIR_SENSITIVE)
         return true;
 #endif
-    return worker->profile == SPEECH_INTERRUPT_PROFILE_ANALOG;
+    return SpeakerReference(worker->profile);
 }
 
 static void StartStream(InterruptWorker_t *worker, unsigned current)
@@ -562,10 +584,13 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
 #endif
     float decayed = worker->recent_echo_power * 0.88f;
     bool warming = worker->warm != 0;
+    // В начале внешней реплики VAD запаздывает. Резкий некогерентный остаток не меняет порог перебивания.
+    bool learn_residual = !speech && (worker->profile != SPEECH_INTERRUPT_PROFILE_REPLY ||
+        residual <= echo * worker->residual_ratio * 2.0f);
     if (!worker->triggered) {
         worker->recent_echo_power = echo > decayed ? echo : decayed;
         if (reference_active && !saturated && echo >= SPEECH_INTERRUPT_SAMPLES * INTERRUPT_MIN_RMS * INTERRUPT_MIN_RMS &&
-            (warming || coherent_echo || !speech)) {
+            (warming || coherent_echo || learn_residual)) {
             float sample = residual / echo;
             if (sample < 0.005f)
                 sample = 0.005f;
@@ -591,6 +616,19 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
         near_end = false;
 #endif
     worker->block.speech = speech && !coherent_echo;
+    if ((worker->wake_aec || SpeakerReference(worker->profile)) &&
+        current == atomic_load(&generation)) {
+        worker->wake_block.speech = near_end;
+        // Переполнение отмечается разрывом при чтении следующего доступного блока.
+        BaseType_t queued = xQueueSend(clean_frames, &worker->wake_block, 0);
+        ++worker->wake_block.clean_index;
+#ifdef PETBOX_AUDIO_DIAG
+        if (queued != pdTRUE)
+            atomic_fetch_add(&diag_overflows, 1);
+#else
+        (void)queued;
+#endif
+    }
 #ifdef PETBOX_AUDIO_DIAG
     unsigned flags = 0;
     if (!speech)
@@ -643,6 +681,8 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
 #ifdef PETBOX_AUDIO_DIAG
     votes_needed = atomic_load_explicit(&diag_votes, memory_order_relaxed);
 #endif
+    if (worker->profile == SPEECH_INTERRUPT_PROFILE_REPLY)
+        votes_needed = INTERRUPT_REPLY_VOTES;
     bool trigger_candidate = near_end && (unsigned)__builtin_popcount(worker->votes) >= votes_needed;
 #ifdef PETBOX_AUDIO_DIAG
     unsigned sequence = worker->block.sequence;
@@ -671,14 +711,22 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
         return;
 
     unsigned history = worker->history_count;
+    if (worker->profile == SPEECH_INTERRUPT_PROFILE_REPLY) {
+        if (history > SPEECH_INTERRUPT_REPLY_HISTORY)
+            history = SPEECH_INTERRUPT_REPLY_HISTORY;
+    } else {
 #ifdef PETBOX_AUDIO_DIAG
-    bool working_history = worker->profile == SPEECH_INTERRUPT_PROFILE_ANALOG ||
-        worker->profile == SPEECH_INTERRUPT_PROFILE_WAKE_12 ||
-        atomic_load_explicit(&diag_mode, memory_order_relaxed) == SPEECH_INTERRUPT_DIAG_ECHO_EVIDENCE;
-    unsigned music_history = working_history ? INTERRUPT_WORKING_HISTORY : INTERRUPT_MUSIC_HISTORY;
-    if (!atomic_load_explicit(&diag_reply, memory_order_relaxed) && history > music_history)
-        history = music_history;
+        bool working_history = worker->profile == SPEECH_INTERRUPT_PROFILE_ANALOG ||
+            worker->profile == SPEECH_INTERRUPT_PROFILE_WAKE_12 ||
+            atomic_load_explicit(&diag_mode, memory_order_relaxed) == SPEECH_INTERRUPT_DIAG_ECHO_EVIDENCE;
+        unsigned music_history = working_history ? INTERRUPT_WORKING_HISTORY : INTERRUPT_MUSIC_HISTORY;
+        if (!atomic_load_explicit(&diag_reply, memory_order_relaxed) && history > music_history)
+            history = music_history;
+#else
+        if (history > INTERRUPT_WORKING_HISTORY)
+            history = INTERRUPT_WORKING_HISTORY;
 #endif
+    }
     unsigned oldest = (worker->history_next + INTERRUPT_HISTORY_BLOCKS - history) %
         INTERRUPT_HISTORY_BLOCKS;
     for (unsigned index = 0; index < history; ++index) {
@@ -767,17 +815,6 @@ static void PublishWakeSample(InterruptWorker_t *worker, unsigned position, unsi
     if (position == 0)
         block->sequence = sequence;
     block->samples[position] = sample;
-    if (position + 1 == SPEECH_INTERRUPT_SAMPLES && block->generation == atomic_load(&generation)) {
-        // Переполнение отмечается разрывом при чтении следующего доступного блока.
-        BaseType_t queued = xQueueSend(clean_frames, block, 0);
-        ++block->clean_index;
-#ifdef PETBOX_AUDIO_DIAG
-        if (queued != pdTRUE)
-            atomic_fetch_add(&diag_overflows, 1);
-#else
-        (void)queued;
-#endif
-    }
 }
 
 static void CleanFrame(InterruptWorker_t *worker, unsigned frame_samples, aec_handle_t *aec,
@@ -864,6 +901,8 @@ static void CleanFrame(InterruptWorker_t *worker, unsigned frame_samples, aec_ha
         unsigned position = worker->block_samples++;
         if (worker->wake_aec)
             PublishWakeSample(worker, position, sequence, worker->output_wake[i]);
+        else if (SpeakerReference(worker->profile))
+            PublishWakeSample(worker, position, sequence, clean);
         if (position == 0)
             worker->block.sequence = sequence;
         worker->block.samples[position] = clean;
@@ -964,16 +1003,8 @@ static void ProcessInput(InterruptWorker_t *worker, const InterruptInput_t *inpu
                 ESP_LOGW("interrupt", "Diagnostic VADNet unavailable");
         }
         if (UsesDuplexMode(worker->mode) && !worker->duplex) {
-            aec_config_t config = {
-                .mic_num = 1, .ref_num = 1, .out_num = 1, .filter_length = 4, .sample_rate = INTERRUPT_RATE,
-                .caps = caps, .mode = AEC_MODE_FD_HIGH_PERF, .nlp_level = AEC_NLP_LEVEL_AGGR,
-            };
-            worker->duplex = aec_create_from_config(&config);
-            int samples = worker->duplex ? aec_get_chunksize(worker->duplex) : 0;
-            if (samples <= 0 || samples > INTERRUPT_AEC_SAMPLES) {
-                if (worker->duplex)
-                    aec_destroy(worker->duplex);
-                worker->duplex = NULL;
+            worker->duplex = CreateDuplexAec();
+            if (!worker->duplex) {
                 worker->mode = SPEECH_INTERRUPT_DIAG_WIDE_FIR_AEC;
                 ESP_LOGW("interrupt", "Full-duplex AEC unavailable, using SR AEC");
             }
@@ -1031,6 +1062,10 @@ static void ProcessInput(InterruptWorker_t *worker, const InterruptInput_t *inpu
     }
 #endif
     unsigned frame_samples = INTERRUPT_AEC_SAMPLES;
+    if (worker->profile == SPEECH_INTERRUPT_PROFILE_REPLY && worker->reply_aec) {
+        aec = worker->reply_aec;
+        frame_samples = aec_get_chunksize(aec);
+    }
 #ifdef PETBOX_AUDIO_DIAG
     if (UsesDuplexMode(worker->mode)) {
         aec = worker->duplex;
@@ -1165,6 +1200,7 @@ static void InterruptTask(void *context)
     worker->evidence = NULL;
 #endif
     worker->wake_aec = NULL;
+    worker->reply_aec = NULL;
     worker->sensitive_vad = NULL;
     worker->profile = SPEECH_INTERRUPT_PROFILE_SINGLE;
     StartStream(worker, 0);
@@ -1172,12 +1208,14 @@ static void InterruptTask(void *context)
 
     InterruptInput_t input;
     unsigned wake_aec_unavailable = 0; // Поколение, в котором закончилась память AEC
+    unsigned reply_aec_unavailable = 0; // Поколение, в котором не запустился AEC ответа
+    unsigned sensitive_vad_unavailable = 0; // Поколение, в котором не запустился VAD
 #ifdef PETBOX_AUDIO_DIAG
     unsigned evidence_unavailable = 0; // Поколение, в котором закончилась память пробы
 #endif
     while (true) {
         TickType_t wait = portMAX_DELAY;
-        if (worker->wake_aec)
+        if (worker->wake_aec || worker->reply_aec)
             wait = pdMS_TO_TICKS(40);
 #ifdef PETBOX_AUDIO_DIAG
         if (worker->afe || worker->vadnet_model || worker->spectrum || worker->direction || worker->evidence)
@@ -1187,6 +1225,10 @@ static void InterruptTask(void *context)
             if (worker->wake_aec && worker->block.generation != atomic_load(&generation)) {
                 aec_destroy(worker->wake_aec);
                 worker->wake_aec = NULL;
+            }
+            if (worker->reply_aec && worker->block.generation != atomic_load(&generation)) {
+                aec_destroy(worker->reply_aec);
+                worker->reply_aec = NULL;
             }
 #ifdef PETBOX_AUDIO_DIAG
             // После прогона задача освобождает AFE перед следующим большим USB-захватом.
@@ -1221,11 +1263,12 @@ static void InterruptTask(void *context)
         }
         if (input.generation != atomic_load(&generation))
             continue;
-        bool continuous_wake = SpeechInterrupt_ContinuousWake(input.profile);
-        if (!continuous_wake && worker->wake_aec) {
+        bool separate_wake_aec = input.profile == SPEECH_INTERRUPT_PROFILE_WAKE ||
+            input.profile == SPEECH_INTERRUPT_PROFILE_WAKE_12;
+        if (!separate_wake_aec && worker->wake_aec) {
             aec_destroy(worker->wake_aec);
             worker->wake_aec = NULL;
-        } else if (continuous_wake && !worker->wake_aec && wake_aec_unavailable != input.generation) {
+        } else if (separate_wake_aec && !worker->wake_aec && wake_aec_unavailable != input.generation) {
             worker->wake_aec = aec_create_from_config(&config);
             if (!worker->wake_aec || aec_get_chunksize(worker->wake_aec) != INTERRUPT_AEC_SAMPLES) {
                 if (worker->wake_aec)
@@ -1264,14 +1307,27 @@ static void InterruptTask(void *context)
             }
         }
 #endif
-        if (input.profile == SPEECH_INTERRUPT_PROFILE_ANALOG && !worker->sensitive_vad &&
-            worker->profile != input.profile) {
+        if (input.profile != SPEECH_INTERRUPT_PROFILE_REPLY && worker->reply_aec) {
+            aec_destroy(worker->reply_aec);
+            worker->reply_aec = NULL;
+        } else if (input.profile == SPEECH_INTERRUPT_PROFILE_REPLY && !worker->reply_aec &&
+            reply_aec_unavailable != input.generation) {
+            worker->reply_aec = CreateDuplexAec();
+            if (!worker->reply_aec) {
+                reply_aec_unavailable = input.generation;
+                ESP_LOGW("interrupt", "Full-duplex reply AEC unavailable, using SR AEC");
+            }
+        }
+        if (SpeakerReference(input.profile) && !worker->sensitive_vad &&
+            sensitive_vad_unavailable != input.generation) {
             worker->sensitive_vad = vad_create(VAD_MODE_1);
-            if (!worker->sensitive_vad)
+            if (!worker->sensitive_vad) {
+                sensitive_vad_unavailable = input.generation;
                 ESP_LOGW("interrupt", "Analog reference VAD unavailable");
+            }
         }
         worker->profile = input.profile;
-        if (worker->profile == SPEECH_INTERRUPT_PROFILE_ANALOG && !worker->sensitive_vad)
+        if (SpeakerReference(worker->profile) && !worker->sensitive_vad)
             continue;
         if (input.generation != worker->block.generation)
             StartStream(worker, input.generation);
@@ -1282,10 +1338,10 @@ static void InterruptTask(void *context)
     }
 }
 
-/* Оба цифровых профиля подают очищенный сигнал прямо в WakeNet. */
+/* Непрерывный тракт передаёт распознавателю паузы и тихие слоги до сегментации команд. */
 bool SpeechInterrupt_ContinuousWake(SpeechInterruptProfile_t profile)
 {
-    return profile == SPEECH_INTERRUPT_PROFILE_WAKE || profile == SPEECH_INTERRUPT_PROFILE_WAKE_12;
+    return profile != SPEECH_INTERRUPT_PROFILE_SINGLE;
 }
 
 bool SpeechInterrupt_Init(void)
@@ -1521,7 +1577,7 @@ bool SpeechInterrupt_Feed(const int16_t mic_first[SPEECH_INTERRUPT_SAMPLES],
             // Усиление 2,6214 компенсирует измеренную разницу PGA только перед AEC WakeNet.
             memcpy(input.mic_first, mic_first, sizeof(input.mic_first));
             FixedSpatialBlock(input.mic_wake, mic_first, mic_second, 8 * 2.6214f);
-        } else if (profile == SPEECH_INTERRUPT_PROFILE_ANALOG) {
+        } else if (SpeakerReference(profile)) {
             WideSpatialBlock(&input, mic_first, mic_second);
         }
 #ifdef PETBOX_AUDIO_DIAG
@@ -1584,7 +1640,7 @@ bool SpeechInterrupt_Triggered(void)
     return true;
 }
 
-bool SpeechInterrupt_ReadClean(int16_t clean[SPEECH_INTERRUPT_SAMPLES], bool *gap, unsigned *sequence)
+bool SpeechInterrupt_ReadClean(int16_t clean[SPEECH_INTERRUPT_SAMPLES], bool *gap, unsigned *sequence, bool *voice)
 {
     if (!clean_frames)
         return false;
@@ -1604,6 +1660,8 @@ bool SpeechInterrupt_ReadClean(int16_t clean[SPEECH_INTERRUPT_SAMPLES], bool *ga
         clean_read_sequence = block.sequence;
         if (sequence)
             *sequence = block.sequence;
+        if (voice)
+            *voice = block.speech;
         memcpy(clean, block.samples, sizeof(block.samples));
         return true;
     }

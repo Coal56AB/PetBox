@@ -46,5 +46,7 @@ typedef struct {
 
 /* Сессией владеет один поток. Индексы отсчитываются от нуля. */
 void SpeechSegment_Reset(SpeechSegment_t *segment, bool wake);
+/* Подтверждённое начало уже лежит в буфере с нулевого блока. */
+void SpeechSegment_StartBuffered(SpeechSegment_t *segment, unsigned blocks);
 /* Принимает очередной блок 10 мс. После завершения состояние сохраняется до сброса. */
 SpeechSegmentState_t SpeechSegment_Push(SpeechSegment_t *segment, bool above_gate);

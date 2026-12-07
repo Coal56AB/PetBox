@@ -28,6 +28,7 @@ typedef struct {
 } SaveRequest_t;
 static uint32_t save_serial;
 static QueueHandle_t buttons, changes, dates, readings, touches, restores;
+static QueueHandle_t message_nvs_requests, message_nvs_results;
 static ButtonState_t key;
 static atomic_uint touch_press_ms, boot_press_ms;
 static nvs_handle_t nvs;
@@ -136,6 +137,53 @@ static bool StoreSettings(const Settings_t *settings)
         nvs_commit(nvs) == ESP_OK;
 }
 
+/* Формат пары оставляет прежние ключи и 12 байт курсора в NVS. */
+static void PollMessageNvs(void)
+{
+    MessageNvs_t state;
+    if (!message_nvs_requests || !message_nvs_results || !xQueueReceive(message_nvs_requests, &state, 0))
+        return;
+    nvs_handle_t pair;
+    state.stored = false;
+    if (nvs_open("petboxmsg", NVS_READWRITE, &pair) == ESP_OK) {
+        uint8_t bytes[sizeof(state.tag) + sizeof(state.cursor)]; // Старый формат: тег и позиция
+        size_t length = sizeof(bytes);
+        uint32_t saved = 0;
+        esp_err_t result = ESP_OK;
+        switch (state.action) {
+        case MESSAGE_NVS_READ:
+            state.cursor = 0;
+            if (nvs_get_blob(pair, "cursor", bytes, &length) == ESP_OK && length == sizeof(bytes)) {
+                memcpy(&saved, bytes, sizeof(saved));
+                if (saved == state.tag)
+                    memcpy(&state.cursor, bytes + sizeof(saved), sizeof(state.cursor));
+            }
+            state.revoked = nvs_get_u32(pair, "revoke", &saved) == ESP_OK && saved == state.tag;
+            break;
+        case MESSAGE_NVS_CURSOR:
+            memcpy(bytes, &state.tag, sizeof(state.tag));
+            memcpy(bytes + sizeof(state.tag), &state.cursor, sizeof(state.cursor));
+            result = nvs_set_blob(pair, "cursor", bytes, sizeof(bytes));
+            break;
+        case MESSAGE_NVS_REVOKE:
+            result = nvs_set_u32(pair, "revoke", state.tag);
+            break;
+        case MESSAGE_NVS_CLEAR:
+            result = nvs_erase_key(pair, "revoke");
+            break;
+        }
+        state.stored = result == ESP_OK && (state.action == MESSAGE_NVS_READ || nvs_commit(pair) == ESP_OK);
+        nvs_close(pair);
+    }
+    xQueueSend(message_nvs_results, &state, 0);
+}
+
+bool Services_MessageNvs(MessageNvs_t *state)
+{
+    return message_nvs_requests && message_nvs_results && xQueueSend(message_nvs_requests, state, 0) == pdTRUE &&
+        xQueueReceive(message_nvs_results, state, portMAX_DELAY) == pdTRUE && state->stored;
+}
+
 /* RTC, АЦП и NVS публикуют результаты независимо от графического кадра */
 static void ServiceTask(void *context)
 {
@@ -148,7 +196,9 @@ static void ServiceTask(void *context)
             continue;
         }
         PollTouch(board);
+        OtaBoot_Poll();
         StoreWelcome(false);
+        PollMessageNvs();
         SaveRequest_t change;
         if (xQueueReceive(changes, &change, 0)) {
             board_settings = change.settings;
@@ -240,6 +290,8 @@ bool Services_Init(Board_t *board)
     readings = xQueueCreate(1, sizeof(Sensors_t));
     touches = xQueueCreate(1, sizeof(Touch_t));
     restores = xQueueCreate(1, sizeof(RestoreRequest_t));
+    message_nvs_requests = xQueueCreate(1, sizeof(MessageNvs_t));
+    message_nvs_results = xQueueCreate(1, sizeof(MessageNvs_t));
     if (!buttons || !changes || !dates || !readings || !touches)
         return false;
 

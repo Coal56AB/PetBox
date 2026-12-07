@@ -1,0 +1,5 @@
+The portable streaming TCN and mel frontend are from
+https://huggingface.co/IOTEverythin/phoneme-wake-word (Apache-2.0).
+The Russian character model in model_int8.h was trained separately for PetBox.
+PetBox modifications keep allocations in PSRAM and free partially allocated
+model state after a failed allocation.

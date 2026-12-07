@@ -66,21 +66,32 @@ bool Messages_Validate(const Message_t *entry)
 }
 
 /* Полная история остается на карте. Вытесняется только прочитанная запись. */
+static bool ReclaimableAt(const Messages_t *messages, unsigned position)
+{
+    return messages->entries[position - 1].heard && position != messages->current && position != messages->last;
+}
+
 static unsigned Reclaimable(const Messages_t *messages)
 {
-    for (unsigned index = 0; index < messages->count; ++index) {
-        if (messages->entries[index].heard && index + 1 != messages->current && index + 1 != messages->last)
-            return index + 1;
+    for (unsigned position = 1; position <= messages->count; ++position) {
+        if (ReclaimableAt(messages, position))
+            return position;
     }
     return 0;
 }
 
 bool Messages_CanReceive(const Messages_t *messages)
 {
-    return messages->count < MESSAGES_CAPACITY || Reclaimable(messages);
+    unsigned occupied = messages->count;
+    for (unsigned position = 1; position <= messages->count && occupied >= MESSAGES_CAPACITY; ++position) {
+        if (ReclaimableAt(messages, position))
+            --occupied;
+    }
+    return occupied < MESSAGES_CAPACITY;
 }
 
-MessageReceive_t Messages_Receive(Messages_t *messages, const Message_t *entry)
+/* Резерв даёт открыть запись с карты при полном окне входящих. */
+static MessageReceive_t Receive(Messages_t *messages, const Message_t *entry, bool archive)
 {
     if (!entry || !Messages_ValidId(entry->id, false))
         return MESSAGE_INVALID;
@@ -88,23 +99,29 @@ MessageReceive_t Messages_Receive(Messages_t *messages, const Message_t *entry)
         return MESSAGE_DUPLICATE;
     if (!Messages_Validate(entry))
         return MESSAGE_INVALID;
-    if (messages->count == MESSAGES_CAPACITY) {
+    if (!archive && !Messages_CanReceive(messages))
+        return MESSAGE_FULL;
+    while (messages->count >= MESSAGES_CAPACITY) {
         unsigned discard = Reclaimable(messages);
-        if (!discard)
+        if (discard) {
+            Messages_Forget(messages, messages->entries[discard - 1].id);
+            continue;
+        }
+        if (!archive || messages->count == MESSAGES_CAPACITY + MESSAGE_ARCHIVE_RESERVE)
             return MESSAGE_FULL;
-        if (messages->current > discard)
-            --messages->current;
-        if (messages->last > discard)
-            --messages->last;
-        memmove(&messages->entries[discard - 1], &messages->entries[discard],
-            (messages->count - discard) * sizeof(*messages->entries));
-        --messages->count;
+        messages->archive_overflow = true;
+        break;
     }
 
     messages->entries[messages->count] = *entry;
     messages->entries[messages->count].heard = false;
     ++messages->count;
     return MESSAGE_ACCEPTED;
+}
+
+MessageReceive_t Messages_Receive(Messages_t *messages, const Message_t *entry)
+{
+    return Receive(messages, entry, false);
 }
 
 const Message_t *Messages_Next(const Messages_t *messages)
@@ -149,19 +166,39 @@ uint32_t Messages_Start(Messages_t *messages, const char *id)
     return messages->attempt;
 }
 
+uint32_t Messages_StartArchive(Messages_t *messages, const Message_t *entry)
+{
+    if (messages->current)
+        return 0;
+    MessageReceive_t result = Receive(messages, entry, true);
+    if (result != MESSAGE_ACCEPTED && result != MESSAGE_DUPLICATE)
+        return 0;
+    if (result == MESSAGE_ACCEPTED)
+        messages->entries[messages->count - 1].heard = entry->heard;
+    return Messages_Start(messages, entry->id);
+}
+
 bool Messages_Stop(Messages_t *messages, uint32_t attempt)
 {
     if (!messages->current || messages->attempt != attempt)
         return false;
+    unsigned position = messages->current;
     messages->current = 0;
+    // После отмены в резерве остаётся только предыдущая цель повтора.
+    if (messages->archive_overflow) {
+        messages->archive_overflow = false;
+        Messages_Forget(messages, messages->entries[position - 1].id);
+    }
     return true;
 }
 
 bool Messages_Finish(Messages_t *messages, uint32_t attempt)
 {
     unsigned position = messages->current;
-    if (!Messages_Stop(messages, attempt))
+    if (!position || messages->attempt != attempt)
         return false;
+    messages->current = 0;
+    messages->archive_overflow = false;
     messages->entries[position - 1].heard = true;
     messages->last = position;
     return true;

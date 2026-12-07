@@ -9,6 +9,15 @@ void SpeechSegment_Reset(SpeechSegment_t *segment, bool wake)
     };
 }
 
+void SpeechSegment_StartBuffered(SpeechSegment_t *segment, unsigned blocks)
+{
+    *segment = (SpeechSegment_t){
+        .state = SPEECH_ACTIVE,
+        .blocks = blocks,
+        .active_limit = SPEECH_ACTIVE_BLOCKS,
+    };
+}
+
 SpeechSegmentState_t SpeechSegment_Push(SpeechSegment_t *segment, bool above_gate)
 {
     if (segment->state == SPEECH_READY || segment->state == SPEECH_NO_SPEECH)

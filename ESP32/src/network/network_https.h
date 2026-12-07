@@ -42,7 +42,7 @@ typedef struct {
     char response_stream[6]; // Поддержка pcm16 либо пустая строка
     char response_reply[6]; // Подтверждение потока ответа pcm16 либо пустая строка
     bool response_pcm_type; // Content-Type соответствует сырым отсчётам PCM16
-    bool music_only; // POST запрашивает только точную команду управления плеером
+    bool music_only; // POST использует короткий ответ фонового режима плеера
 } NetworkHttpsVoiceHeaders_t;
 
 /* Токен диалога состоит из 32 строчных шестнадцатеричных цифр. */

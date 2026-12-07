@@ -18,6 +18,16 @@ typedef struct {
     uint32_t restore_failed; // Номер последнего неудачного восстановления настроек
 } Sensors_t;
 
+typedef enum { MESSAGE_NVS_READ, MESSAGE_NVS_CURSOR, MESSAGE_NVS_REVOKE, MESSAGE_NVS_CLEAR } MessageNvsAction_t;
+
+typedef struct {
+    MessageNvsAction_t action; // Операция с состоянием обмена
+    uint32_t tag;              // Идентификатор пары без секретов
+    uint64_t cursor;           // Последняя подтвержденная позиция на сервере
+    bool revoked;              // Сохранённый запрос отвязки для этой пары
+    bool stored;               // Чтение или запись прошли
+} MessageNvs_t;
+
 /* Восстанавливает сохраненные настройки до старта рабочих задач */
 bool Services_LoadSettings(Settings_t *settings);
 /* Сообщает о первом знакомстве в подарочной сборке после чтения NVS. */
@@ -34,6 +44,8 @@ uint32_t Services_Save(const Settings_t *settings);
 bool Services_RestoreAndRestart(const Settings_t *settings, uint32_t request);
 /* Передает календарь задаче шины */
 bool Services_SetClock(struct tm date);
+/* Сетевая задача передаёт операцию владельцу Flash со стеком во внутренней памяти. */
+bool Services_MessageNvs(MessageNvs_t *state);
 /* Выдает снимок измерений без обращения к I2C */
 void Services_Read(Sensors_t *sensors);
 /* Готовит последний отсчет сенсора для задачи графики */

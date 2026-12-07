@@ -36,6 +36,10 @@
 #include "lvgl.h"
 #include "src/draw/sw/lv_draw_sw_blend.h"
 #include "diagnostics/performance.h"
+#ifdef PETBOX_AUDIO_DIAG
+#include "display/display_port.h"
+#include "freertos/FreeRTOS.h"
+#endif
 
 LV_FONT_DECLARE(petbox_font);
 LV_FONT_DECLARE(lv_font_montserrat_48);
@@ -166,6 +170,7 @@ static Label_t clock_period_value;
 static const unsigned clock_period_seconds[] = {5, 10, 15, 20, 30, 45, 60, 120}; // Период по индексу поля, с
 static int64_t clock_slide_started_ms; // Вход на экран часов, мс
 static bool clock_weather_target; // Вид прогноза на экране и цель перехода
+static Page_t timer_return = CLOCK; // Экран под уведомлением таймера
 static Page_t speech_return = RECORDER; // Экран, с которого открыли запись
 static bool wake_speech; // Открытый голосовой разговор с главного экрана
 static int64_t wake_next_ms; // Момент повторного захвата или возврата, мс
@@ -484,6 +489,15 @@ static void TogglePersonalAudio(void)
     App_Audio(app, AUDIO_PERSONAL_TOGGLE);
 }
 
+/* После уведомления запись снова доступна на том же экране. */
+static void CloseTimer(void)
+{
+    if (app->finished)
+        App_TimerReset(app);
+    target = timer_return;
+    timer_return = CLOCK;
+}
+
 /* Навигация откладывается до выхода из обработчика LVGL */
 static void Click(lv_event_t *event)
 {
@@ -496,7 +510,10 @@ static void Click(lv_event_t *event)
     }
     if (action >= OPEN_TIMER && action <= OPEN_CHARACTER) {
         switch (action) {
-        case OPEN_TIMER: target = TIMER; break;
+        case OPEN_TIMER:
+            timer_return = CLOCK;
+            target = TIMER;
+            break;
         case OPEN_COUNTDOWN: timer_view = TIMER_COUNTDOWN; break;
         case OPEN_STOPWATCH: timer_view = TIMER_STOPWATCH; break;
         case OPEN_PET: target = SETTINGS_PET; break;
@@ -598,10 +615,8 @@ static void Click(lv_event_t *event)
     }
     int step = action == LESS ? -1 : 1;
     if (page == TIMER) {
-        if (app->finished && action == SECONDARY) {
-            App_TimerReset(app);
-            target = CLOCK;
-        }
+        if (app->finished && action == SECONDARY)
+            CloseTimer();
         else if (timer_view == TIMER_STOPWATCH) {
             if (action == ACTION)
                 Stopwatch_Toggle(&app->stopwatch, App_Now());
@@ -610,16 +625,12 @@ static void Click(lv_event_t *event)
         }
         else if (action == ACTION)
             App_TimerToggle(app);
-        else if (action == SECONDARY) {
-            bool finished = app->finished;
+        else if (action == SECONDARY)
             App_TimerReset(app);
-            if (finished)
-                target = CLOCK;
-        }
     }
     else if (page == PLAYER) {
         if (action == ACTION)
-            App_Audio(app, AUDIO_MUSIC_TOGGLE);
+            App_Audio(app, app->audio.mode == AUDIO_MUSIC ? AUDIO_MUSIC_PAUSE : AUDIO_MUSIC_PLAY);
         else if (action == NEXT || action == PREVIOUS) {
             PlayerSeekCancel();
             App_Audio(app, action == NEXT ? AUDIO_NEXT : AUDIO_PREVIOUS);
@@ -714,13 +725,23 @@ static lv_obj_t *Button(View_t *view, int x, int y, int width, const char *capti
 /* LVGL пропускает опрос при анимации. Снимок сенсора учитывает палец на стыке экранов */
 static void FaceTransitionBackgroundReset(void);
 
+/* Переход учитывает еще не отпущенный контакт. */
+static bool TouchDownAtTransition(void)
+{
+#ifdef PETBOX_AUDIO_DIAG
+    if (Display_ProbeTouchDown())
+        return true;
+#endif
+    int x, y;
+    return Services_Touch(&x, &y, NULL);
+}
+
 static void ScreenLoaded(lv_event_t *event)
 {
     if (lv_event_get_target(event) != PageScreen(page))
         return;
     FaceTransitionBackgroundReset();
-    int x, y;
-    Gesture_Reset(&touch, Services_Touch(&x, &y, NULL));
+    Gesture_Reset(&touch, TouchDownAtTransition());
     screen_loading = false;
 }
 
@@ -3200,10 +3221,14 @@ void Ui_Touch(bool down, int x, int y)
             target = CONNECTIONS;
         return;
     }
+    if (action == TOUCH_SWIPE_RIGHT && page == TIMER) {
+        CloseTimer();
+        return;
+    }
     if (action == TOUCH_SWIPE_RIGHT && (page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE ||
-        page == TIMER || page == CONNECTIONS || page == SETTINGS_PET || page == SETTINGS_SOUND ||
+        page == CONNECTIONS || page == SETTINGS_PET || page == SETTINGS_SOUND ||
         page == SETTINGS_DEVICE)) {
-        target = page == TIMER ? CLOCK : page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE ? CONNECTIONS : SETTINGS_HOME;
+        target = page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE ? CONNECTIONS : SETTINGS_HOME;
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && page == WEATHER_PAGE) {
@@ -3765,6 +3790,75 @@ static void Refresh(Page_t id, int64_t now)
     }
 }
 
+#ifdef PETBOX_AUDIO_DIAG
+static portMUX_TYPE probe_ui_lock = portMUX_INITIALIZER_UNLOCKED;
+static UiProbeStatus_t probe_ui;
+
+void Ui_ProbeStatus(UiProbeStatus_t *snapshot)
+{
+    portENTER_CRITICAL(&probe_ui_lock);
+    *snapshot = probe_ui;
+    portEXIT_CRITICAL(&probe_ui_lock);
+}
+
+/* Задача графики читает состояние экрана и собственный пул памяти. */
+static void PublishProbeUi(int64_t now)
+{
+    static int64_t next_sample_ms;
+    static int64_t next_memory_ms;
+    static lv_mem_monitor_t memory; // Последний снимок пула LVGL
+    static const char *const names[PAGE_COUNT] = {
+        [FACE] = "face", [CLOCK] = "clock", [TIMER] = "timer", [RECORDER] = "recorder",
+        [PLAYER] = "player", [SETTINGS] = "advanced", [CONNECTIONS] = "connections",
+        [DIAGNOSTICS] = "diagnostics", [EDITOR] = "date_editor", [ALARMS] = "alarms",
+        [PALETTE] = "palette", [SOUND_LOCATOR] = "sound_locator", [PACE_METER] = "pace_meter",
+        [NETWORK_PAGE] = "network", [NETWORK_SETUP_PAGE] = "network_setup", [ARCHIVE_PAGE] = "archive",
+        [TRACKS_PAGE] = "tracks", [SPEECH_PAGE] = "speech", [PET_NAME_PAGE] = "pet_name",
+        [NIGHT_PAGE] = "night", [BACKUP_PAGE] = "backup", [UTILITY_PREFS] = "utility_preferences",
+        [PERSONAL_PAGE] = "personal", [MESSAGE_HISTORY] = "messages", [WEATHER_PAGE] = "weather",
+        [WELCOME_PAGE] = "welcome", [SETTINGS_HOME] = "settings", [SETTINGS_PET] = "pet_settings",
+        [SETTINGS_SOUND] = "sound_settings", [SETTINGS_DEVICE] = "device_settings",
+        [PLAYER_SOUND] = "player_settings", [CLOCK_PREFS_PAGE] = "clock_settings",
+        [CLOCK_MODE_PAGE] = "clock_mode", [CLOCK_INTERVAL_PAGE] = "clock_interval",
+        [MUSIC_LOGIN_PAGE] = "music_login", [REMOTE_ACCESS_PAGE] = "remote_access",
+    };
+    if (now < next_sample_ms)
+        return;
+    next_sample_ms = now + 100;
+    if (now >= next_memory_ms) {
+        lv_mem_monitor(&memory);
+        next_memory_ms = now + 1000;
+    }
+    UiProbeStatus_t snapshot = {
+        .page = !screen_loading && target == page ? names[page] : "transition",
+        .carousel = names[last_carousel_page],
+        .sampled_ms = now,
+        .lvgl_free = memory.free_size,
+        .lvgl_largest = memory.free_biggest_size,
+        .audio = app->audio.mode,
+        .speech = App_SpeechStatus(app),
+        .pair = MessageService_PairState(),
+        .message_status = app->audio.message_status,
+        .message_attempt = app->audio.message_attempt,
+        .message_count = app->messages.count,
+        .message_current = app->messages.current,
+        .history_play_clicks = MessageHistory_PlayClicks(),
+        .history_voice = page == MESSAGE_HISTORY && MessageHistory_VoiceId() != NULL,
+        .source = app->audio.music_origin,
+        .recordings = app->audio.archive_count,
+        .timer = app->finished ? 2 : app->running,
+        .stopwatch = app->stopwatch.running,
+        .ringing = app->alarms.ringing != 0,
+        .sleep = sleep_clock_visible,
+        .card = app->audio.card,
+    };
+    memcpy(snapshot.name, app->settings.pet_name, sizeof(snapshot.name));
+    portENTER_CRITICAL(&probe_ui_lock);
+    probe_ui = snapshot;
+    portEXIT_CRITICAL(&probe_ui_lock);
+}
+#endif
+
 /* Лицо, приборы и диагностика получают снимки с разными периодами */
 void Ui_Update(void)
 {
@@ -3787,8 +3881,10 @@ void Ui_Update(void)
     static bool was_finished;
     static bool was_ringing;
     static bool was_music; // Предыдущий снимок воспроизведения
-    if (app->finished && !was_finished && !app->alarms.ringing)
+    if (app->finished && !was_finished && !app->alarms.ringing) {
+        timer_return = target == RECORDER && app->audio.mode == AUDIO_RECORD ? RECORDER : CLOCK;
         target = TIMER;
+    }
     was_finished = app->finished;
     bool ringing = app->alarms.ringing != 0;
     bool music = app->audio.mode == AUDIO_MUSIC;
@@ -3810,13 +3906,19 @@ void Ui_Update(void)
     if (ringing != was_ringing) {
         if (ringing)
             target = FACE;
-        int x, y;
-        Gesture_Reset(&touch, Services_Touch(&x, &y, NULL));
+        Gesture_Reset(&touch, TouchDownAtTransition());
         AlarmScreen_Notice();
         was_ringing = ringing;
     }
     bool button_dialogue = app->music_dialogue_requested;
     app->music_dialogue_requested = false;
+    if (Audio_TakeReplyBarge() && page == SPEECH_PAGE && target == SPEECH_PAGE &&
+        !app->message_composing && !ringing && !app->finished) {
+        App_ContinueAfterBarge(app);
+        wake_speech = true;
+        wake_next_ms = 0;
+        wake_reconnect_until_ms = 0;
+    }
     bool wake = Audio_TakeWake() && page == target && !screen_loading && !welcome_active && page != SPEECH_PAGE;
     if ((wake || button_dialogue) && !ringing && !app->finished &&
             App_BeginWakeSpeech(app, true, button_dialogue, wake && music)) {
@@ -4080,6 +4182,9 @@ void Ui_Update(void)
             ClockFace_ShowSleep(false, NULL, false);
         next_frame = 0;
     }
+#ifdef PETBOX_AUDIO_DIAG
+    PublishProbeUi(now);
+#endif
     if (sleep_clock_visible) {
         if (now >= next_frame) {
             ClockFace_ShowSleep(true, &app->sensors.date, app->sensors.clock_valid);

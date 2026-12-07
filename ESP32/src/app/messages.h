@@ -8,7 +8,8 @@
 enum {
     MESSAGE_ID_BYTES = 37, // Емкость идентификатора с завершающим нулем, байты
     MESSAGE_TEXT_BYTES = 97, // Емкость короткого текста с завершающим нулем, байты
-    MESSAGES_CAPACITY = 8 // Емкость временного списка, сообщения
+    MESSAGES_CAPACITY = 8, // Емкость временного списка, сообщения
+    MESSAGE_ARCHIVE_RESERVE = 2 // Места для выбранной записи архива и предыдущей цели повтора
 };
 
 typedef enum {
@@ -32,11 +33,12 @@ typedef struct {
 } Message_t;
 
 typedef struct {
-    Message_t entries[MESSAGES_CAPACITY]; // Метаданные по порядку приема
+    Message_t entries[MESSAGES_CAPACITY + MESSAGE_ARCHIVE_RESERVE]; // Метаданные по порядку приема
     unsigned count;                      // Число принятых сообщений
     unsigned current;                    // Позиция воспроизводимого сообщения плюс 1, либо 0
     unsigned last;                       // Позиция последнего полностью прослушанного плюс 1, либо 0
     uint32_t attempt;                    // Номер последнего запуска проигрывателя, 0 до первого запуска
+    bool archive_overflow;                // Текущая запись заняла резерв, пока прослушивание не завершилось
 } Messages_t;
 
 /* Проверяет границы и алфавит идентификатора. */
@@ -59,6 +61,8 @@ const Message_t *Messages_Last(const Messages_t *messages);
 unsigned Messages_Unheard(const Messages_t *messages);
 /* Открывает указанное сообщение и возвращает номер попытки либо 0. */
 uint32_t Messages_Start(Messages_t *messages, const char *id);
+/* Открывает запись с карты, даже когда окно входящих заполнено. */
+uint32_t Messages_StartArchive(Messages_t *messages, const Message_t *entry);
 /* Останавливает подтвержденную попытку с сохранением прежнего статуса. */
 bool Messages_Stop(Messages_t *messages, uint32_t attempt);
 /* Отмечает прослушивание после подтверждения конца той же попытки. */

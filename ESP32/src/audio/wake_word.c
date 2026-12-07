@@ -1,4 +1,5 @@
 #include "audio/wake_word.h"
+#include "audio/name_model/name_wake.h"
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -14,12 +15,18 @@
 
 enum {
     WAKE_FRAME_SAMPLES = 512,    /* Отсчётов PCM в блоке WakeNet10 */
-    WAKE_QUEUE_FRAMES = 4,      /* Блоков в очереди без ожидания */
+    WAKE_QUEUE_FRAMES = 4,      /* Блоков WakeNet в очереди без ожидания */
+    NAME_QUEUE_FRAMES = 16,     // Блоков с учётом обработки предыстории имени
+    WAKE_PRIORITY = 2,
+    NAME_PRIORITY = 4,
     WAKE_STACK_BYTES = 12288,   /* Стек задачи в PSRAM, байт */
 };
 
 typedef struct {
     unsigned generation;                 /* Номер непрерывного потока PCM */
+    unsigned personal;                   // Редакция имени, ноль для штатной модели
+    bool music;                          // Кадр прошёл музыкальное эхоподавление
+    int near_blocks;                     // Признаки внешней речи в порции PCM, -1 без аналоговой опоры
     int16_t samples[WAKE_FRAME_SAMPLES]; /* Отсчёты по порядку поступления */
 } WakeFrame;
 
@@ -33,23 +40,53 @@ static atomic_uint generation = 1;
 static atomic_uint detected;
 static atomic_bool ready;
 static atomic_uint threshold_percent; // Запрошенный порог WakeNet, сотые доли
+static portMUX_TYPE name_guard = portMUX_INITIALIZER_UNLOCKED;
+static char configured_name[NAME_WAKE_TEXT_BYTES] = "esp"; // Имя из снимка настроек, UTF-8
+static atomic_uint name_revision; // Ноль для штатного имени
+static unsigned name_serial;      // Монотонная редакция под name_guard
+static unsigned selected_name;    // Редакция имени, выбранная аудиозадачей
+static bool selected_music;       // Акустический тракт выбранного имени
+
+void WakeWord_SetName(const char *value)
+{
+    portENTER_CRITICAL(&name_guard);
+    if (strcmp(configured_name, value)) {
+        strlcpy(configured_name, value, sizeof(configured_name));
+        if (++name_serial == 0)
+            ++name_serial;
+        atomic_store_explicit(&name_revision, NameWake_Default(configured_name) ? 0 : name_serial, memory_order_release);
+    }
+    portEXIT_CRITICAL(&name_guard);
+}
+
+void WakeWord_SelectPersonal(bool enabled, bool music)
+{
+    unsigned revision = enabled ? atomic_load_explicit(&name_revision, memory_order_acquire) : 0;
+    if (selected_name != revision || (revision && selected_music != music)) {
+        selected_name = revision;
+        selected_music = music;
+        WakeWord_Reset();
+    }
+}
 
 void WakeWord_SetThreshold(unsigned percent)
 {
     unsigned previous = atomic_load_explicit(&threshold_percent, memory_order_relaxed);
     if (previous != percent) {
         atomic_store_explicit(&threshold_percent, percent, memory_order_relaxed);
-        WakeWord_Reset();
+        // Порог WakeNet не прерывает предысторию имени. Смена модели сбрасывает поток отдельно.
+        if (!selected_name)
+            WakeWord_Reset();
     }
 }
 
 #ifdef PETBOX_AUDIO_DIAG
-static unsigned reset_count, overflow_count; // Накопленные счётчики аудиозадачи
+static atomic_uint reset_count, overflow_count; // Накопленные счётчики аудиозадачи
 
 void WakeWord_DiagCounters(unsigned *resets, unsigned *overflows)
 {
-    *resets = reset_count;
-    *overflows = overflow_count;
+    *resets = atomic_load_explicit(&reset_count, memory_order_relaxed);
+    *overflows = atomic_load_explicit(&overflow_count, memory_order_relaxed);
 }
 #endif
 
@@ -73,10 +110,17 @@ static void WakeWord_Task(void *context)
     atomic_store(&ready, true);
     unsigned active = 0;
     unsigned threshold = 0; // Действующий порог, сотые доли
+    unsigned applied_name = 0; // Имя, обработанное владельцем модели
+    bool name_ready = false;
+    bool personal_priority = false;
     WakeFrame frame;
     while (true) {
         if (xQueueReceive(frames, &frame, portMAX_DELAY) != pdTRUE || frame.generation != atomic_load(&generation))
             continue;
+        if (!!frame.personal != personal_priority) {
+            personal_priority = frame.personal != 0;
+            vTaskPrioritySet(NULL, personal_priority ? NAME_PRIORITY : WAKE_PRIORITY);
+        }
         if (active != frame.generation) {
             if (active && iface->clean)
                 iface->clean(model);
@@ -94,8 +138,30 @@ static void WakeWord_Task(void *context)
                 threshold = requested;
             }
             active = frame.generation;
+            if (frame.personal)
+                NameWake_Reset();
         }
-        if (iface->detect(model, frame.samples) == WAKENET_DETECTED)
+        bool wake;
+        if (frame.personal) {
+            if (frame.personal != applied_name) {
+                char value[NAME_WAKE_TEXT_BYTES]; // Снимок имени относится к редакции кадра
+                portENTER_CRITICAL(&name_guard);
+                bool current = frame.personal == atomic_load_explicit(&name_revision, memory_order_relaxed);
+                memcpy(value, configured_name, sizeof(value));
+                portEXIT_CRITICAL(&name_guard);
+                if (!current)
+                    continue;
+                applied_name = frame.personal;
+                name_ready = NameWake_Set(value);
+                if (!name_ready)
+                    ESP_LOGW("wake", "Personal wake model unavailable");
+                else
+                    NameWake_Reset();
+            }
+            wake = name_ready && NameWake_Feed(frame.samples, WAKE_FRAME_SAMPLES, frame.music, frame.near_blocks);
+        } else
+            wake = iface->detect(model, frame.samples) == WAKENET_DETECTED;
+        if (wake)
             atomic_store(&detected, active);
     }
 }
@@ -109,13 +175,13 @@ bool WakeWord_Init(void)
     pending = heap_caps_malloc(sizeof(*pending), caps);
     if (!pending)
         return false;
-    frames = xQueueCreateWithCaps(WAKE_QUEUE_FRAMES, sizeof(WakeFrame), caps);
+    frames = xQueueCreateWithCaps(NAME_QUEUE_FRAMES, sizeof(WakeFrame), caps);
     if (!frames) {
         heap_caps_free(pending);
         pending = NULL;
         return false;
     }
-    if (xTaskCreateWithCaps(WakeWord_Task, "wake", WAKE_STACK_BYTES, NULL, 2, NULL,
+    if (xTaskCreateWithCaps(WakeWord_Task, "wake", WAKE_STACK_BYTES, NULL, WAKE_PRIORITY, NULL,
                             caps) != pdPASS) {
         vQueueDeleteWithCaps(frames);
         frames = NULL;
@@ -138,7 +204,7 @@ void WakeWord_Reset(void)
     written = 0;
 }
 
-bool WakeWord_Feed(const int16_t *samples, size_t count)
+static bool Feed(const int16_t *samples, size_t count, int near_voice)
 {
     if (!atomic_load(&ready))
         return false;
@@ -149,6 +215,12 @@ bool WakeWord_Feed(const int16_t *samples, size_t count)
     }
 
     while (count) {
+        if (!written)
+            pending->near_blocks = near_voice < 0 ? -1 : 0;
+        if (near_voice > 0) {
+            ++pending->near_blocks;
+            near_voice = 0;
+        }
         size_t available = WAKE_FRAME_SAMPLES - written;
         size_t copied = count < available ? count : available;
         memcpy(pending->samples + written, samples, copied * sizeof(*samples));
@@ -157,7 +229,11 @@ bool WakeWord_Feed(const int16_t *samples, size_t count)
         count -= copied;
         if (written == WAKE_FRAME_SAMPLES) {
             pending->generation = current;
-            if (xQueueSend(frames, pending, 0) != pdTRUE) {
+            pending->personal = selected_name;
+            pending->music = selected_music;
+            bool queued = (selected_name || uxQueueMessagesWaiting(frames) < WAKE_QUEUE_FRAMES) &&
+                xQueueSend(frames, pending, 0) == pdTRUE;
+            if (!queued) {
 #ifdef PETBOX_AUDIO_DIAG
                 ++overflow_count;
 #endif
@@ -168,4 +244,14 @@ bool WakeWord_Feed(const int16_t *samples, size_t count)
         }
     }
     return false;
+}
+
+bool WakeWord_Feed(const int16_t *samples, size_t count)
+{
+    return Feed(samples, count, -1);
+}
+
+bool WakeWord_FeedAnalog(const int16_t *samples, size_t count, bool near_voice)
+{
+    return Feed(samples, count, near_voice);
 }

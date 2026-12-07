@@ -71,6 +71,17 @@ static void LongPause(void)
     assert(SpeechSegment_Push(&speech, false) == SPEECH_READY);
 }
 
+/* Уже подтверждённая короткая фраза сохраняется даже без новых громких блоков. */
+static void BufferedSpeech(void)
+{
+    SpeechSegment_t speech;
+    SpeechSegment_StartBuffered(&speech, 29);
+    for (unsigned block = 1; block < SPEECH_SILENCE_BLOCKS; ++block)
+        assert(SpeechSegment_Push(&speech, false) == SPEECH_ACTIVE);
+    assert(SpeechSegment_Push(&speech, false) == SPEECH_READY);
+    assert(speech.begin == 0 && speech.end == 29 + SPEECH_TAIL_BLOCKS);
+}
+
 int main(void)
 {
     WakeWithGaps();
@@ -78,5 +89,6 @@ int main(void)
     ManualWithoutSpeech();
     LongSpeech();
     LongPause();
+    BufferedSpeech();
     puts("speech segment: OK");
 }
