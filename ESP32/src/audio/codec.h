@@ -56,7 +56,8 @@ bool Codec_Write(Codec_t *codec, const int32_t *stereo);
 /* Аудиозадача включает привязку только на своем ядре DMA. */
 bool Codec_EchoEnable(Codec_t *codec, bool enabled);
 /* Музыка использует меньший входной коэффициент до выключения привязки. */
-bool Codec_EchoEnableMusic(Codec_t *codec);
+enum { MIC_GAIN_MUSIC_DB = 12 }; // Штатное усиление микрофонов во время музыки, дБ
+bool Codec_EchoEnableMusic(Codec_t *codec, unsigned gain_db);
 /* Обычное чтение с необязательной меткой, отсутствие метки сохраняет вход. */
 bool Codec_ReadTimed(Codec_t *codec, int16_t *slots, CodecRxStamp_t *stamp);
 /* Опора из завершенных TX DMA с запасом одного блока для причинного фильтра. */

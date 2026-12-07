@@ -94,11 +94,11 @@ void app_main(void)
         return;
     }
     startup_ok = board_ready && settings_ready && audio_started;
+    AudioProbe_Init();
     if (xTaskCreatePinnedToCore(UiTask, "ui", 8192, NULL, 4, NULL, 1) != pdPASS)
         ESP_LOGE("ui", "UI task unavailable");
     if (!Network_Init())
         ESP_LOGW("net", "Wi-Fi task unavailable");
     if (!Weather_Init())
         ESP_LOGW("net", "Weather task unavailable");
-    AudioProbe_Init();
 }

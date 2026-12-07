@@ -136,17 +136,33 @@ static const int16_t *replay_samples; // Текущий источник вос�
 static int16_t *speech_pcm; // Блоки ручной сессии, моно PCM16 в PSRAM
 static SpeechSegment_t speech;
 static bool speech_from_wake; // После слова активации применяется более мягкий порог
+enum { WAKE_QUIET_THRESHOLD = 48 }; // Порог WakeNet при выключенном динамике, сотые доли
 static uint32_t wake_stream_candidate; // Номер текущего вопроса после пробуждения
 static uint32_t streaming_speech; // Аудиозадача ещё передаёт отсчёты этого вопроса
 #ifdef MUSIC_VOICE_ENABLED
 enum { MUSIC_VOICE_BLOCKS = 400, MUSIC_VOICE_TAIL_BLOCKS = 55 }; // Захват команды и хвост тишины, блоки по 10 мс
 static bool music_listener; // Состояние опорного канала во время музыки
+static SpeechInterruptProfile_t music_profile; // Текущий режим микрофонов и эхоподавления
+static bool music_wake_listening; // Непрерывная подача разрешена в текущем такте
 enum { MUSIC_VOICE_MIC_DELAY = 64 }; // Отсчёты микрофона между DMA и входом AEC, 4 мс
-static int16_t music_voice_history[MUSIC_VOICE_MIC_DELAY];
+enum { MUSIC_WAKE_VOLUME_MAX = 25, MUSIC_WAKE_GAIN_DB = 21 }; // Громкость плеера в процентах и усиление микрофонов в дБ
+enum { MUSIC_WAKE_12_VOLUME_MAX = 50 }; // Верхняя громкость цифрового усиления WakeNet, %
+enum { MUSIC_ANALOG_VOLUME = 100, MUSIC_ANALOG_GAIN_DB = 18 }; // Громкость профиля, % и усиление микрофонов, дБ
+enum { MUSIC_ANALOG_REF_SLOT = 0, MUSIC_ANALOG_REF_GAIN = 16 }; // Слот отвода MIC3 и масштаб к PCM цифровой опоры
+#ifdef PETBOX_AUDIO_DIAG
+enum { MUSIC_VOICE_HISTORY = PROBE_MIC_DELAY_MAX }; // Предельная задержка стенда, отсчёты
+#else
+enum { MUSIC_VOICE_HISTORY = MUSIC_VOICE_MIC_DELAY }; // Задержка рабочего входа, отсчёты
+#endif
+static int16_t music_voice_history[MUSIC_VOICE_HISTORY]; // История первого микрофона, PCM16
+static int16_t music_voice_second_history[MUSIC_VOICE_HISTORY]; // История второго микрофона, PCM16
 static bool music_aligned; // Непрерывная опора проходит в фильтр
 static int16_t *music_phrase; // Выделенная очищенная реплика
 static unsigned music_phrase_blocks, music_phrase_tail; // Позиция записи и тихий хвост, блоки
 static unsigned music_wake_blocks; // Число очищенных блоков, переданных WakeNet
+#ifdef PETBOX_AUDIO_DIAG
+static unsigned music_phrase_sequence[MUSIC_VOICE_BLOCKS]; // Номер исходного блока для каждого блока фразы
+#endif
 static uint32_t music_voice_serial = UINT32_C(0x40000000); // Номера фоновых запросов
 #endif
 static float speech_background; // Оценка фона вопроса, единицы PCM16
@@ -212,7 +228,73 @@ static ProbeMode_t probe_mode;
 static int16_t *probe_raw;
 static unsigned probe_seconds;
 static ProbeReport_t probe_report;
-enum { PROBE_IDLE, PROBE_PENDING, PROBE_DONE };
+static ProbeSpeechConfig_t probe_speech_config; // Параметры текущего прогона
+static portMUX_TYPE probe_lock = portMUX_INITIALIZER_UNLOCKED;
+static unsigned probe_sequence; // Последний серийный номер исходного PCM блока
+static unsigned probe_first, probe_blocks; // Первый номер и число записанных блоков прогона
+static unsigned probe_wake_next; // Следующий очищенный блок для непрерывного WakeNet
+static unsigned probe_drain_blocks; // Блоки штатного тракта после заполнения WAV
+static unsigned probe_volume; // Громкость до прогона, проценты
+static uint32_t probe_idle_us[2]; // Время задачи IDLE каждого ядра перед прогоном, мкс
+static MusicOrigin_t probe_origin; // Источник плеера до прогона
+static int64_t probe_start_us; // Начало прогона, мкс
+static atomic_bool probe_speech; // Акустическая проба удерживает срабатывания на стенде
+static bool probe_reply_playing; // Аудиозадача выводит стендовый ответ
+static unsigned probe_reply_cut; // Номер блока остановки для записи продолжения реплики
+static unsigned probe_reply_check_at; // Блок начала проверочной паузы ответа
+static unsigned probe_reply_check_votes; // Блоки внешней речи в проверочной паузе
+static unsigned probe_reply_retry_after; // Первый допустимый блок следующей проверки
+static unsigned probe_reply_first_clean; // Первый блок очищенной предыстории кандидата
+enum {
+    PROBE_REPLY_ECHO_TAIL = 4, // Блоки по 10 мс до затихания динамика
+    PROBE_REPLY_CONFIRM_BLOCKS = 10, // Предельная длина проверочной паузы, блоки по 10 мс
+    PROBE_REPLY_CONFIRM_MEAN = 16, // Нижний порог среднего модуля, PCM16
+    PROBE_REPLY_CONFIRM_EDGE = 5, // Нижний порог средней разности, PCM16
+    PROBE_REPLY_CONFIRM_VOTES = 3, // Число блоков внешней речи
+    PROBE_REPLY_RETRY_BLOCKS = 20, // Минимальная пауза между проверками, блоки по 10 мс
+};
+enum { PROBE_IDLE, PROBE_PENDING, PROBE_DONE, PROBE_RUNNING };
+enum { PROBE_MIC1, PROBE_MIC2, PROBE_REF, PROBE_CLEAN, PROBE_WAKE_PCM, PROBE_REQUEST_PCM, PROBE_FLAGS };
+enum { PROBE_CLEAN_VALID = 0x1000, PROBE_REF_VALID = 0x2000, PROBE_WAKE_VALID = 0x4000, PROBE_REQUEST_VALID = 0x8000 };
+
+static void ProbeWakeDetected(void)
+{
+    unsigned elapsed_ms = (esp_timer_get_time() - probe_start_us) / 1000;
+    if (!probe_report.wake++)
+        probe_report.wake_ms = elapsed_ms;
+    ESP_LOGI("wake", "Probe wake_ms=%u", elapsed_ms);
+}
+
+/* В режиме счётчиков буфер хранит только блоки в окне задержки DSP. */
+static int16_t *ProbeSpeechBlock(unsigned block)
+{
+    unsigned slot = probe_speech_config.counts_only ? block % PROBE_RING_BLOCKS : block;
+    return probe_raw + slot * BLOCK * PROBE_SPEECH_CHANNELS;
+}
+
+/* Аудиозадача и DSP записывают дорожки по номеру исходного 10-мс блока. */
+static void ProbeTrack(unsigned sequence, unsigned channel, const int16_t *samples, unsigned flags)
+{
+    if (!sequence || !atomic_load_explicit(&probe_speech, memory_order_relaxed))
+        return;
+    portENTER_CRITICAL(&probe_lock);
+    unsigned block = sequence - probe_first;
+    if (probe_first && block < probe_blocks &&
+        (!probe_speech_config.counts_only || probe_blocks - block <= PROBE_RING_BLOCKS)) {
+        int16_t *target = ProbeSpeechBlock(block);
+        if (samples) {
+            for (unsigned index = 0; index < BLOCK; ++index)
+                target[index * PROBE_SPEECH_CHANNELS + channel] = samples[index];
+        }
+        target[PROBE_FLAGS] |= flags;
+    }
+    portEXIT_CRITICAL(&probe_lock);
+}
+
+void AudioProbe_DspBlock(unsigned sequence, const int16_t *clean, unsigned flags)
+{
+    ProbeTrack(sequence, PROBE_CLEAN, clean, flags | PROBE_CLEAN_VALID);
+}
 #endif
 static Sound_t sound;
 static PetVoice_t voice;
@@ -357,6 +439,10 @@ static void ReleaseMusicSource(MusicSource_t *source)
 /* Закрывает поток и публикует только целый файл с верным заголовком */
 static void Stop(void)
 {
+#ifdef PETBOX_AUDIO_DIAG
+    probe_reply_playing = false;
+    probe_reply_check_at = 0;
+#endif
     // Один блок ещё может находиться в очереди вывода.
     if (speech_reply_pcm && !state.error && position < total)
         SpeechGateway_ReplyInterrupted(position > BLOCK ? position - BLOCK : 0);
@@ -1188,6 +1274,7 @@ static void CancelMusicVoice(void)
         SpeechInterrupt_Reset();
         WakeWord_Reset();
         music_listener = music_aligned = false;
+        music_wake_listening = false;
     }
 }
 #endif
@@ -2141,34 +2228,219 @@ static void CaptureSpeech(AcousticBlock_t block)
 
 
 #ifdef MUSIC_VOICE_ENABLED
+#ifdef PETBOX_AUDIO_DIAG
+/* У выравнивания AEC и направленной проверки одна задержка микрофонов. */
+static unsigned ProbeMicDelay(void)
+{
+    if (probe_speech_config.dsp == SPEECH_INTERRUPT_DIAG_PRODUCT_WAKE)
+        return MUSIC_VOICE_MIC_DELAY;
+    if (probe_speech_config.mic_delay >= 0)
+        return (unsigned)probe_speech_config.mic_delay;
+    // Аналоговый отвод оцифрован вместе с микрофонами и приходит раньше акустического эха.
+    return probe_speech_config.analog_reference ? 0 : MUSIC_VOICE_MIC_DELAY;
+}
+
+/* Таймаут или разрыв опоры возвращает вывод с прежней позиции. */
+static void ProbeResumeReply(unsigned sequence)
+{
+    ESP_LOGI("interrupt", "Probe resume_ms=%u", (unsigned)((Now() - probe_start_us) / 1000));
+    probe_reply_check_at = 0;
+    probe_reply_first_clean = 0;
+    probe_reply_retry_after = sequence + PROBE_REPLY_RETRY_BLOCKS;
+}
+
+/* Во время паузы тишина отделяет внешний голос от остатка собственного ответа. */
+static bool ProbeConfirmReply(unsigned sequence, bool candidate, const int16_t *reference)
+{
+    if (probe_reply_check_at) {
+        unsigned age = sequence - probe_reply_check_at;
+        if (age >= PROBE_REPLY_ECHO_TAIL && Acoustics_Measure(reference, BLOCK).peak == 0) {
+            for (unsigned index = 0; index < BLOCK; ++index)
+                mono[index] = ((int)input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] +
+                    input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT]) / 2;
+            AcousticBlock_t block = Acoustics_Measure(mono, BLOCK);
+            if (block.mean >= PROBE_REPLY_CONFIRM_MEAN && block.edge >= PROBE_REPLY_CONFIRM_EDGE)
+                ++probe_reply_check_votes;
+            if (probe_reply_check_votes >= PROBE_REPLY_CONFIRM_VOTES)
+                return true;
+        }
+        if (age >= PROBE_REPLY_CONFIRM_BLOCKS) {
+            ProbeResumeReply(sequence);
+            SpeechInterrupt_Rearm();
+        }
+    } else if (candidate) {
+        if (sequence >= probe_reply_retry_after) {
+            probe_reply_check_at = sequence;
+            probe_reply_check_votes = 0;
+            probe_reply_first_clean = 0;
+            ESP_LOGI("interrupt", "Probe verify_ms=%u", (unsigned)((Now() - probe_start_us) / 1000));
+        } else {
+            SpeechInterrupt_Rearm();
+        }
+    }
+    return false;
+}
+
+/* Предыстория берётся из очищенной дорожки, пока очередь DSP свободно продвигается. */
+static void ProbeKeepConfirmedReply(unsigned sequence)
+{
+    unsigned quiet_start = probe_reply_check_at + PROBE_REPLY_ECHO_TAIL;
+    unsigned first = probe_reply_first_clean ? probe_reply_first_clean : quiet_start;
+    for (unsigned number = first; number <= sequence; ++number) {
+        if (number < probe_first)
+            continue;
+        const int16_t *samples = ProbeSpeechBlock(number - probe_first);
+        if (number >= quiet_start) {
+            for (unsigned index = 0; index < BLOCK; ++index) {
+                const int16_t *frame = samples + index * PROBE_SPEECH_CHANNELS;
+                mono[index] = ((int)frame[PROBE_MIC1] + frame[PROBE_MIC2]) / 2;
+            }
+        } else {
+            portENTER_CRITICAL(&probe_lock);
+            bool clean = samples[PROBE_FLAGS] & PROBE_CLEAN_VALID;
+            if (clean) {
+                for (unsigned index = 0; index < BLOCK; ++index)
+                    mono[index] = samples[index * PROBE_SPEECH_CHANNELS + PROBE_CLEAN];
+            }
+            portEXIT_CRITICAL(&probe_lock);
+            if (!clean)
+                continue;
+        }
+        ProbeTrack(number, PROBE_REQUEST_PCM, mono, PROBE_REQUEST_VALID);
+    }
+}
+#endif
+
+/* Запас по задержке удерживает опорный сигнал перед эхом микрофона. */
+static void DelayMusicMicrophone(int16_t *microphone, int16_t *history, unsigned delay, unsigned slot)
+{
+    for (unsigned index = 0; index < delay; ++index)
+        microphone[index] = music_aligned ? history[index] : 0;
+    for (unsigned index = delay; index < BLOCK; ++index)
+        microphone[index] = input[(index - delay) * MIC_FRAME_WORDS + slot];
+    for (unsigned index = 0; index < delay; ++index)
+        history[index] = input[(BLOCK - delay + index) * MIC_FRAME_WORDS + slot];
+}
+
+/* Настройка микрофонов зависит от громкости собственного динамика. */
+static SpeechInterruptProfile_t MusicSpeechProfile(void)
+{
+    if (state.mode != AUDIO_MUSIC || !volume)
+        return SPEECH_INTERRUPT_PROFILE_SINGLE;
+#ifdef PETBOX_AUDIO_DIAG
+    if (atomic_load_explicit(&probe_speech, memory_order_relaxed) &&
+        (probe_mode != PROBE_MUSIC || probe_speech_config.dsp != SPEECH_INTERRUPT_DIAG_PRODUCT_WAKE))
+        return SPEECH_INTERRUPT_PROFILE_SINGLE;
+#endif
+    if (volume == MUSIC_ANALOG_VOLUME)
+        return SPEECH_INTERRUPT_PROFILE_ANALOG;
+    if (volume <= MUSIC_WAKE_VOLUME_MAX)
+        return SPEECH_INTERRUPT_PROFILE_WAKE;
+    return volume <= MUSIC_WAKE_12_VOLUME_MAX ? SPEECH_INTERRUPT_PROFILE_WAKE_12 : SPEECH_INTERRUPT_PROFILE_SINGLE;
+}
+
+/* Необработанный пропуск сбрасывает накопленный вход модели. */
+static bool MusicWakeClean(bool listen)
+{
+    if (music_wake_listening && !listen)
+        WakeWord_Reset();
+    music_wake_listening = listen;
+    bool wake = listen && WakeWord_Feed(NULL, 0);
+    for (unsigned count = 0; !wake && count < 4; ++count) {
+        bool gap;
+        unsigned sequence;
+        if (!SpeechInterrupt_ReadClean(mono, &gap, &sequence))
+            break;
+        // Озвучка интерфейса не оставляет отложенных блоков для следующего окна модели.
+        if (!listen)
+            continue;
+        if (gap)
+            WakeWord_Reset();
+        wake = WakeWord_Feed(mono, BLOCK);
+#ifdef PETBOX_AUDIO_DIAG
+        if (!wake)
+            ProbeTrack(sequence, PROBE_WAKE_PCM, mono, PROBE_WAKE_VALID);
+#endif
+    }
+    return wake;
+}
+
 /* Только сегмент голоса с очищенного входа попадает в командный запрос. */
-static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_ready)
+static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_ready,
+    SpeechInterruptProfile_t profile, unsigned sequence)
 {
     if (!enabled) {
+#ifdef PETBOX_AUDIO_DIAG
+        if (probe_reply_check_at)
+            ProbeResumeReply(sequence);
+#endif
         if (music_listener)
             CancelMusicVoice();
         return;
     }
-    if (!music_listener) {
-        if (!SpeechInterrupt_Init() || !Codec_EchoEnableMusic(&codec))
+    bool continuous_wake = SpeechInterrupt_ContinuousWake(profile);
+    bool analog_reference = profile == SPEECH_INTERRUPT_PROFILE_ANALOG;
+    if (!music_listener || music_profile != profile) {
+        unsigned gain = profile == SPEECH_INTERRUPT_PROFILE_WAKE ? MUSIC_WAKE_GAIN_DB :
+            analog_reference ? MUSIC_ANALOG_GAIN_DB : MIC_GAIN_MUSIC_DB;
+#ifdef PETBOX_AUDIO_DIAG
+        if (sequence && probe_speech_config.dsp != SPEECH_INTERRUPT_DIAG_PRODUCT_WAKE)
+            gain = probe_speech_config.gain;
+#endif
+        if (music_listener) {
+            heap_caps_free(music_phrase);
+            music_phrase = NULL;
+            music_aligned = false;
+            music_wake_listening = false;
+            WakeWord_Reset();
+        }
+        music_listener = SpeechInterrupt_Init() && Codec_EchoEnableMusic(&codec, gain);
+        if (!music_listener)
             return;
         SpeechInterrupt_Reset();
-        music_listener = true;
+        music_profile = profile;
     }
 
-    int16_t microphone[BLOCK], reference[BLOCK];
+    int16_t microphone[BLOCK], microphone_second[BLOCK], reference[BLOCK];
+    const int16_t *second = NULL;
     bool aligned = Codec_EchoReference(&codec, stamp, reference);
     if (aligned) {
-        /* Запас по задержке удерживает опорный сигнал перед эхом микрофона. */
-        for (unsigned index = 0; index < MUSIC_VOICE_MIC_DELAY; ++index)
-            microphone[index] = music_aligned ? music_voice_history[index] : 0;
-        for (unsigned index = MUSIC_VOICE_MIC_DELAY; index < BLOCK; ++index)
-            microphone[index] = input[(index - MUSIC_VOICE_MIC_DELAY) * MIC_FRAME_WORDS + MIC_FIRST_SLOT];
-        for (unsigned index = 0; index < MUSIC_VOICE_MIC_DELAY; ++index)
-            music_voice_history[index] = input[(BLOCK - MUSIC_VOICE_MIC_DELAY + index) * MIC_FRAME_WORDS + MIC_FIRST_SLOT];
-        aligned = SpeechInterrupt_Feed(microphone, reference);
+        unsigned delay = analog_reference ? 0 : MUSIC_VOICE_MIC_DELAY;
+        bool need_second = profile != SPEECH_INTERRUPT_PROFILE_SINGLE;
+#ifdef PETBOX_AUDIO_DIAG
+        bool probing = atomic_load_explicit(&probe_speech, memory_order_relaxed);
+        if (probing) {
+            if (probe_speech_config.dsp != SPEECH_INTERRUPT_DIAG_PRODUCT_WAKE) {
+                delay = ProbeMicDelay();
+                analog_reference = probe_speech_config.analog_reference;
+            }
+            need_second = true;
+        }
+#endif
+        DelayMusicMicrophone(microphone, music_voice_history, delay, MIC_FIRST_SLOT);
+        if (need_second) {
+            DelayMusicMicrophone(microphone_second, music_voice_second_history, delay, MIC_SECOND_SLOT);
+            second = microphone_second;
+        }
+        if (analog_reference) {
+            for (unsigned index = 0; index < BLOCK; ++index) {
+                int32_t sample = MUSIC_ANALOG_REF_GAIN * input[index * MIC_FRAME_WORDS + MUSIC_ANALOG_REF_SLOT];
+                reference[index] = sample > INT16_MAX ? INT16_MAX : sample < INT16_MIN ? INT16_MIN : (int16_t)sample;
+            }
+        }
+#ifdef PETBOX_AUDIO_DIAG
+        if (probing && sequence) {
+            ProbeTrack(sequence, PROBE_REF, reference, PROBE_REF_VALID);
+            ++probe_report.aligned;
+        }
+#endif
+        aligned = SpeechInterrupt_Feed(microphone, second, reference, sequence, profile);
     }
     if (!aligned) {
+#ifdef PETBOX_AUDIO_DIAG
+        if (probe_reply_check_at)
+            ProbeResumeReply(sequence);
+#endif
         if (music_aligned) {
             SpeechInterrupt_Reset();
             WakeWord_Reset();
@@ -2179,16 +2451,53 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
         return;
     }
     music_aligned = true;
+#ifdef PETBOX_AUDIO_DIAG
+    if (atomic_load_explicit(&probe_speech, memory_order_relaxed) && probe_mode == PROBE_REPLY) {
+        bool voice = SpeechInterrupt_Triggered();
+        bool confirm = probe_speech_config.dsp == SPEECH_INTERRUPT_DIAG_REPLY_CONFIRM;
+        if (confirm)
+            voice = sequence && ProbeConfirmReply(sequence, voice, reference);
+        unsigned accepted_sequence;
+        while (SpeechInterrupt_Read(mono, NULL, &accepted_sequence)) {
+            if (confirm) {
+                if (!probe_reply_first_clean)
+                    probe_reply_first_clean = accepted_sequence;
+            } else if (voice)
+                ProbeTrack(accepted_sequence, PROBE_REQUEST_PCM, mono, PROBE_REQUEST_VALID);
+        }
+        if (voice) {
+            ++probe_report.requests;
+            probe_reply_cut = confirm ? probe_reply_check_at : sequence;
+            if (confirm)
+                ProbeKeepConfirmedReply(sequence);
+            ESP_LOGI("interrupt", "Probe stop_ms=%u", (unsigned)((Now() - probe_start_us) / 1000));
+            Stop();
+            CancelMusicVoice();
+        }
+        return;
+    }
+#endif
     if (!music_phrase && SpeechInterrupt_Triggered()) {
         music_phrase = heap_caps_malloc(MUSIC_VOICE_BLOCKS * BLOCK * sizeof(*music_phrase), MALLOC_CAP_SPIRAM);
         music_phrase_blocks = music_phrase_tail = music_wake_blocks = 0;
-        WakeWord_Reset();
+        bool reset_wake = !continuous_wake;
+#ifdef PETBOX_AUDIO_DIAG
+        if (atomic_load_explicit(&probe_speech, memory_order_relaxed) && probe_speech_config.continuous &&
+            probe_speech_config.dsp != SPEECH_INTERRUPT_DIAG_PRODUCT_WAKE)
+            reset_wake = false;
+#endif
+        if (reset_wake)
+            WakeWord_Reset();
         if (!music_phrase)
             SpeechInterrupt_Reset();
     }
     bool has_speech;
     bool complete = false;
-    while (music_phrase && !complete && SpeechInterrupt_Read(mono, &has_speech)) {
+    unsigned clean_sequence;
+    while (music_phrase && !complete && SpeechInterrupt_Read(mono, &has_speech, &clean_sequence)) {
+#ifdef PETBOX_AUDIO_DIAG
+        music_phrase_sequence[music_phrase_blocks] = clean_sequence;
+#endif
         memcpy(music_phrase + music_phrase_blocks * BLOCK, mono, sizeof(mono));
         ++music_phrase_blocks;
         music_phrase_tail = has_speech ? 0 : music_phrase_tail + 1;
@@ -2196,13 +2505,18 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
     }
 
     // В начале AEC отдаёт предысторию одним пакетом. WakeNet догоняет её без перегрузки очереди.
-    bool wake = wake_ready && WakeWord_Feed(NULL, 0);
-    if (wake_ready && music_phrase) {
+    bool wake = continuous_wake ? MusicWakeClean(wake_ready) : wake_ready && WakeWord_Feed(NULL, 0);
+    if (wake_ready && !continuous_wake && music_phrase) {
         unsigned end = music_wake_blocks + 2;
         if (end > music_phrase_blocks)
             end = music_phrase_blocks;
         while (!wake && music_wake_blocks < end) {
             wake = WakeWord_Feed(music_phrase + music_wake_blocks * BLOCK, BLOCK);
+#ifdef PETBOX_AUDIO_DIAG
+            if (!wake)
+                ProbeTrack(music_phrase_sequence[music_wake_blocks], PROBE_WAKE_PCM,
+                    music_phrase + music_wake_blocks * BLOCK, PROBE_WAKE_VALID);
+#endif
             ++music_wake_blocks;
         }
     }
@@ -2210,17 +2524,47 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
         heap_caps_free(music_phrase);
         music_phrase = NULL;
         SpeechInterrupt_Reset();
+#ifdef PETBOX_AUDIO_DIAG
+        if (atomic_load_explicit(&probe_speech, memory_order_relaxed)) {
+            ProbeWakeDetected();
+            return;
+        }
+#endif
         atomic_store_explicit(&wake_detected, true, memory_order_release);
     } else if (complete) {
         if (++music_voice_serial > INT32_MAX)
             music_voice_serial = UINT32_C(0x40000000);
         unsigned frames = (music_phrase_blocks - music_phrase_tail / 2) * BLOCK;
+#ifdef PETBOX_AUDIO_DIAG
+        if (atomic_load_explicit(&probe_speech, memory_order_relaxed)) {
+            ++probe_report.requests;
+            for (unsigned index = 0; index < frames / BLOCK; ++index)
+                ProbeTrack(music_phrase_sequence[index], PROBE_REQUEST_PCM, music_phrase + index * BLOCK, PROBE_REQUEST_VALID);
+            if (probe_speech_config.dsp == SPEECH_INTERRUPT_DIAG_ECHO_EVIDENCE && frames)
+                SpeechInterrupt_DiagEchoScore(music_phrase_sequence[0], music_phrase_sequence[frames / BLOCK - 1]);
+            heap_caps_free(music_phrase);
+        } else
+#endif
         if (SpeechGateway_Music(speech_url, speech_ca, speech_key, music_voice_serial, music_phrase, frames))
             state.music_command_request = music_voice_serial;
         else
             heap_caps_free(music_phrase);
         music_phrase = NULL;
-        SpeechInterrupt_Reset();
+        bool rearm = profile != SPEECH_INTERRUPT_PROFILE_SINGLE;
+#ifdef PETBOX_AUDIO_DIAG
+        if (atomic_load_explicit(&probe_speech, memory_order_relaxed) &&
+            probe_speech_config.dsp != SPEECH_INTERRUPT_DIAG_PRODUCT_WAKE &&
+            (probe_speech_config.continuous || probe_speech_config.dsp == SPEECH_INTERRUPT_DIAG_REFERENCE_TRACKING ||
+                probe_speech_config.dsp == SPEECH_INTERRUPT_DIAG_FITTED_TRACKING ||
+                probe_speech_config.dsp == SPEECH_INTERRUPT_DIAG_FITTED_VADNET ||
+                probe_speech_config.dsp == SPEECH_INTERRUPT_DIAG_SPECTRUM ||
+                probe_speech_config.dsp == SPEECH_INTERRUPT_DIAG_ECHO_EVIDENCE))
+            rearm = true;
+#endif
+        if (rearm)
+            SpeechInterrupt_Rearm();
+        else
+            SpeechInterrupt_Reset();
     }
 }
 #endif
@@ -2232,6 +2576,20 @@ static void PlayBlock(void)
     bool track_fade = volume && voice.pcm && voice.loop && voice.ending && sound == SOUND_GIGGLE &&
         voice.release == voice.release_total;
     unsigned count;
+#ifdef PETBOX_AUDIO_DIAG
+    if (atomic_load_explicit(&probe_speech, memory_order_relaxed) && probe_speech_config.track_pcm &&
+        ((probe_mode == PROBE_MUSIC && state.mode == AUDIO_MUSIC) || probe_reply_playing)) {
+        count = BLOCK;
+        if (probe_mode == PROBE_REPLY && total - position < count)
+            count = total - position;
+        for (unsigned index = 0; index < count; ++index) {
+            if (position >= probe_speech_config.track_frames)
+                position = 0;
+            mono[index] = probe_speech_config.track_pcm[position++];
+        }
+        ended = probe_mode == PROBE_REPLY && position >= total;
+    } else
+#endif
     if (voice.pcm) {
         count = PetVoice_Read(&voice, mono, BLOCK);
         ended = !voice.pcm;
@@ -2312,13 +2670,14 @@ static void PlayBlock(void)
 }
 
 #ifdef PETBOX_AUDIO_DIAG
-bool Audio_ProbeStart(ProbeMode_t mode, int16_t *raw, unsigned seconds)
+bool Audio_ProbeStart(ProbeMode_t mode, int16_t *raw, unsigned seconds, ProbeSpeechConfig_t config)
 {
     if (atomic_load_explicit(&probe_state, memory_order_acquire) != PROBE_IDLE)
         return false;
     probe_mode = mode;
     probe_raw = raw;
     probe_seconds = seconds;
+    probe_speech_config = config;
     atomic_store_explicit(&probe_state, PROBE_PENDING, memory_order_release);
     return true;
 }
@@ -2330,6 +2689,185 @@ bool Audio_ProbeResult(ProbeReport_t *report)
     *report = probe_report;
     atomic_store_explicit(&probe_state, PROBE_IDLE, memory_order_release);
     return true;
+}
+
+static void StartSpeechProbe(void)
+{
+    probe_report = (ProbeReport_t){0};
+    codec.rx_io = (CodecIo_t){0};
+    codec.tx_io = (CodecIo_t){0};
+    codec.rx_at_us = codec.tx_at_us = 0;
+#ifdef MUSIC_VOICE_ENABLED
+    SpeechInterrupt_DiagCounters(&probe_report.dsp_resets, &probe_report.dsp_overflows);
+#endif
+    WakeWord_DiagCounters(&probe_report.wake_resets, &probe_report.wake_overflows);
+    probe_report.rx_overruns = codec.rx_overruns;
+    probe_report.rx_lost = codec.rx_lost_frames;
+    probe_report.tx_queue = codec.tx_queue_full;
+    probe_blocks = 0;
+    probe_reply_cut = 0;
+    probe_reply_check_at = 0;
+    probe_reply_retry_after = 0;
+    probe_wake_next = 0;
+    probe_drain_blocks = 0;
+    probe_volume = volume;
+    probe_origin = state.music_origin;
+    volume = probe_speech_config.volume;
+    probe_start_us = Now();
+    for (unsigned core = 0; core < 2; ++core)
+        probe_idle_us[core] = ulTaskGetIdleRunTimeCounterForCore(core);
+    atomic_store_explicit(&probe_speech, true, memory_order_release);
+    WakeWord_Reset();
+    atomic_store_explicit(&wake_detected, false, memory_order_release);
+    if (probe_mode == PROBE_MUSIC || probe_mode == PROBE_REPLY) {
+#ifdef MUSIC_VOICE_ENABLED
+        bool confirm = probe_speech_config.dsp == SPEECH_INTERRUPT_DIAG_REPLY_CONFIRM;
+        SpeechInterruptDiagMode_t mode = probe_speech_config.dsp;
+        if (confirm)
+            mode = SPEECH_INTERRUPT_DIAG_WIDE_FIR_SENSITIVE;
+        else if (mode == SPEECH_INTERRUPT_DIAG_PRODUCT_WAKE)
+            mode = SPEECH_INTERRUPT_DIAG_FIRST;
+        SpeechInterrupt_SetDiagMode(mode);
+        unsigned votes = probe_speech_config.votes;
+        SpeechInterrupt_SetDiagDetection(confirm && !votes ? 3 : votes, probe_speech_config.pause_gate,
+            probe_mode == PROBE_REPLY, ProbeMicDelay());
+#endif
+        if (state.mode == AUDIO_QUIET) {
+            if (probe_mode == PROBE_MUSIC) {
+                SelectMusicOrigin(MUSIC_ORIGIN_LOCAL);
+                StopMusic();
+            }
+            if (probe_speech_config.track_pcm) {
+                StartTone(SOUND_MELODY);
+                total = probe_speech_config.track_frames;
+                if (probe_mode == PROBE_REPLY) {
+                    sound = SOUND_NONE;
+                    state.mode = AUDIO_EFFECT;
+                    state.speech_reply = true;
+                    probe_reply_playing = true;
+                }
+            } else
+                StartSelectedMusic();
+        }
+        probe_report.track = selected;
+    }
+    atomic_store_explicit(&probe_state, PROBE_RUNNING, memory_order_release);
+}
+
+static void FinishSpeechProbe(void)
+{
+    portENTER_CRITICAL(&probe_lock);
+    probe_first = 0;
+    portEXIT_CRITICAL(&probe_lock);
+    if (probe_mode == PROBE_MUSIC) {
+        StopMusic();
+        SelectMusicOrigin(probe_origin);
+    } else if (probe_reply_playing)
+        Stop();
+    if (probe_mode == PROBE_MUSIC || probe_mode == PROBE_REPLY) {
+#ifdef MUSIC_VOICE_ENABLED
+        CancelMusicVoice();
+        SpeechInterrupt_SetDiagMode(SPEECH_INTERRUPT_DIAG_FIRST);
+        SpeechInterrupt_SetDiagDetection(0, false, false, MUSIC_VOICE_MIC_DELAY);
+#endif
+    }
+    volume = probe_volume;
+    WakeWord_Reset();
+    quiet_until = Now() + 350000;
+    atomic_store_explicit(&probe_speech, false, memory_order_release);
+    probe_report.rx = codec.rx_io;
+    probe_report.tx = codec.tx_io;
+    probe_report.rx_overruns = codec.rx_overruns - probe_report.rx_overruns;
+    probe_report.rx_lost = codec.rx_lost_frames - probe_report.rx_lost;
+    probe_report.tx_queue = codec.tx_queue_full - probe_report.tx_queue;
+    unsigned resets, overflows;
+#ifdef MUSIC_VOICE_ENABLED
+    SpeechInterrupt_DiagCounters(&resets, &overflows);
+    probe_report.dsp_resets = resets - probe_report.dsp_resets;
+    probe_report.dsp_overflows = overflows - probe_report.dsp_overflows;
+#endif
+    WakeWord_DiagCounters(&resets, &overflows);
+    probe_report.wake_resets = resets - probe_report.wake_resets;
+    probe_report.wake_overflows = overflows - probe_report.wake_overflows;
+    probe_report.frames = probe_blocks * BLOCK;
+    probe_report.elapsed_us = Now() - probe_start_us;
+    for (unsigned core = 0; core < 2 && probe_report.elapsed_us; ++core) {
+        uint32_t idle = ulTaskGetIdleRunTimeCounterForCore(core) - probe_idle_us[core];
+        if (idle < probe_report.elapsed_us)
+            probe_report.cpu_load[core] = 100 - 100 * idle / probe_report.elapsed_us;
+    }
+    probe_report.ram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    probe_report.psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    atomic_store_explicit(&probe_state, PROBE_DONE, memory_order_release);
+}
+
+/* AFE формирует более длинный первый кадр и заполняет очередь после запуска. */
+static unsigned ProbeDrainLimit(void)
+{
+    return SpeechInterrupt_DiagUsesAfe(probe_speech_config.dsp) ? 32 : 12;
+}
+
+static unsigned ProbeSpeechInput(void)
+{
+    if (!atomic_load_explicit(&probe_speech, memory_order_relaxed))
+        return 0;
+    if (Now() - probe_start_us >= (probe_seconds + 2) * INT64_C(1000000)) {
+        FinishSpeechProbe();
+        return 0;
+    }
+    if (probe_blocks == probe_seconds * RATE / BLOCK) {
+        // Очередь DSP и неполный кадр AEC завершаются на следующих штатных блоках.
+        if (probe_mode != PROBE_MUSIC || ++probe_drain_blocks > ProbeDrainLimit())
+            FinishSpeechProbe();
+        return 0;
+    }
+    if (!++probe_sequence)
+        ++probe_sequence;
+    int16_t *target = ProbeSpeechBlock(probe_blocks);
+    if (!probe_speech_config.counts_only) {
+        for (unsigned index = 0; index < BLOCK; ++index) {
+            target[index * PROBE_SPEECH_CHANNELS + PROBE_MIC1] = input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT];
+            target[index * PROBE_SPEECH_CHANNELS + PROBE_MIC2] = input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT];
+        }
+    }
+    portENTER_CRITICAL(&probe_lock);
+    target[PROBE_FLAGS] = 0;
+    if (!probe_blocks)
+        probe_first = probe_sequence;
+    ++probe_blocks;
+    portEXIT_CRITICAL(&probe_lock);
+    return probe_sequence;
+}
+
+/* Непрерывная проба использует те же очищенные блоки, которые пишет DSP. */
+static void ProbeWakeContinuous(void)
+{
+    if (WakeWord_Feed(NULL, 0))
+        ProbeWakeDetected();
+    for (unsigned count = 0; count < 4 && probe_wake_next < probe_blocks; ++count) {
+        int16_t samples[BLOCK];
+        unsigned block = probe_wake_next;
+        const int16_t *source = ProbeSpeechBlock(block);
+        portENTER_CRITICAL(&probe_lock);
+        bool clean = (!probe_speech_config.counts_only || probe_blocks - block <= PROBE_RING_BLOCKS) &&
+            (source[PROBE_FLAGS] & PROBE_CLEAN_VALID);
+        if (clean) {
+            for (unsigned index = 0; index < BLOCK; ++index)
+                samples[index] = source[index * PROBE_SPEECH_CHANNELS + PROBE_CLEAN];
+        }
+        portEXIT_CRITICAL(&probe_lock);
+        if (!clean && probe_blocks + probe_drain_blocks - block <= ProbeDrainLimit())
+            break;
+        ++probe_wake_next;
+        if (!clean) {
+            WakeWord_Reset();
+            continue;
+        }
+        if (WakeWord_Feed(samples, BLOCK))
+            ProbeWakeDetected();
+        else
+            ProbeTrack(probe_first + block, PROBE_WAKE_PCM, samples, PROBE_WAKE_VALID);
+    }
 }
 
 /* Исходные слоты идут в PSRAM без сведения и записи на SD */
@@ -2733,8 +3271,13 @@ static void AudioTask(void *context)
     int64_t voice_probe_after = 0; // Следующая проверка готовности сети, мкс
     for (;;) {
 #ifdef PETBOX_AUDIO_DIAG
-        if (atomic_load_explicit(&probe_state, memory_order_acquire) == PROBE_PENDING)
-            RunProbe();
+        if (atomic_load_explicit(&probe_state, memory_order_acquire) == PROBE_PENDING) {
+            if (probe_mode == PROBE_MUSIC || probe_mode == PROBE_REPLY ||
+                probe_mode == PROBE_WAKE || probe_mode == PROBE_WAKE_PCM_INPUT)
+                StartSpeechProbe();
+            else
+                RunProbe();
+        }
 #endif
         // Шлейф отсчитывается после выхода блока DMA.
         if (dialogue_purr_output) {
@@ -2780,7 +3323,11 @@ static void AudioTask(void *context)
         }
         ReturnSpeech();
 #ifdef MUSIC_VOICE_ENABLED
-        if (music_listener && state.mode != AUDIO_MUSIC)
+        if (music_listener && state.mode != AUDIO_MUSIC
+#ifdef PETBOX_AUDIO_DIAG
+            && !probe_reply_playing
+#endif
+            )
             CancelMusicVoice();
 #endif
         PlayGatewayReply();
@@ -2827,6 +3374,10 @@ static void AudioTask(void *context)
         bool received = Codec_Read(&codec, input);
 #endif
         if (!received) {
+#ifdef PETBOX_AUDIO_DIAG
+            if (atomic_load_explicit(&probe_speech, memory_order_relaxed))
+                FinishSpeechProbe();
+#endif
             if (wake_listening)
                 WakeWord_Reset();
             wake_listening = false;
@@ -2845,12 +3396,41 @@ static void AudioTask(void *context)
         }
         bool listen_wake = wake_ready && AudioIdle() && volume && !cue_left && !alarm_left && !previewing &&
             atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
+        bool sensitive_wake = listen_wake && !wake_cue_left && !dialogue_purr_output && Now() >= quiet_until;
+#ifdef MUSIC_VOICE_ENABLED
+        SpeechInterruptProfile_t music_speech_profile = MusicSpeechProfile();
+        sensitive_wake = sensitive_wake || SpeechInterrupt_ContinuousWake(music_speech_profile);
+#endif
+        unsigned wake_threshold = sensitive_wake ? WAKE_QUIET_THRESHOLD : 0;
+#ifdef PETBOX_AUDIO_DIAG
+        if (atomic_load_explicit(&probe_speech, memory_order_relaxed) &&
+            probe_speech_config.dsp != SPEECH_INTERRUPT_DIAG_PRODUCT_WAKE)
+            wake_threshold = probe_speech_config.wake_threshold;
+#endif
+        WakeWord_SetThreshold(wake_threshold);
         if (wake_listening && !listen_wake)
             WakeWord_Reset();
         wake_listening = listen_wake;
+        unsigned probe_block = 0;
+        bool probe_cycle = false;
+#ifdef PETBOX_AUDIO_DIAG
+        probe_cycle = atomic_load_explicit(&probe_speech, memory_order_relaxed);
+        probe_block = ProbeSpeechInput();
+#endif
 #ifdef MUSIC_VOICE_ENABLED
-        CaptureMusicVoice(stamp, state.speech_gateway && state.mode == AUDIO_MUSIC && volume && !ringing && !timer_signal &&
-            atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED, wake_ready && !previewing && !cue_left);
+        bool music_wake = wake_ready && !previewing && !cue_left;
+        bool reply_probe = false;
+#ifdef PETBOX_AUDIO_DIAG
+        bool running_probe = probe_cycle && atomic_load_explicit(&probe_speech, memory_order_relaxed);
+        reply_probe = running_probe && probe_reply_playing;
+        bool continuous = running_probe && probe_mode == PROBE_MUSIC && probe_speech_config.continuous &&
+            probe_speech_config.dsp != SPEECH_INTERRUPT_DIAG_PRODUCT_WAKE;
+        if (continuous && music_wake)
+            ProbeWakeContinuous();
+        music_wake = music_wake && !continuous;
+#endif
+        CaptureMusicVoice(stamp, state.speech_gateway && (state.mode == AUDIO_MUSIC || reply_probe) && volume && !ringing && !timer_signal &&
+            atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED, music_wake, music_speech_profile, probe_block);
 #endif
         if (state.mode == AUDIO_QUIET || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH) {
             for (unsigned index = 0; index < BLOCK; ++index)
@@ -2858,9 +3438,40 @@ static void AudioTask(void *context)
                     input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT]) / 2;
             bool cue = cue_left != 0;
             AcousticBlock_t block = Acoustics_Measure(mono, BLOCK);
-            if (wake_listening && WakeWord_Feed(mono, BLOCK))
-                atomic_store_explicit(&wake_detected, true, memory_order_release);
-            Analyze(block, state.mode == AUDIO_QUIET && !ringing && !previewing && !cue);
+#ifdef PETBOX_AUDIO_DIAG
+            // После остановки сохраняется продолжение реплики. Первые три блока содержат шлейф динамика.
+            if (probe_block && probe_reply_cut && probe_block - probe_reply_cut > 3 && state.mode == AUDIO_QUIET)
+                ProbeTrack(probe_block, PROBE_REQUEST_PCM, mono, PROBE_REQUEST_VALID);
+#endif
+            if (wake_listening
+#ifdef PETBOX_AUDIO_DIAG
+                && !(probe_cycle && probe_mode == PROBE_REPLY)
+#endif
+                ) {
+                const int16_t *wake_pcm = mono;
+#ifdef PETBOX_AUDIO_DIAG
+                int16_t digital[BLOCK];
+                if (probe_block && probe_mode == PROBE_WAKE_PCM_INPUT) {
+                    unsigned frame = (probe_blocks - 1) * BLOCK;
+                    for (unsigned index = 0; index < BLOCK; ++index)
+                        digital[index] = frame + index < probe_speech_config.track_frames ?
+                            probe_speech_config.track_pcm[frame + index] : 0;
+                    wake_pcm = digital;
+                }
+#endif
+                bool wake = (!probe_cycle || probe_block) && WakeWord_Feed(wake_pcm, BLOCK);
+#ifdef PETBOX_AUDIO_DIAG
+                if (probe_block) {
+                    if (wake)
+                        ProbeWakeDetected();
+                    else
+                        ProbeTrack(probe_block, PROBE_WAKE_PCM, wake_pcm, PROBE_WAKE_VALID);
+                } else
+#endif
+                if (wake)
+                    atomic_store_explicit(&wake_detected, true, memory_order_release);
+            }
+            Analyze(block, !probe_cycle && state.mode == AUDIO_QUIET && !ringing && !previewing && !cue);
             if (wake_cue_left) {
                 state.error = !WritePlayback(NULL, false);
                 speech_after_us = Now() + WAKE_CUE_TAIL_US;
@@ -2917,8 +3528,14 @@ static void AudioTask(void *context)
                     Stop();
             }
         }
-        else if (!ringing && !previewing)
-            PlayBlock();
+        else if (!ringing && !previewing) {
+#ifdef PETBOX_AUDIO_DIAG
+            if (probe_reply_check_at)
+                state.error = !WritePlayback(NULL, false);
+            else
+#endif
+                PlayBlock();
+        }
         /* Будильник сохраняет позицию плеера и не прерывает запись */
         if (previewing) {
             state.error = !WriteSignal(preview_frame, preview_level);

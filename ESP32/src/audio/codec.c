@@ -15,7 +15,7 @@ enum { SAMPLE_RATE_HZ = 16000, FRAME_BYTES = 8, BLOCK_BYTES = CODEC_BLOCK_FRAMES
     DMA_WINDOW_US = CODEC_DMA_WINDOW_FRAMES * 1000000 / SAMPLE_RATE_HZ,
     DMA_BLOCK_US = CODEC_BLOCK_FRAMES * 1000000 / SAMPLE_RATE_HZ };
 enum { ECHO_RX_SIZE = 16, ECHO_TX_SIZE = 8, ECHO_JITTER_US = 2500 };
-enum { MIC_GAIN_NORMAL_DB = 30, MIC_GAIN_MUSIC_DB = 12, MIC_GAIN_RETRY_US = 200000 };
+enum { MIC_GAIN_NORMAL_DB = 30, MIC_GAIN_RETRY_US = 200000 };
 
 typedef struct {
     uint32_t end_us;                     // Завершение TX DMA, мкс
@@ -33,7 +33,7 @@ struct CodecEcho {
     int32_t anchor_age_us;                  // Измеренная фаза пары с запасом, мкс
     bool rx_synced;                        // Номер очередного RX блока известен
     bool tx_synced;                        // Установлено соответствие номеров RX и TX
-    bool music_gain;                       // Микрофон переведен в режим музыки или еще не восстановлен
+    unsigned music_gain_db;                // Усиление музыки, дБ, ноль после восстановления
     int64_t gain_restore_at_us;             // Срок повтора после ошибки восстановления, мкс
 };
 static portMUX_TYPE echo_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -164,12 +164,13 @@ static bool SetMicGain(Codec_t *codec, unsigned gain_db)
 static bool RestoreMicGain(Codec_t *codec, CodecEcho_t *echo)
 {
     bool restored = SetMicGain(codec, MIC_GAIN_NORMAL_DB);
-    echo->music_gain = !restored;
+    if (restored)
+        echo->music_gain_db = 0;
     echo->gain_restore_at_us = restored ? 0 : esp_timer_get_time() + MIC_GAIN_RETRY_US;
     return restored;
 }
 
-static bool EchoEnable(Codec_t *codec, bool enabled, bool music)
+static bool EchoEnable(Codec_t *codec, bool enabled, unsigned gain_db)
 {
     if (!codec || xPortGetCoreID() != codec->echo_core || (enabled && (!codec->rx || !codec->microphone)))
         return false;
@@ -190,21 +191,21 @@ static bool EchoEnable(Codec_t *codec, bool enabled, bool music)
         atomic_store_explicit(&codec->echo, echo, memory_order_release);
     }
     if (atomic_load_explicit(&echo->enabled, memory_order_relaxed) == enabled &&
-        echo->music_gain == music && !echo->gain_restore_at_us)
+        echo->music_gain_db == gain_db && !echo->gain_restore_at_us)
         return true;
     atomic_store_explicit(&echo->enabled, false, memory_order_relaxed);
     ++echo->epoch;
     echo->rx_synced = echo->tx_synced = false;
     echo->tx_count = 0;
-    if (music) {
-        echo->music_gain = true;
-        if (!SetMicGain(codec, MIC_GAIN_MUSIC_DB)) {
+    if (gain_db) {
+        echo->music_gain_db = gain_db;
+        if (!SetMicGain(codec, gain_db)) {
             RestoreMicGain(codec, echo);
             return false;
         }
         echo->gain_restore_at_us = 0;
     }
-    else if (echo->music_gain && !RestoreMicGain(codec, echo))
+    else if (echo->music_gain_db && !RestoreMicGain(codec, echo))
         return false;
     atomic_store_explicit(&echo->enabled, enabled, memory_order_release);
     return true;
@@ -212,12 +213,12 @@ static bool EchoEnable(Codec_t *codec, bool enabled, bool music)
 
 bool Codec_EchoEnable(Codec_t *codec, bool enabled)
 {
-    return EchoEnable(codec, enabled, false);
+    return EchoEnable(codec, enabled, 0);
 }
 
-bool Codec_EchoEnableMusic(Codec_t *codec)
+bool Codec_EchoEnableMusic(Codec_t *codec, unsigned gain_db)
 {
-    return EchoEnable(codec, true, true);
+    return EchoEnable(codec, true, gain_db);
 }
 
 bool Codec_ReadTimed(Codec_t *codec, int16_t *slots, CodecRxStamp_t *stamp)

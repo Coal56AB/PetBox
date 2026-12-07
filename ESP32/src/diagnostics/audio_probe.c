@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "audio/audio.h"
+#include "audio/speech_interrupt.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_heap_caps.h"
@@ -14,6 +15,7 @@
 #include "freertos/task.h"
 
 static atomic_bool paused;
+enum { TRACK_CHUNK_BYTES = 192 }; // Порция PCM меньше входного кольца USB
 
 bool AudioProbe_Paused(void)
 {
@@ -51,11 +53,41 @@ static bool SendRaw(const uint8_t *data, size_t count)
     return true;
 }
 
+/* Подтверждение порции сохраняет запас во входном кольце USB при задержках задачи. */
+static bool ReceiveTrack(uint8_t *data, size_t count)
+{
+    const TickType_t timeout = pdMS_TO_TICKS(2000);
+    while (count) {
+        size_t chunk = count < TRACK_CHUNK_BYTES ? count : TRACK_CHUNK_BYTES;
+        printf("PETTRACK %u\n", (unsigned)chunk);
+        fflush(stdout);
+        TickType_t start = xTaskGetTickCount();
+        size_t received = 0;
+        while (received < chunk) {
+            TickType_t elapsed = xTaskGetTickCount() - start;
+            if (elapsed >= timeout)
+                return false;
+            int got = usb_serial_jtag_read_bytes(data + received, chunk - received, timeout - elapsed);
+            if (got <= 0)
+                return false;
+            received += got;
+        }
+        data += chunk;
+        count -= chunk;
+    }
+    return true;
+}
+
 static void ProbeCommand(const char *line)
 {
     char name[16] = {0};
     unsigned seconds = 10;
-    if (sscanf(line, "%15s %u", name, &seconds) < 1)
+    ProbeSpeechConfig_t config = { .volume = 50, .gain = MIC_GAIN_MUSIC_DB, .mic_delay = -1 };
+    unsigned checksum = 0;
+    int fields = sscanf(line, "%15s %u %u %u %u %u %u %u %x %u %u %d %u %u", name, &seconds, &config.volume,
+        &config.dsp, &config.gain, &config.continuous, &config.wake_threshold, &config.track_frames, &checksum,
+        &config.votes, &config.pause_gate, &config.mic_delay, &config.counts_only, &config.analog_reference);
+    if (fields < 1)
         return;
     if (!strcmp(name, "ping")) {
         puts("PETREADY");
@@ -66,8 +98,39 @@ static void ProbeCommand(const char *line)
     bool raw = loop || !strcmp(name, "raw-on") || !strcmp(name, "raw-off");
     bool tone = !strcmp(name, "tone-on") || !strcmp(name, "tone-off");
     bool stats = !strcmp(name, "stats");
+    bool music_pcm = !strcmp(name, "music-pcm");
+    bool music = music_pcm || !strcmp(name, "music");
+    bool wake_pcm = !strcmp(name, "wake-pcm");
+    bool wake = !strcmp(name, "wake");
+    bool reply = !strcmp(name, "reply");
+    bool speech = music || wake || wake_pcm || reply;
+    bool upload = music_pcm || wake_pcm || reply;
+    bool delay = fields >= 12;
+    bool delay_valid = !delay ||
+        ((music || reply) && config.mic_delay >= ((config.counts_only || config.analog_reference) ? -1 : 0) &&
+            config.mic_delay <= PROBE_MIC_DELAY_MAX) ||
+        (wake_pcm && config.counts_only && config.mic_delay == -1);
     bool pause = !strcmp(name, "raw-off") || !strcmp(name, "tone-off") || !strcmp(name, "loop-off");
-    if ((!raw && !tone && !stats) || !seconds || seconds > 30) {
+    if ((!raw && !tone && !stats && !speech) || !seconds || seconds > 30 || config.volume > 100 ||
+        config.dsp >= SPEECH_INTERRUPT_DIAG_MODE_COUNT ||
+        ((config.dsp == SPEECH_INTERRUPT_DIAG_REPLY_CONFIRM ||
+            config.dsp == SPEECH_INTERRUPT_DIAG_DIRECTIONAL_REPLY) && !reply) ||
+        (config.dsp == SPEECH_INTERRUPT_DIAG_PRODUCT_WAKE && (!music || !config.continuous)) ||
+        (config.dsp == SPEECH_INTERRUPT_DIAG_ECHO_EVIDENCE && !music) ||
+        (SpeechInterrupt_DiagUsesAfe(config.dsp) &&
+            (!music || !config.continuous)) ||
+        config.gain < 12 || config.gain > 30 || config.gain % 3 || config.continuous > 1 ||
+        (config.wake_threshold && (!speech || config.wake_threshold < 40 || config.wake_threshold > 99)) ||
+        (config.votes && (!reply || config.votes < 3 || config.votes > 15)) ||
+        (config.pause_gate && (!reply || config.pause_gate > 1)) ||
+        !delay_valid ||
+        (fields == 13 && !config.counts_only) ||
+        (config.counts_only && (!(wake_pcm || (music && config.continuous)) || config.counts_only != 1)) ||
+        (fields == 14 && (!(music || reply) || config.analog_reference != 1 ||
+            config.dsp == SPEECH_INTERRUPT_DIAG_PRODUCT_WAKE)) ||
+        (reply && (config.continuous || config.wake_threshold)) ||
+        (upload ? fields < 9 || (!reply && fields > 9 && !delay) || !config.track_frames ||
+            config.track_frames > 30 * MIC_RATE_HZ : fields > 7 && !(delay && !config.track_frames && !checksum))) {
         puts("PETERROR command");
         return;
     }
@@ -77,26 +140,81 @@ static void ProbeCommand(const char *line)
         puts("PETERROR audio_not_idle");
         return;
     }
+    if (speech && !status.speech_gateway) {
+        puts("PETERROR speech_not_configured");
+        return;
+    }
 
-    int16_t *samples = raw ? heap_caps_malloc(seconds * MIC_RATE_HZ * MIC_FRAME_WORDS * sizeof(*samples),
-        MALLOC_CAP_SPIRAM) : NULL;
-    if (raw && !samples) {
+    unsigned channels = speech ? PROBE_SPEECH_CHANNELS : MIC_FRAME_WORDS;
+    unsigned capture_frames = config.counts_only ? PROBE_RING_BLOCKS * SPEECH_INTERRUPT_SAMPLES : seconds * MIC_RATE_HZ;
+    int16_t *samples = raw || speech ? heap_caps_calloc(capture_frames * channels, sizeof(*samples),
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+    if ((raw || speech) && !samples) {
+        unsigned bytes = capture_frames * channels * sizeof(*samples);
+        unsigned caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+        ESP_LOGW("audio_probe", "Capture allocation: requested=%u free=%u largest=%u", bytes,
+            (unsigned)heap_caps_get_free_size(caps), (unsigned)heap_caps_get_largest_free_block(caps));
         puts("PETERROR psram");
         return;
+    }
+    int16_t *track = NULL; // Загруженные отсчёты принадлежат пробе до получения результата
+    size_t track_bytes = config.track_frames * sizeof(*track);
+    if (upload) {
+        track = heap_caps_malloc(track_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!track) {
+            free(samples);
+            puts("PETERROR psram");
+            return;
+        }
+    }
+    bool duplex = config.dsp == SPEECH_INTERRUPT_DIAG_WIDE_FIR_AGGR ||
+        config.dsp == SPEECH_INTERRUPT_DIAG_WIDE_FIR_SENSITIVE ||
+        config.dsp == SPEECH_INTERRUPT_DIAG_AFE_FD ||
+        config.dsp == SPEECH_INTERRUPT_DIAG_AFE_FD_NORMAL ||
+        config.dsp == SPEECH_INTERRUPT_DIAG_AFE_DENOISE ||
+        config.dsp == SPEECH_INTERRUPT_DIAG_REPLY_CONFIRM ||
+        config.dsp == SPEECH_INTERRUPT_DIAG_DIRECTIONAL_REPLY;
+    if (duplex && heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < 512 * 1024) {
+        // Большая запись может оставить неполный экземпляр FD внутри SDK.
+        free(track);
+        free(samples);
+        ESP_LOGW("audio_probe", "Use a shorter capture or music --counts-only for full-duplex AEC");
+        puts("PETERROR psram");
+        return;
+    }
+    if (upload) {
+        flockfile(stdout);
+        esp_log_level_t level = esp_log_level_get("*");
+        esp_log_level_set("*", ESP_LOG_NONE);
+        bool received = ReceiveTrack((uint8_t *)track, track_bytes);
+        esp_log_level_set("*", level);
+        funlockfile(stdout);
+        if (!received || RawChecksum((const uint8_t *)track, track_bytes) != checksum) {
+            free(track);
+            free(samples);
+            puts("PETERROR usb_track");
+            return;
+        }
+        config.track_pcm = track;
     }
     atomic_store_explicit(&paused, pause, memory_order_relaxed);
     if (pause)
         vTaskDelay(pdMS_TO_TICKS(40));
-    ProbeMode_t mode = loop ? PROBE_LOOP : raw ? PROBE_RAW : tone ? PROBE_TONE : PROBE_STATS;
-    if (!Audio_ProbeStart(mode, samples, seconds)) {
+    ProbeMode_t mode = reply ? PROBE_REPLY : music ? PROBE_MUSIC : wake_pcm ? PROBE_WAKE_PCM_INPUT : wake ? PROBE_WAKE : loop ? PROBE_LOOP :
+        raw ? PROBE_RAW : tone ? PROBE_TONE : PROBE_STATS;
+    if (!Audio_ProbeStart(mode, samples, seconds, config)) {
         atomic_store_explicit(&paused, false, memory_order_relaxed);
+        free(track);
         free(samples);
         puts("PETERROR busy");
         return;
     }
+    puts("PETSTART");
+    fflush(stdout);
     ProbeReport_t report;
     while (!Audio_ProbeResult(&report))
         vTaskDelay(pdMS_TO_TICKS(20));
+    free(track);
     atomic_store_explicit(&paused, false, memory_order_relaxed);
 
     /* Один поток stdout удерживает границы бинарной передачи */
@@ -107,8 +225,14 @@ static void ProbeCommand(const char *line)
         " file_read_us=%u file_write_us=%u frames=%u elapsed_us=%u\n", report.rx_overruns, report.rx_lost,
         report.tx_queue, report.tx_zero, report.file_read_us, report.file_write_us, report.frames,
         report.elapsed_us);
-    if (raw) {
-        size_t bytes = report.frames * MIC_FRAME_WORDS * sizeof(*samples);
+    if (speech)
+        printf("PETAUDIO speech aligned=%u wake=%u wake_ms=%u requests=%u track=%u ram=%u psram=%u"
+            " dsp_resets=%u dsp_overflows=%u wake_resets=%u wake_overflows=%u cpu0=%u cpu1=%u\n",
+            report.aligned, report.wake, report.wake_ms, report.requests, report.track, report.ram, report.psram,
+            report.dsp_resets, report.dsp_overflows, report.wake_resets, report.wake_overflows,
+            report.cpu_load[0], report.cpu_load[1]);
+    if ((raw || speech) && !config.counts_only) {
+        size_t bytes = report.frames * channels * sizeof(*samples);
         esp_log_level_t log_level = esp_log_level_get("*");
         esp_log_level_set("*", ESP_LOG_NONE);
         printf("PETRAW %u %08x\n", (unsigned)bytes, RawChecksum((const uint8_t *)samples, bytes));
@@ -128,7 +252,7 @@ static void ProbeCommand(const char *line)
 /* USB принимает короткие команды, аудиозадача выполняет только захват и вывод */
 static void ProbeTask(void *unused)
 {
-    char line[32];
+    char line[64];
     unsigned used = 0;
     for (;;) {
         uint8_t c;
@@ -149,10 +273,18 @@ static void ProbeTask(void *unused)
 void AudioProbe_Init(void)
 {
     usb_serial_jtag_driver_config_t config = { .tx_buffer_size = 4096, .rx_buffer_size = 256 };
-    if (usb_serial_jtag_driver_install(&config) == ESP_OK) {
-        usb_serial_jtag_vfs_set_tx_line_endings(ESP_LINE_ENDINGS_LF);
-        usb_serial_jtag_vfs_use_driver();
-        xTaskCreatePinnedToCore(ProbeTask, "audio-probe", 4096, NULL, 2, NULL, 1);
+    esp_err_t error = usb_serial_jtag_driver_install(&config);
+    if (error != ESP_OK) {
+        ESP_LOGW("audio_probe", "USB driver unavailable: %s", esp_err_to_name(error));
+        return;
     }
+    if (xTaskCreatePinnedToCore(ProbeTask, "audio-probe", 4096, NULL, 2, NULL, 1) != pdPASS) {
+        usb_serial_jtag_driver_uninstall();
+        ESP_LOGW("audio_probe", "USB probe task unavailable");
+        return;
+    }
+    usb_serial_jtag_vfs_set_tx_line_endings(ESP_LINE_ENDINGS_LF);
+    usb_serial_jtag_vfs_use_driver();
+    ESP_LOGI("audio_probe", "USB ready");
 }
 #endif

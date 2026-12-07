@@ -32,6 +32,26 @@ static size_t written;
 static atomic_uint generation = 1;
 static atomic_uint detected;
 static atomic_bool ready;
+static atomic_uint threshold_percent; // Запрошенный порог WakeNet, сотые доли
+
+void WakeWord_SetThreshold(unsigned percent)
+{
+    unsigned previous = atomic_load_explicit(&threshold_percent, memory_order_relaxed);
+    if (previous != percent) {
+        atomic_store_explicit(&threshold_percent, percent, memory_order_relaxed);
+        WakeWord_Reset();
+    }
+}
+
+#ifdef PETBOX_AUDIO_DIAG
+static unsigned reset_count, overflow_count; // Накопленные счётчики аудиозадачи
+
+void WakeWord_DiagCounters(unsigned *resets, unsigned *overflows)
+{
+    *resets = reset_count;
+    *overflows = overflow_count;
+}
+#endif
 
 /* Модель и её состояние принадлежат только задаче распознавания. */
 static void WakeWord_Task(void *context)
@@ -52,6 +72,7 @@ static void WakeWord_Task(void *context)
     ESP_LOGI("wake", "WakeNet ready");
     atomic_store(&ready, true);
     unsigned active = 0;
+    unsigned threshold = 0; // Действующий порог, сотые доли
     WakeFrame frame;
     while (true) {
         if (xQueueReceive(frames, &frame, portMAX_DELAY) != pdTRUE || frame.generation != atomic_load(&generation))
@@ -59,6 +80,19 @@ static void WakeWord_Task(void *context)
         if (active != frame.generation) {
             if (active && iface->clean)
                 iface->clean(model);
+            unsigned requested = atomic_load_explicit(&threshold_percent, memory_order_relaxed);
+            if (requested != threshold) {
+                bool changed = requested ? iface->set_det_threshold &&
+                    iface->set_det_threshold(model, requested / 100.0f, 1) :
+                    iface->reset_det_threshold && iface->reset_det_threshold(model);
+#ifdef PETBOX_AUDIO_DIAG
+                ESP_LOGI("wake", "Threshold request=%u applied=%u actual=%.3f", requested, changed,
+                    iface->get_det_threshold ? iface->get_det_threshold(model, 1) : 0.0);
+#endif
+                if (!changed)
+                    ESP_LOGW("wake", "Threshold %u unavailable", requested);
+                threshold = requested;
+            }
             active = frame.generation;
         }
         if (iface->detect(model, frame.samples) == WAKENET_DETECTED)
@@ -95,6 +129,9 @@ bool WakeWord_Init(void)
 /* Смена поколения исключает результаты и буферы от предыдущего режима. */
 void WakeWord_Reset(void)
 {
+#ifdef PETBOX_AUDIO_DIAG
+    ++reset_count;
+#endif
     unsigned next = atomic_load(&generation) + 1;
     atomic_store(&generation, next ? next : 1);
     atomic_store(&detected, 0);
@@ -121,6 +158,9 @@ bool WakeWord_Feed(const int16_t *samples, size_t count)
         if (written == WAKE_FRAME_SAMPLES) {
             pending->generation = current;
             if (xQueueSend(frames, pending, 0) != pdTRUE) {
+#ifdef PETBOX_AUDIO_DIAG
+                ++overflow_count;
+#endif
                 WakeWord_Reset();
                 return false;
             }
