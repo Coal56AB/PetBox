@@ -1558,6 +1558,16 @@ static void SelectMusic(unsigned index)
 
 static unsigned ShuffleMusic(void);
 
+/* Принятое переключение освобождает звук, следующий трек запускается после получения потока. */
+static void WaitForHostedTrack(void)
+{
+    if (state.mode != AUDIO_MUSIC)
+        return;
+    StopMusic();
+    hosted_resume_pending = true;
+    PublishAudio();
+}
+
 /* Переключение сохраняет режим плеера и сбрасывает позицию выбранного трека. */
 static void NavigateMusic(bool previous)
 {
@@ -1567,10 +1577,10 @@ static void NavigateMusic(bool previous)
         if (state.music_paused || state.mode == AUDIO_MUSIC)
             frames += (uint64_t)hosted_selection.position_s * RATE;
         bool restart = previous && frames > 5 * RATE;
-        if (!previous && state.music_shuffle)
-            HostedMusic_Shuffle();
-        else
+        bool queued = !previous && state.music_shuffle ? HostedMusic_Shuffle() :
             HostedMusic_Step(restart ? 0 : previous ? -1 : 1);
+        if (queued)
+            WaitForHostedTrack();
         return;
     }
 
@@ -1885,8 +1895,10 @@ static void Command(Request_t request)
         return;
     case AUDIO_HOSTED_TRACK_PLAY:
         if (state.music_origin == request.hosted_track.origin && !PlaybackBlocked() &&
-            HostedMusic_PlayIndex(request.value, request.hosted_track.playlist))
+            HostedMusic_PlayIndex(request.value, request.hosted_track.playlist)) {
             SetMusicDirection(1);
+            WaitForHostedTrack();
+        }
         return;
     case AUDIO_MUSIC_SEEK:
         SeekMusic(request.value);
@@ -1906,7 +1918,8 @@ static void Command(Request_t request)
         if (!PlaybackBlocked()) {
             SetMusicDirection(1);
             SelectMusicOrigin(request.value);
-            HostedMusic_PlayFound(request.value, request.music_ticket);
+            if (HostedMusic_PlayFound(request.value, request.music_ticket))
+                WaitForHostedTrack();
         }
         return;
     case AUDIO_SPEECH_START:

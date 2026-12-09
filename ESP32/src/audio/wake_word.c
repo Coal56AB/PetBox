@@ -13,6 +13,12 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#ifdef PETBOX_AUDIO_DIAG
+#include "esp_timer.h"
+#include "mbedtls/base64.h"
+#include <stdio.h>
+#endif
+
 enum {
     WAKE_FRAME_SAMPLES = 512,    /* Отсчётов PCM в блоке WakeNet10 */
     WAKE_QUEUE_FRAMES = 4,      /* Блоков WakeNet в очереди без ожидания */
@@ -83,6 +89,105 @@ void WakeWord_SetThreshold(unsigned percent)
 #ifdef PETBOX_AUDIO_DIAG
 static atomic_uint reset_count, overflow_count; // Накопленные счётчики аудиозадачи
 
+enum {
+    WAKE_TRACE_FRAMES = 96,  // Блоки по 32 мс перед подтверждением обращения
+    WAKE_TRACE_BYTES = 192,  // Исходные байты PCM в одной строке журнала
+    WAKE_TRACE_STACK = 4096  // Стек фоновой выгрузки, байты
+};
+
+typedef struct {
+    int16_t ring[WAKE_TRACE_FRAMES][WAKE_FRAME_SAMPLES]; // PCM по блоку и позиции отсчёта
+    int16_t snapshot[WAKE_TRACE_FRAMES][WAKE_FRAME_SAMPLES]; // Копия по времени и позиции отсчёта
+    TaskHandle_t writer;    // Задача вывода захваченного фрагмента
+    atomic_bool occupied; // Снимок передан писателю и ещё недоступен для замены
+    unsigned next;         // Индекс следующей порции кольца
+    unsigned count;        // Число заполненных порций кольца
+    unsigned generation;   // Поколение непрерывного потока
+    bool music;           // Режим эхоподавления текущего кольца
+    bool analog;          // Аналоговая опора текущего кольца
+    unsigned id;           // Номер выгрузки в пределах загрузки
+    unsigned frames;       // Число порций в опубликованном снимке
+    unsigned name;         // Редакция имени в опубликованном снимке
+    unsigned epoch;        // Поколение потока в опубликованном снимке
+    const char *mode;     // Метка акустического тракта в опубликованном снимке
+    int64_t triggered_ms; // Монотонное время подтверждения детектором, мс
+} WakeTrace;
+
+/* Журнал передаёт короткие строки PCM вне задачи распознавания. */
+static void WakeTrace_Write(void *argument)
+{
+    WakeTrace *trace = argument;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        unsigned bytes = trace->frames * sizeof(trace->snapshot[0]);
+        const unsigned char *pcm = (const unsigned char *)trace->snapshot;
+        printf("PETWAKE_BEGIN %u %lld %u %u %s %u\n", trace->id, (long long)trace->triggered_ms,
+            trace->epoch, trace->name, trace->mode, bytes);
+        for (unsigned offset = 0; offset < bytes; offset += WAKE_TRACE_BYTES) {
+            unsigned char encoded[WAKE_TRACE_BYTES * 4 / 3 + 1]; // Base64 одной порции
+            unsigned chunk = bytes - offset < WAKE_TRACE_BYTES ? bytes - offset : WAKE_TRACE_BYTES;
+            size_t length;
+            if (mbedtls_base64_encode(encoded, sizeof(encoded), &length, pcm + offset, chunk))
+                break;
+            printf("PETWAKE_PCM %u %u %.*s\n", trace->id, offset, (int)length, (const char *)encoded);
+        }
+        printf("PETWAKE_END %u\n", trace->id);
+        fflush(stdout);
+        atomic_store_explicit(&trace->occupied, false, memory_order_release);
+    }
+}
+
+static WakeTrace *WakeTrace_Create(void)
+{
+    unsigned caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    WakeTrace *trace = heap_caps_calloc(1, sizeof(*trace), caps);
+    if (!trace)
+        return NULL;
+    atomic_init(&trace->occupied, false);
+    if (xTaskCreateWithCaps(WakeTrace_Write, "wake_trace", WAKE_TRACE_STACK, trace, 1, &trace->writer, caps) != pdPASS) {
+        heap_caps_free(trace);
+        return NULL;
+    }
+    return trace;
+}
+
+static void WakeTrace_Append(WakeTrace *trace, const WakeFrame *frame)
+{
+    if (!trace)
+        return;
+    bool analog = frame->near_blocks >= 0;
+    if (trace->generation != frame->generation || trace->music != frame->music || trace->analog != analog) {
+        trace->generation = frame->generation;
+        trace->music = frame->music;
+        trace->analog = analog;
+        trace->next = trace->count = 0;
+    }
+    memcpy(trace->ring[trace->next], frame->samples, sizeof(frame->samples));
+    trace->next = (trace->next + 1) % WAKE_TRACE_FRAMES;
+    if (trace->count < WAKE_TRACE_FRAMES)
+        ++trace->count;
+}
+
+/* Занятый вывод пропускает следующий снимок, не задерживая детектор. */
+static void WakeTrace_Publish(WakeTrace *trace, const WakeFrame *frame)
+{
+    if (!trace || atomic_exchange_explicit(&trace->occupied, true, memory_order_acquire))
+        return;
+    unsigned first = (trace->next + WAKE_TRACE_FRAMES - trace->count) % WAKE_TRACE_FRAMES;
+    unsigned linear = WAKE_TRACE_FRAMES - first;
+    if (linear > trace->count)
+        linear = trace->count;
+    memcpy(trace->snapshot, trace->ring + first, linear * sizeof(trace->ring[0]));
+    memcpy(trace->snapshot + linear, trace->ring, (trace->count - linear) * sizeof(trace->ring[0]));
+    ++trace->id;
+    trace->frames = trace->count;
+    trace->name = frame->personal;
+    trace->epoch = frame->generation;
+    trace->mode = !frame->music ? "quiet" : frame->near_blocks >= 0 ? "music_analog" : "music_digital";
+    trace->triggered_ms = esp_timer_get_time() / 1000;
+    xTaskNotifyGive(trace->writer);
+}
+
 void WakeWord_DiagCounters(unsigned *resets, unsigned *overflows)
 {
     *resets = atomic_load_explicit(&reset_count, memory_order_relaxed);
@@ -106,6 +211,11 @@ static void WakeWord_Task(void *context)
         return;
     }
 
+#ifdef PETBOX_AUDIO_DIAG
+    WakeTrace *trace = WakeTrace_Create();
+    if (!trace)
+        ESP_LOGW("wake", "Diagnostic wake trace unavailable");
+#endif
     ESP_LOGI("wake", "WakeNet ready");
     atomic_store(&ready, true);
     unsigned active = 0;
@@ -141,6 +251,9 @@ static void WakeWord_Task(void *context)
             if (frame.personal)
                 NameWake_Reset();
         }
+#ifdef PETBOX_AUDIO_DIAG
+        WakeTrace_Append(trace, &frame);
+#endif
         bool wake;
         if (frame.personal) {
             if (frame.personal != applied_name) {
@@ -161,8 +274,12 @@ static void WakeWord_Task(void *context)
             wake = name_ready && NameWake_Feed(frame.samples, WAKE_FRAME_SAMPLES, frame.music, frame.near_blocks);
         } else
             wake = iface->detect(model, frame.samples) == WAKENET_DETECTED;
-        if (wake)
+        if (wake) {
             atomic_store(&detected, active);
+#ifdef PETBOX_AUDIO_DIAG
+            WakeTrace_Publish(trace, &frame);
+#endif
+        }
     }
 }
 
