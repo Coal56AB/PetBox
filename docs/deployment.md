@@ -214,6 +214,26 @@ server {
 
 Если опубликована AAAA, добавьте к серверам соответственно `listen [::]:80;` и `listen [::]:443 ssl;`. Активируйте файл ссылкой в `/etc/nginx/sites-enabled/` и проверьте `nginx -t`.
 
+### Два голоса Piper
+
+Установите `piper-tts==1.9.0` в среду Python, в которой запускается голосовой шлюз. Скачайте модели `ru_RU-irina-medium` и `ru_RU-denis-medium`. Рядом с каждым файлом `.onnx` положите соответствующий `.onnx.json`. [Piper](https://github.com/OHF-Voice/piper1-gpl) · [Модели голосов](https://huggingface.co/rhasspy/piper-voices/tree/main/ru/ru_RU)
+
+Для более высокого и выразительного женского голоса укажите в `piper.female` путь к `ru_RU-sova200-medium.onnx`. Этот вариант используется на стенде владельца. [Модель Sova200](https://huggingface.co/rraaww/ru_piper)
+
+Задайте поля ниже в конфигурации голосового шлюза. Относительные пути отсчитываются от её каталога. `rate` задаёт темп относительно голоса модели, по умолчанию 1.0. `threads` задаёт один или два потока CPU, по умолчанию один. После запуска модели остаются в памяти.
+
+```json
+{
+  "tts_backend": "piper",
+  "piper": {
+    "female": "/srv/petbox/models/ru_RU-irina-medium.onnx",
+    "male": "/srv/petbox/models/ru_RU-denis-medium.onnx",
+    "rate": 1.14,
+    "threads": 2
+  }
+}
+```
+
 ## Автозапуск и диагностика
 
 `/etc/systemd/system/petbox-voice.service`

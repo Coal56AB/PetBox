@@ -99,18 +99,25 @@ static void DatedStorage(void)
     stored.reminders[2].enabled = 1;
     stored.alarm_dates[0] = 20261205;
     stored.reminder_dates[2] = 20280229;
+    assert(!stored.pet_male);
+    stored.pet_male = true;
 
     uint8_t nvs[SETTINGS_NVS_BYTES];
     Settings_EncodeNvs(&stored, nvs);
     Settings_Decode(&restored, nvs, sizeof(nvs));
     assert(restored.alarms[0].enabled && restored.alarm_dates[0] == 20261205);
     assert(restored.reminders[2].enabled && restored.reminder_dates[2] == 20280229);
+    assert(restored.pet_male);
+    nvs[103] = 0;
+    Settings_Decode(&restored, nvs, sizeof(nvs));
+    assert(!restored.pet_male && restored.alarm_dates[0] == 20261205);
 
     uint8_t backup[SETTINGS_BACKUP_BYTES];
     assert(SettingsBackup_Encode(&stored, backup));
     assert(SettingsBackup_Decode(&restored, backup, sizeof(backup)));
     assert(restored.alarms[0].enabled && restored.alarm_dates[0] == 20261205);
     assert(restored.reminders[2].enabled && restored.reminder_dates[2] == 20280229);
+    assert(restored.pet_male);
 
     stored.alarm_dates[0] = 20260229;
     Settings_EncodeNvs(&stored, nvs);
@@ -127,6 +134,7 @@ static void DatedStorage(void)
     assert(restored.alarms[0].enabled && !restored.alarm_dates[0]);
     assert(restored.reminders[2].enabled && !restored.reminder_dates[2]);
     assert(!Setting_ClockAuto(&restored) && restored.utility_flags == UTILITY_CLOCK_TEXT);
+    assert(!restored.pet_male);
 }
 
 /* Контрольная сумма старых копий после удаления новых полей. */

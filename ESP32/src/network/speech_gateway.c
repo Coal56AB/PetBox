@@ -66,6 +66,7 @@ static StreamBufferHandle_t stream_pcm;      // Кольцо PCM16 в PSRAM, о�
 static int16_t *stream_chunk;               // Читаемая сетевая порция в PSRAM
 static atomic_bool stream_supported;        // Возможность подтверждена обслуживающим шлюзом
 static atomic_bool stream_finished;         // Писатель больше не добавляет отсчёты
+static atomic_bool voice_pet_male;           // Пол из настроек питомца
 static atomic_uint probe_state;             // Состояние фоновой пробы между аудио и сетью
 enum { STREAM_RING_BYTES = 192000, STREAM_CHUNK_BYTES = 2048 }; // Байты PCM16
 enum {
@@ -134,6 +135,12 @@ void SpeechGateway_SetName(const char *name)
     portENTER_CRITICAL(&name_guard);
     strlcpy(voice_name, name, sizeof(voice_name));
     portEXIT_CRITICAL(&name_guard);
+}
+
+/* Новый пол действует со следующего запроса шлюза. */
+void SpeechGateway_SetPetMale(bool male)
+{
+    atomic_store(&voice_pet_male, male);
 }
 
 /* Снимок отличает отсутствие активных расписаний от недоступных настроек. */
@@ -513,6 +520,7 @@ static void SpeechTask(void *context)
             .weather_at = local.weather_at[0] ? local.weather_at : NULL,
             .schedules = local.schedules[0] ? local.schedules : NULL,
             .name = local.name[0] ? local.name : NULL,
+            .gender = job.music_only ? NULL : atomic_load(&voice_pet_male) ? "male" : "female",
             .state = job.music_only ? NULL : "full",
             .music_only = job.music_only,
         };
@@ -522,6 +530,7 @@ static void SpeechTask(void *context)
                 .request = full.request, .entry_reason = full.entry_reason, .conversation = conversation, .state = "same",
                 .music_position = full.music_position,
                 .reply_played = full.reply_played,
+                .gender = full.gender,
                 .recovery = job.streaming ? "1" : NULL,
             };
         }

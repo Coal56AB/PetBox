@@ -16,6 +16,10 @@ enum {
     PAYLOAD_BYTES = SETTINGS_BACKUP_BYTES - PAYLOAD_OFFSET
 };
 
+/* Бит пола находится за пределами карты слотов и игнорируется прежними декодерами. */
+#define BACKUP_PET_MALE (UINT32_C(1) << 31)
+_Static_assert(ALARM_COUNT < 31, "Backup gender overlaps alarm slots");
+
 static const uint8_t magic[] = { 'P', 'B', 'K', '1' };
 
 _Static_assert(SET_DND == 9 && COLOR_BACKGROUND == 3 && COLOR_BROWS == 4 && PET_COLOR_COUNT == 5 && PACE_COUNT == 3 &&
@@ -147,7 +151,8 @@ bool SettingsBackup_Encode(const Settings_t *settings, uint8_t bytes[SETTINGS_BA
         PutLe(next, settings->alarm_dates[slot], 4);
         next += 4;
     }
-    PutLe(next, settings->alarm_slots & ((UINT32_C(1) << ALARM_COUNT) - 1), 4);
+    uint32_t slots = settings->alarm_slots & ((UINT32_C(1) << ALARM_COUNT) - 1);
+    PutLe(next, slots | (settings->pet_male ? BACKUP_PET_MALE : 0), 4);
     PutLe(bytes + CRC_OFFSET, BackupCrc(bytes, SETTINGS_BACKUP_BYTES), 4);
     return true;
 }
@@ -216,7 +221,9 @@ bool SettingsBackup_Decode(Settings_t *settings, const uint8_t *bytes, size_t si
             candidate.alarm_dates[slot] = GetLe(next, 4);
             next += 4;
         }
-        candidate.alarm_slots = GetLe(next, 4) & ((UINT32_C(1) << ALARM_COUNT) - 1);
+        uint32_t slots = GetLe(next, 4);
+        candidate.alarm_slots = slots & ((UINT32_C(1) << ALARM_COUNT) - 1);
+        candidate.pet_male = (slots & BACKUP_PET_MALE) != 0;
     } else
         candidate.alarm_slots = (UINT32_C(1) << SETTINGS_LEGACY_ALARM_COUNT) - 1;
     if (!Valid(&candidate))

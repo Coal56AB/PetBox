@@ -216,9 +216,9 @@ def clock_and_timer(stand):
 def settings(stand):
     stand.utility("settings")
     stand.touch(110, 112, page="pet_settings")
-    stand.touch(180, 201, page="pet_name")
+    stand.touch(180, 112, page="pet_name")
     stand.swipe("right", "pet_settings")
-    stand.touch(180, 126, page="palette")
+    stand.touch(113, 182, page="palette")
     stand.swipe("right", "pet_settings")
     stand.swipe("right", "settings")
     stand.touch(246, 112, page="sound_settings")

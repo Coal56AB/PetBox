@@ -29,6 +29,7 @@ typedef struct {
     uint16_t night_start;          // Начало ночи, минуты от полуночи
     uint16_t night_end;            // Конец ночи, минуты от полуночи
     uint8_t music_origin;         // Выбранный источник музыки
+    uint8_t pet_male;             // Пол в прежнем байте выравнивания, 0 женский, 1 мужской
     uint32_t alarm_dates[SETTINGS_LEGACY_ALARM_COUNT]; // Дата первых будильников, ГГГГММДД
     uint32_t reminder_dates[REMINDER_COUNT]; // Дата напоминаний, ГГГГММДД
     uint8_t clock_interval[2];    // Время показа часов и погоды, с
@@ -210,6 +211,7 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
         offsetof(SettingsNvs_t, clock_zone) == 71 && offsetof(SettingsNvs_t, temperament) == LEGACY_V8_TO_V10_SIZE &&
         offsetof(SettingsNvs_t, pet_name) == 73 && offsetof(SettingsNvs_t, night_start) == 98 &&
         offsetof(SettingsNvs_t, night_end) == 100 && offsetof(SettingsNvs_t, music_origin) == 102 &&
+        offsetof(SettingsNvs_t, pet_male) == 103 &&
         sizeof(AlarmConfig_t) == 5 &&
         offsetof(SettingsNvs_t, alarm_dates) == LEGACY_V14_SIZE &&
         offsetof(SettingsNvs_t, reminder_dates) == LEGACY_V14_SIZE + SETTINGS_LEGACY_ALARM_COUNT * sizeof(uint32_t) &&
@@ -223,6 +225,7 @@ void Settings_Decode(Settings_t *settings, const void *blob, size_t size)
         size == LEGACY_V8_TO_V10_SIZE || size == LEGACY_V7_SIZE)) {
         memcpy(&stored, blob, size > SETTINGS_NVS_V16_BYTES ? SETTINGS_NVS_V16_BYTES : size);
         current = size == SETTINGS_NVS_BYTES && stored.version == settings->version;
+        settings->pet_male = current && stored.pet_male == 1;
         bool has_intervals = current || (size == SETTINGS_NVS_V16_BYTES && stored.version == 16);
         bool has_dates = has_intervals || (size == LEGACY_V15_SIZE && stored.version == 15);
         bool has_utility = has_dates || (size == LEGACY_V14_SIZE && stored.version == 14);
@@ -366,7 +369,7 @@ void Settings_EncodeNvs(const Settings_t *settings, uint8_t bytes[SETTINGS_NVS_B
     stored.clock_interval[0] = Settings_ClockInterval(settings, false);
     stored.clock_interval[1] = Settings_ClockInterval(settings, true);
     memcpy(bytes, &stored, SETTINGS_NVS_V16_BYTES);
-    bytes[103] = 0; // Байт выравнивания прежнего формата
+    bytes[offsetof(SettingsNvs_t, pet_male)] = settings->pet_male;
 
     uint8_t *next = bytes + SETTINGS_NVS_V16_BYTES;
     for (unsigned slot = SETTINGS_LEGACY_ALARM_COUNT; slot < ALARM_COUNT; ++slot) {

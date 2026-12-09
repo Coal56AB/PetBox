@@ -85,7 +85,7 @@ void app_main(void)
         ESP_LOGW("board", "Peripheral reset unavailable");
     App_Init(&app);
     bool settings_ready = Services_LoadSettings(&app.settings);
-    App_ApplyPetName(&app);
+    App_ApplyPetProfile(&app);
     if (!Services_Init(&board)) {
         ESP_LOGE("board", "Input service unavailable");
         return;

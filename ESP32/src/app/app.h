@@ -85,7 +85,8 @@ void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT]);
 /* Сохраняет подтвержденное имя питомца. */
 bool App_SetPetName(App_t *app, const char *name, uint32_t *write_serial);
 /* Передает имя из настроек локальному распознавателю и голосовому шлюзу. */
-void App_ApplyPetName(const App_t *app);
+void App_SetPetMale(App_t *app, bool male);
+void App_ApplyPetProfile(const App_t *app);
 /* Сохраняет границы ночного режима в минутах от полуночи. */
 void App_SetNightSchedule(App_t *app, unsigned start, unsigned end);
 /* Меняет длительность остановленного таймера */

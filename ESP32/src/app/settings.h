@@ -53,6 +53,7 @@ typedef struct {
     char pet_name[PET_NAME_BYTES]; // Имя питомца UTF-8 по индексу байта
     uint16_t night_start;        // Начало ночи, минуты от полуночи
     uint16_t night_end;          // Конец ночи, минуты от полуночи
+    bool pet_male;               // Мужской пол питомца, по умолчанию женский
     uint8_t music_origin;         // Выбранный источник по MusicOrigin_t
     uint32_t alarm_dates[ALARM_COUNT]; // Дата ГГГГММДД по номеру будильника, 0 без даты
     uint32_t reminder_dates[REMINDER_COUNT]; // Дата ГГГГММДД по номеру напоминания, 0 без даты

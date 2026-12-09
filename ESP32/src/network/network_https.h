@@ -36,6 +36,7 @@ typedef struct {
     const char *date; // Местная дата либо NULL
     const char *weather_at; // Метка свежих условий в секундах UTC либо NULL
     const char *schedules; // Снимок будильников и напоминаний в ASCII либо NULL
+    const char *gender; // Пол питомца, male или female
     const char *name; // Имя колонки в процентном кодировании либо NULL
     const char *state; // Режим передачи снимка full, same либо NULL
     const char *recovery; // Готовность восстановить снимок, токен отложенной реплики либо NULL

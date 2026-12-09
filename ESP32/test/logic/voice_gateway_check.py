@@ -500,6 +500,31 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertLessEqual(len(caption), gateway.ANSWER_MAX_BYTES)
         self.assertTrue(caption.decode().endswith("..."))
 
+    def test_device_gender_selects_synthesis_and_model_grammar(self):
+        piper = Mock()
+        piper.synthesize.return_value = self.wav
+        self.handler.server.piper = piper
+        llm = Mock()
+        answer = "Я слушаю."
+        llm.chat.return_value = json.dumps({"choices": [{"message": {"content": answer}}]}).encode()
+        self.handler.server.llm = llm
+        for headers, voice, expected_gender in (
+            ((), "female", "женском"),
+            (("female",), "female", "женском"),
+            (("male",), "male", "мужском"),
+            (("male", "female"), "female", "женском"),
+            (("other",), "female", "женском"),
+        ):
+            with self.subTest(headers=headers):
+                del self.handler.headers[gateway.GENDER_HEADER]
+                for value in headers:
+                    self.handler.headers[gateway.GENDER_HEADER] = value
+                piper.synthesize.reset_mock()
+                with patch.object(gateway, "recognize", return_value="как дела"):
+                    self.handler.speech()
+                piper.synthesize.assert_called_once_with(answer, voice)
+                self.assertIn(f"в {expected_gender} роде", llm.chat.call_args.args[0]["messages"][0]["content"])
+
     def test_external_llm_uses_local_recognition_and_synthesis_and_preserves_history(self):
         self.handler.headers[gateway.CONVERSATION_HEADER] = "new"
         self.handler.headers[gateway.REPLY_HEADER] = "pcm16"
@@ -1654,7 +1679,7 @@ class VoiceGatewayTest(unittest.TestCase):
                 patch.object(gateway, "reverse_weather_place") as geocode:
             self.handler.speech()
         self.assertEqual(model.call_args.args[3][0][0], "найди дата выхода когда шесть")
-        self.assertIn("не нашла подходящей статьи", model.call_args.args[3][0][1])
+        self.assertIn("не нашлось подходящей статьи", model.call_args.args[3][0][1])
         self.assertEqual(model.call_args.kwargs["facts"], {})
         geocode.assert_not_called()
 

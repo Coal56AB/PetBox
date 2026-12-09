@@ -62,6 +62,7 @@ void SpeechGateway_ReplyInterrupted(unsigned played_frames);
 bool SpeechGateway_HasInterruptedReply(void);
 void SpeechGateway_EndConversation(void);
 /* Имя из настроек публикуется для следующих запросов диалога. */
+void SpeechGateway_SetPetMale(bool male);
 void SpeechGateway_SetName(const char *name);
 /* Читает завершенный ответ без ожидания. */
 bool SpeechGateway_Response(SpeechGatewayResponse_t *response);

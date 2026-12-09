@@ -55,7 +55,7 @@ typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALAR
     PALETTE_RESET, CLOCK_AUTO, CLOCK_ZONE_CITY, CLOCK_ZONE_MANUAL, MUSIC_SHUFFLE, MUSIC_REPEAT,
     CLOCK_WEATHER_LOCATION, SETTINGS_MORE, MUSIC_LOCAL, MUSIC_YANDEX, MUSIC_VK,
     OPEN_UTILITY_PREFS, REPLAY_WELCOME, GO_ADVANCED, OPEN_TIMER, OPEN_COUNTDOWN, OPEN_STOPWATCH,
-    OPEN_PET, OPEN_SOUND, OPEN_CONNECTION, OPEN_DEVICE, OPEN_DND, OPEN_SOUNDS, OPEN_SLEEP, OPEN_CHARACTER,
+    OPEN_PET, OPEN_SOUND, OPEN_CONNECTION, OPEN_DEVICE, OPEN_DND, OPEN_SOUNDS, OPEN_SLEEP, OPEN_CHARACTER, OPEN_GENDER,
     OPEN_CLOCK_MODES, SELECT_CLOCK_TIME, SELECT_CLOCK_WEATHER, SELECT_CLOCK_ALTERNATE, CYCLE_PLAYER_SOURCE,
     TOGGLE_PLAYER_BACKDROP, GO_MUSIC_LOGIN, GO_REMOTE_ACCESS } Action_t;
 typedef enum { DATE_DAY, DATE_MONTH, DATE_YEAR, DATE_HOUR, DATE_MINUTE, DATE_FIELDS } DateField_t;
@@ -267,7 +267,7 @@ static lv_obj_t *timer_primary_icon, *timer_secondary_icon, *timer_badge, *timer
 static lv_obj_t *player_action_icon;
 static lv_obj_t *player_loading;
 static lv_obj_t *settings_switch[2];
-static Label_t pet_character_value, pet_sleep_value;
+static Label_t pet_character_value, pet_sleep_value, pet_gender_value;
 static lv_obj_t *clock_intervals[2]; // 0: clock, 1: weather
 static lv_obj_t *clock_options_preview, *clock_options_mode, *clock_new_location;
 static Label_t clock_preview_value, clock_preview_temp, clock_mode_value, clock_interval_value;
@@ -508,7 +508,7 @@ static void Click(lv_event_t *event)
         ChangeUtilityPrefs(action);
         return;
     }
-    if (action >= OPEN_TIMER && action <= OPEN_CHARACTER) {
+    if (action >= OPEN_TIMER && action <= OPEN_GENDER) {
         switch (action) {
         case OPEN_TIMER:
             timer_return = CLOCK;
@@ -529,6 +529,10 @@ static void Click(lv_event_t *event)
             next_frame = 0;
             break;
         }
+        case OPEN_GENDER:
+            App_SetPetMale(app, !app->settings.pet_male);
+            next_frame = 0;
+            break;
         case OPEN_CHARACTER: {
             unsigned current = Setting_Value(&app->settings, SET_TEMPERAMENT);
             App_Adjust(app, SET_TEMPERAMENT, current + 1 == TEMPERAMENT_COUNT ? -(int)current : 1);
@@ -1843,9 +1847,9 @@ static void RefreshSettingSwitch(lv_obj_t *target, bool active)
     lv_obj_set_x(knob, active ? 24 : 2);
 }
 
-static Label_t DesignPetOption(View_t *view, int x, const char *caption, Action_t action)
+static Label_t DesignPetOption(View_t *view, int x, int y, const char *caption, Action_t action)
 {
-    lv_obj_t *card = DesignClick(view->root, x - 60, 238, 120, 59, 20, MEDIA_SELECTED, action);
+    lv_obj_t *card = DesignClick(view->root, x - 60, y - 29, 120, 59, 20, MEDIA_SELECTED, action);
     DesignLabel(card, 60, 18, 116, caption, &petbox_ui_font, MEDIA_TEXT);
     return (Label_t){ .object = DesignLabel(card, 60, 40, 116, "", &petbox_ui_caption_font, MEDIA_MUTED) };
 }
@@ -2038,15 +2042,17 @@ static void Build(Page_t id)
     }
     if (id == SETTINGS_PET) {
         DesignLabel(view->root, 180, 53, 220, "Питомец", &petbox_ui_title_font, MEDIA_TEXT);
-        lv_obj_t *face = DesignClick(view->root, 136, 84, 88, 88, 44, MEDIA_SELECTED, GO_PALETTE);
-        DesignMenuIcon(face, UI_ICON_PET, MEDIA_TEXT);
-        lv_obj_t *palette = DesignClick(view->root, 230, 122, 94, 38, 19, MEDIA_SELECTED, GO_PALETTE);
-        MediaMask(palette, 17, 19, &palette_icon, MEDIA_ACCENT);
-        DesignLabel(palette, 58, 19, 70, "Палитра", &petbox_ui_caption_font, MEDIA_TEXT);
-        lv_obj_t *name = DesignPill(view->root, 180, 201, 140, GO_PET_NAME);
-        view->action.object = DesignLabel(name, 70, 18, 135, "Имя", &petbox_ui_name_font, MEDIA_TEXT);
-        pet_character_value = DesignPetOption(view, 111, "Характер", OPEN_CHARACTER);
-        pet_sleep_value = DesignPetOption(view, 249, "Сон через", OPEN_SLEEP);
+        /* Имя стоит на оси экрана, остальные настройки образуют два ровных ряда. */
+        lv_obj_t *name = DesignClick(view->root, 74, 84, 212, 56, 22, MEDIA_SELECTED, GO_PET_NAME);
+        DesignLabel(name, 106, 15, 196, "Имя", &petbox_ui_caption_font, MEDIA_MUTED);
+        view->action.object = DesignLabel(name, 106, 36, 196, "", &petbox_ui_name_font, MEDIA_TEXT);
+        lv_label_set_long_mode(view->action.object, LV_LABEL_LONG_SCROLL_CIRCULAR);
+        lv_obj_t *palette = DesignClick(view->root, 53, 153, 120, 59, 20, MEDIA_SELECTED, GO_PALETTE);
+        DesignLabel(palette, 60, 18, 116, "Палитра", &petbox_ui_font, MEDIA_TEXT);
+        MediaMask(palette, 60, 40, &palette_icon, MEDIA_ACCENT);
+        pet_gender_value = DesignPetOption(view, 247, 182, "Пол", OPEN_GENDER);
+        pet_character_value = DesignPetOption(view, 113, 254, "Характер", OPEN_CHARACTER);
+        pet_sleep_value = DesignPetOption(view, 247, 254, "Сон через", OPEN_SLEEP);
         return;
     }
     if (id == SETTINGS_SOUND) {
@@ -3725,7 +3731,8 @@ static void Refresh(Page_t id, int64_t now)
         RefreshLevel(light_slider, &light_value, SET_LIGHT);
         break;
     case SETTINGS_PET:
-        Ui_Text(&view->action, "%s", *app->settings.pet_name ? app->settings.pet_name : "Имя");
+        Ui_Text(&view->action, "%s", *app->settings.pet_name ? app->settings.pet_name : "Задать");
+        Ui_Text(&pet_gender_value, "%s", app->settings.pet_male ? "Мужской" : "Женский");
         Ui_Text(&pet_character_value, "%s", temperament[Setting_Value(&app->settings, SET_TEMPERAMENT)]);
         if (Setting_Value(&app->settings, SET_SLEEP))
             Ui_Text(&pet_sleep_value, "%u мин", Setting_Value(&app->settings, SET_SLEEP));

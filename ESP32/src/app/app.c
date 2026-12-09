@@ -181,10 +181,11 @@ void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT])
     Services_Save(&app->settings);
 }
 
-void App_ApplyPetName(const App_t *app)
+void App_ApplyPetProfile(const App_t *app)
 {
     WakeWord_SetName(app->settings.pet_name);
     SpeechGateway_SetName(app->settings.pet_name);
+    SpeechGateway_SetPetMale(app->settings.pet_male);
 }
 
 bool App_SetPetName(App_t *app, const char *name, uint32_t *write_serial)
@@ -196,11 +197,21 @@ bool App_SetPetName(App_t *app, const char *name, uint32_t *write_serial)
         memset(app->settings.pet_name, 0, sizeof(app->settings.pet_name));
         memcpy(app->settings.pet_name, name, strlen(name) + 1);
         written = Services_Save(&app->settings);
-        App_ApplyPetName(app);
+        App_ApplyPetProfile(app);
     }
     if (write_serial)
         *write_serial = written;
     return true;
+}
+
+/* Пол меняет голос последующих ответов и сохраняется вместе с настройками. */
+void App_SetPetMale(App_t *app, bool male)
+{
+    if (male == app->settings.pet_male)
+        return;
+    app->settings.pet_male = male;
+    SpeechGateway_SetPetMale(male);
+    Services_Save(&app->settings);
 }
 
 /* Обе границы ночи сохраняются одним снимком настроек. */

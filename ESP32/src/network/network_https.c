@@ -405,6 +405,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             header = esp_http_client_set_header(client, "X-PetBox-Schedules", payload->voice->schedules);
         if (header == ESP_OK && payload->voice && payload->voice->name)
             header = esp_http_client_set_header(client, "X-PetBox-Name", payload->voice->name);
+        if (header == ESP_OK && payload->voice && payload->voice->gender)
+            header = esp_http_client_set_header(client, "X-PetBox-Gender", payload->voice->gender);
         if (header == ESP_OK && payload->voice && payload->voice->state)
             header = esp_http_client_set_header(client, voice_state_header, payload->voice->state);
         if (header == ESP_OK && payload->voice && payload->voice->recovery)
