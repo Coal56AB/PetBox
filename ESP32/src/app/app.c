@@ -554,10 +554,12 @@ bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button, boo
         wake_over_music ? AUDIO_WAKE_DUCK_MUSIC : AUDIO_WAKE_QUIET;
     bool ready = app->audio.mode == AUDIO_QUIET || (music != AUDIO_WAKE_QUIET && app->audio.mode == AUDIO_MUSIC);
     bool sounds = PetSounds(app);
+    const char *reason = music_button ? "button" : wake_over_music ? "music_wake" :
+        first_question ? "quiet_wake" : "followup";
     if (!app->audio.speech_gateway || !ready ||
         app->audio.speech_status == SPEECH_STATUS_READY || app->speech_pending ||
         app->message_composing || app->alarms.ringing || (!music_button && !sounds) ||
-        !Audio_WakeSpeech(first_question && sounds, request, music))
+        !Audio_WakeSpeech(first_question && sounds, request, music, reason))
         return false;
     app->speech_serial = request;
     Pet_React(&app->pet, PET_WAKE, App_Now(), true);
@@ -1018,7 +1020,9 @@ static void UpdateSpeech(App_t *app)
     if (received && !response.music_only && app->speech_pending && response.request == app->speech_serial) {
         app->speech_pending = false;
         app->speech_reply_kind = response.result == NETWORK_HTTPS_OK ? response.kind : SPEECH_MESSAGE_AUTO;
-        if (response.result != NETWORK_HTTPS_OK) {
+        if (response.speech_unrecognized)
+            app->speech_report = SPEECH_STATUS_EMPTY;
+        else if (response.result != NETWORK_HTTPS_OK) {
             switch (response.result) {
             case NETWORK_HTTPS_OFFLINE:
                 app->speech_report = SPEECH_STATUS_OFFLINE;
@@ -1066,7 +1070,8 @@ static void UpdateSpeech(App_t *app)
             app->speech_report = SPEECH_STATUS_IDLE;
         if (!app->message_composing && app->voice_view == VOICE_VIEW_NONE && app->speech_report != SPEECH_STATUS_ANSWER &&
             PetSounds(app)) {
-            SpeechStatus_t reply = response.result == NETWORK_HTTPS_OK ? app->speech_report : SPEECH_STATUS_GATEWAY_ERROR;
+            SpeechStatus_t reply = response.result == NETWORK_HTTPS_OK || response.speech_unrecognized ?
+                app->speech_report : SPEECH_STATUS_GATEWAY_ERROR;
             Audio_Command(AUDIO_SPEECH_REPLY, reply);
         }
     }

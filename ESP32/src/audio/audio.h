@@ -135,7 +135,7 @@ bool Audio_Command(AudioCommand_t command, int value);
 /* Передает номер фразы и выбор типа одним сообщением очереди. */
 bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind);
 /* Голосовой разговор заранее выделяет номер для потоковой отправки. */
-bool Audio_WakeSpeech(bool announce, uint32_t request, AudioWakeMusic_t music);
+bool Audio_WakeSpeech(bool announce, uint32_t request, AudioWakeMusic_t music, const char *reason);
 /* Забирает одно локальное срабатывание слова активации. */
 bool Audio_TakeWake(void);
 bool Audio_TakeReplyBarge(void);

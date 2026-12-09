@@ -23,6 +23,7 @@ enum {
 };
 
 typedef struct {
+    const char *entry_reason; // Причина начала голосового захвата, ASCII
     const char *request; // Значение X-PetBox-Voice-Type в POST, строчные латинские буквы
     char response_type[NETWORK_HTTPS_VOICE_TYPE_BYTES]; // Тип ответа в байтах ASCII либо пустая строка
     char response_answer[NETWORK_HTTPS_VOICE_ANSWER_BYTES]; // Подпись ответа в байтах Base64 либо пустая строка

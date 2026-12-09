@@ -709,6 +709,27 @@ class VoiceGatewayTest(unittest.TestCase):
             gateway.SpeechHandler.speech(self.handler)
         return self.handler.reply.call_args
 
+    def test_explicit_yandex_start_bypasses_music_planner(self):
+        self.setup_music_planner()
+        with patch.object(gateway, "recognize", return_value="включи яндекс музыку"), \
+                patch.object(gateway, "model_answer") as model:
+            gateway.SpeechHandler.speech(self.handler)
+        model.assert_not_called()
+        self.assertEqual(self.handler.reply.call_args.args[0], b"MUSIC START YANDEX")
+
+    def test_explicit_yandex_start_reports_missing_source(self):
+        self.setup_music_planner()
+        context = "23;0;0;0;0;1;1\nУтренний мотив\0".encode()
+        del self.handler.headers[gateway.CONTEXT_HEADER]
+        self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+        self.handler.body.return_value = self.wav + context
+        with patch.object(gateway, "recognize", return_value="включи яндекс музыку"), \
+                patch.object(gateway, "model_answer") as model, \
+                patch.object(gateway, "synthesize", return_value=(self.wav, 10)) as synthesize:
+            gateway.SpeechHandler.speech(self.handler)
+        model.assert_not_called()
+        self.assertIn("Яндекс Музыка сейчас недоступна на колонке.", synthesize.call_args.args)
+
     def test_model_selects_real_playlist_and_uses_disk_history_in_next_plan(self):
         lookup = self.setup_music_planner()
         self.handler.headers[gateway.VOICE_STATE_HEADER] = "full"
@@ -1445,6 +1466,12 @@ class VoiceGatewayTest(unittest.TestCase):
                                              None, "включи не беспокоить", background=True))
         self.assertIsNone(command_from_model(VoiceDecision((VoiceStep("DND_OFF", 0),), ""),
                                              None, "не выключай режим не беспокоить"))
+
+    def test_numeric_volume_without_model_during_music(self):
+        for phrase, volume in (("громкость десять", 10), ("громкость один", 1)):
+            with self.subTest(phrase=phrase):
+                _, _, reply = self.request(phrase)
+                self.assertEqual(reply[0], f"PLAN VOLUME SET {volume}".encode())
 
     def test_spoken_repeat_modes_work_during_music_without_model(self):
         self.music_context()

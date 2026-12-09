@@ -148,6 +148,48 @@ class LlmPoolTest(unittest.TestCase):
             llm.LlmPool([dict(self.groq, key="plaintext")])
         self.assertNotIn("fake-secret", repr(llm.LlmPool([self.groq]).endpoints))
 
+    def test_gigachat_oauth_keeps_key_off_completion_and_refreshes_rejected_token(self):
+        config = entry("gigachat", "GigaChat-2", "TEST_GROQ", llm.GIGACHAT_URL, ca_file="trusted.pem")
+        certificate = Mock()
+        def oauth(token):
+            client = connection()
+            client.getresponse.return_value.__enter__.return_value.read1.side_effect = [
+                json.dumps({"access_token": token, "expires_at": 1_800_000}).encode(), b"",
+            ]
+            return client
+
+        first_token, second_token = oauth("token-one"), oauth("token-two")
+        first_answer = connection(answer="Первый.")
+        rejected, later = connection(401), connection()
+        trace = {}
+        with patch.object(llm.ssl, "create_default_context", return_value=certificate) as tls, \
+                patch.object(llm, "CloudConnection", side_effect=[
+                    first_token, first_answer, rejected, second_token, later,
+                ]) as transport, patch.object(llm.time, "time", return_value=100):
+            pool = llm.LlmPool([config])
+            prompt = dict(PROMPT, messages=[{"role": "user", "content": "расскажи что-нибудь интересное"}],
+                          response_format={"type": "json_schema"})
+            result = json.loads(pool.chat(prompt, trace))
+            self.assertEqual(json.loads(result["choices"][0]["message"]["content"]),
+                             {"steps": [], "answer": "Первый."})
+            self.assertEqual(trace["llm_attempts"][0]["oauth_http"], 200)
+            with self.assertRaisesRegex(llm.RequestError, "llm_unavailable"):
+                pool.chat(PROMPT, trace)
+            self.assertEqual(trace["llm_attempts"][0]["reason"], "oauth_expired")
+            pool.chat(PROMPT, trace)
+            self.assertEqual(transport.call_count, 5)
+            self.assertTrue(all(call.kwargs["context"] is certificate for call in transport.call_args_list))
+        tls.assert_called_once_with(cafile="trusted.pem")
+        self.assertEqual(first_token.request.call_args.args[2], "scope=GIGACHAT_API_PERS")
+        self.assertEqual(first_token.request.call_args.args[3]["Authorization"], "Basic fake-secret-1")
+        self.assertEqual(first_answer.request.call_args.args[3]["Authorization"], "Bearer token-one")
+        self.assertEqual(later.request.call_args.args[3]["Authorization"], "Bearer token-two")
+        self.assertNotIn("response_format", json.loads(first_answer.request.call_args.args[2]))
+        self.assertNotIn("token-two", str(trace))
+        for invalid in (dict(config, url="https://elsewhere.test/chat"), dict(config, free=False)):
+            with self.assertRaises(ValueError):
+                llm.LlmPool([invalid])
+
 
 if __name__ == "__main__":
     unittest.main()

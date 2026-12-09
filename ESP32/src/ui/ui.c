@@ -926,6 +926,9 @@ static void ToggleSpeechCapture(void)
         SpeechStatus_t status = App_SpeechStatus(app);
         if (app->message_composing && (status == SPEECH_STATUS_ACTIVE || status == SPEECH_STATUS_WAITING))
             App_Audio(app, AUDIO_SPEECH_FINISH);
+        else if (app->audio.speech_reply || (wake_speech &&
+                (status == SPEECH_STATUS_ACTIVE || status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_SENDING)))
+            target = speech_return;
         else
             App_ToggleSpeech(app);
     }

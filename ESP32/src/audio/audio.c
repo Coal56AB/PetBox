@@ -76,6 +76,7 @@ typedef struct {
     SpeechMessageKind_t speech_kind; // Тип голосового сообщения для отправки
     uint32_t track_generation; // Поколение списка для голосового выбора композиции
     uint32_t wake_request;    // Номер потенциальной потоковой отправки
+    const char *wake_reason; // Постоянная метка причины захвата
     AudioWakeMusic_t wake_music; // Действие с плеером перед началом диалога
     uint32_t message_attempt; // Номер попытки проигрывания вложения
     union {
@@ -176,6 +177,7 @@ static int64_t speech_after_us; // Начало приема после каса
 static uint32_t speech_overruns; // Счетчик потерь DMA на момент начала сессии
 enum { SPEECH_CANCEL = 1u, SPEECH_END_CUE = 2u }; // Биты запроса закрытия
 static atomic_uint speech_cancel; // Отмена сессии обходит заполненную очередь
+static const char *speech_entry_reason; // Причина текущего захвата, принадлежит аудиозадаче
 static atomic_bool wake_detected; // Локальное срабатывание для задачи интерфейса
 static atomic_bool personal_stop; // Выход из записки обходит заполненную очередь
 static atomic_bool personal_note_ready; // Признак публикации неизменяемой строки
@@ -1089,7 +1091,7 @@ static void SendSpeech(uint32_t request, SpeechMessageKind_t kind)
         state.speech_playing || !speech_pcm)
         return;
     state.speech_sent = SpeechGateway_Start(speech_url, speech_ca, speech_key, request, speech_pcm,
-        speech.begin * BLOCK, (speech.end - speech.begin) * BLOCK, kind);
+        speech.begin * BLOCK, (speech.end - speech.begin) * BLOCK, kind, speech_entry_reason);
     if (state.speech_sent) {
         speech_pcm = NULL;
         state.speech_status = SPEECH_STATUS_SENDING;
@@ -1910,12 +1912,16 @@ static void Command(Request_t request)
     case AUDIO_SPEECH_START:
     case AUDIO_SPEECH_WAKE:
     case AUDIO_MESSAGE_RECORD:
+        speech_entry_reason = request.wake_reason ? request.wake_reason : "manual";
         if (state.mode == AUDIO_MUSIC && request.wake_music == AUDIO_WAKE_STOP_MUSIC)
             StopMusic();
         StartSpeech(request.command == AUDIO_SPEECH_WAKE, request.command == AUDIO_SPEECH_WAKE && request.value,
             request.command == AUDIO_MESSAGE_RECORD, state.mode == AUDIO_MUSIC && request.wake_music == AUDIO_WAKE_DUCK_MUSIC);
-        if (request.command == AUDIO_SPEECH_WAKE && (state.mode == AUDIO_SPEECH || music_speech_until))
+        if (request.command == AUDIO_SPEECH_WAKE && (state.mode == AUDIO_SPEECH || music_speech_until)) {
             wake_stream_candidate = request.wake_request;
+            ESP_LOGI("dialogue", "Capture reason=%s request=%lu", speech_entry_reason,
+                (unsigned long)wake_stream_candidate);
+        }
         return;
     case AUDIO_DIALOGUE_PURR:
         if (Now() - request.queued_us <= PET_EVENT_MAX_US && DialoguePurrAllowed())
@@ -2307,7 +2313,7 @@ static void CaptureSpeech(AcousticBlock_t block, bool voice)
         if (wake_stream_candidate) {
             uint32_t request = wake_stream_candidate;
             wake_stream_candidate = 0;
-            if (SpeechGateway_BeginStream(speech_url, speech_ca, speech_key, request)) {
+            if (SpeechGateway_BeginStream(speech_url, speech_ca, speech_key, request, speech_entry_reason)) {
                 streaming_speech = request;
                 state.speech_request = state.speech_stream_request = request;
                 state.speech_sent = true;
@@ -2557,6 +2563,7 @@ static void PollReplyBarge(bool speaker_quiet)
         near_window = 0;
         Stop();
         StartSpeech(true, false, false, false);
+        speech_entry_reason = "barge";
         if (state.mode != AUDIO_SPEECH)
             return;
         // Детектор уже подтвердил начало фразы. Захват продолжает её с готовой предысторией.
@@ -3949,10 +3956,10 @@ bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind)
     return requests && xQueueSend(requests, &job, 0) == pdTRUE;
 }
 
-bool Audio_WakeSpeech(bool announce, uint32_t request, AudioWakeMusic_t music)
+bool Audio_WakeSpeech(bool announce, uint32_t request, AudioWakeMusic_t music, const char *reason)
 {
     Request_t job = { .command = AUDIO_SPEECH_WAKE, .value = announce, .wake_request = request, .queued_us = Now(),
-        .wake_music = music };
+        .wake_music = music, .wake_reason = reason };
     return requests && xQueueSend(requests, &job, 0) == pdTRUE;
 }
 

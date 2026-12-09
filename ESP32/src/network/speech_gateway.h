@@ -21,6 +21,7 @@ typedef struct {
     NetworkHttpsResult_t result; // Итог запроса или проверки ответа
     SpeechMessageKind_t kind; // Ручной выбор либо тип, определенный шлюзом
     bool audio; // Очередь приняла звук для этой отправки
+    bool speech_unrecognized; // Шлюз принял запись, но не распознал слов
     bool music_only; // Результат фоновой команды плеера, расшифровка обращения или NO_COMMAND
     char text[SPEECH_GATEWAY_TEXT_BYTES]; // UTF-8 по позиции байта с завершающим нулем
 } SpeechGatewayResponse_t;
@@ -42,11 +43,12 @@ typedef struct {
 
 /* Работник принимает буфер PCM16. Необязательные PEM и ключ доступны до выключения. */
 bool SpeechGateway_Start(const char *url, const char *ca_pem, const char *key, uint32_t request, int16_t *allocation,
-    unsigned offset, unsigned samples, SpeechMessageKind_t kind);
+    unsigned offset, unsigned samples, SpeechMessageKind_t kind, const char *entry_reason);
 /* Фоновая проба не занимает номер запроса. Возвращает завершение проверки. */
 bool SpeechGateway_Probe(const char *url, const char *ca_pem, const char *key);
 /* Поток доступен после подтверждения шлюзом. */
-bool SpeechGateway_BeginStream(const char *url, const char *ca_pem, const char *key, uint32_t request);
+bool SpeechGateway_BeginStream(const char *url, const char *ca_pem, const char *key, uint32_t request,
+    const char *entry_reason);
 bool SpeechGateway_FeedStream(uint32_t request, const int16_t *pcm, unsigned samples);
 void SpeechGateway_EndStream(uint32_t request);
 /* Общая очередь принимает PCM16 от первого отсчёта и всегда освобождает его после успешной передачи владения. */

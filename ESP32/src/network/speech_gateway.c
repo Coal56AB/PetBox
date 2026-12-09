@@ -46,6 +46,7 @@ typedef struct {
     unsigned samples;   // Число отсчетов фразы на 16 кГц
     SpeechMessageKind_t kind; // Выбранный перед отправкой тип
     bool music_only;    // Только команда плеера или NO_COMMAND от шлюза
+    const char *entry_reason; // Постоянная метка причины захвата
     bool streaming;     // PCM поступает параллельно записи от аудиозадачи
     SpeechGatewayPcm_t *reply_pcm; // Сетевое владение кольцом ответа
     unsigned conversation_epoch; // Номер открытого диалога при передаче
@@ -496,6 +497,7 @@ static void SpeechTask(void *context)
             .music_position = music_position[0] ? music_position : NULL,
             .reply_played = played[0] ? played : NULL,
             .request = voice_types[job.kind],
+            .entry_reason = job.entry_reason,
             .conversation = job.music_only ? NULL : conversation[0] ? conversation : "new",
             .local_info = job.music_only ? NULL : local.info,
             .place = local.place[0] ? local.place : NULL,
@@ -509,7 +511,7 @@ static void SpeechTask(void *context)
         NetworkHttpsVoiceHeaders_t voice = full;
         if (unchanged) {
             voice = (NetworkHttpsVoiceHeaders_t){
-                .request = full.request, .conversation = conversation, .state = "same",
+                .request = full.request, .entry_reason = full.entry_reason, .conversation = conversation, .state = "same",
                 .music_position = full.music_position,
                 .reply_played = full.reply_played,
                 .recovery = job.streaming ? "1" : NULL,
@@ -637,6 +639,7 @@ static void SpeechTask(void *context)
                 memcpy(conversation, voice.response_conversation, sizeof(conversation));
         }
         else if (result.result != NETWORK_HTTPS_OK) {
+            result.speech_unrecognized = !job.music_only && result.result == NETWORK_HTTPS_HTTP_ERROR && status == 422;
             result.text[0] = 0;
             SpeechGatewayClip_t clip = { .request = job.request, .allocation = job.allocation };
             if (!job.music_only && !job.streaming && !Canceled(&job) && xQueueSend(returned, &clip, 0) == pdTRUE)
@@ -701,7 +704,7 @@ bool SpeechGateway_Probe(const char *url, const char *ca_pem, const char *key)
 }
 
 static bool Submit(const char *url, const char *ca_pem, const char *key, uint32_t request, int16_t *allocation,
-    unsigned offset, unsigned samples, SpeechMessageKind_t kind, bool music_only, bool streaming)
+    unsigned offset, unsigned samples, SpeechMessageKind_t kind, bool music_only, bool streaming, const char *entry_reason)
 {
     if (!request || request > INT32_MAX || (!streaming && (!allocation || !samples || samples > (UINT32_MAX - 36) / 2)) ||
         (unsigned)kind > SPEECH_MESSAGE_WISH)
@@ -727,7 +730,7 @@ static bool Submit(const char *url, const char *ca_pem, const char *key, uint32_
         }
         SpeechJob_t job = {
             .request = request, .allocation = allocation, .offset = offset, .samples = samples,
-            .kind = kind, .music_only = music_only, .streaming = streaming,
+            .kind = kind, .music_only = music_only, .streaming = streaming, .entry_reason = entry_reason,
             .conversation_epoch = atomic_load_explicit(&conversation_epoch, memory_order_acquire),
             .ca_pem = ca_pem, .key = key
         };
@@ -740,15 +743,16 @@ static bool Submit(const char *url, const char *ca_pem, const char *key, uint32_
 }
 
 bool SpeechGateway_Start(const char *url, const char *ca_pem, const char *key, uint32_t request, int16_t *allocation,
-    unsigned offset, unsigned samples, SpeechMessageKind_t kind)
+    unsigned offset, unsigned samples, SpeechMessageKind_t kind, const char *entry_reason)
 {
-    return Submit(url, ca_pem, key, request, allocation, offset, samples, kind, false, false);
+    return Submit(url, ca_pem, key, request, allocation, offset, samples, kind, false, false, entry_reason);
 }
 
-bool SpeechGateway_BeginStream(const char *url, const char *ca_pem, const char *key, uint32_t request)
+bool SpeechGateway_BeginStream(const char *url, const char *ca_pem, const char *key, uint32_t request,
+    const char *entry_reason)
 {
     return atomic_load_explicit(&stream_supported, memory_order_acquire) &&
-        Submit(url, ca_pem, key, request, NULL, 0, 0, SPEECH_MESSAGE_AUTO, false, true);
+        Submit(url, ca_pem, key, request, NULL, 0, 0, SPEECH_MESSAGE_AUTO, false, true, entry_reason);
 }
 
 bool SpeechGateway_FeedStream(uint32_t request, const int16_t *pcm, unsigned samples)
@@ -769,7 +773,7 @@ void SpeechGateway_EndStream(uint32_t request)
 bool SpeechGateway_Music(const char *url, const char *ca_pem, const char *key, uint32_t request,
     int16_t *allocation, unsigned samples)
 {
-    return Submit(url, ca_pem, key, request, allocation, 0, samples, SPEECH_MESSAGE_MESSAGE, true, false);
+    return Submit(url, ca_pem, key, request, allocation, 0, samples, SPEECH_MESSAGE_MESSAGE, true, false, NULL);
 }
 
 void SpeechGateway_Cancel(uint32_t request)

@@ -17,6 +17,7 @@ enum {
     NAME_PCM_BLOCK = 512,    // Отсчёты PCM в одном блоке владельца WakeNet
     NAME_HISTORY = 6,        // Блоки PCM перед началом голоса
     NAME_QUIET_BLOCKS = 20,   // Блоки PCM по 32 мс до окончания обращения в тишине
+    NAME_QUIET_WORD_GAP = 10, // Пауза между частями однословного имени, блоки по 32 мс
     NAME_MUSIC_QUIET_BLOCKS = 6, // Тихие блоки PCM по 32 мс после имени на цифровой опоре
     NAME_ANALOG_QUIET_BLOCKS = 9, // Блоки по 32 мс после признака речи на аналоговой опоре
     NAME_ANALOG_NEAR_BLOCKS = 2, // Блоки по 10 мс с внешним голосом в порции PCM
@@ -48,6 +49,7 @@ typedef struct {
     bool half;               // Первый мел-кадр пары уже получен
     bool start_half;         // В начальной тишине осталось полпары кадров
     bool prepared;           // Начальная тишина рассчитана для текущей модели
+    bool separated;          // Между голосовыми блоками обнаружена длинная пауза
     bool discard;            // Длинная реплика должна закончиться перед новой попыткой
 } NameDetector_t;
 
@@ -301,8 +303,12 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
         music ? NAME_MUSIC_QUIET_BLOCKS : NAME_QUIET_BLOCKS;
     bool voice = analog ? near_blocks >= NAME_ANALOG_NEAR_BLOCKS :
         mean >= fmaxf(music ? NAME_MUSIC_START_MIN : NAME_START_MIN, detector->background * 2.4f + 12);
-    if (voice)
+    if (voice) {
+        // Пауза в конце только завершает фразу. Разрыв учитывается при возобновлении голоса.
+        if (!music && !analog && detector->active && detector->quiet >= NAME_QUIET_WORD_GAP)
+            detector->separated = true;
         detector->quiet = 0;
+    }
     // После слишком длинной активности оценка постоянного шума в тишине снова обновляется.
     if (!detector->active && (!voice || (!music && !analog && detector->discard)))
         detector->background += .025f * (mean - detector->background);
@@ -316,6 +322,7 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
         pww_frontend_reset();
         detector->half = detector->start_half;
         memcpy(detector->pending, detector->start_pending, sizeof(detector->pending));
+        detector->separated = false;
         BeginTarget(&detector->target);
         for (unsigned index = 0; index < detector->recent; ++index) {
             unsigned age = detector->recent - index;
@@ -348,12 +355,22 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
 #ifdef PETBOX_AUDIO_DIAG
     ESP_LOGI("wake_name", "Name distance=%.2f blocks=%u", distance, active);
 #endif
-    // У длинного имени больше обязательных переходов CTC. Короткие слова требуют более точного совпадения.
+    bool single_word = memchr(detector->target.label, 1, detector->target.count) == NULL;
+    // В тишине длинное однословное имя требует подтверждения всех частей слова.
     float limit = fminf(2.65f, 1.65f + .24f * letters);
+    if (!music && !analog && single_word && letters >= 5)
+        limit = fminf(limit, 2.05f);
     // Для длинной реплики поверх музыки короткое имя требует большей уверенности.
     if (analog && letters == 4 && active >= NAME_ANALOG_LONG_BLOCKS)
         limit = 1.8f;
     // У короткого всплеска поверх музыки нет длительности полного имени.
     unsigned minimum = music ? (letters < 4 ? 4 : letters) : 3;
-    return active >= minimum && distance <= limit;
+    // В тишине разнесённые во времени звуки не складываются в однословное имя.
+    bool continuous = music || analog || !detector->separated || !single_word;
+    bool matched = active >= minimum && distance <= limit && continuous;
+#ifndef PETBOX_AUDIO_DIAG
+    if (matched && !music && !analog)
+        ESP_LOGI("wake_name", "Quiet match distance=%.2f blocks=%u", (double)distance, active);
+#endif
+    return matched;
 }
