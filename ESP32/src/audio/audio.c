@@ -2566,8 +2566,8 @@ static void PollReplyBarge(bool speaker_quiet)
     if (used < REPLY_BARGE_BLOCKS)
         memcpy(history[used++], mono, sizeof(mono));
 
-    // Короткое слово могло закончиться до паузы. Его подтверждает очищенная предыстория.
-    bool trusted_history = __builtin_popcount(near_window) >= REPLY_BARGE_NEAR_VOTES;
+    // Предыстория ускоряет подтверждение, когда в паузе микрофоны ещё слышат речь.
+    bool trusted_history = votes && __builtin_popcount(near_window) >= REPLY_BARGE_NEAR_VOTES;
     if (trusted_history || votes >= REPLY_BARGE_VOTES || (near_voice && block.mean >= REPLY_BARGE_STRONG_PCM)) {
 #ifdef PETBOX_AUDIO_DIAG
         ESP_LOGI("interrupt", "Reply confirmed: quiet=%u near=%u mean=%.1f", votes,
