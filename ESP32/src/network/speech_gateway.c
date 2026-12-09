@@ -160,6 +160,16 @@ static void EncodeSchedules(char output[NETWORK_HTTPS_VOICE_SCHEDULE_BYTES])
     output[written] = 0;
 }
 
+/* Имя снимается отдельно для фонового распознавания поверх музыки. */
+static void ReadVoiceName(LocalVoice_t *local)
+{
+    char name[sizeof(voice_name)]; // Снимок имени UTF-8 для одного запроса
+    portENTER_CRITICAL(&name_guard);
+    memcpy(name, voice_name, sizeof(name));
+    portEXIT_CRITICAL(&name_guard);
+    EncodeHeader(local->name, name);
+}
+
 /* Голосовой ответ получает часы и текущие условия из тех же снимков, что экран. */
 static void ReadLocalInfo(LocalVoice_t *local)
 {
@@ -173,11 +183,7 @@ static void ReadLocalInfo(LocalVoice_t *local)
         EncodeSchedules(local->schedules);
     Weather_Status(&weather);
     EncodePlace(local->place, &weather);
-    char name[sizeof(voice_name)]; // Снимок имени UTF-8 для одного запроса
-    portENTER_CRITICAL(&name_guard);
-    memcpy(name, voice_name, sizeof(name));
-    portEXIT_CRITICAL(&name_guard);
-    EncodeHeader(local->name, name);
+    ReadVoiceName(local);
     if (sensors.clock_valid)
         strftime(local->date, sizeof(local->date), "%Y-%m-%d", &sensors.date);
     size_t written = sensors.clock_valid ? snprintf(local->info, sizeof(local->info),
@@ -468,7 +474,9 @@ static void SpeechTask(void *context)
             catalog_wire, CATALOG_BYTES) : 0;
         LocalVoice_t local = {0}; // Снимок для текущей отправки
         // Токен действителен только в том же сеансе и на том же шлюзе.
-        if (!job.music_only) {
+        if (job.music_only)
+            ReadVoiceName(&local);
+        else {
             ReadLocalInfo(&local);
             if (epoch != job.conversation_epoch || strcmp(conversation_url, job.url)) {
                 conversation[0] = 0;

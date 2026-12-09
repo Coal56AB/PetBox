@@ -1467,6 +1467,12 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertIsNone(command_from_model(VoiceDecision((VoiceStep("DND_OFF", 0),), ""),
                                              None, "не выключай режим не беспокоить"))
 
+    def test_petbox_candidate_above_music_excludes_other_phrases(self):
+        for phrase in ("бербокс", "бидбокс дитбокс"):
+            self.assertTrue(gateway.corroborates_petbox_wake(phrase))
+        for phrase in ("битбокс", "бокс", "пёс бокс", "петбокс стоит на столе", "битбокс битбокс"):
+            self.assertFalse(gateway.corroborates_petbox_wake(phrase))
+
     def test_numeric_volume_without_model_during_music(self):
         for phrase, volume in (("громкость десять", 10), ("громкость один", 1)):
             with self.subTest(phrase=phrase):
