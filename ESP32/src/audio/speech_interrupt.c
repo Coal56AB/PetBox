@@ -47,7 +47,7 @@ enum {
     INTERRUPT_WARM_BLOCKS = 24,     // Блоки активного вывода для адаптации фильтра
     INTERRUPT_VOTE_BLOCKS = 20,     // Окно оценки речи, блоки
     INTERRUPT_VOTES_NEEDED = 5,     // Минимум речевых блоков в окне
-    INTERRUPT_REPLY_VOTES = 3,      // Блоки для паузы перед проверкой внешнего голоса
+    INTERRUPT_REPLY_VOTES = 2,      // Блоки для паузы перед проверкой внешнего голоса
     INTERRUPT_MIN_RMS = 95,          // Минимальная амплитуда очищенной речи, PCM16
     INTERRUPT_CLIP_LEVEL = 30000,   // Абсолютная амплитуда клиппинга входа, PCM16
     INTERRUPT_CLIPPED_MAX = 3,      // Допустимое число ограниченных отсчётов в блоке
@@ -124,6 +124,8 @@ typedef struct {
     _Alignas(16) int16_t mic[INTERRUPT_AEC_SAMPLES];       // Микрофон, кадр AEC
     _Alignas(16) int16_t reference[INTERRUPT_AEC_SAMPLES]; // Опорный вывод, кадр AEC
     _Alignas(16) int16_t output[INTERRUPT_AEC_SAMPLES];    // Очищенный кадр AEC
+    int16_t reply_linear[INTERRUPT_AEC_SAMPLES];          // Остаток до нелинейного этапа AEC, PCM16
+    int16_t reply_history[SPEECH_INTERRUPT_SAMPLES];      // Отсчёты предыстории подтверждённого перебивания
     _Alignas(16) int16_t mic_wake[INTERRUPT_AEC_SAMPLES];  // Пространственный вход AEC для WakeNet
     _Alignas(16) int16_t output_wake[INTERRUPT_AEC_SAMPLES]; // Очищенный кадр AEC для WakeNet
     unsigned sequence[INTERRUPT_AEC_SAMPLES];             // Метки входных блоков по отсчётам
@@ -652,6 +654,8 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
         return;
     }
     worker->history[worker->history_next] = worker->block;
+    if (worker->profile == SPEECH_INTERRUPT_PROFILE_REPLY)
+        memcpy(worker->history[worker->history_next].samples, worker->reply_history, sizeof(worker->reply_history));
     worker->history_next = (worker->history_next + 1) % INTERRUPT_HISTORY_BLOCKS;
     if (worker->history_count < INTERRUPT_HISTORY_BLOCKS)
         ++worker->history_count;
@@ -821,6 +825,7 @@ static void CleanFrame(InterruptWorker_t *worker, unsigned frame_samples, aec_ha
     aec_handle_t *aec_second, aec_handle_t *aec_dual, vad_handle_t vad)
 {
     bool tracking = TracksReference(worker);
+    bool reply_linear = false;
     if (tracking)
         FilterReference(worker, frame_samples, true);
 #ifdef PETBOX_AUDIO_DIAG
@@ -852,7 +857,13 @@ static void CleanFrame(InterruptWorker_t *worker, unsigned frame_samples, aec_ha
         worker->mode == SPEECH_INTERRUPT_DIAG_LINEAR_AVERAGE || worker->mode == SPEECH_INTERRUPT_DIAG_WIDE_FIR_LINEAR)
         aec_linear_process(aec, worker->mic, worker->reference, worker->output);
 #endif
-    else
+    else if (worker->profile == SPEECH_INTERRUPT_PROFILE_REPLY && !worker->triggered &&
+        aec == worker->reply_aec) {
+        aec_linear_process(aec, worker->mic, worker->reference, worker->output);
+        memcpy(worker->reply_linear, worker->output, frame_samples * sizeof(*worker->output));
+        aec_nlp_process(aec, worker->output);
+        reply_linear = true;
+    } else
         aec_process(aec, worker->mic, worker->reference, worker->output);
 #ifdef PETBOX_AUDIO_DIAG
     if (worker->mode == SPEECH_INTERRUPT_DIAG_INDEPENDENT_AVERAGE && aec_second) {
@@ -906,6 +917,9 @@ static void CleanFrame(InterruptWorker_t *worker, unsigned frame_samples, aec_ha
         if (position == 0)
             worker->block.sequence = sequence;
         worker->block.samples[position] = clean;
+        // Детектор получает очищенный сигнал. Предыстория сохраняет слабые начальные слоги.
+        if (worker->profile == SPEECH_INTERRUPT_PROFILE_REPLY)
+            worker->reply_history[position] = reply_linear ? (3 * clean + worker->reply_linear[i]) / 4 : clean;
 #ifdef PETBOX_AUDIO_DIAG
         if (worker->evidence)
             worker->evidence_reference[position] = ref;

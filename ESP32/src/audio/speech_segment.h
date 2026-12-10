@@ -10,9 +10,11 @@ enum {
     SPEECH_WAKE_WAIT_BLOCKS = 6000, // Минута ожидания вопроса, блоки
     SPEECH_PREROLL_BLOCKS = 20,   // Предыстория перед речью, блоки
     SPEECH_SILENCE_BLOCKS = 55,   // Тихие блоки для подтверждения окончания
+    SPEECH_BUFFERED_SILENCE_BLOCKS = 85, // Пауза после перебивания, блоки по 10 мс
     SPEECH_LONG_AFTER_BLOCKS = 400, // Длительность реплики для более длинной паузы, блоки
     SPEECH_LONG_SILENCE_BLOCKS = 95, // Пауза для завершения длинной реплики, блоки
     SPEECH_TAIL_BLOCKS = 10,      // Тихие блоки в сохраненном хвосте
+    SPEECH_BUFFERED_TAIL_BLOCKS = 30, // Блоки для тихих слогов после перебивания
     SPEECH_ACTIVE_BLOCKS = 2000,  // Предел от первого речевого блока, 20 секунд
     SPEECH_SESSION_BLOCKS = SPEECH_WAIT_BLOCKS - SPEECH_START_BLOCKS + SPEECH_ACTIVE_BLOCKS
 };
@@ -41,6 +43,8 @@ typedef struct {
     unsigned end;               // Индекс за последним блоком отрезка, действителен в SPEECH_READY
     unsigned speech_begin;      // Индекс первого блока подтвержденной серии
     unsigned active_limit;      // Максимальная речь после подтверждения, блоки по 10 мс
+    unsigned tail_blocks;       // Сохраняемый хвост ниже порога, блоки по 10 мс
+    unsigned silence_blocks;    // Пауза для завершения короткой реплики, блоки по 10 мс
     unsigned run;               // Серия громких блоков при ручном запуске или тихих в ACTIVE
 } SpeechSegment_t;
 

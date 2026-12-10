@@ -62,8 +62,9 @@ enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3, CUE_FRAMES 
 enum { WAKE_CUE_FRAMES = RATE * 30 / 100, END_CUE_FRAMES = RATE * 26 / 100, WAKE_CUE_TAIL_US = 60000 };
 enum { MUSIC_DIALOGUE_GAIN_PERCENT = 18, MUSIC_DIALOGUE_WAIT_US = 10000000 };
 enum { REPLY_BARGE_TAIL_US = 40000, REPLY_BARGE_CHECK_US = 190000,
-    REPLY_BARGE_RETRY_US = 650000, REPLY_BARGE_VOTES = 3 };
+    REPLY_BARGE_RETRY_US = 650000, REPLY_BARGE_VOTES = 5, REPLY_BARGE_FAST_VOTES = 2 };
 enum { REPLY_BARGE_BLOCKS = SPEECH_INTERRUPT_REPLY_HISTORY + REPLY_BARGE_CHECK_US / 10000 }; // Блоки предыстории и паузы
+enum { REPLY_BARGE_BRIDGE_BLOCKS = 5 }; // Блоки сырого входа для стыка с асинхронным AEC
 enum { REPLY_BARGE_STRONG_PCM = 120, REPLY_BARGE_NEAR_PCM = 80 }; // Средний модуль внешней речи PCM16
 enum { REPLY_BARGE_NEAR_VOTES = 4 }; // Число уверенных речевых блоков в последних 160 мс
 enum { DIALOGUE_PURR_OFFSET = RATE * 18 / 100, DIALOGUE_PURR_FRAMES = RATE * 12 / 100, DIALOGUE_PURR_GAIN = 65 };
@@ -199,6 +200,7 @@ static unsigned wake_cue_left; // Отсчёты оставшейся ноты �
 static int64_t music_speech_until; // Момент возврата громкости при отсутствии команды, мкс
 static bool music_speech_captured; // Принятая поверх музыки фраза ожидает ответ шлюза
 static int64_t reply_barge_check_at, reply_barge_retry_at; // Начало проверки и следующая попытка, мкс
+static uint16_t reply_barge_near; // Речевые признаки AEC в последних 16 блоках текущей попытки
 static atomic_bool reply_barged; // Голосовой ответ прерван внешней фразой
 static int cue_volume;
 static unsigned wheel_ticks; // Щелчки колеса, по одному на аудиоблок
@@ -467,6 +469,7 @@ static void StopOutput(bool keep_dialogue)
     probe_reply_check_at = 0;
 #endif
     reply_barge_check_at = reply_barge_retry_at = 0;
+    reply_barge_near = 0;
     // Один блок ещё может находиться в очереди вывода.
     if (speech_reply_pcm && !state.error && position < total)
         SpeechGateway_ReplyInterrupted(position > BLOCK ? position - BLOCK : 0);
@@ -2275,6 +2278,19 @@ static void FinishSpeechCapture(bool captured)
     }
 }
 
+/* Усиление согласных применяется после записи и не влияет на подтверждение перебивания. */
+static void RestoreBargeConsonants(int16_t *samples, unsigned count)
+{
+    int previous = 0;
+    for (unsigned index = 0; index < count; ++index) {
+        int sample = samples[index];
+        int corrected = sample + (sample - previous) / 2;
+        samples[index] = corrected > INT16_MAX ? INT16_MAX :
+            corrected < INT16_MIN ? INT16_MIN : (int16_t)corrected;
+        previous = sample;
+    }
+}
+
 /* Кадры фразы остаются в RAM только до выхода со страницы или новой сессии. */
 static void CaptureSpeech(AcousticBlock_t block, bool voice)
 {
@@ -2351,6 +2367,8 @@ static void CaptureSpeech(AcousticBlock_t block, bool voice)
             state.speech_status = SPEECH_STATUS_SENDING;
             SpeechGateway_EndStream(request);
         } else {
+            if (speech_entry_reason && !strcmp(speech_entry_reason, "barge"))
+                RestoreBargeConsonants(speech_pcm + speech.begin * BLOCK, (speech.end - speech.begin) * BLOCK);
             state.speech_status = SPEECH_STATUS_READY;
             FinishSpeechCapture(true);
         }
@@ -2509,20 +2527,23 @@ static void RetryReplyBarge(int64_t now)
 {
     reply_barge_check_at = 0;
     reply_barge_retry_at = now + REPLY_BARGE_RETRY_US;
+    reply_barge_near = 0;
     SpeechInterrupt_Rearm();
 }
 
 /* Пауза динамика подтверждает внешний голос до остановки потока ответа. */
-static void PollReplyBarge(bool speaker_quiet)
+static void PollReplyBarge(bool speaker_quiet, unsigned sequence)
 {
     static int16_t (*history)[BLOCK]; // Очищенные блоки перед началом проверочной паузы
     static unsigned used, votes; // Заполненные блоки и подтверждения речи
-    static uint16_t near_window; // Биты внешней речи AEC от старых блоков к новым
+    static unsigned last_clean; // Номер последнего блока AEC перед переходом на сырой вход
+    static unsigned bridge_sequences[REPLY_BARGE_BRIDGE_BLOCKS]; // Номер блока по позиции в кольце сырого входа
     unsigned pulled = 0;
+    unsigned cleaned;
     bool near_end;
     while (pulled < 4 && SpeechInterrupt_ReadClean(mono, NULL, NULL, &near_end)) {
         if (!reply_barge_check_at)
-            near_window = (uint16_t)((near_window << 1) |
+            reply_barge_near = (uint16_t)((reply_barge_near << 1) |
                 (near_end && Acoustics_Measure(mono, BLOCK).mean >= REPLY_BARGE_NEAR_PCM));
         ++pulled;
     }
@@ -2531,49 +2552,85 @@ static void PollReplyBarge(bool speaker_quiet)
         if (!SpeechInterrupt_Triggered())
             return;
         if (now < reply_barge_retry_at) {
+            reply_barge_near = 0;
             SpeechInterrupt_Rearm();
             return;
         }
         if (!history)
-            history = heap_caps_malloc(REPLY_BARGE_BLOCKS * sizeof(*history), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            history = heap_caps_malloc((REPLY_BARGE_BLOCKS + REPLY_BARGE_BRIDGE_BLOCKS) * sizeof(*history),
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!history) {
+            reply_barge_near = 0;
             SpeechInterrupt_Rearm();
             return;
         }
-        used = votes = 0;
-        while (used < SPEECH_INTERRUPT_REPLY_HISTORY && SpeechInterrupt_Read(history[used], NULL, NULL))
+        used = votes = last_clean = 0;
+        memset(bridge_sequences, 0, sizeof(bridge_sequences));
+        while (used < SPEECH_INTERRUPT_REPLY_HISTORY && SpeechInterrupt_Read(history[used], NULL, &last_clean))
             ++used;
         reply_barge_check_at = now;
 #ifdef PETBOX_AUDIO_DIAG
-        ESP_LOGI("interrupt", "Reply candidate: history=%u near=%u", used, (unsigned)__builtin_popcount(near_window));
+        ESP_LOGI("interrupt", "Reply candidate: history=%u near=%u", used, (unsigned)__builtin_popcount(reply_barge_near));
 #endif
         return;
     }
-    pulled = 0;
-    while (pulled < 4 && SpeechInterrupt_Read(mono, NULL, NULL))
-        ++pulled;
-
     int64_t elapsed = now - reply_barge_check_at;
-    if (elapsed < REPLY_BARGE_TAIL_US || !speaker_quiet)
-        return;
+    pulled = 0;
+    while (pulled < 4 && SpeechInterrupt_Read(mono, NULL, &cleaned)) {
+        // Пока динамик затихает, продолжение реплики сохраняется после эхоподавления.
+        if ((elapsed < REPLY_BARGE_TAIL_US || !speaker_quiet) && used < REPLY_BARGE_BLOCKS) {
+            memcpy(history[used++], mono, sizeof(mono));
+            last_clean = cleaned;
+        }
+        ++pulled;
+    }
+
     for (unsigned index = 0; index < BLOCK; ++index)
         mono[index] = ((int)input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] +
             input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT]) / 2;
+    if (sequence) {
+        unsigned slot = sequence % REPLY_BARGE_BRIDGE_BLOCKS;
+        memcpy(history[REPLY_BARGE_BLOCKS + slot], mono, sizeof(mono));
+        bridge_sequences[slot] = sequence;
+    }
+    if (elapsed < REPLY_BARGE_TAIL_US || !speaker_quiet)
+        return;
     AcousticBlock_t block = Acoustics_Measure(mono, BLOCK);
     bool near_voice = block.mean >= 16 && block.edge >= 5;
     if (near_voice)
         ++votes;
-    if (used < REPLY_BARGE_BLOCKS)
+    if (used < REPLY_BARGE_BLOCKS) {
+        // Пока AEC догоняет текущий вход, сырое кольцо сохраняет промежуточные слоги.
+        unsigned distance = sequence - last_clean;
+        unsigned bridged = 0;
+        if (sequence && last_clean && distance > 1 && distance <= REPLY_BARGE_BRIDGE_BLOCKS) {
+            for (unsigned age = distance - 1; age && used + 1 < REPLY_BARGE_BLOCKS; --age) {
+                unsigned stamp = sequence - age;
+                unsigned slot = stamp % REPLY_BARGE_BRIDGE_BLOCKS;
+                if (bridge_sequences[slot] == stamp) {
+                    memcpy(history[used++], history[REPLY_BARGE_BLOCKS + slot], sizeof(mono));
+                    ++bridged;
+                }
+            }
+        }
+#ifdef PETBOX_AUDIO_DIAG
+        if (last_clean && sequence)
+            ESP_LOGI("interrupt", "Reply splice: clean=%u raw=%u bridged=%u", last_clean, sequence, bridged);
+#else
+        (void)bridged;
+#endif
+        last_clean = 0;
         memcpy(history[used++], mono, sizeof(mono));
+    }
 
     // Предыстория ускоряет подтверждение, когда в паузе микрофоны ещё слышат речь.
-    bool trusted_history = votes && __builtin_popcount(near_window) >= REPLY_BARGE_NEAR_VOTES;
-    if (trusted_history || votes >= REPLY_BARGE_VOTES || (near_voice && block.mean >= REPLY_BARGE_STRONG_PCM)) {
+    bool fast = votes >= REPLY_BARGE_FAST_VOTES && near_voice &&
+        (block.mean >= REPLY_BARGE_STRONG_PCM || __builtin_popcount(reply_barge_near) >= REPLY_BARGE_NEAR_VOTES);
+    if (fast || votes >= REPLY_BARGE_VOTES) {
 #ifdef PETBOX_AUDIO_DIAG
         ESP_LOGI("interrupt", "Reply confirmed: quiet=%u near=%u mean=%.1f", votes,
-            (unsigned)__builtin_popcount(near_window), (double)block.mean);
+            (unsigned)__builtin_popcount(reply_barge_near), (double)block.mean);
 #endif
-        near_window = 0;
         Stop();
         StartSpeech(true, false, false, false);
         speech_entry_reason = "barge";
@@ -2586,8 +2643,13 @@ static void PollReplyBarge(bool speaker_quiet)
         state.speech_ms = used * BLOCK / (RATE / 1000);
         speech_after_us = Now();
         atomic_store_explicit(&reply_barged, true, memory_order_release);
-    } else if (elapsed >= REPLY_BARGE_CHECK_US)
+    } else if (elapsed >= REPLY_BARGE_CHECK_US) {
+#ifdef PETBOX_AUDIO_DIAG
+        ESP_LOGI("interrupt", "Reply rejected: quiet=%u near=%u mean=%.1f", votes,
+            (unsigned)__builtin_popcount(reply_barge_near), (double)block.mean);
+#endif
         RetryReplyBarge(now);
+    }
 }
 
 /* Только сегмент голоса с очищенного входа попадает в командный запрос. */
@@ -2662,7 +2724,7 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
             ++probe_report.aligned;
         }
 #endif
-        aligned = SpeechInterrupt_Feed(microphone, second, reference, sequence, profile);
+        aligned = SpeechInterrupt_Feed(microphone, second, reference, reply && stamp.valid ? stamp.seq : sequence, profile);
     }
     if (!aligned) {
 #ifdef PETBOX_AUDIO_DIAG
@@ -2721,7 +2783,7 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
     }
 #endif
     if (reply) {
-        PollReplyBarge(speaker_quiet);
+        PollReplyBarge(speaker_quiet, stamp.valid ? stamp.seq : 0);
         return;
     }
     if (!music_phrase && SpeechInterrupt_Triggered()) {
@@ -3759,6 +3821,7 @@ static void AudioTask(void *context)
         probe_cycle = atomic_load_explicit(&probe_speech, memory_order_relaxed);
         probe_block = ProbeSpeechInput();
 #endif
+        bool speech_before_capture = state.mode == AUDIO_SPEECH;
 #ifdef MUSIC_VOICE_ENABLED
         bool music_wake = wake_ready && !previewing && !cue_left && !music_speech_until;
         bool reply_probe = false;
@@ -3822,7 +3885,9 @@ static void AudioTask(void *context)
             }
             else if (dialogue_purr.pcm)
                 PlayDialoguePurr();
-            else if (state.mode == AUDIO_SPEECH || (state.mode == AUDIO_QUIET && music_speech_until)) {
+            // Блок, подтвердивший перебивание, уже сохранён в начале записи.
+            else if ((speech_before_capture && state.mode == AUDIO_SPEECH) ||
+                    (state.mode == AUDIO_QUIET && music_speech_until)) {
                 CaptureSpeech(block, true);
                 if (dialogue_purr_requested) {
                     dialogue_purr_requested = false;

@@ -704,6 +704,19 @@ class VoiceGatewayTest(unittest.TestCase):
         args, kwargs = self.handler.reply.call_args
         return kwargs.get("conversation"), history, args
 
+    def test_wait_during_barge_returns_silently_without_calling_model(self):
+        self.handler.headers["X-PetBox-Dialogue-Entry"] = "barge"
+        token, _, _ = self.request("расскажи историю", "new")
+        for phrase in ("стой", "стой подожди", "то подожди", "той подожди",
+                       "ты подожди", "тыподожди", "о подожди", "ы подожди", "ойподожди", "ройподожди"):
+            with self.subTest(phrase=phrase):
+                reply_token, history, reply = self.request(phrase, token)
+                self.assertEqual(reply_token, token)
+                self.assertIsNone(history)
+                self.assertEqual(reply[0], b"NO_COMMAND")
+        _, history, _ = self.request("подожди автобус у дома", token)
+        self.assertIsNotNone(history)
+
     def setup_music_planner(self):
         context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
         self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
@@ -909,11 +922,33 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertEqual(reply[0].decode(), "включи музыку")
 
         self.handler.headers[gateway.REPLY_HEADER] = "pcm16"
-        self.handler.server.conversations.pcm_replies[token] = (0, b"x" * 100, "message", b"ANSWER test")
+        self.handler.server.conversations.pcm_replies[token] = (0, b"x" * 100, "message", b"ANSWER test", False)
         _, history, reply = self.request("продолжай", token, audio=False)
         self.assertIsNone(history)
         self.assertEqual(reply[0].decode(), "ANSWER Нет прерванного ответа.")
         self.assertNotIn(token, self.handler.server.conversations.pcm_replies)
+
+    def test_empty_barge_resumes_reply_when_playback_advances(self):
+        token = "b" * 32
+        pcm = bytes(range(100)) * 1000
+        self.handler.server.conversations.remember_pcm(token, pcm, "message", "Сказка.")
+        self.handler.headers[gateway.REPLY_HEADER] = "pcm16"
+        self.handler.headers[gateway.REPLY_PLAYED_HEADER] = "5"
+        self.handler.headers["X-PetBox-Dialogue-Entry"] = "barge"
+        returned, history, reply = self.request("", token)
+        self.assertEqual(returned, token)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0], pcm[10:])
+        with self.assertRaises(gateway.RequestError) as error:
+            self.request("", token)
+        self.assertEqual(str(error.exception), "speech_not_recognized")
+        self.handler.headers.replace_header(gateway.REPLY_PLAYED_HEADER, str(gateway.WAV_RATE))
+        _, _, reply = self.request("", token)
+        advanced = 10 + gateway.WAV_RATE * 2
+        self.assertEqual(reply[0], pcm[advanced:])
+        self.handler.headers.replace_header(gateway.REPLY_PLAYED_HEADER, "5")
+        _, _, reply = self.request("продолжай", token)
+        self.assertEqual(reply[0], pcm[advanced + 10:])
 
     def test_voice_resume_offset_is_single_bounded_nonnegative_decimal(self):
         for invalid in ("-1", "3.5", "10000000"):

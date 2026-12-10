@@ -18,6 +18,7 @@ enum {
     NAME_HISTORY = 6,        // Блоки PCM перед началом голоса
     NAME_QUIET_BLOCKS = 20,   // Блоки PCM по 32 мс до окончания обращения в тишине
     NAME_QUIET_WORD_GAP = 10, // Пауза между частями однословного имени, блоки по 32 мс
+    NAME_QUIET_SHORT_LETTERS = 4, // Длина короткого имени с проверкой различимых букв
     NAME_MUSIC_QUIET_BLOCKS = 6, // Тихие блоки PCM по 32 мс после имени на цифровой опоре
     NAME_ANALOG_QUIET_BLOCKS = 9, // Блоки по 32 мс после признака речи на аналоговой опоре
     NAME_ANALOG_NEAR_BLOCKS = 2, // Блоки по 10 мс с внешним голосом в порции PCM
@@ -43,6 +44,7 @@ typedef struct {
     unsigned recent;         // Доступные блоки предыстории по 32 мс
     unsigned active;         // Блоки PCM с начала текущей реплики
     unsigned quiet;          // Тихие блоки после последней активности
+    uint32_t heard_letters;   // Русские буквы, получившие лучший логит хотя бы в одном кадре
     float background;        // Средний модуль PCM16 фонового шума
     bool music;              // Признак действующего акустического тракта
     bool analog;             // Границы имени определяются по внешней речи AEC
@@ -248,10 +250,14 @@ static void Advance(NameTarget_t *target, const float *frame, float best)
 
 static void ScoreFrame(const float *frame)
 {
-    float best = frame[0];
-    for (unsigned label = 1; label < NAME_CLASSES; ++label)
-        best = fmaxf(best, frame[label]);
-    Advance(&detector->target, frame, best);
+    unsigned best = 0;
+    for (unsigned label = 1; label < NAME_CLASSES; ++label) {
+        if (frame[label] > frame[best])
+            best = label;
+    }
+    if (best >= 2 && !detector->music && !detector->analog)
+        detector->heard_letters |= UINT32_C(1) << (best - 2);
+    Advance(&detector->target, frame, frame[best]);
 }
 
 static void MelFrame(const float *frame, void *unused)
@@ -323,6 +329,7 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
         detector->half = detector->start_half;
         memcpy(detector->pending, detector->start_pending, sizeof(detector->pending));
         detector->separated = false;
+        detector->heard_letters = 0;
         BeginTarget(&detector->target);
         for (unsigned index = 0; index < detector->recent; ++index) {
             unsigned age = detector->recent - index;
@@ -368,6 +375,19 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
     // В тишине разнесённые во времени звуки не складываются в однословное имя.
     bool continuous = music || analog || !detector->separated || !single_word;
     bool matched = active >= minimum && distance <= limit && continuous;
+    if (matched && !music && !analog && single_word && letters == NAME_QUIET_SHORT_LETTERS) {
+        // Сходный шум проходит по пути CTC без отчётливого подтверждения букв имени.
+        uint32_t expected = 0;
+        for (unsigned index = 1; index < detector->target.count; index += 2)
+            expected |= UINT32_C(1) << (detector->target.label[index] - 2);
+        uint32_t heard = detector->heard_letters & expected;
+        // Повторы букв модель сливает, поэтому проверка применяется к разным буквам.
+        if (__builtin_popcount(expected) == NAME_QUIET_SHORT_LETTERS) {
+            // Последняя буква отличает имя от похожего слова с тем же началом.
+            uint32_t ending = UINT32_C(1) << (detector->target.label[detector->target.count - 2] - 2);
+            matched = (heard & ending) && (heard & (heard - 1));
+        }
+    }
 #ifndef PETBOX_AUDIO_DIAG
     if (matched && !music && !analog)
         ESP_LOGI("wake_name", "Quiet match distance=%.2f blocks=%u", (double)distance, active);

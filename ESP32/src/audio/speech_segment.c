@@ -6,6 +6,8 @@ void SpeechSegment_Reset(SpeechSegment_t *segment, bool wake)
         .state = SPEECH_WAIT,
         .wait_blocks = wake ? SPEECH_WAKE_WAIT_BLOCKS : SPEECH_WAIT_BLOCKS,
         .active_limit = SPEECH_ACTIVE_BLOCKS,
+        .tail_blocks = SPEECH_TAIL_BLOCKS,
+        .silence_blocks = SPEECH_SILENCE_BLOCKS,
     };
 }
 
@@ -15,6 +17,8 @@ void SpeechSegment_StartBuffered(SpeechSegment_t *segment, unsigned blocks)
         .state = SPEECH_ACTIVE,
         .blocks = blocks,
         .active_limit = SPEECH_ACTIVE_BLOCKS,
+        .tail_blocks = SPEECH_BUFFERED_TAIL_BLOCKS,
+        .silence_blocks = SPEECH_BUFFERED_SILENCE_BLOCKS,
     };
 }
 
@@ -50,10 +54,10 @@ SpeechSegmentState_t SpeechSegment_Push(SpeechSegment_t *segment, bool above_gat
     segment->run = above_gate ? 0 : segment->run + 1;
     unsigned active = segment->blocks - segment->speech_begin;
     unsigned silence = active - segment->run >= SPEECH_LONG_AFTER_BLOCKS ?
-        SPEECH_LONG_SILENCE_BLOCKS : SPEECH_SILENCE_BLOCKS;
+        SPEECH_LONG_SILENCE_BLOCKS : segment->silence_blocks;
     if (segment->run >= silence || active >= segment->active_limit) {
         /* В отрезок входит только начало завершающей тишины. */
-        unsigned discard = segment->run > SPEECH_TAIL_BLOCKS ? segment->run - SPEECH_TAIL_BLOCKS : 0;
+        unsigned discard = segment->run > segment->tail_blocks ? segment->run - segment->tail_blocks : 0;
         segment->end = segment->blocks - discard;
         segment->state = SPEECH_READY;
     }

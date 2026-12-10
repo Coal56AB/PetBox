@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 enum { SPEECH_INTERRUPT_SAMPLES = 160 }; // Отсчётов PCM16 16 кГц, 10 мс
-enum { SPEECH_INTERRUPT_REPLY_HISTORY = 32 }; // Блоков перед проверочной паузой ответа
+enum { SPEECH_INTERRUPT_REPLY_HISTORY = 48 }; // Блоков перед проверочной паузой ответа
 
 typedef enum {
     SPEECH_INTERRUPT_PROFILE_SINGLE, // Первый микрофон и цифровая опора

@@ -60,6 +60,23 @@ class GigaAmTest(unittest.TestCase):
             self.assertAlmostEqual(float(output[-1]), expected / 32768)
             self.assertLessEqual(float(np.abs(output).max()), 1)
 
+    @unittest.skipIf(np is None, "NumPy unavailable")
+    def test_followup_drops_only_short_low_confidence_single_letters(self):
+        model = asr.GigaAm.__new__(asr.GigaAm)
+        model._np = np
+        model._model = Mock()
+        model._model.recognize.return_value = "а"
+        detailed = model._model.with_timestamps.return_value.recognize
+        pcm = b"\xe8\x03" * (asr.RATE // 2)
+        for text, scores, expected in (("а", [-0.94], ""), ("А", [-0.01], "а"),
+                                       ("да", [-0.94, -0.02], "да"), ("я", None, "я")):
+            detailed.return_value = Mock(text=text, logprobs=scores)
+            with self.subTest(text=text, scores=scores):
+                self.assertEqual(model.recognize_pcm(pcm, followup=True), expected)
+        self.assertEqual(model.recognize_pcm(pcm), "а")
+        self.assertEqual(model.recognize_pcm(pcm * 7, followup=True), "а")
+        self.assertEqual(detailed.call_count, 4)
+
     def test_quiet_cut_covers_original_audio_and_keeps_final_word(self):
         speech = b"\xe8\x03"
         beginning = speech * (asr.CHUNK_SAMPLES - asr.RATE)

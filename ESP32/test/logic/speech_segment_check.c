@@ -76,10 +76,15 @@ static void BufferedSpeech(void)
 {
     SpeechSegment_t speech;
     SpeechSegment_StartBuffered(&speech, 29);
-    for (unsigned block = 1; block < SPEECH_SILENCE_BLOCKS; ++block)
+    for (unsigned block = 1; block < SPEECH_BUFFERED_SILENCE_BLOCKS; ++block)
         assert(SpeechSegment_Push(&speech, false) == SPEECH_ACTIVE);
     assert(SpeechSegment_Push(&speech, false) == SPEECH_READY);
-    assert(speech.begin == 0 && speech.end == 29 + SPEECH_TAIL_BLOCKS);
+    assert(speech.begin == 0 && speech.end == 29 + SPEECH_BUFFERED_TAIL_BLOCKS);
+
+    SpeechSegment_StartBuffered(&speech, 29);
+    for (unsigned block = 0; block < SPEECH_SILENCE_BLOCKS; ++block)
+        assert(SpeechSegment_Push(&speech, false) == SPEECH_ACTIVE);
+    assert(SpeechSegment_Push(&speech, true) == SPEECH_ACTIVE);
 }
 
 int main(void)
