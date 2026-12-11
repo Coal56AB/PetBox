@@ -29,6 +29,11 @@ typedef struct {
     float blush, tilt;       // Выраженность румянца и наклон бровей
     float lift;              // Вертикальное смещение лица, пиксели
     float sway;              // Горизонтальное смещение в танце, пиксели
+    float dance_lift;        // Добавка к вертикальному смещению в танце, пиксели
+    float dance_lean;        // Разница высоты деталей относительно центра при наклоне, пиксели
+    float dance_phase;       // Фаза покачивания от левой до правой опоры и обратно, доли
+    float dance_rate;        // Скорость фазы, доли в миллисекунду
+    float dance_amount;      // Доля амплитуды танца от 0 до 1
     int64_t last_ms;         // Время последнего расчета, мс
 } Face_t;
 
@@ -43,4 +48,4 @@ void Pet_SetActivity(Pet_t *pet, unsigned percent, int64_t now_ms);
 /* Выбирает поведение между событиями */
 void Pet_Update(Pet_t *pet, int64_t now_ms, unsigned sleep_minutes, bool night, bool music);
 /* Переводит настроение в плавную позу по физическому времени */
-void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms, unsigned level);
+void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms);

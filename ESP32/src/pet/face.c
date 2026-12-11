@@ -234,7 +234,7 @@ static void Gift_Mouth(lv_event_t *event)
 static void Gift_PlaceEye(unsigned side, int head_x, int head_y, PetMood_t mood)
 {
     int sign = side ? 1 : -1;
-    int x = 180 + sign * 49 + head_x, y = 158 + head_y;
+    int x = 180 + sign * 49 + head_x, y = 158 + head_y + (int)lroundf(sign * pose.dance_lean);
     EyeKind_t kind = EyeKind(mood, side);
     bool laughing = mood == PET_GIGGLE;
     bool startled = mood == PET_SURPRISED || mood == PET_LOUD;
@@ -563,12 +563,12 @@ void Face_Draw(void)
     face_pet.music_period_ms = app->audio.music_period_ms;
     if (speech_active && face_pet.touch_expression == PET_TOUCH_NONE)
         face_pet.mood = PET_IDLE;
-    Pet_Animate(&face_pet, &pose, now_ms, app->audio.level);
+    Pet_Animate(&face_pet, &pose, now_ms);
     PetMood_t mood = speech_wish ? PET_LOVE : face_pet.mood;
     drawn_mood = mood;
     StyleFace(mood);
-    int head_x = (int)(pose.x * 0.6f + pose.sway);
-    int head_y = (int)(pose.y * 0.6f + pose.lift);
+    int head_x = (int)lroundf(pose.x * 0.6f + pose.sway);
+    int head_y = (int)lroundf(pose.y * 0.6f + pose.lift + pose.dance_lift);
 #ifdef PETBOX_FACE_GIFT
     for (unsigned side = 0; side < 2; ++side)
         Gift_PlaceEye(side, head_x, head_y, mood);
@@ -585,7 +585,8 @@ void Face_Draw(void)
 #else
     for (unsigned side = 0; side < 2; ++side) {
         int sign = side ? 1 : -1;
-        int x = 180 + sign * 64 + head_x, y = 157 + head_y;
+        int lean = (int)lroundf(sign * pose.dance_lean);
+        int x = 180 + sign * 64 + head_x, y = 157 + head_y + lean;
         int height = fmaxf(3, pose.eye * 2);
         EyeKind_t kind = EyeKind(mood, side);
         if (kind == ARC_EYE)
@@ -602,7 +603,7 @@ void Face_Draw(void)
         Place(&pupils[side], pupil_x, pupil_y, pupil, pupil);
         Place(&glints[side], pupil_x - pupil / 5, pupil_y - pupil / 5, shine, shine);
         int cheek_offset = mood == PET_DANCE ? 16 : 21;
-        Place(&cheeks[side], x + sign * cheek_offset, 200 + head_y, 25 + pose.blush, 5 + pose.blush / 2);
+        Place(&cheeks[side], x + sign * cheek_offset, 200 + head_y + lean, 25 + pose.blush, 5 + pose.blush / 2);
         Place(&brows[side], x, y - 43 + sign * pose.tilt, 29, 6);
     }
     bool round_mouth = mood == PET_SURPRISED || mood == PET_DIZZY || mood == PET_LOUD;

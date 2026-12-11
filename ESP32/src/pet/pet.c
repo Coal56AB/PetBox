@@ -113,13 +113,39 @@ void Pet_Update(Pet_t *pet, int64_t now_ms, unsigned sleep_minutes, bool night, 
         Glance(pet, now_ms, night || (sleep_minutes && idle >= delay / 2));
 }
 
+/* Фаза плавно следует за долями, а полный перенос веса занимает две доли. */
+static void Dance(const Pet_t *pet, Face_t *face, int64_t now_ms, float dt)
+{
+    bool locked = pet->mood == PET_DANCE && pet->music_period_ms && pet->music_beat_ms;
+    if (locked) {
+        float target = (float)((now_ms - pet->music_beat_ms) % pet->music_period_ms) / pet->music_period_ms;
+        if (face->dance_amount == 0) {
+            face->dance_phase = target;
+            face->dance_rate = 1.0f / pet->music_period_ms;
+        } else {
+            float phase = face->dance_phase + face->dance_rate * dt;
+            float error = target - phase;
+            error -= roundf(error);
+            float rate = (1.0f + 0.5f * error) / pet->music_period_ms;
+            face->dance_rate += (rate - face->dance_rate) * (1.0f - expf(-dt / 140.0f));
+            face->dance_phase = phase;
+        }
+    } else {
+        face->dance_phase += face->dance_rate * dt;
+    }
+    face->dance_phase -= 2.0f * floorf(face->dance_phase * 0.5f);
+    if (locked)
+        face->dance_amount = fminf(1.0f, face->dance_amount + dt / 420.0f);
+    else
+        face->dance_amount = fmaxf(0.0f, face->dance_amount - dt / 320.0f);
+}
+
 /* Параметры позы сглаживаются одинаково при любой частоте вызовов */
-void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms, unsigned level)
+void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms)
 {
     float t = (now_ms % 60000) * 0.001f;
     float beat = (now_ms - pet->since_ms) * 0.001f;
     float eye = 27, width = 24, mouth = 7, smile = 8, blush = 2, tilt = 0, lift = 0;
-    face->sway = 0;
     switch (pet->mood) {
     case PET_HAPPY: eye = 15; smile = 30; blush = 15; lift = -6 * fabsf(sinf(beat * 6)); break;
     case PET_WINK: tilt = 12; smile = 19; blush = 8; break;
@@ -135,31 +161,22 @@ void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms, unsigned level)
     case PET_LISTEN: eye = 30; tilt = 5; smile = 3; break;
     case PET_TALK: mouth = 12 + 6 * sinf(t * 17); break;
     case PET_LOUD: width = 24; eye = 14; tilt = -12; mouth = 17; lift = 5 * sinf(beat * 24); break;
-    case PET_DANCE: {
-        /* Зафиксированный темп ведет движение между слышимыми ударами. */
-        int64_t elapsed = now_ms - pet->music_beat_ms;
-        if (pet->music_period_ms && pet->music_beat_ms) {
-            int32_t period = pet->music_period_ms;
-            float phase = (elapsed % period) * (6.2831853f / period);
-            float sideways = sinf(phase);
-            lift = -6.0f * (1.0f + cosf(phase));
-            face->sway = 6.0f * sideways;
-            tilt = 8.0f * sideways;
-        }
-        else if (pet->music_beat_ms && elapsed >= 0 && elapsed < 200) {
-            float pulse = elapsed < 40 ? elapsed / 40.0f : (200 - elapsed) / 160.0f;
-            lift = -(14 + 0.1f * fminf(level, 30)) * pulse;
-        }
-        smile = 15;
-        break;
-    }
+    case PET_DANCE: smile = 15; break;
     default: break;
     }
     /* Короткий моргательный цикл не требует отдельного таймера */
     int blink = now_ms % 3871;
     if (blink < 150 && pet->mood != PET_SLEEP && pet->mood != PET_WINK)
         eye *= 0.08f + 0.92f * fabsf((float)blink - 75.0f) / 75;
-    float mix = 1 - expf(-(now_ms - face->last_ms) / 65.0f);
+    float dt = fmaxf(0.0f, now_ms - face->last_ms);
+    float mix = 1 - expf(-dt / 65.0f);
+    /* После скрытия лица танец снова плавно входит в текущую долю. */
+    if (!face->last_ms || dt > 250) {
+        face->dance_amount = 0;
+        face->dance_rate = 0;
+        dt = 16.0f;
+    }
+    Dance(pet, face, now_ms, dt);
     face->last_ms = now_ms;
     face->eye += (eye - face->eye) * mix;
     face->width += (width - face->width) * mix;
@@ -167,10 +184,13 @@ void Pet_Animate(const Pet_t *pet, Face_t *face, int64_t now_ms, unsigned level)
     face->smile += (smile - face->smile) * mix;
     face->tilt += (tilt - face->tilt) * mix;
     face->blush += (blush - face->blush) * mix;
-    if (pet->mood == PET_DANCE)
-        face->lift = lift;
-    else
-        face->lift += (lift + 2.5f * sinf(t * 1.8f) - face->lift) * mix;
+    face->lift += (lift + 2.5f * sinf(t * 1.8f) - face->lift) * mix;
+    /* Замедление у краев и легкое оседание на опорной стороне. */
+    float amount = face->dance_amount * face->dance_amount * (3.0f - 2.0f * face->dance_amount);
+    float side = cosf(3.14159265f * face->dance_phase);
+    face->sway = 10.0f * amount * side;
+    face->dance_lift = amount * (1.8f * (2.0f * side * side - 1.0f) - face->lift);
+    face->dance_lean = 2.5f * amount * cosf(3.14159265f * (face->dance_phase - 0.12f));
     face->x += (pet->gaze_x - face->x) * mix;
     face->y += (pet->gaze_y - face->y) * mix;
 }

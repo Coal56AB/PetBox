@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 enum { RATE = 16000, BLOCK = 160, BLOCK_MS = 10, KICK_MS = 100 };
 
@@ -34,7 +35,7 @@ static void PulseTrain(unsigned period_ms, unsigned frequency)
         PulseBlock(pcm, ms, missing ? KICK_MS : phase, frequency);
         bool hit = MusicBeat_Update(&beat, pcm, BLOCK, ms);
         if (ms < 1000) {
-            assert(!hit || ms <= 20);
+            assert(!hit);
             continue;
         }
         if (hit) {
@@ -44,9 +45,9 @@ static void PulseTrain(unsigned period_ms, unsigned frequency)
             ++hits;
         }
     }
-    assert(hits == (4499 / period_ms) + 1);
+    assert(hits >= (4499 / period_ms) - 2);
     assert(predicted);
-    assert(beat.period_ms == period_ms);
+    assert(abs((int)beat.period_ms - (int)period_ms) <= BLOCK_MS);
     for (unsigned ms = 5500; ms < 5500 + 3 * period_ms; ms += BLOCK_MS)
         MusicBeat_Update(&beat, NULL, 0, ms);
     assert(beat.period_ms == 0 && beat.last_ms == 0);
@@ -81,6 +82,58 @@ static void IrregularAttacks(void)
     }
 }
 
+/* Посторонние атаки меняют соседние интервалы, но сохраняют сетку долей. */
+static void BetweenBeats(void)
+{
+    MusicBeat_t beat = {0};
+    int16_t pcm[BLOCK]; // Отсчеты очередного моно блока по положению
+    for (unsigned ms = BLOCK_MS; ms < 6000; ms += BLOCK_MS) {
+        unsigned phase = ms % 500;
+        unsigned between = ms / 500 % 2 ? 300 : 180;
+        PulseBlock(pcm, ms, phase >= between ? phase - between : phase, 1100);
+        if (MusicBeat_Update(&beat, pcm, BLOCK, ms)) {
+            unsigned grid = (unsigned)beat.last_ms % 500;
+            assert(grid < 30 || grid > 470);
+        }
+    }
+    assert(beat.period_ms >= 490 && beat.period_ms <= 510);
+}
+
+/* Проверяет обе стороны, небольшую глубину и непрерывность при смене опоры. */
+static void Dancing(void)
+{
+    Pet_t pet = { .mood = PET_DANCE, .music_beat_ms = 1000 };
+    Face_t pose = {0};
+    float previous = 0;
+    for (unsigned ms = 1000; ms <= 3000; ms += 20) {
+        if (ms == 1200)
+            pet.music_period_ms = 500;
+        if (ms >= 1500 && ms % 500 == 0)
+            pet.music_beat_ms = ms;
+        Pet_Animate(&pet, &pose, ms);
+        assert(fabsf(pose.sway - previous) < 1.5f);
+        previous = pose.sway;
+        if (ms < 1200)
+            assert(pose.sway == 0 && pose.dance_lift == 0);
+        if (ms >= 1700)
+            assert(fabsf(pose.lift + pose.dance_lift) < 2.0f);
+        if (ms == 2000)
+            assert(pose.sway > 9.0f && pose.lift + pose.dance_lift > 1.5f);
+        if (ms == 2500)
+            assert(pose.sway < -9.0f && pose.lift + pose.dance_lift > 1.5f);
+    }
+    pet.music_beat_ms += 80;
+    pet.music_period_ms = 400;
+    for (unsigned ms = 3020; ms <= 3700; ms += 20) {
+        if (ms == 3320)
+            pet.mood = PET_IDLE;
+        Pet_Animate(&pet, &pose, ms);
+        assert(fabsf(pose.sway - previous) < 2.2f);
+        previous = pose.sway;
+    }
+    assert(pose.sway == 0 && pose.dance_lift == 0);
+}
+
 int main(void)
 {
     MusicBeat_t beat = {0};
@@ -88,29 +141,14 @@ int main(void)
     for (unsigned block = 1; block <= 100; ++block)
         assert(!MusicBeat_Update(&beat, pcm, BLOCK, block * BLOCK_MS));
     PulseTrain(500, 67);
+    PulseTrain(670, 90);
+    PulseTrain(400, 2300);
     PulseTrain(330, 1100);
     PulseTrain(500, 4900);
     ChangingTempo();
     IrregularAttacks();
-
-    Pet_t pet = { .mood = PET_DANCE, .music_beat_ms = 1000 };
-    Face_t pose = {0};
-    Pet_Animate(&pet, &pose, 990, 50);
-    assert(pose.lift == 0);
-    Pet_Animate(&pet, &pose, 1040, 50);
-    assert(pose.lift <= -14);
-    Pet_Animate(&pet, &pose, 1200, 50);
-    assert(pose.lift == 0);
-    pet.music_beat_ms = 1490;
-    Pet_Animate(&pet, &pose, 1510, 50);
-    assert(pose.lift < -6);
-    pet.music_period_ms = 500;
-    Pet_Animate(&pet, &pose, 1490, 50);
-    assert(pose.lift < -10 && fabsf(pose.sway) < 1);
-    Pet_Animate(&pet, &pose, 1615, 50);
-    assert(pose.sway > 5);
-    Pet_Animate(&pet, &pose, 1865, 50);
-    assert(pose.sway < -5);
+    BetweenBeats();
+    Dancing();
     puts("music beat: OK");
     return 0;
 }

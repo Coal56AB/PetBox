@@ -106,7 +106,7 @@ int main(void)
     Pet_t pet = {0};
     Face_t pose = {0};
     Pet_React(&pet, PET_GIGGLE, 100, true);
-    Pet_Animate(&pet, &pose, 600, 0);
+    Pet_Animate(&pet, &pose, 600);
     assert(pose.blush > 15 && pose.mouth > 15);
     Pet_Update(&pet, 800, 5, false, true);
     assert(pet.mood == PET_GIGGLE);

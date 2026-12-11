@@ -70,6 +70,11 @@ enum { REPLY_BARGE_NEAR_VOTES = 4 }; // Число уверенных речев
 enum { DIALOGUE_PURR_OFFSET = RATE * 18 / 100, DIALOGUE_PURR_FRAMES = RATE * 12 / 100, DIALOGUE_PURR_GAIN = 65 };
 enum { PERSONAL_NOTE_BYTES = 360, PERSONAL_AUDIO_FRAMES = RATE * 60 };
 enum { HOSTED_SELECTION_MAX_US = 120000000, MUSIC_ERROR_US = 2500000, MUSIC_END_TOLERANCE_S = 5 };
+enum {
+    DANCE_HOLD_MS = 4000, // Продолжение известного темпа во время звучания, мс
+    DANCE_SILENCE_MS = 700, // Допустимый разрыв звучания перед остановкой, мс
+    DANCE_SIGNAL_MIN = 24 // Минимальный средний модуль отсчетов PCM
+};
 typedef struct {
     AudioCommand_t command; // Операция рабочего потока
     int value;              // Параметр операции, для перемотки в секундах
@@ -120,6 +125,7 @@ static uint32_t track_generation = 1; // Поколение списка в те
 static Codec_t codec;
 static AudioStatus_t state;
 static MusicBeat_t music_beat; // Детектор ударов текущей композиции
+static int64_t music_signal_ms; // Момент последнего звучащего блока, мс
 static int music_direction = 1; // Направление ручного или автоматического перехода
 static unsigned failed_music_tracks; // Число ошибок подряд от последней команды
 static int64_t music_error_until; // Момент завершения показа ошибки, мкс
@@ -474,6 +480,7 @@ static void StopOutput(bool keep_dialogue)
     if (speech_reply_pcm && !state.error && position < total)
         SpeechGateway_ReplyInterrupted(position > BLOCK ? position - BLOCK : 0);
     music_beat = (MusicBeat_t){0};
+    music_signal_ms = 0;
     state.music_beat_ms = 0;
     state.music_period_ms = 0;
     if (!keep_dialogue && streaming_speech) {
@@ -2967,13 +2974,22 @@ static void PlayBlock(void)
             (unsigned)codec.tx_io.errors, (unsigned)codec.tx_io.partial, (unsigned)codec.tx_io.wait_max_us);
     state.error = output_failed || failed;
     if (state.mode == AUDIO_MUSIC && !state.error) {
-        if (MusicBeat_Update(&music_beat, mono, count, Now() / 1000)) {
+        int64_t now_ms = Now() / 1000;
+        if (measured.mean >= DANCE_SIGNAL_MIN)
+            music_signal_ms = now_ms;
+        if (MusicBeat_Update(&music_beat, mono, count, now_ms)) {
             /* Плата выдает начало блока примерно через половину его длительности. */
             const unsigned lead_ms = BLOCK * 1000 / (2 * RATE);
             state.music_beat_ms = music_beat.last_ms + lead_ms;
-        } else if (!music_beat.last_ms)
+        }
+        /* Прежняя сетка продолжает покачивание во время короткой потери захвата. */
+        if (now_ms - music_signal_ms >= DANCE_SILENCE_MS ||
+            (!music_beat.period_ms && now_ms - state.music_beat_ms >= DANCE_HOLD_MS)) {
             state.music_beat_ms = 0;
-        state.music_period_ms = music_beat.period_ms;
+            state.music_period_ms = 0;
+        } else if (music_beat.period_ms && state.music_beat_ms) {
+            state.music_period_ms = music_beat.period_ms;
+        }
     }
     if (state.speech_reply || state.speech_playing || state.message_status == AUDIO_MESSAGE_PLAYING)
         state.speech_output_level = state.error ? 0 : measured.peak * volume / 32768;

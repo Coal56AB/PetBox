@@ -28,24 +28,72 @@ static bool DetectOnset(MusicBeat_t *beat, const int16_t *pcm, unsigned count)
     return onset;
 }
 
-/* Захват следует только после нескольких согласованных интервалов. */
-static bool LearnPeriod(MusicBeat_t *beat, int64_t interval)
+/* Отсчет истории идет от новой атаки к более старым. */
+static int64_t OnsetAt(const MusicBeat_t *beat, unsigned age)
 {
-    if (interval < MUSIC_BEAT_MIN_PERIOD_MS || interval > MUSIC_BEAT_MAX_PERIOD_MS) {
-        beat->intervals = 0;
-        beat->candidate_ms = 0;
-        return false;
+    return beat->onsets[(beat->onset_head + MUSIC_BEAT_HISTORY - 1 - age) % MUSIC_BEAT_HISTORY];
+}
+
+/* Сетка допускает посторонние атаки и пропуск одной доли. */
+static unsigned GridScore(const MusicBeat_t *beat, int64_t anchor, unsigned *period)
+{
+    unsigned step = *period;
+    unsigned tolerance = step / 12 + 10;
+    unsigned errors[MUSIC_BEAT_GRID_SLOTS + 1]; // Отклонения от сетки по числу долей назад, мс
+    unsigned intervals[MUSIC_BEAT_GRID_SLOTS + 1] = {0}; // Интервалы до выбранных атак, мс
+    for (unsigned slot = 1; slot <= MUSIC_BEAT_GRID_SLOTS; ++slot)
+        errors[slot] = tolerance;
+    for (unsigned age = 1; age < beat->onset_count; ++age) {
+        int64_t elapsed = anchor - OnsetAt(beat, age);
+        if (elapsed < step / 2)
+            continue;
+        if (elapsed > MUSIC_BEAT_GRID_SLOTS * step + tolerance)
+            break;
+        unsigned slot = ((unsigned)elapsed + step / 2) / step;
+        unsigned error = abs((int)elapsed - (int)(slot * step));
+        if (error < errors[slot]) {
+            errors[slot] = error;
+            intervals[slot] = elapsed;
+        }
     }
-    int tolerance = (int)beat->candidate_ms / 10 + 15;
-    if (abs((int)interval - (int)beat->candidate_ms) > tolerance) {
-        beat->candidate_ms = (unsigned)interval;
-        beat->intervals = 1;
-    } else {
-        beat->candidate_ms = (beat->candidate_ms * 3 + (unsigned)interval + 2) / 4;
-        if (beat->intervals < MUSIC_BEAT_LOCK_INTERVALS)
-            ++beat->intervals;
+    unsigned matches = 0, score = 0, span = 0, slots = 0;
+    for (unsigned slot = 1; slot <= MUSIC_BEAT_GRID_SLOTS; ++slot) {
+        if (!intervals[slot])
+            continue;
+        ++matches;
+        score += 100 - 50 * errors[slot] / tolerance;
+        span += intervals[slot];
+        slots += slot;
     }
-    return beat->intervals == MUSIC_BEAT_LOCK_INTERVALS;
+    if (matches < MUSIC_BEAT_GRID_MATCHES)
+        return 0;
+    /* Дальние совпадения точнее определяют период при блочном времени. */
+    *period = (span + slots / 2) / slots;
+    return score;
+}
+
+/* Новая опора должна объяснять больше атак, чем уже захваченный темп. */
+static unsigned LearnPeriod(const MusicBeat_t *beat, int64_t now_ms)
+{
+    unsigned best_period = 0, best_score = 0;
+    if (beat->period_ms) {
+        unsigned previous = beat->period_ms;
+        best_score = GridScore(beat, beat->confirmed_ms, &previous) + 60;
+    }
+    for (unsigned index = 1; index < beat->onset_count; ++index) {
+        int64_t lag = now_ms - OnsetAt(beat, index);
+        if (lag < MUSIC_BEAT_MIN_PERIOD_MS)
+            continue;
+        if (lag > MUSIC_BEAT_MAX_PERIOD_MS)
+            break;
+        unsigned period = (unsigned)lag;
+        unsigned score = GridScore(beat, now_ms, &period);
+        if (score > best_score && abs((int)period - (int)beat->period_ms) > (int)beat->period_ms / 7) {
+            best_score = score;
+            best_period = period;
+        }
+    }
+    return best_period;
 }
 
 /* Ближайшая атака лишь подправляет фазу: синкопа не сдвигает весь танец. */
@@ -62,21 +110,33 @@ static void TrackPhase(MusicBeat_t *beat, int64_t now_ms)
     if (interval >= (int64_t)beat->period_ms - tolerance &&
         interval <= (int64_t)beat->period_ms + tolerance)
         beat->period_ms = (beat->period_ms * 3 + (unsigned)interval + 2) / 4;
-    beat->next_ms += error / 2;
+    beat->next_ms += error / 3;
     beat->confirmed_ms = now_ms;
 }
 
 bool MusicBeat_Update(MusicBeat_t *beat, const int16_t *pcm, unsigned count, int64_t now_ms)
 {
     bool attack = DetectOnset(beat, pcm, count) &&
-        (!beat->onset_ms || now_ms - beat->onset_ms >= MUSIC_BEAT_REFRACTORY_MS);
+        (!beat->onset_count || now_ms - OnsetAt(beat, 0) >= MUSIC_BEAT_REFRACTORY_MS);
     if (attack) {
-        int64_t interval = beat->onset_ms ? now_ms - beat->onset_ms : 0;
-        beat->onset_ms = now_ms;
-        bool learned = LearnPeriod(beat, interval);
-        /* Повторяющийся новый интервал заменяет прежнюю долю. */
-        if (learned && abs((int)beat->candidate_ms - (int)beat->period_ms) > (int)beat->period_ms / 7) {
-            beat->period_ms = beat->candidate_ms;
+        beat->onsets[beat->onset_head] = now_ms;
+        beat->onset_head = (beat->onset_head + 1) % MUSIC_BEAT_HISTORY;
+        if (beat->onset_count < MUSIC_BEAT_HISTORY)
+            ++beat->onset_count;
+        if (beat->period_ms)
+            TrackPhase(beat, now_ms);
+    }
+
+    /* Короткий пропуск оставляет сетку, длинный освобождает ее для нового темпа. */
+    if (beat->period_ms && now_ms - beat->confirmed_ms > (int64_t)beat->period_ms * 5 / 2) {
+        beat->period_ms = 0;
+        beat->last_ms = 0;
+    }
+    /* Атаки вне доли также могут указывать на новый темп. */
+    if (attack && (!beat->period_ms || now_ms != beat->confirmed_ms)) {
+        unsigned period = LearnPeriod(beat, now_ms);
+        if (period) {
+            beat->period_ms = period;
             beat->confirmed_ms = now_ms;
             beat->last_ms = now_ms;
             beat->next_ms = now_ms + beat->period_ms;
@@ -84,26 +144,9 @@ bool MusicBeat_Update(MusicBeat_t *beat, const int16_t *pcm, unsigned count, int
         }
     }
 
-    if (beat->period_ms) {
-        if (attack)
-            TrackPhase(beat, now_ms);
-        /* Короткий пропуск оставляет сетку, длинный сбрасывает захват. */
-        if (now_ms - beat->confirmed_ms > (int64_t)beat->period_ms * 5 / 2) {
-            beat->period_ms = 0;
-            beat->candidate_ms = 0;
-            beat->intervals = 0;
-            beat->last_ms = 0;
-        } else {
-            if (now_ms < beat->next_ms)
-                return false;
-            beat->last_ms = beat->next_ms;
-            beat->next_ms += beat->period_ms;
-            return true;
-        }
-    }
-
-    if (!attack)
+    if (!beat->period_ms || now_ms < beat->next_ms)
         return false;
-    beat->last_ms = now_ms;
+    beat->last_ms = beat->next_ms;
+    beat->next_ms += beat->period_ms;
     return true;
 }
