@@ -22,7 +22,7 @@ from music_resolve import match_artist_tracks, match_playlist, match_track, norm
 from music_vk import TRACK_ID as VK_ID, VKMusic
 from music_vk_relay import VKRelay
 from music_vkapi import VKAPI
-from music_yandex import MusicError, YandexMusic, write_session
+from music_yandex import MusicError, YandexMusic, open_yandex_mp3, write_session
 
 
 TOKEN = re.compile(r"[A-Za-z0-9._~-]{32,128}")
@@ -162,6 +162,9 @@ class MusicPortal(BoundedHttpServer):
                      else self._seek_track(track_id, provider, position_s))
             if track.get("hls") and self.vk_relay is None:
                 raise MusicError(503, "vk_hls_not_configured")
+            yandex_relay = provider == "yandex" and track.get("yandex_mp3_relay") is True
+            if yandex_relay and self.vk_relay is None:
+                raise MusicError(503, "yandex_relay_not_configured")
             title = track_title(track)
             playlist_id = None
             if playlist:
@@ -199,9 +202,10 @@ class MusicPortal(BoundedHttpServer):
                 self.selection_playlist = playlist
                 vk_position = self.selection.get("position_s", 0) if provider == "vk" else 0
                 self.relay_access = None
-                if track.get("hls") or vk_position:
+                if track.get("hls") or vk_position or yandex_relay:
                     self.relay_access = {"code": secrets.token_urlsafe(32), "client": None,
-                                         "position_s": vk_position, "hls": bool(track.get("hls"))}
+                                         "position_s": vk_position, "hls": bool(track.get("hls")),
+                                         "yandex": yandex_relay}
                 self.expires = time.monotonic() + SELECTION_SECONDS
                 self._save_last_track(provider, {"track_id": track_id, "title": title, "revision": self.revision,
                                                  "playlist_id": playlist_id, "duration_s": self.selection.get("duration_s"),
@@ -595,7 +599,8 @@ class MusicPortal(BoundedHttpServer):
                 self.relay_access["client"] = client
             if client != self.relay_access["client"]:
                 return None
-            url = self.vk_relay.origin + "/device/vk-audio/" + self.relay_access["code"]
+            route = "yandex-audio" if self.relay_access["yandex"] else "vk-audio"
+            url = f"{self.vk_relay.origin}/device/{route}/" + self.relay_access["code"]
             return dict(selection, url=url)
 
     def _cover_target(self, revision):
@@ -645,10 +650,11 @@ class MusicPortal(BoundedHttpServer):
                     return cover
             raise MusicError(503, "cover_unavailable")
 
-    def relay_source(self, code, client):
+    def relay_source(self, code, client, *, yandex=False):
         with self.lock:
             access = self.relay_access
             if (self.expires <= time.monotonic() or access is None or access["client"] != client or
+                    access["yandex"] != yandex or
                     not hmac.compare_digest(code, access["code"])):
                 raise MusicError(404, "not_found")
             return self.selection["url"], access["position_s"], access["hls"]
@@ -759,6 +765,10 @@ class MusicHandler(BaseHTTPRequestHandler):
         media = re.fullmatch(r"/device/vk-audio/([A-Za-z0-9_-]{43})", route.path)
         if not post and media and not route.query:
             return self._audio(*self.server.relay_source(media[1], self.client_address[0]))
+        media = re.fullmatch(r"/device/yandex-audio/([A-Za-z0-9_-]{43})", route.path)
+        if not post and media and not route.query:
+            source, _, _ = self.server.relay_source(media[1], self.client_address[0], yandex=True)
+            return self._send_audio(open_yandex_mp3(source), yandex=True)
         device = route.path in ("/device/selection", "/device/cover", "/device/tracks", "/device/play",
                                 "/device/providers", "/device/playlists", "/device/login", "/device/disconnect",
                                 "/device/logincancel", "/device/logincode")
@@ -926,10 +936,16 @@ class MusicHandler(BaseHTTPRequestHandler):
     def _audio(self, source, position_s, hls):
         relay = self.server.vk_relay
         audio = relay.seek_stream(source, hls, position_s) if position_s else relay.stream(source)
+        self._send_audio(audio)
+
+    def _send_audio(self, audio, *, yandex=False):
         with audio as stream:
-            block = stream.read1(8192)
+            block = stream.read(8192) if yandex else stream.read1(8192)
             if not block:
-                raise MusicError(502, "vk_track_unavailable")
+                raise MusicError(502, "yandex_stream_failed" if yandex else "vk_track_unavailable")
+            if yandex and not (block.startswith(b"ID3") or
+                               len(block) > 1 and block[0] == 0xff and block[1] & 0xe0 == 0xe0):
+                raise MusicError(502, "yandex_stream_failed")
             self.send_response(200)
             self.send_header("Content-Type", "audio/mpeg")
             self.send_header("Connection", "close")

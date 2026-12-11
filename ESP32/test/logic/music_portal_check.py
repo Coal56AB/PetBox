@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from email.message import Message
 from http.client import HTTPConnection, HTTPResponse
 import importlib.util
 import io
@@ -13,12 +14,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import quote
+from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from music_portal import MusicPortal, basic
 from music_cover import fetch_cover
 from music_vk import VKMusic, track_cover_url as vk_cover_url
-from music_yandex import MusicError, YandexMusic
+from music_yandex import MusicError, YandexMusic, YandexMusicRedirect
 
 
 class Client:
@@ -149,6 +151,40 @@ class MusicPortalTest(unittest.TestCase):
         self.client.ready = True
         self.provider.next_poll = 0
         self.assertEqual(self.request(server, "/api/yandex/status"), (200, {"state": "connected", "account": "owner-music"}))
+
+    def test_long_yandex_mp3_uses_the_yandex_relay(self):
+        source = "https://api.music.yandex.net/get-mp3?signature=" + "a" * 1024
+        audio = b"\xff\xfb\xb0\x64" + b"\x00" * 64
+        relay = SimpleNamespace(origin="https://music.example")
+        with portal(self.provider, vk_relay=relay) as server:
+            self.connect(server)
+            track = {"url": source, "title": "Track", "artist": "Artist", "yandex_mp3_relay": True}
+            with patch.object(self.provider, "stream", return_value=track):
+                server.select("17:3")
+            status, selection = self.request(server, "/device/selection?provider=yandex", auth="device")
+            self.assertEqual(status, 200)
+            path = selection["url"].removeprefix(relay.origin)
+            self.assertTrue(path.startswith("/device/yandex-audio/"))
+            self.assertLess(len(selection["url"]), 128)
+            self.assertEqual(self.request(server, path.replace("yandex-audio", "vk-audio"), auth=None)[0], 404)
+            with patch("music_portal.open_yandex_mp3", return_value=io.BytesIO(audio)) as open_stream:
+                self.assertEqual(self.request(server, path, auth=None), (200, audio))
+                open_stream.assert_called_once_with(source)
+
+    def test_yandex_cdn_redirect_keeps_get_and_rejects_foreign_host(self):
+        redirect = YandexMusicRedirect()
+        redirect.parent = SimpleNamespace(open=Mock(return_value="audio"))
+        request = Request("https://api.music.yandex.net/get-mp3")
+        request.timeout = 8
+        headers = Message()
+        link = "https://strm-test.strm.yandex.net/track"
+        headers["Location"] = link
+        self.assertEqual(redirect.http_error_308(request, io.BytesIO(), 308, "Permanent Redirect", headers), "audio")
+        request = redirect.parent.open.call_args.args[0]
+        self.assertEqual((request.full_url, request.get_method()), (link, "GET"))
+        headers.replace_header("Location", "https://strm.yandex.net.example/track")
+        with self.assertRaises(MusicError):
+            redirect.http_error_308(request, io.BytesIO(), 308, "Permanent Redirect", headers)
 
     def test_playback_metadata_reuses_loaded_catalog(self):
         with portal(self.provider) as server:

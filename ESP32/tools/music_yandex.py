@@ -8,13 +8,43 @@ import tempfile
 import threading
 import time
 from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from music_cover import cover_url
 from music_resolve import artist_match_rank, artist_search_spelling, normalize
 
 PLAYBACK_METADATA_COUNT = 256
 PLAYBACK_METADATA_SECONDS = 300
+DEVICE_MP3_URL_LIMIT = 511
+YANDEX_MP3_URL_LIMIT = 4096
+
+
+def yandex_mp3_url(url):
+    if not https_url(url, YANDEX_MP3_URL_LIMIT):
+        return False
+    address = urlsplit(url)
+    try:
+        return (address.port in (None, 443) and
+                (address.hostname == "api.music.yandex.net" or address.hostname.endswith(".strm.yandex.net")))
+    except ValueError:
+        return False
+
+
+class YandexMusicRedirect(HTTPRedirectHandler):
+    # В Python 3.10 обработчик GET ещё не поддерживает постоянное перенаправление 308.
+    def http_error_308(self, req, fp, code, msg, headers):
+        return self.http_error_302(req, fp, 307, msg, headers)
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not yandex_mp3_url(newurl):
+            raise MusicError(502, "yandex_stream_failed")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_yandex_mp3(url):
+    if not yandex_mp3_url(url):
+        raise MusicError(502, "yandex_stream_failed")
+    return build_opener(YandexMusicRedirect()).open(url, timeout=8)
 
 
 class MusicError(Exception):
@@ -335,13 +365,16 @@ class YandexMusic:
                                   key=lambda item: abs(item.bitrate_in_kbps - 192))
                 for variant in variants:
                     url = variant.get_direct_link(timeout=8)
-                    if https_url(url, 511):
+                    if not isinstance(url, str):
+                        continue
+                    needs_relay = len(url) > DEVICE_MP3_URL_LIMIT
+                    if (yandex_mp3_url(url) if needs_relay else https_url(url, DEVICE_MP3_URL_LIMIT)):
                         metadata = track_metadata(track)
                         milliseconds = getattr(track, "duration_ms", None)
                         duration = (milliseconds + 999) // 1000 if type(milliseconds) is int and milliseconds > 0 else None
                         return {"url": url, "title": metadata["title"], "artist": metadata["artist"],
                                 "duration_s": duration,
-                                "cover_url": track_cover_url(track)}
+                                "cover_url": track_cover_url(track), "yandex_mp3_relay": needs_relay}
                 raise MusicError(409, "full_mp3_not_available")
             except self.errors:
                 raise MusicError(502, "yandex_stream_failed") from None
