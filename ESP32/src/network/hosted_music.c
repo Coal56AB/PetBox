@@ -390,18 +390,19 @@ static HostedMusicStatus_t CommandStatus(const MusicSettings_t *settings, const 
     return result;
 }
 
-static void FetchAccounts(const MusicSettings_t *settings, const NetworkHttpsAuth_t *auth)
+/* Неудачный ответ сохраняет прежний снимок аккаунтов. */
+static bool FetchAccounts(const MusicSettings_t *settings, const NetworkHttpsAuth_t *auth)
 {
     size_t length = PortalRootLength(settings);
     if (!length)
-        return;
+        return false;
     char url[URL_BYTES]; // Адрес состояния аккаунтов по позиции байта
     snprintf(url, sizeof(url), "%.*s/device/providers", (int)length, settings->url);
     size_t received;
     int status;
     if (NetworkHttps_GetAuth(url, auth, settings->response, RESPONSE_BYTES, &received, &status) != NETWORK_HTTPS_OK ||
         status != 200)
-        return;
+        return false;
     cJSON *root = cJSON_ParseWithOpts(settings->response, NULL, true);
     unsigned mask = 0; // Биты состояния для каждого сервиса
     for (MusicOrigin_t origin = MUSIC_ORIGIN_YANDEX; origin < MUSIC_ORIGIN_COUNT; ++origin) {
@@ -409,8 +410,11 @@ static void FetchAccounts(const MusicSettings_t *settings, const NetworkHttpsAut
         if (cJSON_IsBool(account))
             mask |= (1u << (origin + MUSIC_ORIGIN_COUNT)) | (cJSON_IsTrue(account) ? 1u << origin : 0);
     }
-    atomic_store(&accounts, mask);
     cJSON_Delete(root);
+    if (!mask)
+        return false;
+    atomic_store(&accounts, mask);
+    return true;
 }
 
 /* Код рисуется на устройстве только для ожидающего HTTPS-входа. */
@@ -687,8 +691,9 @@ static void PollMusic(void *argument)
             }
             int64_t now = esp_timer_get_time();
             if (!active_until && result == NETWORK_HTTPS_OK && now >= accounts_at) {
-                FetchAccounts(settings, &auth);
-                accounts_at = esp_timer_get_time() + ACCOUNTS_POLL_MS * 1000LL;
+                // После сбоя опрос аккаунтов повторяется вместе со следующим опросом выбора.
+                bool updated = FetchAccounts(settings, &auth);
+                accounts_at = esp_timer_get_time() + (updated ? ACCOUNTS_POLL_MS : POLL_MS) * 1000LL;
             }
             bool ready = result == NETWORK_HTTPS_OK || result == NETWORK_HTTPS_OFFLINE ||
                 result == NETWORK_HTTPS_CLOCK_UNAVAILABLE;
