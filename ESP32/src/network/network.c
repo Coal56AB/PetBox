@@ -204,8 +204,14 @@ static bool InitDriver(bool setup)
     if (!driver_ready) {
         wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
         /* Двум клиентам портала хватает меньшего пула DMA, а стек HTTP остается во внутренней памяти. */
-        if (setup && config.static_rx_buf_num > 6)
-            config.static_rx_buf_num = 6;
+        if (setup) {
+            if (config.static_rx_buf_num > 4)
+                config.static_rx_buf_num = 4;
+            if (config.rx_ba_win > config.static_rx_buf_num)
+                config.rx_ba_win = config.static_rx_buf_num;
+            if (config.static_tx_buf_num > 4)
+                config.static_tx_buf_num = 4;
+        }
         esp_err_t error = esp_wifi_init(&config);
         driver_ready = error == ESP_OK;
         if (!driver_ready)

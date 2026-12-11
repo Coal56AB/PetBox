@@ -11,6 +11,7 @@
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "lwip/sockets.h"
 #include "mbedtls/platform_util.h"
@@ -797,8 +798,12 @@ bool SetupPortal_Start(esp_netif_t *transport, NetworkSetupInfo_t *info, bool we
         { .uri = "/api/update", .method = HTTP_POST, .handler = StartUpdate }
     };
     config.max_uri_handlers = sizeof(routes) / sizeof(*routes);
-    if (httpd_start(&server, &config) != ESP_OK)
+    esp_err_t started = httpd_start(&server, &config);
+    if (started != ESP_OK) {
+        ESP_LOGW("setup", "HTTP start failed: %s, largest internal block=%u B",
+            esp_err_to_name(started), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         return false;
+    }
     for (unsigned i = 0; i < sizeof(routes) / sizeof(*routes); ++i) {
         if (httpd_register_uri_handler(server, &routes[i]) != ESP_OK) {
             SetupPortal_Stop();
