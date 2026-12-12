@@ -125,7 +125,7 @@ typedef struct {
     char title[AUDIO_TRACK_TITLE_BYTES]; // Байт UTF-8 по позиции в имени композиции
 } AudioStatus_t;
 
-typedef enum { AUDIO_WAKE_QUIET, AUDIO_WAKE_STOP_MUSIC, AUDIO_WAKE_DUCK_MUSIC } AudioWakeMusic_t;
+typedef enum { AUDIO_WAKE_QUIET, AUDIO_WAKE_DUCK_MUSIC } AudioWakeMusic_t;
 
 /* Открывает очередь и запускает рабочего владельца кодеков */
 bool Audio_Init(Board_t *board, int volume, int sensitivity, MusicOrigin_t origin);

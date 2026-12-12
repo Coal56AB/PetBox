@@ -1936,8 +1936,6 @@ static void Command(Request_t request)
     case AUDIO_SPEECH_WAKE:
     case AUDIO_MESSAGE_RECORD:
         speech_entry_reason = request.wake_reason ? request.wake_reason : "manual";
-        if (state.mode == AUDIO_MUSIC && request.wake_music == AUDIO_WAKE_STOP_MUSIC)
-            StopMusic();
         StartSpeech(request.command == AUDIO_SPEECH_WAKE, request.command == AUDIO_SPEECH_WAKE && request.value,
             request.command == AUDIO_MESSAGE_RECORD, state.mode == AUDIO_MUSIC && request.wake_music == AUDIO_WAKE_DUCK_MUSIC);
         if (request.command == AUDIO_SPEECH_WAKE && (state.mode == AUDIO_SPEECH || music_speech_until)) {
@@ -2487,7 +2485,7 @@ static void DelayMusicMicrophone(int16_t *microphone, int16_t *history, unsigned
 /* Настройка микрофонов зависит от громкости собственного динамика. */
 static SpeechInterruptProfile_t MusicSpeechProfile(bool reply)
 {
-    if ((state.mode != AUDIO_MUSIC && !reply) || !volume)
+    if ((state.mode != AUDIO_MUSIC && !reply) || (!volume && !music_speech_until))
         return SPEECH_INTERRUPT_PROFILE_SINGLE;
 #ifdef PETBOX_AUDIO_DIAG
     if (atomic_load_explicit(&probe_speech, memory_order_relaxed) &&
@@ -3761,8 +3759,9 @@ static void AudioTask(void *context)
             pending_wink = false;
         if ((state.mode == AUDIO_SPEECH || state.speech_reply || state.personal_playing) && (ringing || timer_signal))
             Stop();
+        bool button_speech = music_speech_until && speech_entry_reason && !strcmp(speech_entry_reason, "button");
         if (music_speech_until) {
-            if (ringing || timer_signal || !volume)
+            if (ringing || timer_signal || (!volume && !button_speech))
                 CancelSpeech();
             else if (state.speech_status == SPEECH_STATUS_WAITING && Now() >= music_speech_until) {
                 state.speech_status = SPEECH_STATUS_EMPTY;
@@ -3851,8 +3850,8 @@ static void AudioTask(void *context)
         music_wake = music_wake && !continuous;
 #endif
         CaptureMusicVoice(stamp, state.speech_gateway && (state.mode == AUDIO_MUSIC || reply_probe || reply_listening) &&
-            volume && !ringing && !timer_signal &&
-            atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED, music_wake, reply_listening,
+            !ringing && !timer_signal && (button_speech ||
+                (volume && atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED)), music_wake, reply_listening,
             music_speech_profile, probe_block);
 #endif
         if (state.mode == AUDIO_QUIET || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH) {

@@ -3938,8 +3938,7 @@ void Ui_Update(void)
         wake_next_ms = 0;
         wake_reconnect_until_ms = 0;
         next_frame = 0;
-    } else if (button_dialogue)
-        App_Audio(app, AUDIO_MUSIC_STOP);
+    }
     if (app->voice_view != VOICE_VIEW_NONE) {
         static const Page_t voice_pages[] = { // Штатный экран по значению VoiceView_t
             [VOICE_VIEW_CLOCK] = CLOCK,
