@@ -20,7 +20,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "Server" / "VoiceGateway"))
 import voice_gateway as gateway
-from voice_music import ACCOUNTS_HEADER, VoiceDecision, VoiceStep, command_from_model, model_result
+from voice_music import ACCOUNTS_HEADER, VoiceDecision, VoiceStep, command_from_model, correct_music_service, model_result
 
 
 class SpeechStreamTest(unittest.TestCase):
@@ -1105,6 +1105,8 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertIsNone(command_from_model(start, legacy, "включи яндекс музыку"))
 
     def test_explicit_music_start_allows_unknown_configured_provider_only(self):
+        self.assertEqual(correct_music_service("включи вока музыку перокинезис"), "включи ВК Музыку перокинезис")
+        self.assertEqual(correct_music_service("расскажи про вок музыку"), "расскажи про вок музыку")
         for phrase, source, wire in (
                 ("включи яндекс музыку", "YANDEX", "MUSIC START YANDEX"),
                 ("включи вок музыку", "VK", "MUSIC START VK"),

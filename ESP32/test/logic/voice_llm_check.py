@@ -135,6 +135,17 @@ class LlmPoolTest(unittest.TestCase):
             self.assertEqual(json.loads(pool.chat(PROMPT, trace))["choices"][0]["message"]["content"], "Первый.")
             self.assertEqual(transport.call_count, 2)
 
+    def test_bad_request_does_not_disable_primary_for_the_next_question(self):
+        pool = llm.LlmPool([self.groq, self.gemini])
+        trace = {}
+        with patch.object(llm, "CloudConnection", side_effect=[connection(400), connection(), connection()]), \
+                patch.object(llm.time, "monotonic", return_value=100):
+            pool.chat(PROMPT, trace)
+            self.assertEqual(trace["llm_provider"], "gemini")
+            self.assertNotIn("retry_after_s", trace["llm_attempts"][0])
+            pool.chat(PROMPT, trace)
+            self.assertEqual(trace["llm_provider"], "groq")
+
     def test_total_deadline_prevents_sending_after_timeout(self):
         pool = llm.LlmPool([self.groq, self.gemini], timeout=2)
         first = connection()
