@@ -123,6 +123,18 @@ class LlmPoolTest(unittest.TestCase):
         self.assertEqual(transport.call_count, 2)
         self.assertNotIn("llm_provider", trace)
 
+    def test_empty_completion_does_not_delay_the_next_question(self):
+        pool = llm.LlmPool([self.groq])
+        trace = {}
+        with patch.object(llm, "CloudConnection", side_effect=[connection(answer=""), connection()]) as transport, \
+                patch.object(llm.time, "monotonic", return_value=100):
+            with self.assertRaisesRegex(llm.RequestError, "llm_unavailable"):
+                pool.chat(PROMPT, trace)
+            self.assertEqual(trace["llm_attempts"][0]["reason"], "empty_completion")
+            self.assertNotIn("retry_after_s", trace["llm_attempts"][0])
+            self.assertEqual(json.loads(pool.chat(PROMPT, trace))["choices"][0]["message"]["content"], "Первый.")
+            self.assertEqual(transport.call_count, 2)
+
     def test_total_deadline_prevents_sending_after_timeout(self):
         pool = llm.LlmPool([self.groq, self.gemini], timeout=2)
         first = connection()
