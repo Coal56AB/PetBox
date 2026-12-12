@@ -14,6 +14,8 @@ enum {
     MUSIC_BEAT_REFRACTORY_MS = 110, // Разделение двух соседних атак, мс
     MUSIC_BEAT_MIN_PERIOD_MS = 260, // Нижняя граница периода, мс
     MUSIC_BEAT_MAX_PERIOD_MS = 1000, // Верхняя граница периода, мс
+    MUSIC_BEAT_FAST_PERIOD_MS = 400, // Периоды короче этой границы чаще совпадают с подразделениями, мс
+    MUSIC_BEAT_FAST_PENALTY = 6, // Штраф за миллисекунду ниже границы при наибольшей ошибке, баллы/мс
     MUSIC_BEAT_HISTORY = 40, // Число последних атак в кольце
     MUSIC_BEAT_GRID_SLOTS = 4, // Позиции сетки перед последней атакой
     MUSIC_BEAT_GRID_MATCHES = 3 // Минимум совпадений в позициях сетки

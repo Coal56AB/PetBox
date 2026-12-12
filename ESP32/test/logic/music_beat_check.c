@@ -99,6 +99,24 @@ static void BetweenBeats(void)
     assert(beat.period_ms >= 490 && beat.period_ms <= 510);
 }
 
+/* Почти регулярные промежуточные удары не задают удвоенный темп. */
+static void DoubleTempo(void)
+{
+    enum { PERIOD_MS = 750 };
+    static const unsigned offsets[] = {330, 350, 360, 380, 350, 350, 420, 380, 350, 360, 340,
+        420, 370, 330, 410, 390, 330, 410, 420, 370, 330}; // Промежуточный удар по номеру доли, мс
+    MusicBeat_t beat = {0};
+    int16_t pcm[BLOCK]; // Отсчеты очередного моно блока по положению
+    for (unsigned ms = BLOCK_MS; ms <= 15000; ms += BLOCK_MS) {
+        unsigned phase = ms % PERIOD_MS;
+        unsigned between = offsets[ms / PERIOD_MS];
+        PulseBlock(pcm, ms, phase >= between ? phase - between : phase, 1100);
+        MusicBeat_Update(&beat, pcm, BLOCK, ms);
+        if (ms > 5000)
+            assert(abs((int)beat.period_ms - PERIOD_MS) <= 60);
+    }
+}
+
 /* Проверяет обе стороны, небольшую глубину и непрерывность при смене опоры. */
 static void Dancing(void)
 {
@@ -148,6 +166,7 @@ int main(void)
     ChangingTempo();
     IrregularAttacks();
     BetweenBeats();
+    DoubleTempo();
     Dancing();
     puts("music beat: OK");
     return 0;

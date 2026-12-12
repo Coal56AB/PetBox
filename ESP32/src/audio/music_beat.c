@@ -72,13 +72,24 @@ static unsigned GridScore(const MusicBeat_t *beat, int64_t anchor, unsigned *per
     return score;
 }
 
+/* Быстрая сетка требует более точных совпадений, поскольку ее заполняют и промежуточные удары. */
+static unsigned TempoScore(unsigned score, unsigned period)
+{
+    if (period >= MUSIC_BEAT_FAST_PERIOD_MS)
+        return score;
+    unsigned penalty = (MUSIC_BEAT_FAST_PERIOD_MS - period) * MUSIC_BEAT_FAST_PENALTY *
+        (100 * MUSIC_BEAT_GRID_SLOTS - score) / (100 * MUSIC_BEAT_GRID_SLOTS);
+    return score > penalty ? score - penalty : 0;
+}
+
 /* Новая опора должна объяснять больше атак, чем уже захваченный темп. */
 static unsigned LearnPeriod(const MusicBeat_t *beat, int64_t now_ms)
 {
     unsigned best_period = 0, best_score = 0;
     if (beat->period_ms) {
         unsigned previous = beat->period_ms;
-        best_score = GridScore(beat, beat->confirmed_ms, &previous) + 60;
+        unsigned score = GridScore(beat, beat->confirmed_ms, &previous);
+        best_score = TempoScore(score, previous) + 60;
     }
     for (unsigned index = 1; index < beat->onset_count; ++index) {
         int64_t lag = now_ms - OnsetAt(beat, index);
@@ -88,6 +99,7 @@ static unsigned LearnPeriod(const MusicBeat_t *beat, int64_t now_ms)
             break;
         unsigned period = (unsigned)lag;
         unsigned score = GridScore(beat, now_ms, &period);
+        score = TempoScore(score, period);
         if (score > best_score && abs((int)period - (int)beat->period_ms) > (int)beat->period_ms / 7) {
             best_score = score;
             best_period = period;
