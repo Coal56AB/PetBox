@@ -1107,6 +1107,7 @@ class VoiceGatewayTest(unittest.TestCase):
     def test_explicit_music_start_allows_unknown_configured_provider_only(self):
         for phrase, source, wire in (
                 ("включи яндекс музыку", "YANDEX", "MUSIC START YANDEX"),
+                ("включи вок музыку", "VK", "MUSIC START VK"),
                 ("включи вк музыку", "VK", "MUSIC START VK")):
             with self.subTest(source=source):
                 context = "23;0;0;0;0;1;1\nУтренний мотив\0".encode()
@@ -1126,6 +1127,7 @@ class VoiceGatewayTest(unittest.TestCase):
         for phrase, account_states in (
                 ("включи яндекс музыку", ("2;6",)),
                 ("включи вк музыку", ("4;6",)),
+                ("включи вок музыку", ("4;6",)),
                 ("включи вк музыку", ("0;2",)),
                 ("включи яндекс музыку", ("bad",)),
                 ("включи яндекс музыку", ("0;6", "2;6"))):
