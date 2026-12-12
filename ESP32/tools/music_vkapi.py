@@ -26,7 +26,7 @@ class VKAPI:
         self.authorization = "Bearer " + token
         self.opener = opener or build_opener(ProxyHandler({}), NoRedirect()).open
         self.lock = threading.Lock()
-        self.session = False
+        self.session = None
 
     def _request(self, path, *, post=False, payload=None, **query):
         url = self.origin + path
@@ -68,7 +68,8 @@ class VKAPI:
                     return {"state": state, "expires_in": expires,
                             "incorrect_code": result.get("incorrect_code") is True}
             elif state in ("connected", "disconnected", "expired", "failed", "loading"):
-                self.session = state == "connected"
+                if state != "loading":
+                    self.session = state == "connected"
                 if self.session and isinstance(result.get("account"), str):
                     return {"state": state, "account": result["account"]}
                 return {"state": state}

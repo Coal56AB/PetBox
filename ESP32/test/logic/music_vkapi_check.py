@@ -83,6 +83,26 @@ def serve(server):
 class VKAPITest(unittest.TestCase):
     request = music_portal_check.MusicPortalTest.request
 
+    def test_device_play_checks_vk_session_before_first_account_poll(self):
+        with serve(ThreadingHTTPServer(("127.0.0.1", 0), Fixture)) as service:
+            service.login = {"state": "loading"}
+            service.calls = []
+            vk = VKAPI(f"http://127.0.0.1:{service.server_port}", TOKEN)
+            with serve(MusicPortal(("127.0.0.1", 0), object(), "o" * 32, "d" * 32, vk)) as portal:
+                self.assertEqual(portal.device_providers(), {"yandex": False})
+                self.assertIsNone(vk.session)
+                service.login = {"state": "connected"}
+                status, command = self.request(portal, "/device/play", {"provider": "vk", "index": 1}, auth="device")
+                self.assertEqual(status, 202)
+                for _ in range(60):
+                    status, outcome = self.request(portal, f'/device/play?command={command["command"]}', auth="device")
+                    self.assertEqual(status, 200)
+                    if outcome["state"] != "pending":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(outcome["state"], "ready")
+                self.assertEqual(portal.device_selection(0, provider="vk")["url"], STREAM)
+
     def test_device_login_cancel_and_playback(self):
         with serve(ThreadingHTTPServer(("127.0.0.1", 0), Fixture)) as service:
             service.login = {"state": "disconnected"}

@@ -60,6 +60,7 @@ HostedTracksStatus_t HostedMusic_CopyTracks(AudioTrackPage_t *page, unsigned *se
 void HostedMusic_SetOrigin(MusicOrigin_t origin);
 HostedMusicStatus_t HostedMusic_Status(void);
 /* Сетевая задача публикует маску подключенных аккаунтов, если сервер ее сообщил. */
+bool HostedMusic_Configured(void);
 bool HostedMusic_Account(MusicOrigin_t origin, bool *connected);
 /* Запускает вход из графического потока без ожидания сетевого ответа. */
 bool HostedMusic_LoginStart(MusicOrigin_t origin);

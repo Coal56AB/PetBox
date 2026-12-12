@@ -268,6 +268,8 @@ class MusicPortal(BoundedHttpServer):
                 source.status()
             except MusicError:
                 return {"yandex": bool(getattr(self.providers.get("yandex"), "session", None))}
+            if source.session is None:
+                return {"yandex": bool(getattr(self.providers.get("yandex"), "session", None))}
         return {name: bool(getattr(self.providers.get(name), "session", None))
                 for name in ("yandex", "vk")}
 
@@ -423,8 +425,10 @@ class MusicPortal(BoundedHttpServer):
                     resolve_ticket=None, idle=False):
         explicit = provider is not None
         with self.lock:
+            source = self.providers.get(provider)
+            awaiting_vk = isinstance(source, VKAPI) and source.session is None
             provider = self._device_provider(provider or self.selection_provider or "yandex",
-                                             require_session=explicit)
+                                             require_session=explicit and not awaiting_vk)
             if self.device_pending:
                 raise MusicError(409, "selection_pending")
             current = self.selection_track_id if self.selection_provider == provider else None
@@ -476,6 +480,11 @@ class MusicPortal(BoundedHttpServer):
                      remembered_playlist, idle):
         status = {"state": "error", "error": "request_failed"}
         try:
+            source = self.providers[provider]
+            if isinstance(source, VKAPI):
+                if source.session is None:
+                    source.status()
+                self._device_provider(provider, require_session=True)
             if remembered_playlist is not None:
                 with self.catalog_lock:
                     items = self._playlist_items(provider)

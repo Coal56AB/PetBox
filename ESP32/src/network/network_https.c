@@ -389,6 +389,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         }
         if (header == ESP_OK && payload->voice && payload->voice->music_position)
             header = esp_http_client_set_header(client, "X-PetBox-Music-Position", payload->voice->music_position);
+        if (header == ESP_OK && payload->voice && payload->voice->music_accounts)
+            header = esp_http_client_set_header(client, "X-PetBox-Music-Accounts", payload->voice->music_accounts);
         if (header == ESP_OK && payload->voice && payload->voice->reply_played)
             header = esp_http_client_set_header(client, "X-PetBox-Reply-Played", payload->voice->reply_played);
         if (header == ESP_OK && payload->voice && payload->voice->conversation)

@@ -759,6 +759,12 @@ bool HostedMusic_Start(const char *url, const char *key, const char *ca)
     return false;
 }
 
+/* Профиль опубликован после запуска задач портала. */
+bool HostedMusic_Configured(void)
+{
+    return atomic_load(&active_settings) != NULL;
+}
+
 bool HostedMusic_PortalUrl(char *url, size_t capacity)
 {
     const MusicSettings_t *settings = atomic_load(&active_settings);

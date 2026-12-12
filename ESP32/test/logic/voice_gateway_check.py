@@ -20,7 +20,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "Server" / "VoiceGateway"))
 import voice_gateway as gateway
-from voice_music import VoiceDecision, VoiceStep, command_from_model, model_result
+from voice_music import ACCOUNTS_HEADER, VoiceDecision, VoiceStep, command_from_model, model_result
 
 
 class SpeechStreamTest(unittest.TestCase):
@@ -1103,6 +1103,47 @@ class VoiceGatewayTest(unittest.TestCase):
         legacy = gateway.parse_context("23;0;0;0\nУтренний мотив\0".encode())
         self.assertIsNone(gateway.direct_command("можешь включить яндекс музыку", legacy))
         self.assertIsNone(command_from_model(start, legacy, "включи яндекс музыку"))
+
+    def test_explicit_music_start_allows_unknown_configured_provider_only(self):
+        for phrase, source, wire in (
+                ("включи яндекс музыку", "YANDEX", "MUSIC START YANDEX"),
+                ("включи вк музыку", "VK", "MUSIC START VK")):
+            with self.subTest(source=source):
+                context = "23;0;0;0;0;1;1\nУтренний мотив\0".encode()
+                for header in (gateway.CONTEXT_HEADER, ACCOUNTS_HEADER):
+                    if header in self.handler.headers:
+                        del self.handler.headers[header]
+                self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+                self.handler.headers[ACCOUNTS_HEADER] = "0;6"
+                self.handler.body.return_value = self.wav + context
+                self.handler.server.music_planner = True
+                with patch.object(gateway, "recognize", return_value=phrase), \
+                        patch.object(gateway, "model_answer") as model:
+                    gateway.SpeechHandler.speech(self.handler)
+                model.assert_not_called()
+                self.assertEqual(self.handler.reply.call_args.args[0], wire.encode())
+
+        for phrase, account_states in (
+                ("включи яндекс музыку", ("2;6",)),
+                ("включи вк музыку", ("4;6",)),
+                ("включи вк музыку", ("0;2",)),
+                ("включи яндекс музыку", ("bad",)),
+                ("включи яндекс музыку", ("0;6", "2;6"))):
+            with self.subTest(account_states=account_states):
+                context = "23;0;0;0;0;1;1\nУтренний мотив\0".encode()
+                for header in (gateway.CONTEXT_HEADER, ACCOUNTS_HEADER):
+                    if header in self.handler.headers:
+                        del self.handler.headers[header]
+                self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))
+                for accounts in account_states:
+                    self.handler.headers[ACCOUNTS_HEADER] = accounts
+                self.handler.body.return_value = self.wav + context
+                with patch.object(gateway, "recognize", return_value=phrase), \
+                        patch.object(gateway, "model_answer") as model, \
+                        patch.object(gateway, "synthesize", return_value=(self.wav, 1)) as synthesize:
+                    gateway.SpeechHandler.speech(self.handler)
+                model.assert_not_called()
+                self.assertTrue(any("недоступна на колонке" in argument for argument in synthesize.call_args.args))
 
     def test_music_spelling_uses_model_and_checks_catalog_before_confirmation(self):
         context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()

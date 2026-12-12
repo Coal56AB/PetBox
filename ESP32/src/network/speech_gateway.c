@@ -381,21 +381,37 @@ static NetworkHttpsResult_t CompletePcm(SpeechJob_t *job, NetworkHttpsResult_t r
 }
 
 /* За WAV передаётся поколение каталога и список названий по порядку индексов. */
-static size_t PackCatalog(AudioMusicCatalog_t *catalog, char *wire, size_t capacity)
+static size_t PackCatalog(AudioMusicCatalog_t *catalog, char *wire, size_t capacity,
+    char *accounts, size_t accounts_capacity)
 {
+    if (accounts_capacity)
+        accounts[0] = 0;
     if (!Audio_MusicCatalog(catalog) || !catalog->generation || !catalog->count || catalog->count > AUDIO_TRACK_LIMIT)
         return 0;
     unsigned available = 1u << MUSIC_ORIGIN_LOCAL;
+    unsigned known = 0;
+    unsigned configured = HostedMusic_Configured() ?
+        (1u << MUSIC_ORIGIN_YANDEX) | (1u << MUSIC_ORIGIN_VK) : 0;
     for (MusicOrigin_t origin = MUSIC_ORIGIN_YANDEX; origin < MUSIC_ORIGIN_COUNT; ++origin) {
         bool connected;
-        if (HostedMusic_Account(origin, &connected) && connected)
-            available |= 1u << origin;
+        if (HostedMusic_Account(origin, &connected)) {
+            known |= 1u << origin;
+            if (connected)
+                available |= 1u << origin;
+        }
     }
     int header = snprintf(wire, capacity, "%" PRIu32 ";%u;%u;%u;%u;%u;1\n",
         catalog->generation, catalog->selected, (unsigned)catalog->order, (unsigned)catalog->playing,
         (unsigned)catalog->origin, available);
     if (header < 0 || (size_t)header >= capacity)
         return 0;
+    if (accounts_capacity) {
+        int length = snprintf(accounts, accounts_capacity, "%u;%u", known, configured);
+        if (length < 0 || (size_t)length >= accounts_capacity) {
+            accounts[0] = 0;
+            return 0;
+        }
+    }
     size_t used = header;
     for (unsigned index = 0; index < catalog->count; ++index) {
         size_t bytes = strlen(catalog->titles[index]) + 1;
@@ -477,8 +493,9 @@ static void SpeechTask(void *context)
         uint8_t header[WAV_HEADER_BYTES];
         char *catalog_buffer = heap_caps_malloc(sizeof(AudioMusicCatalog_t) + CATALOG_BYTES, MALLOC_CAP_SPIRAM);
         char *catalog_wire = catalog_buffer ? catalog_buffer + sizeof(AudioMusicCatalog_t) : NULL;
+        char music_accounts[8] = {0}; // Проверенные и настроенные сервисы в двух битовых масках
         size_t catalog_size = catalog_wire ? PackCatalog((AudioMusicCatalog_t *)catalog_buffer,
-            catalog_wire, CATALOG_BYTES) : 0;
+            catalog_wire, CATALOG_BYTES, music_accounts, sizeof(music_accounts)) : 0;
         LocalVoice_t local = {0}; // Снимок для текущей отправки
         // Токен действителен только в том же сеансе и на том же шлюзе.
         if (job.music_only)
@@ -510,6 +527,7 @@ static void SpeechTask(void *context)
         }
         const NetworkHttpsVoiceHeaders_t full = {
             .music_position = music_position[0] ? music_position : NULL,
+            .music_accounts = catalog_size ? music_accounts : NULL,
             .reply_played = played[0] ? played : NULL,
             .request = voice_types[job.kind],
             .entry_reason = job.entry_reason,
@@ -529,6 +547,7 @@ static void SpeechTask(void *context)
             voice = (NetworkHttpsVoiceHeaders_t){
                 .request = full.request, .entry_reason = full.entry_reason, .conversation = conversation, .state = "same",
                 .music_position = full.music_position,
+                .music_accounts = full.music_accounts,
                 .reply_played = full.reply_played,
                 .gender = full.gender,
                 .recovery = job.streaming ? "1" : NULL,
@@ -675,10 +694,11 @@ static bool InitGateway(void)
     QueueHandle_t outbox = xQueueCreate(1, sizeof(SpeechGatewayResponse_t));
     QueueHandle_t clips = xQueueCreate(1, sizeof(SpeechGatewayClip_t));
     QueueHandle_t audio = xQueueCreate(1, sizeof(SpeechGatewayReply_t));
+    enum { SPEECH_STACK_BYTES = 8192 }; // Запас для первого TLS-соединения, байты
     // Стек сетевой задачи не занимает память DMA, пока работает локальный детектор.
     unsigned stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     if (inbox && outbox && clips && audio &&
-        xTaskCreateWithCaps(SpeechTask, "speech_net", 6144, inbox, 3, NULL, stack_caps) == pdPASS) {
+        xTaskCreateWithCaps(SpeechTask, "speech_net", SPEECH_STACK_BYTES, inbox, 3, NULL, stack_caps) == pdPASS) {
         jobs = inbox;
         returned = clips;
         replies = audio;

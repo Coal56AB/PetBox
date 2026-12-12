@@ -28,6 +28,7 @@ typedef struct {
     char response_type[NETWORK_HTTPS_VOICE_TYPE_BYTES]; // Тип ответа в байтах ASCII либо пустая строка
     char response_answer[NETWORK_HTTPS_VOICE_ANSWER_BYTES]; // Подпись ответа в байтах Base64 либо пустая строка
     const char *music_position; // ASCII позиция и длительность трека в секундах либо NULL
+    const char *music_accounts; // Маски проверенных и настроенных сервисов либо NULL
     const char *reply_played; // Кадры PCM, услышанные в прерванном ответе, либо NULL
     const char *conversation; // Токен голосового диалога, new или NULL
     char response_conversation[NETWORK_HTTPS_VOICE_CONVERSATION_BYTES]; // Токен ответа ASCII либо пустая строка
