@@ -41,10 +41,11 @@ class YandexMusicRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def open_yandex_mp3(url):
+def open_yandex_mp3(url, byte_range=None):
     if not yandex_mp3_url(url):
         raise MusicError(502, "yandex_stream_failed")
-    return build_opener(YandexMusicRedirect()).open(url, timeout=8)
+    headers = {"Range": byte_range} if byte_range else {}
+    return build_opener(YandexMusicRedirect()).open(Request(url, headers=headers), timeout=8)
 
 
 class MusicError(Exception):

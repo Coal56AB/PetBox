@@ -155,26 +155,44 @@ class MusicPortalTest(unittest.TestCase):
     def test_long_yandex_mp3_uses_the_yandex_relay(self):
         source = "https://api.music.yandex.net/get-mp3?signature=" + "a" * 1024
         audio = b"\xff\xfb\xb0\x64" + b"\x00" * 64
-        relay = SimpleNamespace(origin="https://music.example")
+        relay = SimpleNamespace(origin="https://music.example", seek_yandex_stream=Mock())
         with portal(self.provider, vk_relay=relay) as server:
             self.connect(server)
-            track = {"url": source, "title": "Track", "artist": "Artist", "yandex_mp3_relay": True}
+            track = {"url": source, "title": "Track", "artist": "Artist", "duration_s": 185,
+                     "yandex_mp3_relay": True}
+            endpoint = "/device/selection?provider=yandex"
             with patch.object(self.provider, "stream", return_value=track):
                 server.select("17:3")
-            status, selection = self.request(server, "/device/selection?provider=yandex", auth="device")
-            self.assertEqual(status, 200)
-            path = selection["url"].removeprefix(relay.origin)
-            self.assertTrue(path.startswith("/device/yandex-audio/"))
-            self.assertLess(len(selection["url"]), 128)
-            self.assertEqual(self.request(server, path.replace("yandex-audio", "vk-audio"), auth=None)[0], 404)
-            with patch("music_portal.open_yandex_mp3", return_value=io.BytesIO(audio)) as open_stream:
-                self.assertEqual(self.request(server, path, auth=None), (200, audio))
-                open_stream.assert_called_once_with(source)
+                status, selection = self.request(server, endpoint, auth="device")
+                self.assertEqual(status, 200)
+                self.assertTrue(selection["seekable"])
+                path = selection["url"].removeprefix(relay.origin)
+                self.assertTrue(path.startswith("/device/yandex-audio/"))
+                self.assertLess(len(selection["url"]), 128)
+                self.assertEqual(self.request(server, path.replace("yandex-audio", "vk-audio"), auth=None)[0], 404)
+                with patch("music_portal.open_yandex_mp3", return_value=io.BytesIO(audio)) as open_stream:
+                    self.assertEqual(self.request(server, path, auth=None), (200, audio))
+                    open_stream.assert_called_once_with(source)
+
+                status, _ = self.request(server, "/device/play", {"provider": "yandex", "seek": 999}, auth="device")
+                self.assertEqual(status, 202)
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    status, sought = self.request(server, f"{endpoint}&after={selection['revision']}", auth="device")
+                    if status == 200 and sought.get("position_s") is not None:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual((status, sought["position_s"], sought["preserve_state"]), (200, 184, True))
+                relay.seek_yandex_stream.return_value = io.BytesIO(audio)
+                self.assertEqual(self.request(server, sought["url"].removeprefix(relay.origin), auth=None),
+                                 (200, audio))
+                relay.seek_yandex_stream.assert_called_once_with(source, 184)
+                self.assertEqual(self.request(server, path, auth=None)[0], 404)
 
     def test_yandex_cdn_redirect_keeps_get_and_rejects_foreign_host(self):
         redirect = YandexMusicRedirect()
         redirect.parent = SimpleNamespace(open=Mock(return_value="audio"))
-        request = Request("https://api.music.yandex.net/get-mp3")
+        request = Request("https://api.music.yandex.net/get-mp3", headers={"Range": "bytes=500-"})
         request.timeout = 8
         headers = Message()
         link = "https://strm-test.strm.yandex.net/track"
@@ -182,6 +200,7 @@ class MusicPortalTest(unittest.TestCase):
         self.assertEqual(redirect.http_error_308(request, io.BytesIO(), 308, "Permanent Redirect", headers), "audio")
         request = redirect.parent.open.call_args.args[0]
         self.assertEqual((request.full_url, request.get_method()), (link, "GET"))
+        self.assertEqual(request.get_header("Range"), "bytes=500-")
         headers.replace_header("Location", "https://strm.yandex.net.example/track")
         with self.assertRaises(MusicError):
             redirect.http_error_308(request, io.BytesIO(), 308, "Permanent Redirect", headers)

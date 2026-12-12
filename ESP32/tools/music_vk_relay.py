@@ -1,4 +1,4 @@
-"""Поток MP3 из обычного HLS VK через локальный фильтр сетевых запросов."""
+"""Поток MP3 из HLS VK и перемотка MP3 через локальный фильтр сетевых запросов."""
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
 from music_vk import NoRedirect, media_url
-from music_yandex import MusicError, https_url
+from music_yandex import MusicError, https_url, open_yandex_mp3, yandex_mp3_url
 
 
 MANIFEST_LIMIT = 256 * 1024
@@ -124,16 +124,12 @@ class MP3Handler(BaseHTTPRequestHandler):
         if self.path != "/track.mp3":
             self.send_error(404)
             return
-        headers = {}
         byte_range = self.headers.get("Range")
-        if byte_range:
-            if not re.fullmatch(r"bytes=[0-9]+-[0-9]*", byte_range):
-                self.send_error(416)
-                return
-            headers["Range"] = byte_range
+        if byte_range and not re.fullmatch(r"bytes=[0-9]+-[0-9]*", byte_range):
+            self.send_error(416)
+            return
         try:
-            request = Request(self.server.source, headers=headers)
-            with self.server.opener(request, timeout=8) as response:
+            with self.server.open_source(byte_range) as response:
                 self.send_response(response.status)
                 self.send_header("Content-Type", "audio/mpeg")
                 for name in ("Content-Range", "Content-Length", "Accept-Ranges"):
@@ -147,6 +143,8 @@ class MP3Handler(BaseHTTPRequestHandler):
                     self.wfile.write(block)
         except HTTPError as error:
             error.close()
+            self.send_error(502)
+        except MusicError:
             self.send_error(502)
         except OSError:
             self.close_connection = True
@@ -169,12 +167,16 @@ class VKRelay:
     def seek_stream(self, source, hls, position_s):
         return self._stream(source, hls, position_s)
 
+    def seek_yandex_stream(self, source, position_s):
+        return self._stream(source, False, position_s, yandex=True)
+
     @contextmanager
-    def _stream(self, source, hls, position_s):
-        if not media_url(source, web_mp3=not hls):
-            raise MusicError(404, "vk_track_unavailable")
+    def _stream(self, source, hls, position_s, *, yandex=False):
+        valid = yandex_mp3_url(source) if yandex else media_url(source, web_mp3=not hls)
+        if not valid:
+            raise MusicError(404, "yandex_stream_failed" if yandex else "vk_track_unavailable")
         if not self.playing.acquire(blocking=False):
-            raise MusicError(503, "vk_player_busy")
+            raise MusicError(503, "yandex_player_busy" if yandex else "vk_player_busy")
         try:
             handler = HLSHandler if hls else MP3Handler
             server_type = HTTPServer if hls else ThreadingHTTPServer
@@ -182,9 +184,16 @@ class VKRelay:
             with server_type(("127.0.0.1", 0), handler) as server:
                 if hls:
                     server.hls = HLS(source)
+                elif yandex:
+                    server.open_source = lambda byte_range: open_yandex_mp3(source, byte_range)
                 else:
-                    server.source = source
-                    server.opener = build_opener(NoRedirect()).open
+                    opener = build_opener(NoRedirect()).open
+
+                    def open_source(byte_range):
+                        headers = {"Range": byte_range} if byte_range else {}
+                        return opener(Request(source, headers=headers), timeout=8)
+
+                    server.open_source = open_source
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 try:

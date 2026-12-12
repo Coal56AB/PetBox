@@ -22,7 +22,7 @@ from music_resolve import match_artist_tracks, match_playlist, match_track, norm
 from music_vk import TRACK_ID as VK_ID, VKMusic
 from music_vk_relay import VKRelay
 from music_vkapi import VKAPI
-from music_yandex import MusicError, YandexMusic, open_yandex_mp3, write_session
+from music_yandex import MusicError, YandexMusic, open_yandex_mp3, write_session, yandex_mp3_url
 
 
 TOKEN = re.compile(r"[A-Za-z0-9._~-]{32,128}")
@@ -132,11 +132,12 @@ class MusicPortal(BoundedHttpServer):
         return self.providers[provider].stream(track_id)
 
     def _seek_track(self, track_id, provider, position_s):
-        if provider != "vk" or self.vk_relay is None:
+        if self.vk_relay is None:
             raise MusicError(409, "seek_unavailable")
         track = self._resolve_track(track_id, provider)
         duration = track.get("duration_s")
-        if type(duration) is not int or duration < 1:
+        if (type(duration) is not int or not 0 < duration <= 0xFFFFFFFF or
+                provider == "yandex" and not yandex_mp3_url(track["url"])):
             raise MusicError(409, "seek_unavailable")
         return dict(track, position_s=min(position_s, duration - 1))
 
@@ -162,7 +163,8 @@ class MusicPortal(BoundedHttpServer):
                      else self._seek_track(track_id, provider, position_s))
             if track.get("hls") and self.vk_relay is None:
                 raise MusicError(503, "vk_hls_not_configured")
-            yandex_relay = provider == "yandex" and track.get("yandex_mp3_relay") is True
+            yandex_mp3 = provider == "yandex" and yandex_mp3_url(track["url"])
+            yandex_relay = yandex_mp3 and (track.get("yandex_mp3_relay") is True or bool(track.get("position_s")))
             if yandex_relay and self.vk_relay is None:
                 raise MusicError(503, "yandex_relay_not_configured")
             title = track_title(track)
@@ -181,7 +183,8 @@ class MusicPortal(BoundedHttpServer):
                     self.selection["preserve_state"] = True
                 duration = track.get("duration_s")
                 valid_duration = type(duration) is int and 0 < duration <= 0xFFFFFFFF
-                if track.get("seekable") is True or (provider == "vk" and self.vk_relay and valid_duration):
+                if track.get("seekable") is True or (self.vk_relay and valid_duration and
+                                                     (provider == "vk" or yandex_mp3)):
                     self.selection["seekable"] = True
                 if position_s is not None:
                     resolved = track.get("position_s", position_s)
@@ -200,11 +203,11 @@ class MusicPortal(BoundedHttpServer):
                 self.selection_provider = provider
                 self.selection_track_id = track_id
                 self.selection_playlist = playlist
-                vk_position = self.selection.get("position_s", 0) if provider == "vk" else 0
+                relay_position = self.selection.get("position_s", 0) if provider == "vk" or yandex_relay else 0
                 self.relay_access = None
-                if track.get("hls") or vk_position or yandex_relay:
+                if track.get("hls") or relay_position or yandex_relay:
                     self.relay_access = {"code": secrets.token_urlsafe(32), "client": None,
-                                         "position_s": vk_position, "hls": bool(track.get("hls")),
+                                         "position_s": relay_position, "hls": bool(track.get("hls")),
                                          "yandex": yandex_relay}
                 self.expires = time.monotonic() + SELECTION_SECONDS
                 self._save_last_track(provider, {"track_id": track_id, "title": title, "revision": self.revision,
@@ -767,8 +770,10 @@ class MusicHandler(BaseHTTPRequestHandler):
             return self._audio(*self.server.relay_source(media[1], self.client_address[0]))
         media = re.fullmatch(r"/device/yandex-audio/([A-Za-z0-9_-]{43})", route.path)
         if not post and media and not route.query:
-            source, _, _ = self.server.relay_source(media[1], self.client_address[0], yandex=True)
-            return self._send_audio(open_yandex_mp3(source), yandex=True)
+            source, position_s, _ = self.server.relay_source(media[1], self.client_address[0], yandex=True)
+            audio = (self.server.vk_relay.seek_yandex_stream(source, position_s) if position_s
+                     else open_yandex_mp3(source))
+            return self._send_audio(audio, yandex=True)
         device = route.path in ("/device/selection", "/device/cover", "/device/tracks", "/device/play",
                                 "/device/providers", "/device/playlists", "/device/login", "/device/disconnect",
                                 "/device/logincancel", "/device/logincode")
@@ -1006,8 +1011,6 @@ def main():
                            os.environ.get("YANDEX_MUSIC_CLIENT_SECRET"))
     if args.vk_session is not None and args.vk_session.resolve() == args.session.resolve():
         parser.error("--session and --vk-session must use different files")
-    if args.media_origin and args.vk_session is None and not args.vkapi_origin:
-        parser.error("--media-origin requires --vk-session or --vkapi-origin")
     try:
         if args.vkapi_origin:
             vk = VKAPI(args.vkapi_origin, os.environ.get("PETBOX_VKAPI_TOKEN"))
