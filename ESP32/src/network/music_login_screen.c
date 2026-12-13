@@ -465,8 +465,6 @@ void MusicLoginScreen_Refresh(void)
         break;
     case HOSTED_LOGIN_UNAVAILABLE:
         caption = "Вход по QR недоступен";
-        if (provider == MUSIC_ORIGIN_YANDEX)
-            hint = "Вход через веб-портал";
         if (finish_welcome)
             action = "К сервисам";
         break;

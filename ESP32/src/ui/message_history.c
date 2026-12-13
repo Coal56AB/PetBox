@@ -13,11 +13,15 @@
 enum {
     CURSOR_COUNT = 12, // Число предыдущих позиций чтения в памяти
     ROW_WIDTH = 252,   // Ширина строки архива, пиксели
-    ROW_HEIGHT = 51   // Высота строки архива, пиксели
+    ROW_HEIGHT = 54,  // Высота строки архива, пиксели
+    ROW_STEP = 60,    // Шаг строки вместе с отступом, пиксели
+    LIST_TOP = 88,    // Верх прокрутки, пиксели
+    LIST_HEIGHT = 3 * ROW_STEP, // Три полные карточки в области просмотра, пиксели
+    ROW_COUNT = 2 * MESSAGE_HISTORY_PAGE_COUNT // Две соседние порции под одним окном
 };
 
 typedef enum { PAGE_SAME, PAGE_OLDER, PAGE_NEWER } PageMove_t;
-typedef enum { MOVE_BACK, MOVE_FORWARD, CREATE, MANAGE, DELETE_CANCEL, DELETE_ACCEPT,
+typedef enum { RETRY, CREATE, MANAGE, DELETE_CANCEL, DELETE_ACCEPT,
     PAIR_ACCEPT, PAIR_CANCEL, PAIR_KEEP, PAIR_REVOKE, COMPOSE_VOICE, COMPOSE_HEART,
     COMPOSE_HUG, COMPOSE_FLOWER } Action_t;
 
@@ -29,8 +33,9 @@ typedef struct {
     MessageArchiveEntry_t entry; // Снимок записи до обновления страницы
 } Row_t;
 
-static Row_t rows[MESSAGE_HISTORY_PAGE_COUNT]; // Строки от новой к старой
-static lv_obj_t *back_button, *next_button, *retry_button, *new_button, *confirmation;
+static Row_t rows[ROW_COUNT]; // Строки от новой к старой
+static lv_obj_t *history_scroll; // Прокрутка страницы между заголовком и кнопками
+static lv_obj_t *retry_button, *new_button, *confirmation;
 static lv_obj_t *pair_accept, *pair_cancel, *pair_confirmation, *manage_button;
 static lv_obj_t *compose_popup;
 static lv_obj_t *reaction_page, *reaction_icon; // Просмотр выбранной реакции
@@ -64,10 +69,13 @@ static bool pair_confirming;
 static uint64_t cursors[CURSOR_COUNT]; // Предыдущие курсоры по порядку переходов
 static size_t cursor_count;           // Число сохраненных курсоров
 static size_t row_count;              // Число заполненных строк
+static size_t first_count;            // Число строк в первой порции окна
+static bool touch_scroll;            // Прокрутка начата пальцем
 static uint64_t shown_before, requested_before; // Границы показанной и ожидаемой страниц
 static PageMove_t pending_move;       // Направление еще не завершенного перехода
 static bool older_available, active, pending, reading_error, confirming, refresh_deferred;
 static bool card_checked, card_available; // Снимок проверки и доступности microSD
+static int clock_offset_seconds; // Смещение времени колонки относительно UTC, секунды
 static char delete_id[MESSAGE_ID_BYTES]; // ID выбранного удаления по индексу байта
 static void (*new_action)(void);
 static bool (*page_action)(uint64_t before);
@@ -95,14 +103,6 @@ static void Visible(lv_obj_t *object, bool visible)
         lv_obj_clear_flag(object, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
-}
-
-static void Enable(lv_obj_t *button, bool enabled)
-{
-    if (enabled)
-        lv_obj_clear_state(button, LV_STATE_DISABLED);
-    else
-        lv_obj_add_state(button, LV_STATE_DISABLED);
 }
 
 static bool CanCompose(void)
@@ -136,24 +136,18 @@ static void Controls(void)
     Ui_Text(&manage_label, "%s", managing ? "Готово" : "Правка");
     lv_obj_set_width(pair_label.object, show_manage ? 138 : 216);
     lv_obj_align(pair_label.object, LV_ALIGN_TOP_MID, show_manage ? -54 : 0, 62);
-    Visible(back_button, card_available && shown_before != 0 && !modal);
-    Visible(next_button, card_available && older_available && !reading_error && !modal);
     Visible(retry_button, card_available && reading_error && !modal);
     Visible(new_button, !modal && !managing && !reading_error && CanCompose());
     Visible(pair_accept, !modal && !managing && !reading_error && pair_state == MESSAGE_PAIR_AVAILABLE);
     Visible(pair_cancel, !modal && managing && !reading_error && CanRevoke());
-    Enable(back_button, !pending);
-    Enable(next_button, !pending);
     Ui_Text(&empty_label, "%s", !card_checked ? "Проверка microSD" :
         !card_available ? "Вставьте microSD\nи перезапустите" :
         pending ? "Чтение архива" : reading_error ?
         "Архив недоступен" : "Нет сообщений");
     Visible(empty_label.object, row_count == 0 && !modal);
-    for (unsigned index = 0; index < MESSAGE_HISTORY_PAGE_COUNT; ++index) {
-        lv_obj_set_y(rows[index].item, 91 + (int)index * (row_count == 4 ? 45 : 60));
-        lv_obj_set_height(rows[index].item, row_count == 4 ? 42 : ROW_HEIGHT);
-        Visible(rows[index].item, index < row_count && !modal);
-    }
+    Visible(history_scroll, !modal && row_count > 0);
+    for (unsigned index = 0; index < ROW_COUNT; ++index)
+        Visible(rows[index].item, index < row_count);
 }
 
 static void CancelDelete(void)
@@ -180,6 +174,24 @@ static void Request(uint64_t before, PageMove_t move)
     pending = page_action && page_action(before);
     reading_error = !pending;
     Controls();
+}
+
+/* Новая порция запрашивается у края после жеста, а не после перестройки строк. */
+static void ScrollHistory(lv_event_t *event)
+{
+    if (lv_event_get_code(event) == LV_EVENT_SCROLL_BEGIN) {
+        touch_scroll = lv_indev_get_act() != NULL;
+        return;
+    }
+    if (!touch_scroll)
+        return;
+    touch_scroll = false;
+    if (!active || pending || reading_error || lv_obj_has_flag(history_scroll, LV_OBJ_FLAG_HIDDEN))
+        return;
+    if (older_available && row_count && lv_obj_get_scroll_bottom(history_scroll) <= 0)
+        Request(rows[row_count - 1].entry.sequence, PAGE_OLDER);
+    else if (cursor_count && lv_obj_get_scroll_y(history_scroll) <= 0)
+        Request(cursors[cursor_count - 1], PAGE_NEWER);
 }
 
 static void Click(lv_event_t *event)
@@ -239,12 +251,8 @@ static void Click(lv_event_t *event)
     }
     if (pending)
         return;
-    if (action == MOVE_BACK && shown_before)
-        Request(cursor_count ? cursors[cursor_count - 1] : 0, PAGE_NEWER);
-    else if (action == MOVE_FORWARD && reading_error)
+    if (action == RETRY && reading_error)
         Request(requested_before, pending_move);
-    else if (action == MOVE_FORWARD && older_available && row_count)
-        Request(rows[row_count - 1].entry.sequence, PAGE_OLDER);
 }
 
 static void CloseVoice(void)
@@ -390,7 +398,7 @@ static void BuildRow(lv_obj_t *root, unsigned index)
 {
     Row_t *row = &rows[index];
     *row = (Row_t){0};
-    row->item = MediaShape(root, 54, 91 + (int)index * 60, ROW_WIDTH, ROW_HEIGHT, 17, MEDIA_SURFACE);
+    row->item = MediaShape(root, 54, (int)index * ROW_STEP, ROW_WIDTH, ROW_HEIGHT, 17, MEDIA_SURFACE);
     lv_obj_add_flag(row->item, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(row->item, SelectRow, LV_EVENT_CLICKED, (void *)(uintptr_t)index);
     row->envelope = MediaMask(row->item, 26, 25, &envelope_icon, MEDIA_MUTED);
@@ -401,17 +409,15 @@ static void BuildRow(lv_obj_t *root, unsigned index)
     row->title.object = lv_label_create(row->item);
     lv_obj_set_width(row->title.object, ROW_WIDTH - 72);
     lv_obj_set_height(row->title.object, 25);
-    lv_obj_set_pos(row->title.object, 46, 5);
-    lv_obj_set_style_text_align(row->title.object, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(row->title.object, 46, 6);
     MediaLabel(row->title.object, &petbox_ui_font, MEDIA_TEXT);
     lv_label_set_long_mode(row->title.object, LV_LABEL_LONG_DOT);
 
     row->description.object = lv_label_create(row->item);
     lv_obj_set_width(row->description.object, ROW_WIDTH - 72);
     lv_label_set_long_mode(row->description.object, LV_LABEL_LONG_CLIP);
-    lv_obj_set_pos(row->description.object, 46, 25);
-    lv_obj_set_style_text_align(row->description.object, LV_TEXT_ALIGN_CENTER, 0);
-    MediaLabel(row->description.object, &petbox_ui_font, MEDIA_MUTED);
+    lv_obj_set_pos(row->description.object, 46, 31);
+    MediaLabel(row->description.object, &petbox_ui_caption_font, MEDIA_MUTED);
 }
 
 static void BuildVoicePage(lv_obj_t *root)
@@ -475,16 +481,28 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     empty_label.object = Ui_Label(root, 170, 240, "");
     lv_label_set_long_mode(empty_label.object, LV_LABEL_LONG_WRAP);
 
-    for (unsigned index = 0; index < MESSAGE_HISTORY_PAGE_COUNT; ++index)
-        BuildRow(root, index);
-    back_button = Button(root, 95, 302, 43, "<", MOVE_BACK);
+    history_scroll = MediaShape(root, 0, LIST_TOP, 360, LIST_HEIGHT, 0, MEDIA_BACKGROUND);
+    lv_obj_add_flag(history_scroll, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(history_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+    lv_obj_set_scroll_dir(history_scroll, LV_DIR_VER);
+    lv_obj_set_scroll_snap_y(history_scroll, LV_SCROLL_SNAP_START);
+    lv_obj_set_scrollbar_mode(history_scroll, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_pad_bottom(history_scroll, ROW_STEP - ROW_HEIGHT, LV_PART_MAIN);
+    lv_obj_set_style_width(history_scroll, 3, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(history_scroll, 27, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(history_scroll, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(history_scroll, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    MediaStyle(history_scroll, MEDIA_TRACK, LV_STYLE_BG_COLOR, LV_PART_SCROLLBAR);
+    lv_obj_add_event_cb(history_scroll, ScrollHistory, LV_EVENT_SCROLL_BEGIN, NULL);
+    lv_obj_add_event_cb(history_scroll, ScrollHistory, LV_EVENT_SCROLL_END, NULL);
+    for (unsigned index = 0; index < ROW_COUNT; ++index)
+        BuildRow(history_scroll, index);
     new_button = MediaShape(root, 117, 280, 126, 46, 23, MEDIA_ACCENT);
     lv_obj_add_flag(new_button, LV_OBJ_FLAG_CLICKABLE);
     MediaMask(new_button, 25, 23, &compose_icon, MEDIA_ON_ACCENT);
     MediaMask(new_button, 75, 23, &message_new, MEDIA_ON_ACCENT);
     lv_obj_add_event_cb(new_button, Click, LV_EVENT_CLICKED, (void *)(uintptr_t)CREATE);
-    next_button = Button(root, 265, 302, 43, ">", MOVE_FORWARD);
-    retry_button = Button(root, 180, 302, 124, "Повторить", MOVE_FORWARD);
+    retry_button = Button(root, 180, 302, 124, "Повторить", RETRY);
     pair_accept = Button(root, 180, 302, 108, "Связать", PAIR_ACCEPT);
     pair_cancel = Button(root, 180, 302, 118, "Отвязать", PAIR_CANCEL);
     history_menu = MediaShape(root, 58, 46, 236, 28, 0, MEDIA_BACKGROUND);
@@ -550,11 +568,14 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     MessageHistory_Pair(MESSAGE_PAIR_UNCONFIGURED);
 }
 
-void MessageHistory_Enter(void)
+void MessageHistory_Enter(int offset_seconds)
 {
+    clock_offset_seconds = offset_seconds;
     card_checked = card_available = false;
     active = true;
-    cursor_count = row_count = 0;
+    cursor_count = row_count = first_count = 0;
+    touch_scroll = false;
+    lv_obj_scroll_to_y(history_scroll, 0, LV_ANIM_OFF);
     shown_before = 0;
     older_available = pending = reading_error = refresh_deferred = false;
     managing = false;
@@ -582,6 +603,7 @@ void MessageHistory_Leave(void)
     reaction_open = false;
     Visible(reaction_page, false);
     active = pending = refresh_deferred = false;
+    touch_scroll = false;
     managing = false;
     pair_confirming = false;
     Visible(pair_confirmation, false);
@@ -655,6 +677,14 @@ void MessageHistory_Refresh(void)
         Request(shown_before, PAGE_SAME);
 }
 
+bool MessageHistory_DragAt(int x, int y)
+{
+    if (!active || lv_obj_has_flag(history_scroll, LV_OBJ_FLAG_HIDDEN))
+        return false;
+    lv_point_t point = { .x = x, .y = y };
+    return lv_obj_hit_test(history_scroll, &point);
+}
+
 static void FinishRefresh(void)
 {
     if (refresh_deferred) {
@@ -665,19 +695,45 @@ static void FinishRefresh(void)
     }
 }
 
-/* Часовой пояс UTC отмечается рядом со временем. */
+/* Архив хранит UTC, экран использует часовой пояс колонки. */
 static void Description(Label_t *label, const Message_t *message)
 {
-    time_t stamp = (time_t)message->created_at;
+    bool dated = message->created_at > 0 && message->created_at <= INT64_C(253402300799);
+    int64_t local = dated ? message->created_at + clock_offset_seconds : 0;
+    time_t stamp = (time_t)local;
     struct tm date;
-    bool valid = message->created_at > 0 && (int64_t)stamp == message->created_at && gmtime_r(&stamp, &date);
+    bool valid = dated && (int64_t)stamp == local && gmtime_r(&stamp, &date);
     unsigned seconds = (unsigned)(((uint64_t)message->duration_ms + 999) / 1000);
     if (valid)
-        Ui_Text(label, "%02d.%02d %02d:%02d UTC", date.tm_mday, date.tm_mon + 1, date.tm_hour, date.tm_min);
+        Ui_Text(label, "%02d.%02d      %02d:%02d", date.tm_mday, date.tm_mon + 1, date.tm_hour, date.tm_min);
     else if (seconds)
         Ui_Text(label, "%u:%02u", seconds / 60, seconds % 60);
     else
         Ui_Text(label, "");
+}
+
+static void SetHeard(Row_t *row, bool heard)
+{
+    row->entry.message.heard = heard;
+    Visible(row->unheard, !heard);
+    if (heard) {
+        lv_obj_clear_state(row->item, LV_STATE_CHECKED);
+        lv_obj_clear_state(row->envelope, LV_STATE_CHECKED);
+    } else {
+        lv_obj_add_state(row->item, LV_STATE_CHECKED);
+        lv_obj_add_state(row->envelope, LV_STATE_CHECKED);
+    }
+}
+
+void MessageHistory_MarkRead(const char *id)
+{
+    for (unsigned index = 0; index < row_count; ++index) {
+        Row_t *row = &rows[index];
+        if (!row->entry.message.heard && !strcmp(row->entry.message.id, id)) {
+            SetHeard(row, true);
+            return;
+        }
+    }
 }
 
 static void RefreshRow(Row_t *row, const MessageArchiveEntry_t *entry)
@@ -687,7 +743,7 @@ static void RefreshRow(Row_t *row, const MessageArchiveEntry_t *entry)
     bool wish = message->type == SPEECH_MESSAGE_WISH;
     char preview[sizeof(row->title.text)]; // Строка LVGL в байтах UTF-8
     if (message->text[0])
-        snprintf(preview, sizeof(preview), "%s%s", wish ? "Пожелание  " : "", message->text);
+        snprintf(preview, sizeof(preview), "%s", message->text);
     else
         snprintf(preview, sizeof(preview), "%s", wish ? "Пожелание" : "Сообщение");
     if (strcmp(preview, row->title.text)) {
@@ -695,15 +751,8 @@ static void RefreshRow(Row_t *row, const MessageArchiveEntry_t *entry)
         lv_label_set_text(row->title.object, preview);
     }
     Description(&row->description, message);
-    lv_obj_set_y(row->title.object, row->description.text[0] ? 4 : 12);
-    Visible(row->unheard, !message->heard);
-    if (message->heard) {
-        lv_obj_clear_state(row->item, LV_STATE_CHECKED);
-        lv_obj_clear_state(row->envelope, LV_STATE_CHECKED);
-    } else {
-        lv_obj_add_state(row->item, LV_STATE_CHECKED);
-        lv_obj_add_state(row->envelope, LV_STATE_CHECKED);
-    }
+    lv_obj_set_y(row->title.object, row->description.text[0] ? 6 : 16);
+    SetHeard(row, message->heard);
 }
 
 void MessageHistory_Pair(MessagePairState_t pair)
@@ -743,36 +792,61 @@ void MessageHistory_Show(uint64_t before, const MessageArchiveEntry_t *entries, 
         return;
     if (before != (pending ? requested_before : shown_before))
         return;
-    if (!entries)
-        count = 0;
-    if (pending) {
-        pending = false;
-        reading_error = false;
-        if (pending_move == PAGE_OLDER) {
-            if (!count) {
-                older_available = false;
-                FinishRefresh();
-                return;
-            }
+    count = entries ? LV_MIN(count, MESSAGE_HISTORY_PAGE_COUNT) : 0;
+    PageMove_t move = pending ? pending_move : PAGE_SAME;
+    pending = false;
+    reading_error = false;
+    int scroll = lv_obj_get_scroll_y(history_scroll);
+    size_t start = 0;
+    if (move == PAGE_OLDER) {
+        if (!count) {
+            older_available = false;
+            FinishRefresh();
+            return;
+        }
+        /* Перед сдвигом запоминается курсор вытесняемой порции. */
+        if (row_count > first_count) {
             if (cursor_count == CURSOR_COUNT) {
                 memmove(cursors, cursors + 1, sizeof(cursors) - sizeof(cursors[0]));
                 --cursor_count;
             }
             cursors[cursor_count++] = shown_before;
-        } else if (pending_move == PAGE_NEWER && cursor_count) {
-            --cursor_count;
+            shown_before = rows[first_count - 1].entry.sequence;
+            for (size_t index = first_count; index < row_count; ++index)
+                RefreshRow(&rows[index - first_count], &rows[index].entry);
+            row_count -= first_count;
+            scroll -= (int)first_count * ROW_STEP;
+            first_count = row_count;
         }
+        start = row_count;
+        row_count += count;
+        older_available = has_older;
+    } else if (move == PAGE_NEWER && count) {
+        /* Верхняя порция добавляется перед текущими карточками, не меняя вид под пальцем. */
+        older_available |= row_count > first_count;
+        for (size_t index = first_count; index > 0; --index)
+            RefreshRow(&rows[count + index - 1], &rows[index - 1].entry);
+        row_count = count + first_count;
+        first_count = count;
         shown_before = before;
+        scroll += (int)count * ROW_STEP;
+        if (cursor_count)
+            --cursor_count;
+    } else if (move == PAGE_NEWER) {
+        if (cursor_count)
+            --cursor_count;
+        FinishRefresh();
+        return;
+    } else {
+        shown_before = before;
+        first_count = row_count = count;
+        older_available = has_older && count;
     }
-
-    row_count = LV_MIN(count, MESSAGE_HISTORY_PAGE_COUNT);
-    older_available = has_older && row_count != 0;
-    for (unsigned index = 0; index < MESSAGE_HISTORY_PAGE_COUNT; ++index) {
-        bool selected = index < row_count;
-        if (selected)
-            RefreshRow(&rows[index], &entries[index]);
-    }
+    for (size_t index = 0; index < count; ++index)
+        RefreshRow(&rows[start + index], &entries[index]);
     FinishRefresh();
+    lv_obj_update_layout(history_scroll);
+    lv_obj_scroll_to_y(history_scroll, LV_MAX(0, scroll), LV_ANIM_OFF);
 }
 
 void MessageHistory_Error(uint64_t before)

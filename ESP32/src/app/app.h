@@ -100,6 +100,8 @@ void App_TimerReset(App_t *app);
 void App_ClockZone(App_t *app, int quarters, bool automatic, bool by_city);
 /* Возвращает смещение из прогноза для выбранного места, секунды. */
 bool App_ClockCityOffset(int *seconds);
+/* Действующее смещение местного времени относительно UTC, секунды. */
+int App_ClockOffset(const Settings_t *settings);
 /* Запускает, приостанавливает или продолжает текущий интервал */
 void App_PomodoroToggle(App_t *app);
 /* Сохраняет расписание и при необходимости возвращает номер записи, 0 без изменений. */

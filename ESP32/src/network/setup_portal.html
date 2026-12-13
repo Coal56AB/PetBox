@@ -244,7 +244,6 @@
         }
         .service-item label > :is(input, textarea) { margin-top: .2rem; }
         .service-ready { display: block; margin: .15rem 0 0 1rem; color: var(--mint); font-weight: 500; font-size: .79rem; }
-        .service-link:not([hidden]) { display: block; margin-top: .75rem; color: var(--mint); }
         .wizard { max-width: 35rem; margin-inline: auto; }
         .wizard header.hero, .wizard .columns, .wizard > .settings-panel,
         .wizard > .device-state, .wizard > .attribution { display: none; }
@@ -389,16 +388,6 @@
                     <button class="primary" type="submit">Сохранить</button>
                 </form>
             </details>
-            <details class="service-item" name="petbox-services" data-service="music">
-                <summary>Яндекс Музыка и VK Музыка <span class="service-ready"></span></summary>
-                <form>
-                    <label>Адрес подключения<input name="address" type="url" required maxlength="255" placeholder="https://" autocomplete="off"></label>
-                    <label>Ключ колонки<input name="key" type="password" required maxlength="128" autocomplete="new-password"></label>
-                    <button class="primary" type="submit">Сохранить</button>
-                </form>
-                <a class="service-link" id="service-music-link" hidden target="_blank" rel="noopener noreferrer">Подключить аккаунт</a>
-                <p class="note" id="service-music-help" hidden>Если страница не открывается, подключитесь к домашней сети после настройки.</p>
-            </details>
             <details class="service-item" name="petbox-services" data-service="messages">
                 <summary>Личные сообщения <span class="service-ready"></span></summary>
                 <form>
@@ -488,11 +477,11 @@
     const element = id => document.getElementById(id);
     const wizard = location.pathname === '/setup';
     const services = [...document.querySelectorAll('[data-service]')];
+    const messageService = document.querySelector('[data-service="messages"]');
     let wizardStep = 0;
     let wizardDone = false;
     let wizardSending = false;
     let savedCity = false;
-    let pendingMusicPortal;
     let serviceSending = false;
     const wifi = element('wifi');
     const wifiSlots = element('wifi-slots');
@@ -733,24 +722,19 @@
 
     function showServices() {
         const state = latest.services;
-        for (const [index, row] of services.entries()) {
-            const pending = state?.pending & (1 << index);
+        for (const row of services) {
+            const mask = row === messageService ? 4 : 1;
+            const pending = state?.pending & mask;
             row.querySelector('.service-ready').textContent = pending ? 'Сохранено' :
                 state?.[row.dataset.service] ? 'Настроено · изменить' : 'Подключить';
             row.querySelector('button').disabled = !state || !portalAvailable || serviceSending ||
                 (row.dataset.service === 'messages' && latest.card === false);
         }
-        const form = services[2].querySelector('form');
+        const form = messageService.querySelector('form');
         form.hidden = latest.card === false;
-        const reason = services[2].querySelector('.note');
+        const reason = messageService.querySelector(':scope > .note');
         reason.textContent = form.hidden ? 'Для сообщений нужна карта памяти в колонке.' :
             'После настройки подтвердите пару на обеих колонках.';
-        const link = element('service-music-link');
-        const musicPortal = pendingMusicPortal || state?.musicPortal;
-        const hasMusicPortal = typeof musicPortal === 'string' && musicPortal.startsWith('https://');
-        link.hidden = element('service-music-help').hidden = !hasMusicPortal;
-        if (hasMusicPortal) link.href = musicPortal;
-        else link.removeAttribute('href');
         const apply = element('apply-services');
         apply.hidden = wizard || !state?.pending;
         apply.disabled = !portalAvailable || serviceSending;
@@ -759,7 +743,6 @@
     function openServicePanel() {
         if (location.hash !== '#service-panel') return;
         const panel = element('service-panel');
-        panel.querySelector('[data-service="music"]').open = true;
         requestAnimationFrame(() => {
             if (location.hash === '#service-panel') panel.scrollIntoView();
         });
@@ -1328,6 +1311,7 @@
 
     for (const row of services) {
         const form = row.querySelector('form');
+        const kind = row.dataset.service;
         const trust = document.createElement('details');
         const heading = document.createElement('summary');
         heading.textContent = 'Сертификат сервера';
@@ -1347,25 +1331,14 @@
         form.append(feedback);
         form.addEventListener('submit', async event => {
             event.preventDefault();
-            const kind = row.dataset.service;
             const data = Object.fromEntries(new FormData(form));
             data.address = data.address.trim();
-            let portal;
             serviceSending = true;
             controls();
             note(feedback.id, 'Сохранение');
             try {
-                if (kind === 'music') {
-                    const url = new URL(data.address);
-                    const resource = '/device/selection';
-                    if (!url.pathname.endsWith(resource)) url.pathname = url.pathname.replace(/\/$/, '') + resource;
-                    data.address = url.href;
-                    url.pathname = url.pathname.slice(0, -resource.length) + '/';
-                    portal = url.href;
-                }
                 await request('/api/service?' + kind,
                     new Blob([JSON.stringify(data)], {type: 'application/octet-stream'}));
-                if (portal) pendingMusicPortal = portal;
                 form.reset();
                 note(feedback.id, 'Сервис запустится после перезапуска колонки.', 'success');
                 await readState();

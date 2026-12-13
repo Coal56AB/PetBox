@@ -3112,8 +3112,7 @@ void Ui_Touch(bool down, int x, int y)
     // Прокрутка ответа сохраняет владение контактом до его конца.
     bool face_touch = face || (wake_face && (touch.down ? touch.face : !SpeechScreen_AnswerAt(x, y)));
     EyeHit_t eye = face_touch && started ? Face_EyeAt(x, y) : EYE_OUTSIDE;
-    TouchAction_t action = wake_face && face_touch ? Gesture_SampleDialogue(&touch, down, x, y, eye, now) :
-        Gesture_Sample(&touch, face_touch, down, x, y, eye, now);
+    TouchAction_t action = Gesture_Sample(&touch, face_touch, down, x, y, eye, now);
     if (!welcome_active && IsUtility(page) && CarouselTouch(down, released, x, y, now))
         return;
 
@@ -3141,6 +3140,8 @@ void Ui_Touch(bool down, int x, int y)
             date_drag |= lv_obj_hit_test(date_wheels[index], &origin);
     }
     bool tracks_drag = page == TRACKS_PAGE && TracksScreen_DragAt(touch.origin_x, touch.origin_y, horizontal);
+    bool history_drag = !horizontal && page == MESSAGE_HISTORY &&
+        MessageHistory_DragAt(touch.origin_x, touch.origin_y);
     if (started && page == TRACKS_PAGE)
         TracksScreen_PointerDown(x, y);
     if (released && tracks_drag && touch.skip_click) {
@@ -3156,7 +3157,7 @@ void Ui_Touch(bool down, int x, int y)
         !app->finished && touch.origin_y >= 136 && touch.origin_y <= 246 &&
         touch.origin_x >= 89 && touch.origin_x <= 271;
     if (touch.skip_click && (down || released) && !note_scroll && !alarm_drag && !slider_drag &&
-        !timer_drag && !interval_drag && !date_drag && !tracks_drag)
+        !timer_drag && !interval_drag && !date_drag && !tracks_drag && !history_drag)
         lv_indev_wait_release(lv_indev_get_act());
     if ((alarm_drag || slider_drag || timer_drag || interval_drag || date_drag || tracks_drag) &&
         (touch.skip_click || action == TOUCH_SWIPE_RIGHT))
@@ -3223,8 +3224,11 @@ void Ui_Touch(bool down, int x, int y)
     }
     if (face_touch && (released || action == TOUCH_TRACK))
         App_ReleaseTouch(app, now, action == TOUCH_TRACK || now - touch.start_ms >= TOUCH_SETTLE_MS);
-    if (face && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
-        target = action == TOUCH_SWIPE_LEFT ? MESSAGE_HISTORY : last_carousel_page;
+    if ((face || wake_face) && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
+        if (action == TOUCH_SWIPE_LEFT)
+            target = MESSAGE_HISTORY;
+        else
+            target = app->audio.mode == AUDIO_MUSIC ? PLAYER : last_carousel_page;
         app->pet.tracking = false;
         return;
     }
@@ -4087,7 +4091,9 @@ void Ui_Update(void)
     if (target != page && !screen_loading) {
         Page_t previous_page = page;
         bool entering_wake = target == SPEECH_PAGE && wake_speech;
-        bool returning_wake = page == SPEECH_PAGE && wake_speech && target == speech_return;
+        bool leaving_wake = page == SPEECH_PAGE && wake_speech;
+        bool returning_wake = leaving_wake && target == speech_return;
+        bool returning_message = page == SPEECH_PAGE && speech_reading && target == MESSAGE_HISTORY;
         lv_obj_t *previous_root = pages[page].root;
         lv_obj_t *previous_screen = PageScreen(page);
         bool carousel_commit = carousel_drag.settling && carousel_drag.commit && target == carousel_drag.next;
@@ -4111,10 +4117,12 @@ void Ui_Update(void)
             WeatherScreen_Leave();
         if (page == ARCHIVE_PAGE)
             RecordingsScreen_Leave();
-        if (page == MESSAGE_HISTORY)
+        if (page == MESSAGE_HISTORY && !(target == SPEECH_PAGE && speech_reading))
             MessageHistory_Leave();
         if (page == SPEECH_PAGE) {
             bool cue = wake_speech && !ringing && !app->finished && !music;
+            if (speech_reading && !returning_message)
+                MessageHistory_Leave();
             speech_reading = false;
             wake_speech = false;
             wake_reconnect_until_ms = 0;
@@ -4137,7 +4145,9 @@ void Ui_Update(void)
         Gesture_Reset(&touch, true);
         App_ReleaseTouch(app, now, true);
         lv_scr_load_anim_t transition = LV_SCR_LOAD_ANIM_FADE_ON;
-        if (returning_wake || (page == FACE && IsUtility(target)) ||
+        if (leaving_wake && target == MESSAGE_HISTORY)
+            transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
+        else if (returning_wake || ((page == FACE || leaving_wake) && IsUtility(target)) ||
             (page == MESSAGE_HISTORY && target == FACE))
             transition = LV_SCR_LOAD_ANIM_MOVE_RIGHT;
         else if (target == FACE || entering_wake ||
@@ -4162,8 +4172,8 @@ void Ui_Update(void)
             Visible(face_artist.object, false);
             SpeechScreen_Visible(true);
         }
-        if (page == MESSAGE_HISTORY)
-            MessageHistory_Enter();
+        if (page == MESSAGE_HISTORY && !returning_message)
+            MessageHistory_Enter(App_ClockOffset(&app->settings));
         if (page != FACE) {
             Face_Messages(false, 0, false, false);
             if (previous_root == pages[FACE].root && page != SPEECH_PAGE)
@@ -4313,6 +4323,10 @@ void Ui_Update(void)
             else
                 MessageHistory_Error(history.before);
         }
+        const Message_t *read = Messages_Last(&app->messages);
+        if (read && app->audio.message_status == AUDIO_MESSAGE_FINISHED &&
+            app->audio.message_attempt == app->messages.attempt)
+            MessageHistory_MarkRead(read->id);
     }
     else if (page == TRACKS_PAGE)
         RefreshTracks();

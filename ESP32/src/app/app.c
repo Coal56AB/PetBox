@@ -256,6 +256,14 @@ bool App_ClockCityOffset(int *seconds)
     return true;
 }
 
+int App_ClockOffset(const Settings_t *settings)
+{
+    int offset = Setting_ClockZone(settings) * CLOCK_ZONE_STEP_MIN * 60;
+    if (Setting_ClockZoneByCity(settings))
+        App_ClockCityOffset(&offset);
+    return offset;
+}
+
 /* Только выбранное автовремя переносит подтвержденный UTC в календарь RTC */
 static void SyncClock(App_t *app, int64_t now)
 {
@@ -268,9 +276,7 @@ static void SyncClock(App_t *app, int64_t now)
     if (!NetworkClock_Now(&utc, &serial))
         return;
 
-    int offset = Setting_ClockZone(&app->settings) * CLOCK_ZONE_STEP_MIN * 60;
-    if (Setting_ClockZoneByCity(&app->settings))
-        App_ClockCityOffset(&offset);
+    int offset = App_ClockOffset(&app->settings);
     if (serial == app->clock_sync_used && offset == app->clock_offset_used)
         return;
 

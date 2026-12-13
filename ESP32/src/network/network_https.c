@@ -160,7 +160,7 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
             return false;
         const char *conversation = payload->voice->conversation;
         if (payload->voice->music_only && (conversation || payload->voice->local_info ||
-            payload->voice->place || payload->voice->date || payload->voice->weather_at || payload->voice->name ||
+            payload->voice->place || payload->voice->date || payload->voice->weather_at ||
             payload->voice->schedules ||
             payload->voice->state || payload->voice->recovery))
             return false;

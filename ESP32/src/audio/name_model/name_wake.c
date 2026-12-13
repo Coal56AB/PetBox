@@ -157,6 +157,19 @@ bool NameWake_MatchesText(const char *name, const char *transcript)
     bool standard = NameWake_Default(name);
     if (!Encode(&expected, standard ? "привет есп" : name) || !Encode(&actual, transcript) || actual.count < 3)
         return false;
+    // Несколько обращений подряд могут прийти с сервера одной репликой.
+    unsigned stride = expected.count + 1;
+    if (!standard && actual.count > expected.count && (actual.count + 1) % stride == 0) {
+        unsigned offset = 0;
+        while (!memcmp(actual.label + offset, expected.label, expected.count)) {
+            offset += expected.count;
+            if (offset == actual.count)
+                return true;
+            if (actual.label[offset] != 1)
+                break;
+            ++offset;
+        }
+    }
     // Шлюз иногда делит длинное однословное имя на два фонетических слова.
     if (expected.count / 2 >= 6 && !memchr(expected.label, 1, expected.count)) {
         uint8_t *space = memchr(actual.label, 1, actual.count);

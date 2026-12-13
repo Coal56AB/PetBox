@@ -180,7 +180,7 @@ void Gesture_Reset(TouchGesture_t *gesture, bool finger_down)
 }
 
 /* Навигация использует прямой ход, мимика доступна только на лице */
-static TouchAction_t Sample(TouchGesture_t *gesture, bool face, bool navigation,
+TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face,
     bool down, int x, int y, EyeHit_t eye, int64_t now_ms)
 {
     if (gesture->blocked || (gesture->down && gesture->face != face)) {
@@ -254,7 +254,7 @@ static TouchAction_t Sample(TouchGesture_t *gesture, bool face, bool navigation,
             gesture->burst_count = 0;
 
         int forward = abs(dx);
-        if (navigation && !gesture->expressed && gesture->count >= 3 && forward >= MENU_SWIPE_PX &&
+        if (!gesture->expressed && gesture->count >= 3 && forward >= MENU_SWIPE_PX &&
             FastEnough(forward, (uint32_t)(now_ms - gesture->start_ms), NAV_PX_PER_S) &&
             gesture->cross_travel * 4 <= forward && gesture->travel <= 1.16f * forward)
             return dx > 0 ? TOUCH_SWIPE_RIGHT : TOUCH_SWIPE_LEFT;
@@ -267,7 +267,7 @@ static TouchAction_t Sample(TouchGesture_t *gesture, bool face, bool navigation,
     else {
         if (!face)
             return TOUCH_NONE;
-        TouchAction_t action = advanced ? Figure(gesture, navigation) : TOUCH_NONE;
+        TouchAction_t action = advanced ? Figure(gesture, true) : TOUCH_NONE;
         if (action == TOUCH_CIRCLE || action == TOUCH_SCRATCH)
             BeginFigure(gesture, x, y, (uint32_t)now_ms);
         if (held && !gesture->shifted && !gesture->expressed)
@@ -316,16 +316,6 @@ static TouchAction_t Sample(TouchGesture_t *gesture, bool face, bool navigation,
     gesture->tap_x = x;
     gesture->tap_y = y;
     return TOUCH_TAP;
-}
-
-TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face, bool down, int x, int y, EyeHit_t eye, int64_t now_ms)
-{
-    return Sample(gesture, face, true, down, x, y, eye, now_ms);
-}
-
-TouchAction_t Gesture_SampleDialogue(TouchGesture_t *gesture, bool down, int x, int y, EyeHit_t eye, int64_t now_ms)
-{
-    return Sample(gesture, true, false, down, x, y, eye, now_ms);
 }
 
 int Gesture_ReleaseSpeedY(const TouchGesture_t *gesture, uint32_t now_ms, uint32_t window_ms)

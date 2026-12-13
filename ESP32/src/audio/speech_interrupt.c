@@ -1368,10 +1368,10 @@ bool SpeechInterrupt_Init(void)
 #ifdef PETBOX_AUDIO_DIAG
     diag_evidence_requests = xQueueCreateWithCaps(1, sizeof(EchoEvidenceRequest_t), caps);
 #endif
-    // Задача DSP остаётся на ядре аудиозадачи, отдельно от отрисовки.
+    // DSP делит ядро с аудиозадачей. Приоритет распознавания имени не вытесняет обработку микрофонов.
     if (input_frames && output_frames && clean_frames &&
         xTaskCreatePinnedToCoreWithCaps(InterruptTask, "speech_interrupt", INTERRUPT_STACK_BYTES,
-            NULL, 2, NULL, xPortGetCoreID(), caps) == pdPASS)
+            NULL, 4, NULL, xPortGetCoreID(), caps) == pdPASS)
         return true;
     if (input_frames)
         vQueueDeleteWithCaps(input_frames);

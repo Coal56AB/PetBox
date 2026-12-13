@@ -405,23 +405,20 @@ static void TapBurst(void)
     }
 }
 
-static void DialogueStroke(void)
+static void DialogueSwipe(void)
 {
     for (int direction = -1; direction <= 1; direction += 2) {
-        TouchGesture_t face = {0}, dialogue = {0};
-        unsigned strokes = 0;
+        TouchGesture_t face = {0}, answer = {0};
         int start = direction > 0 ? 80 : 280;
         for (int i = 0; i <= 20; ++i) {
             int x = start + direction * i * 10;
             int ms = 100 + i * 12;
             assert(Gesture_Sample(&face, true, true, x, 180, EYE_OUTSIDE, ms) == TOUCH_NONE);
-            TouchAction_t action = Gesture_SampleDialogue(&dialogue, true, x, 180, EYE_OUTSIDE, ms);
-            assert(action == TOUCH_STROKE || action == TOUCH_NONE);
-            strokes += action == TOUCH_STROKE;
+            assert(Gesture_Sample(&answer, false, true, x, 180, EYE_OUTSIDE, ms) == TOUCH_NONE);
         }
         int end = start + direction * 200;
-        assert(strokes == 1);
-        assert(Gesture_SampleDialogue(&dialogue, false, end, 180, EYE_OUTSIDE, 350) == TOUCH_NONE);
+        assert(Gesture_Sample(&answer, false, false, end, 180, EYE_OUTSIDE, 350) ==
+            (direction > 0 ? TOUCH_SWIPE_RIGHT : TOUCH_SWIPE_LEFT));
         assert(Gesture_Sample(&face, true, false, end, 180, EYE_OUTSIDE, 350) ==
             (direction > 0 ? TOUCH_SWIPE_RIGHT : TOUCH_SWIPE_LEFT));
     }
@@ -442,7 +439,7 @@ int main(void)
     Diagonals();
     Hysteresis();
     WideTickle();
-    DialogueStroke();
+    DialogueSwipe();
     puts("screen input and gestures: OK");
     return 0;
 }

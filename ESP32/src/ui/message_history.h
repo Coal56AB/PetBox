@@ -11,7 +11,7 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     bool (*request_page)(uint64_t before), void (*open)(const MessageArchiveEntry_t *),
     bool (*remove)(const char *id), bool (*consent)(bool), bool (*send_event)(MessageEvent_t));
 /* Каждый вход открывает первую страницу доступного тома. */
-void MessageHistory_Enter(void);
+void MessageHistory_Enter(int clock_offset_seconds);
 /* Снимок карты меняет экран после завершения проверки microSD. */
 void MessageHistory_Storage(bool checked, bool available);
 /* Закрывает подтверждение и игнорирует запоздалые снимки. */
@@ -29,6 +29,10 @@ unsigned MessageHistory_PlayClicks(void);
 void MessageHistory_Playback(bool playing, unsigned elapsed_ms, bool reply_available);
 /* Повторно читает показанную страницу после изменения архива. */
 void MessageHistory_Refresh(void);
+/* Прокрутка захватывает вертикальный жест в пределах списка. */
+bool MessageHistory_DragAt(int x, int y);
+/* Снимает метку после подтверждения чтения аудиозадачей. */
+void MessageHistory_MarkRead(const char *id);
 /* Передает результат чтения в порядке от новых к старым. */
 void MessageHistory_Show(uint64_t before, const MessageArchiveEntry_t *entries, size_t count,
     bool has_older);
