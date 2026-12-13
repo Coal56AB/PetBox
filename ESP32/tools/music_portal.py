@@ -783,7 +783,7 @@ class MusicHandler(BaseHTTPRequestHandler):
             source, position_s, _ = self.server.relay_source(media[1], self.client_address[0], yandex=True)
             audio = (self.server.vk_relay.seek_yandex_stream(source, position_s) if position_s
                      else open_yandex_mp3(source))
-            return self._send_audio(audio, yandex=True)
+            return self._send_yandex_audio(audio)
         device = route.path in ("/device/selection", "/device/cover", "/device/tracks", "/device/play",
                                 "/device/providers", "/device/playlists", "/device/login", "/device/disconnect",
                                 "/device/logincancel", "/device/logincode")
@@ -951,15 +951,30 @@ class MusicHandler(BaseHTTPRequestHandler):
     def _audio(self, source, position_s, hls):
         relay = self.server.vk_relay
         audio = relay.seek_stream(source, hls, position_s) if position_s else relay.stream(source)
-        self._send_audio(audio)
-
-    def _send_audio(self, audio, *, yandex=False):
         with audio as stream:
-            block = stream.read(8192) if yandex else stream.read1(8192)
+            block = stream.read1(8192)
             if not block:
-                raise MusicError(502, "yandex_stream_failed" if yandex else "vk_track_unavailable")
-            if yandex and not (block.startswith(b"ID3") or
-                               len(block) > 1 and block[0] == 0xff and block[1] & 0xe0 == 0xe0):
+                raise MusicError(502, "vk_track_unavailable")
+            self.protocol_version = "HTTP/1.1"
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                while block:
+                    self.wfile.write(f"{len(block):x}\r\n".encode("ascii") + block + b"\r\n")
+                    block = stream.read1(8192)
+                # Последний чанк подтверждает штатный выход FFmpeg.
+                self.wfile.write(b"0\r\n\r\n")
+            except (MusicError, OSError):
+                self.close_connection = True
+
+    def _send_yandex_audio(self, audio):
+        with audio as stream:
+            block = stream.read(8192)
+            if not (block.startswith(b"ID3") or len(block) > 1 and block[0] == 0xff and block[1] & 0xe0 == 0xe0):
                 raise MusicError(502, "yandex_stream_failed")
             self.send_response(200)
             self.send_header("Content-Type", "audio/mpeg")

@@ -360,7 +360,7 @@ static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, char *f
 
 /* Обмен получает собственный срок ответа после завершающего участка потока. */
 static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const NetworkHttpsPayload_t *payload,
-    char *body, size_t capacity, size_t *received, int *http_status, int64_t *deadline_at)
+    char *body, size_t capacity, size_t *received, int *http_status, int64_t *deadline_at, bool *connect_timeout)
 {
     int64_t deadline = *deadline_at;
     NetworkHttpsResult_t result = CheckWindow(deadline, payload);
@@ -433,6 +433,7 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         return result;
     if (opened != ESP_OK) {
         esp_err_t cause = esp_http_client_get_and_clear_last_tls_error(client, NULL, NULL);
+        *connect_timeout = cause == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT || cause == ESP_ERR_ESP_TLS_FAILED_CONNECT_TO_HOST;
 #ifdef PETBOX_AUDIO_DIAG
         if (payload && payload->voice)
             ESP_LOGI("voice_https", "Open failed err=%s tls=%s", esp_err_to_name(opened), esp_err_to_name(cause));
@@ -571,13 +572,17 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         .event_handler = reader.voice && !reader.voice->music_only ? ReadVoiceHeader : NULL,
         .user_data = reader.voice && !reader.voice->music_only ? &reader : NULL
     };
-    esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (!client)
-        return Canceled(payload) ? NETWORK_HTTPS_CANCELED : NETWORK_HTTPS_TRANSPORT_ERROR;
-
-    NetworkHttpsResult_t result = Exchange(client, payload, body, capacity, received, http_status, &deadline);
-    /* Очистка клиента закрывает транспорт и освобождает его при любом результате */
-    esp_http_client_cleanup(client);
+    unsigned attempts = payload && payload->retry_connect ? 2 : 1;
+    NetworkHttpsResult_t result;
+    bool connect_timeout;
+    do {
+        connect_timeout = false;
+        esp_http_client_handle_t client = esp_http_client_init(&config);
+        if (!client)
+            return Canceled(payload) ? NETWORK_HTTPS_CANCELED : NETWORK_HTTPS_TRANSPORT_ERROR;
+        result = Exchange(client, payload, body, capacity, received, http_status, &deadline, &connect_timeout);
+        esp_http_client_cleanup(client);
+    } while (connect_timeout && --attempts);
     if (Canceled(payload))
         result = NETWORK_HTTPS_CANCELED;
     else if (result == NETWORK_HTTPS_OK)

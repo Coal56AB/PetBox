@@ -338,7 +338,7 @@ static bool PlayTrack(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
     if (length < 0 || (size_t)length >= sizeof(body))
         return false;
     NetworkHttpsPayload_t payload = {
-        .content_type = "application/json", .data = body, .data_size = (size_t)length
+        .content_type = "application/json", .data = body, .data_size = (size_t)length, .retry_connect = true
     };
     if (NetworkHttps_SendAuth(url, false, auth, &payload, reply, sizeof(reply), &received, &status) !=
         NETWORK_HTTPS_OK || status != 202)

@@ -3590,7 +3590,7 @@ static void Refresh(Page_t id, int64_t now)
         PlayerToggle(player_repeat.button, app->audio.play_order == PLAY_ORDER_REPEAT ||
             app->audio.play_order == PLAY_ORDER_REPEAT_ALL);
         bool several = service ? !missing_account : app->audio.track_total > 1;
-        if (app->audio.ready && (!service || app->audio.music_service_selected))
+        if (app->audio.ready && (!missing_account || app->audio.mode == AUDIO_MUSIC))
             lv_obj_clear_state(player_control.button, LV_STATE_DISABLED);
         else
             lv_obj_add_state(player_control.button, LV_STATE_DISABLED);
@@ -3607,8 +3607,10 @@ static void Refresh(Page_t id, int64_t now)
 
         char artist[AUDIO_TRACK_TITLE_BYTES]; // Исполнитель по позиции байта UTF-8
         const char *track = SplitTrackTitle(app->audio.title, artist);
-        RefreshScrollingText(&view->value, !track_error && service && !app->audio.music_service_selected ? "Выберите трек" :
-            *track ? track : "Нет трека");
+        const char *service_title = app->audio.music_origin == MUSIC_ORIGIN_VK ? "VK Музыка" : "Яндекс Музыка";
+        const char *title = !track_error && service && !app->audio.music_service_selected ? service_title :
+            *track ? track : "Нет трека";
+        RefreshScrollingText(&view->value, title);
         HostedMusicStatus_t status = service ? HostedMusic_Status() : HOSTED_MUSIC_IDLE;
         const char *detail = artist;
         bool waiting = false;
@@ -3624,8 +3626,6 @@ static void Refresh(Page_t id, int64_t now)
             else if (status == HOSTED_MUSIC_PENDING || app->audio.music_buffering ||
                 (app->audio.music_seeking && !app->audio.music_paused))
                 waiting = true;
-            else if (service && !app->audio.music_service_selected)
-                detail = "Откройте треки";
         }
         PlayerLoading(waiting);
         RefreshScrollingText(&view->detail, detail);

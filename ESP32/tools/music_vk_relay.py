@@ -1,15 +1,19 @@
 """Поток MP3 из HLS VK и перемотка MP3 через локальный фильтр сетевых запросов."""
 
 from contextlib import contextmanager
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+import logging
 import os
 import re
 import shutil
+import socket
+from ssl import SSLEOFError
 import subprocess
 import threading
 import time
 from urllib.parse import urljoin, urlsplit
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener
 
 from music_vk import NoRedirect, media_url
@@ -19,7 +23,10 @@ from music_yandex import MusicError, https_url, open_yandex_mp3, yandex_mp3_url
 MANIFEST_LIMIT = 256 * 1024
 SEGMENT_LIMIT = 16 * 1024 * 1024
 PLAYBACK_SECONDS = 900
-RESOURCE_SECONDS = 15
+RESOURCE_SECONDS = 7
+RESOURCE_IO_SECONDS = 6
+TEMPORARY_HTTP = {500, 502, 503, 504}
+TEMPORARY_IO = (ConnectionError, IncompleteRead, SSLEOFError, TimeoutError)
 URI = re.compile(r'(?<=[,:])URI="([^"]*)"')
 URI_TAGS = {"#EXT-X-KEY", "#EXT-X-MAP", "#EXT-X-MEDIA", "#EXT-X-I-FRAME-STREAM-INF"}
 
@@ -75,6 +82,52 @@ class HLS:
             result.append(line)
         return ("\n".join(result) + "\n").encode("utf-8")
 
+    def _read_resource(self, url, maximum, deadline):
+        timeout = min(RESOURCE_IO_SECONDS, deadline - time.monotonic())
+        if timeout <= 0:
+            raise TimeoutError("HLS resource deadline")
+        with self.opener(url, timeout=timeout) as result:
+            lengths = result.headers.get_all("Content-Length", [])
+            if len(lengths) > 1 or (lengths and not re.fullmatch(r"[0-9]{1,10}", lengths[0])):
+                raise ValueError("Invalid HLS resource length")
+            length = int(lengths[0]) if lengths else None
+            if length is not None and length > maximum:
+                raise ValueError("HLS resource limit exceeded")
+            data = bytearray()
+            while time.monotonic() < deadline:
+                block = result.read1(65536)
+                if time.monotonic() >= deadline:
+                    break
+                if not block:
+                    if not data or (length is not None and len(data) != length):
+                        raise IncompleteRead(b"")
+                    return data
+                data.extend(block)
+                if len(data) > maximum:
+                    raise ValueError("HLS resource limit exceeded")
+        raise TimeoutError("HLS resource deadline")
+
+    def _fetch_resource(self, url, maximum):
+        # Обе попытки делят один срок. Повтор получает только его остаток.
+        deadline = time.monotonic() + RESOURCE_SECONDS
+        for _attempt in range(2):
+            try:
+                return self._read_resource(url, maximum, deadline)
+            except HTTPError as error:
+                error.close()
+                if error.code not in TEMPORARY_HTTP:
+                    raise
+            except URLError as error:
+                reason = error.reason
+                temporary_dns = isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_AGAIN
+                if not temporary_dns and not isinstance(reason, TEMPORARY_IO):
+                    raise
+            except TEMPORARY_IO:
+                pass
+            if time.monotonic() >= deadline:
+                break
+        raise OSError("Temporary HLS resource failure")
+
     def resource(self, path):
         match = re.fullmatch(r"/([0-9]{1,4})/([a-z0-9.]+)", path)
         if match is None:
@@ -83,16 +136,7 @@ class HLS:
         if match[2] != name:
             raise ValueError("Invalid resource type")
         maximum = MANIFEST_LIMIT if name.endswith(".m3u8") else SEGMENT_LIMIT
-        with self.opener(url, timeout=6) as result:
-            data = bytearray()
-            deadline = time.monotonic() + RESOURCE_SECONDS
-            while True:
-                block = result.read1(65536)
-                if not block:
-                    break
-                data.extend(block)
-                if len(data) > maximum or time.monotonic() > deadline:
-                    raise ValueError("HLS resource limit exceeded")
+        data = self._fetch_resource(url, maximum)
         if name.endswith(".m3u8"):
             return self.manifest(url, data), "application/vnd.apple.mpegurl"
         return data, "application/octet-stream"
@@ -105,13 +149,21 @@ class HLSHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             data, kind = self.server.hls.resource(self.path)
+        except (IndexError, ValueError):
+            self.send_error(404)
+            return
+        except HTTPError as error:
+            self.send_error(error.code if 400 <= error.code < 500 else 502)
+            return
+        except OSError:
+            self.send_error(502)
+            return
+        try:
             self.send_response(200)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
-        except (IndexError, ValueError):
-            self.send_error(404)
         except OSError:
             self.close_connection = True
 
@@ -148,6 +200,34 @@ class MP3Handler(BaseHTTPRequestHandler):
             self.send_error(502)
         except OSError:
             self.close_connection = True
+
+
+class VKRelayOutput:
+    """Distinguish a valid MP3 ending from a stopped encoder."""
+
+    def __init__(self, process):
+        self.process = process
+
+    def _checked_end(self):
+        try:
+            code = self.process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            raise MusicError(502, "vk_track_unavailable") from None
+        if code:
+            logging.getLogger(__name__).warning("VK MP3 relay exited with status %d", code)
+            raise MusicError(502, "vk_track_unavailable")
+
+    def read1(self, size):
+        data = self.process.stdout.read1(size)
+        if not data:
+            self._checked_end()
+        return data
+
+    def read(self, size=-1):
+        data = self.process.stdout.read(size)
+        if size < 0 or len(data) < size:
+            self._checked_end()
+        return data
 
 
 class VKRelay:
@@ -215,7 +295,7 @@ class VKRelay:
                         timer.daemon = True
                         timer.start()
                         try:
-                            yield process.stdout
+                            yield process.stdout if yandex else VKRelayOutput(process)
                         finally:
                             timer.cancel()
                             if process.poll() is None:

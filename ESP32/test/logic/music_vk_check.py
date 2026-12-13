@@ -1,6 +1,8 @@
 """Контракт API VK, выдача трека устройству и фильтрация HLS."""
 
 from contextlib import contextmanager
+from email.message import Message
+from http.client import HTTPConnection, IncompleteRead
 import io
 import json
 import os
@@ -12,6 +14,7 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
@@ -25,6 +28,13 @@ from music_yandex import MusicError
 TRACK = {"owner_id": 321, "id": 12, "title": "Композиция", "artist": "Автор"}
 CDN = "https://cs9-18v4.vkuseraudio.ru/s/v1/ac/signed"
 TOKEN = "fixture-authorized-vk-audio-token"
+
+
+def hls_body(data, length=None):
+    response = io.BytesIO(data)
+    response.headers = Message()
+    response.headers["Content-Length"] = str(len(data) if length is None else length)
+    return response
 
 
 class API:
@@ -125,6 +135,44 @@ class VKMusicTest(unittest.TestCase):
             server.expires = time.monotonic() - 1
             self.assertEqual(self.request(server, path, auth=None)[0], 404)
 
+    def test_device_distinguishes_ffmpeg_failure_from_end_of_vk_stream(self):
+        self.vk.import_token(TOKEN)
+        self.api.url = CDN + "/index.m3u8"
+        audio = b"fixture VK audio"
+        for result, payload in ((0, audio), (1, audio), (-9, b"")):
+            with self.subTest(exit=result):
+                @contextmanager
+                def fake_ffmpeg(_args, **_kwargs):
+                    yield SimpleNamespace(stdout=io.BytesIO(payload), wait=lambda timeout: result,
+                                          poll=lambda: result, kill=lambda: None)
+
+                with (patch("music_vk_relay.shutil.which", return_value="ffmpeg"),
+                      patch("music_vk_relay.subprocess.Popen", side_effect=fake_ffmpeg)):
+                    relay = VKRelay("https://petbox.example", "ffmpeg")
+                    with self.portal(relay) as server:
+                        self.assertEqual(self.request(server, "/api/vk/play", {"id": "321_12"})[0], 200)
+                        _, selection = self.request(server, "/device/selection", auth="device")
+                        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                        try:
+                            conn.request("GET", urlsplit(selection["url"]).path)
+                            response = conn.getresponse()
+                            if not payload:
+                                self.assertEqual(response.status, 502)
+                                self.assertEqual(json.loads(response.read()), {"error": "vk_track_unavailable"})
+                                continue
+                            self.assertEqual(response.status, 200)
+                            self.assertEqual(response.version, 11)
+                            self.assertEqual(response.getheader("Transfer-Encoding"), "chunked")
+                            self.assertIsNone(response.getheader("Content-Length"))
+                            if result:
+                                with self.assertRaises(IncompleteRead) as truncated:
+                                    response.read()
+                                self.assertEqual(truncated.exception.partial, payload)
+                            else:
+                                self.assertEqual(response.read(), payload)
+                        finally:
+                            conn.close()
+
     def test_disallowed_streams(self):
         self.vk.import_token(TOKEN)
         for url in (f"{CDN}/clip.mp3?access_token={TOKEN}", f"{CDN}/{TOKEN}/clip.mp3",
@@ -153,6 +201,94 @@ class VKMusicTest(unittest.TestCase):
                      playlist.replace(b'URI="track.key"', denied + b',URI="track.key"'))
             with self.subTest(denied=denied), self.assertRaises(ValueError):
                 hls.manifest(src, extra)
+
+    def test_hls_retries_one_temporary_failure_and_only_returns_complete_segment(self):
+        source = CDN + "/index.m3u8"
+        segment = CDN + "/track.ts"
+        audio = b"complete audio segment"
+        for first in (HTTPError(segment, 502, "temporary", {}, io.BytesIO()),
+                      hls_body(b"truncated", length=len(audio)), ConnectionResetError()):
+            with self.subTest(first=type(first)):
+                calls = []
+
+                def opener(url, timeout):
+                    self.assertEqual(url, segment)
+                    self.assertGreater(timeout, 0)
+                    self.assertLessEqual(timeout, 6)
+                    calls.append(url)
+                    if len(calls) == 1:
+                        if isinstance(first, OSError):
+                            raise first
+                        return first
+                    return hls_body(audio)
+
+                hls = HLS(source, opener)
+                self.assertEqual(hls.resource(hls.path(segment, "segment.ts")), (audio, "application/octet-stream"))
+                self.assertEqual(calls, [segment, segment])
+
+    def test_hls_does_not_retry_forbidden_or_exhausted_deadline(self):
+        source = CDN + "/index.m3u8"
+        segment = CDN + "/track.ts"
+        for status, elapsed in ((403, 0), (502, 7)):
+            with self.subTest(status=status):
+                clock = 0
+                calls = []
+
+                def reject(url, timeout):
+                    nonlocal clock
+                    calls.append((url, timeout))
+                    clock += elapsed
+                    raise HTTPError(url, status, "unavailable", {}, io.BytesIO())
+
+                with patch("music_vk_relay.time.monotonic", side_effect=lambda: clock):
+                    hls = HLS(source, reject)
+                    with self.assertRaises(OSError):
+                        hls.resource(hls.path(segment, "segment.ts"))
+                self.assertEqual(calls, [(segment, 6)])
+
+    def test_hls_uses_remaining_deadline_and_does_not_repeat_second_failure(self):
+        source = CDN + "/index.m3u8"
+        segment = CDN + "/track.ts"
+        clock = 0
+        timeouts = []
+
+        def truncate(_url, timeout):
+            nonlocal clock
+            timeouts.append(timeout)
+            clock += 5 if len(timeouts) == 1 else 0
+            return hls_body(b"truncated", length=100)
+
+        with patch("music_vk_relay.time.monotonic", side_effect=lambda: clock):
+            hls = HLS(source, truncate)
+            with self.assertRaises(OSError):
+                hls.resource(hls.path(segment, "segment.ts"))
+        self.assertEqual(timeouts, [6, 2])
+
+    def test_ffmpeg_receives_permanent_hls_rejection_as_403(self):
+        source = CDN + "/index.m3u8"
+        calls = []
+
+        def reject(url, timeout):
+            self.assertLessEqual(timeout, 6)
+            calls.append(url)
+            raise HTTPError(url, 403, "forbidden", {}, io.BytesIO())
+
+        @contextmanager
+        def fake_ffmpeg(args, **_kwargs):
+            endpoint = args[args.index("-i") + 1]
+            with self.assertRaises(HTTPError) as denied:
+                urlopen(endpoint, timeout=2)
+            self.assertEqual(denied.exception.code, 403)
+            denied.exception.close()
+            yield SimpleNamespace(stdout=io.BytesIO(), poll=lambda: 0, kill=lambda: None)
+
+        with (patch("music_vk_relay.shutil.which", return_value="ffmpeg"),
+              patch("music_vk_relay.HLS", side_effect=lambda url: HLS(url, reject)),
+              patch("music_vk_relay.subprocess.Popen", side_effect=fake_ffmpeg)):
+            relay = VKRelay("https://petbox.example", "ffmpeg")
+            with relay.stream(source):
+                pass
+        self.assertEqual(calls, [source])
 
     def test_mp3_seek_range_can_start_while_first_cdn_request_waits(self):
         started = threading.Event()
@@ -215,7 +351,7 @@ class VKMusicTest(unittest.TestCase):
         def open_cdn(url, timeout):
             self.assertTrue(media_url(url))
             requests.append(url)
-            return (tmp / urlsplit(url).path.rsplit("/", 1)[-1]).open("rb")
+            return hls_body((tmp / urlsplit(url).path.rsplit("/", 1)[-1]).read_bytes())
 
         relay = VKRelay("https://petbox.example", ffmpeg)
         with patch("music_vk_relay.HLS", side_effect=lambda url: HLS(url, open_cdn)):

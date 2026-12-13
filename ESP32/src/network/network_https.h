@@ -68,6 +68,7 @@ typedef struct {
     NetworkHttpsVoiceHeaders_t *voice; // Необязательные заголовки голосового шлюза
     const char *pair_revision; // Значение ревизии пары в десятичной записи либо NULL
     unsigned response_wait_ms; // Предельное ожидание заголовков, мс, или один вызов SDK при нуле
+    bool retry_connect; // Повтор соединения только до передачи команды серверу
     const char *ca_pem; // Необязательный доверенный PEM для запроса без учетных данных
     NetworkHttpsStream_t (*stream)(void *context, const void **data, size_t *size); // Неблокирующий источник PCM либо NULL
     NetworkHttpsResult_t (*receive_pcm)(void *context, const void *data, size_t size, size_t total); // Данные ответа в байтах; NULL открывает поток
