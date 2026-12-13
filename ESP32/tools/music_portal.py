@@ -17,6 +17,7 @@ import warnings
 from urllib.parse import parse_qs, urlsplit
 
 from https_server import BoundedHttpServer
+from music_assistant_login import MusicAssistantYandex
 from music_cover import cover_url, fetch_cover
 from music_resolve import match_artist_tracks, match_playlist, match_track, normalize
 from music_vk import TRACK_ID as VK_ID, VKMusic
@@ -302,7 +303,7 @@ class MusicPortal(BoundedHttpServer):
 
     def device_cancel_login(self, provider):
         source = self.providers.get(provider)
-        if isinstance(source, VKAPI):
+        if isinstance(source, (VKAPI, MusicAssistantYandex)):
             source.cancel_login()
 
     def device_submit_login_code(self, code):
@@ -1010,17 +1011,29 @@ def main():
     parser.add_argument("--cert", required=True)
     parser.add_argument("--key", required=True)
     parser.add_argument("--session", type=Path, required=True)
+    parser.add_argument("--yandex-assistant-url")
+    parser.add_argument("--yandex-assistant-settings", type=Path)
     vk_options = parser.add_mutually_exclusive_group()
     vk_options.add_argument("--vk-session", type=Path)
     vk_options.add_argument("--vkapi-origin")
     parser.add_argument("--media-origin")
     parser.add_argument("--ffmpeg", default="ffmpeg")
     args = parser.parse_args()
-    provider = YandexMusic(args.session, os.environ.get("YANDEX_MUSIC_CLIENT_ID"),
-                           os.environ.get("YANDEX_MUSIC_CLIENT_SECRET"))
+    if bool(args.yandex_assistant_url) != (args.yandex_assistant_settings is not None):
+        parser.error("--yandex-assistant-url and --yandex-assistant-settings are required together")
+    if (args.yandex_assistant_settings is not None and
+            args.yandex_assistant_settings.resolve() == args.session.resolve()):
+        parser.error("--session and --yandex-assistant-settings must use different files")
+    yandex = (args.session, os.environ.get("YANDEX_MUSIC_CLIENT_ID"),
+              os.environ.get("YANDEX_MUSIC_CLIENT_SECRET"))
     if args.vk_session is not None and args.vk_session.resolve() == args.session.resolve():
         parser.error("--session and --vk-session must use different files")
     try:
+        if args.yandex_assistant_url:
+            provider = MusicAssistantYandex(*yandex, base_url=args.yandex_assistant_url,
+                bearer=os.environ.get("PETBOX_YANDEX_ASSISTANT_BEARER"), settings_path=args.yandex_assistant_settings)
+        else:
+            provider = YandexMusic(*yandex)
         if args.vkapi_origin:
             vk = VKAPI(args.vkapi_origin, os.environ.get("PETBOX_VKAPI_TOKEN"))
         else:

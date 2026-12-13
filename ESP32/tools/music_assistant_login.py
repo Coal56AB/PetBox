@@ -1,20 +1,51 @@
 """Optional Yandex QR login through a local Music Assistant installation."""
 
 import base64
+import hashlib
 import json
 import math
+from pathlib import Path
 import re
+import threading
 import time
 import urllib.request
 from urllib.parse import unquote_to_bytes, urlsplit
 from xml.etree import ElementTree
 
-from music_yandex import MusicError, https_url
+from music_yandex import MusicError, YandexMusic, https_url
 
 
 SAVE_SETTLE_SECONDS = 6
 SAVE_TIMEOUT_SECONDS = 20
 QR_CONFIRM_GRACE_SECONDS = 16
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        return None
+
+
+def read_music_session(path, instance):
+    """Read only the encrypted session of the selected Yandex provider."""
+    from cryptography.fernet import Fernet, InvalidToken
+
+    if not isinstance(instance, str) or not re.fullmatch(r"yandex_music(?:--[A-Za-z0-9_-]+)?", instance):
+        raise ValueError("Unexpected Music Assistant provider")
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        provider = settings["providers"][instance]
+        if provider["domain"] != "yandex_music":
+            raise ValueError("Unexpected Music Assistant provider")
+        value = provider["setup_data"].get("token")
+        if value is None:
+            return None, None
+        prefix = "_encrypted_"
+        if not isinstance(value, str) or not value.startswith(prefix):
+            raise ValueError("Expected an encrypted Music Assistant session")
+        token = Fernet(settings["encryption_key"].encode()).decrypt(value[len(prefix):].encode())
+        return hashlib.sha256(token).hexdigest(), token.decode()
+    except (AttributeError, KeyError, TypeError, InvalidToken):
+        raise ValueError("Unreadable Music Assistant session") from None
 
 
 def decode_passport_qr(image):
@@ -80,12 +111,17 @@ class MusicAssistantLogin:
 
     def __init__(self, base_url, bearer, read_token, decode=decode_passport_qr):
         parts = urlsplit(base_url)
-        if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "::1", "localhost"):
+        if (parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "::1", "localhost") or
+                not parts.port or parts.username is not None or parts.password is not None or
+                parts.path not in ("", "/") or parts.query or parts.fragment):
             raise ValueError("Music Assistant login requires a loopback API")
+        if not isinstance(bearer, str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", bearer):
+            raise ValueError("Music Assistant login requires a valid bearer")
         self.api = base_url.rstrip("/") + "/api"
         self.bearer = bearer
         self.read_token = read_token
         self.decode = decode
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         self.flow_id = None
         self.url = None
         self.image = None
@@ -97,8 +133,10 @@ class MusicAssistantLogin:
     def _command(self, command, **args):
         request = urllib.request.Request(self.api,
             json.dumps({"message_id": "petbox-music-login", "command": command, "args": args}).encode(),
-            {"Content-Type": "application/json", "Authorization": "Bearer " + self.bearer})
-        with urllib.request.urlopen(request, timeout=6) as result:
+            {"Content-Type": "application/json"})
+        # Заголовок с ключом не передаётся при перенаправлении.
+        request.add_unredirected_header("Authorization", "Bearer " + self.bearer)
+        with self.opener.open(request, timeout=6) as result:
             response = json.load(result)
         if isinstance(response, dict) and "error_code" in response:
             raise ValueError("Music Assistant command failed")
@@ -186,6 +224,9 @@ class MusicAssistantLogin:
         try:
             if self.ready_at:
                 return self._finished()
+            if self.deadline + QR_CONFIRM_GRACE_SECONDS <= time.time():
+                self.abort()
+                return {"state": "disconnected"}, None
             try:
                 step = self._command("config/flows/get", flow_id=self.flow_id)
             except (OSError, ValueError):
@@ -205,3 +246,42 @@ class MusicAssistantLogin:
         except (OSError, ValueError, TypeError, KeyError, ImportError, ElementTree.ParseError):
             self.abort()
             raise MusicError(502, "yandex_connection_failed") from None
+
+
+class MusicAssistantYandex(YandexMusic):
+    """Use one Music Assistant installation as the login provider for a portal."""
+
+    def __init__(self, path, client_id, client_secret, *, base_url, bearer, settings_path, **options):
+        super().__init__(path, client_id, client_secret, **options)
+        settings = Path(settings_path)
+        self.login_lock = threading.Lock()
+        self.login = MusicAssistantLogin(base_url, bearer, lambda instance: read_music_session(settings, instance))
+
+    def begin_login(self):
+        with self.login_lock:
+            with self.lock:
+                if self.session is not None:
+                    raise MusicError(409, "already_connected")
+            return self.login.begin()
+
+    def status(self):
+        with self.login_lock:
+            if not self.login.flow_id:
+                return super().status()
+            status, token = self.login.poll()
+            return super().import_token(token) if token is not None else status
+
+    def cancel_login(self):
+        with self.login_lock:
+            self.login.abort()
+
+    def import_token(self, access):
+        with self.login_lock:
+            status = super().import_token(access)
+            self.login.abort()
+            return status
+
+    def disconnect(self):
+        with self.login_lock:
+            self.login.abort()
+            super().disconnect()

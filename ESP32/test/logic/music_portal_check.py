@@ -18,6 +18,7 @@ from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from music_portal import MusicPortal, basic
+from music_assistant_login import MusicAssistantYandex
 from music_cover import fetch_cover
 from music_vk import VKMusic, track_cover_url as vk_cover_url
 from music_yandex import MusicError, YandexMusic, YandexMusicRedirect
@@ -273,6 +274,72 @@ class MusicPortalTest(unittest.TestCase):
             self.assertEqual(self.request(server, vk, auth="device"), (200, {"state": "unavailable"}))
             server.providers["vk"] = SimpleNamespace(status=lambda: {"state": "connected", "account": "owner-vk"})
             self.assertEqual(self.request(server, vk, auth="device"), (200, {"state": "connected"}))
+
+    @unittest.skipUnless(importlib.util.find_spec("cryptography"), "optional Music Assistant dependency")
+    def test_device_yandex_qr_imports_only_new_session_for_each_portal(self):
+        from cryptography.fernet import Fernet
+
+        instance = "yandex_music--fixture"
+        fixture_path = Path(self.directory.name)
+        first_settings, second_settings = (fixture_path / f"assistant-{name}.json" for name in ("first", "second"))
+        first = MusicAssistantYandex(self.path, None, None, client_factory=self.client.factory,
+            base_url="http://127.0.0.1:8095", bearer="first-key", settings_path=first_settings)
+        second = MusicAssistantYandex(fixture_path / "second-session.json", None, None,
+            client_factory=Client().factory, base_url="http://127.0.0.1:8096", bearer="second-key",
+            settings_path=second_settings)
+        key = Fernet.generate_key()
+
+        def save_settings(path, token):
+            envelope = Fernet(key).encrypt(token.encode()).decode()
+            path.write_text(json.dumps({"encryption_key": key.decode(), "providers": {
+                instance: {"domain": "yandex_music", "setup_data": {"token": "_encrypted_" + envelope}},
+            }}), encoding="utf-8")
+
+        def commands(flow_id, finished=False):
+            def invoke(command, **args):
+                if command == "config/providers":
+                    return [{"domain": "yandex_music", "instance_id": instance}]
+                if command == "config/providers/reconfigure":
+                    self.assertEqual(args, {"instance_id": instance})
+                    return {"flow_id": flow_id, "step_id": "user"}
+                if command == "config/flows/abort":
+                    self.assertEqual(args, {"flow_id": flow_id})
+                    return {}
+                if command == "config/flows/get" and finished:
+                    return {"type": "done", "result": {"instance_id": instance}}
+                self.assertEqual(command, "config/flows/submit")
+                self.assertEqual(args, {"flow_id": flow_id, "values": {"method": "qr", "remember_session": True}})
+                return {"type": "progress", "image": flow_id, "expires_at": time.time() + 180}
+            return invoke
+
+        first.login._command = commands("first", finished=True)
+        second.login._command = commands("second")
+        first.login.decode = second.login.decode = lambda image: "https://passport.yandex.ru/" + image
+        token = "own-valid-music-oauth-token"
+        save_settings(first_settings, "existing-first-token")
+        save_settings(second_settings, token)
+        begin, poll = "/device/login", "/device/login?provider=yandex"
+        body = {"provider": "yandex"}
+        with (portal(first) as first_server, portal(second) as second_server,
+              patch("music_assistant_login.SAVE_SETTLE_SECONDS", 0)):
+            status, state = self.request(first_server, begin, body, auth="device")
+            self.assertEqual(status, 200)
+            self.assertEqual(state["state"], "pending")
+            self.assertEqual(state["verification_url"], "https://passport.yandex.ru/first")
+            self.assertEqual(state["user_code"], "")
+            self.assertEqual(self.request(second_server, poll, auth="device"), (200, {"state": "expired"}))
+            self.assertEqual(self.request(first_server, poll, auth="device")[1]["state"], "pending")
+            save_settings(first_settings, "existing-first-token")
+            self.assertEqual(self.request(first_server, poll, auth="device")[1]["state"], "pending")
+            self.assertFalse(self.path.exists())
+            save_settings(first_settings, token)
+            self.assertEqual(self.request(first_server, poll, auth="device"), (200, {"state": "connected"}))
+            self.assertEqual(json.loads(self.path.read_text())["access_token"], token)
+            self.assertEqual(self.request(second_server, begin, body, auth="device")[1]["verification_url"],
+                             "https://passport.yandex.ru/second")
+            self.assertEqual(self.request(second_server, "/device/logincancel", body, auth="device")[0], 204)
+            self.assertEqual(self.request(second_server, poll, auth="device"), (200, {"state": "expired"}))
+            self.assertFalse(second.path.exists())
 
     def test_device_disconnect_for_both_providers(self):
         vk_path = self.path.with_name("vk.json")

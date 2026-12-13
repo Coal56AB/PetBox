@@ -343,6 +343,8 @@ journalctl -u petbox-voice -u petbox-messages -u mosquitto -b --no-pager -n 50
 
 Укажите в каждом конфиге голосового шлюза `history_file` в его каталоге состояния. Для музыки используйте тот же каталог для файлов сессий Яндекс Музыки и VK. Секции `messages` в обоих профилях опустите, если общая служба `petbox-messages.service` уже настроена. Для VKAPI укажите готовый бинарник в `vkapi.executable`.
 
+Для QR Яндекс Музыки через Music Assistant укажите в `music_portal` поля `yandex_assistant_url` и `yandex_assistant_settings`. Первое поле содержит адрес API на loopback, второе указывает на `settings.json` отдельного экземпляра Music Assistant. Служба профиля должна иметь право чтения этого файла. Bearer этого экземпляра хранится как `PETBOX_YANDEX_ASSISTANT_BEARER` в закрытом `keys.env` профиля. Установите Pillow, zxing-cpp и cryptography в среду портала. [Установка Music Assistant](https://www.music-assistant.io/installation/)
+
 В Nginx на общем HTTPS-имени создайте два точных маршрута. Для `location = /speech/one` укажите `proxy_pass https://127.0.0.1:8443/speech;`, а для `location = /speech/two` укажите `proxy_pass https://127.0.0.1:8453/speech;`. При отдельных HTTPS-именах музыкальных порталов можно добавить `location = /speech` к каждому из них и направить его на голосовой шлюз того же профиля. Сохраните параметры потоковой передачи, заголовок `Authorization` и проверку сертификатов из исходного блока `/speech`. Если локальные сертификаты различаются, укажите для каждого маршрута свой доверенный PEM и имя сертификата. Общие маршруты сообщений используйте для обеих колонок.
 
 ```sh
