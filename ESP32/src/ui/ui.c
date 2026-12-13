@@ -2090,8 +2090,8 @@ static void Build(Page_t id)
         pet_gender_value = DesignPetOption(view, 247, 182, "Пол", OPEN_GENDER);
         pet_character_value = DesignPetOption(view, 113, 254, "Характер", OPEN_CHARACTER);
         pet_sleep_value = DesignPetOption(view, 247, 254, "Сон через", OPEN_SLEEP);
-        welcome_pet_next = DesignClick(view->root, 116, 295, 128, 40, 20, MEDIA_ACCENT, WELCOME_PET_NEXT);
-        DesignLabel(welcome_pet_next, 64, 20, 128, "Далее", &petbox_ui_font, MEDIA_ON_ACCENT);
+        welcome_pet_next = MediaWelcomeNext(view->root);
+        lv_obj_add_event_cb(welcome_pet_next, Click, LV_EVENT_CLICKED, (void *)(intptr_t)WELCOME_PET_NEXT);
         Visible(welcome_pet_next, welcome_active);
         return;
     }

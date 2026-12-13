@@ -61,6 +61,18 @@ static inline void MediaLabel(lv_obj_t *label, const lv_font_t *font, uint32_t c
     MediaStyle(label, color, LV_STYLE_TEXT_COLOR, 0);
 }
 
+/* Экраны знакомства используют одну кнопку перехода. */
+static inline lv_obj_t *MediaWelcomeNext(lv_obj_t *parent)
+{
+    lv_obj_t *button = MediaShape(parent, 116, 295, 128, 40, 20, MEDIA_ACCENT);
+    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *label = lv_label_create(button);
+    lv_label_set_text_static(label, "Далее");
+    MediaLabel(label, &petbox_ui_font, MEDIA_ON_ACCENT);
+    lv_obj_center(label);
+    return button;
+}
+
 enum { MEDIA_SCROLL_WIDTH = 6, MEDIA_SCROLL_HEIGHT = 147, MEDIA_SCROLL_MIN_THUMB = 22 };
 
 static inline lv_obj_t *MediaScrollIndicator(lv_obj_t *parent, int x, int y)

@@ -7,8 +7,7 @@
 #include "ui/player_source_art.inc"
 
 static lv_obj_t *chooser, *details, *brand, *provider_name, *frame, *code, *retry, *disconnect;
-static lv_obj_t *chooser_title, *welcome_continue; // Заголовок и выход из выбора сервисов
-static lv_obj_t *welcome_continue_text; // Подпись выхода до и после подключения аккаунта
+static lv_obj_t *chooser_title, *welcome_skip, *welcome_next; // Заголовок и выход из выбора сервисов
 static void (*finish_welcome)(void); // Переход к практике из знакомства
 static lv_obj_t *keypad, *keypad_caption;
 static lv_obj_t *checking_spinner; // Индикатор появляется только при проверке кода
@@ -318,12 +317,15 @@ void MusicLoginScreen_Build(lv_obj_t *screen)
     MediaLabel(chooser_title, &petbox_ui_title_font, MEDIA_TEXT);
     Service(chooser, 127, MUSIC_ORIGIN_YANDEX);
     Service(chooser, 191, MUSIC_ORIGIN_VK);
-    welcome_continue_text = Ui_Button(chooser, 180, 287, 146, "Пропустить");
-    welcome_continue = lv_obj_get_parent(welcome_continue_text);
-    lv_obj_set_style_bg_opa(welcome_continue, LV_OPA_TRANSP, LV_PART_MAIN);
-    MediaLabel(welcome_continue_text, &petbox_ui_font, MEDIA_TEXT);
-    lv_obj_add_event_cb(welcome_continue, ContinueWelcome, LV_EVENT_CLICKED, NULL);
-    Show(welcome_continue, false);
+    lv_obj_t *skip_label = Ui_Button(chooser, 180, 287, 146, "Пропустить");
+    welcome_skip = lv_obj_get_parent(skip_label);
+    lv_obj_set_style_bg_opa(welcome_skip, LV_OPA_TRANSP, LV_PART_MAIN);
+    MediaLabel(skip_label, &petbox_ui_font, MEDIA_TEXT);
+    lv_obj_add_event_cb(welcome_skip, ContinueWelcome, LV_EVENT_CLICKED, NULL);
+    welcome_next = MediaWelcomeNext(chooser);
+    lv_obj_add_event_cb(welcome_next, ContinueWelcome, LV_EVENT_CLICKED, NULL);
+    Show(welcome_skip, false);
+    Show(welcome_next, false);
 
     details = MediaShape(screen, 0, 0, 360, 360, 0, MEDIA_BACKGROUND);
     lv_obj_add_flag(details, LV_OBJ_FLAG_CLICKABLE);
@@ -356,7 +358,10 @@ void MusicLoginScreen_SetWelcome(void (*finish)(void))
 {
     finish_welcome = finish;
     lv_label_set_text_static(chooser_title, finish ? "Настройте сервисы" : "Сервисы");
-    Show(welcome_continue, finish != NULL);
+    if (!finish) {
+        Show(welcome_skip, false);
+        Show(welcome_next, false);
+    }
     MusicLoginScreen_Refresh();
 }
 
@@ -383,9 +388,8 @@ void MusicLoginScreen_Refresh(void)
             bool yandex = false, vk = false;
             HostedMusic_Account(MUSIC_ORIGIN_YANDEX, &yandex);
             HostedMusic_Account(MUSIC_ORIGIN_VK, &vk);
-            const char *caption = yandex || vk ? "Далее" : "Пропустить";
-            if (strcmp(lv_label_get_text(welcome_continue_text), caption))
-                lv_label_set_text_static(welcome_continue_text, caption);
+            Show(welcome_skip, !yandex && !vk);
+            Show(welcome_next, yandex || vk);
         }
         return;
     }
@@ -461,6 +465,8 @@ void MusicLoginScreen_Refresh(void)
         break;
     case HOSTED_LOGIN_UNAVAILABLE:
         caption = "Вход по QR недоступен";
+        if (provider == MUSIC_ORIGIN_YANDEX)
+            hint = "Вход через веб-портал";
         if (finish_welcome)
             action = "К сервисам";
         break;
