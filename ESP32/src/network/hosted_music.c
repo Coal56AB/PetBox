@@ -17,7 +17,8 @@
 #include "network_https.h"
 
 enum { URL_BYTES = 256, KEY_BYTES = 129, RESPONSE_BYTES = 2048, COMMAND_BODY_BYTES = 96, COMMAND_QUEUE_SIZE = 6,
-    POLL_MS = 5000, RETRY_MS = 30000, ACTIVE_POLL_MS = 300, COMMAND_STATUS_MS = 1200, ACTIVE_WAIT_MS = 90000, ACCOUNTS_POLL_MS = 30000 };
+    POLL_MS = 5000, RETRY_MS = 30000, ACTIVE_POLL_MS = 300, ACTIVE_RETRY_MS = 1500,
+    COMMAND_STATUS_MS = 1200, ACTIVE_WAIT_MS = 90000, ACCOUNTS_POLL_MS = 30000 };
 enum { COVER_TRIES = 3, COVER_BUSY_MS = 250, COVER_RETRY_MS = 1500 };
 enum { LOGIN_POLL_MS = 5000, LOGIN_RESPONSE_MS = 10000, LOGIN_PREPARE_SECONDS = 30,
     LOGIN_MAX_SECONDS = 900, LOGIN_ORIGIN_BITS = 2,
@@ -72,6 +73,8 @@ typedef struct {
     int64_t expires_at; // Локальная граница опроса, мкс
     bool qr_ready; // Сервер уже выдал QR с собственным сроком действия
     bool code_window; // Сервер открыл шаг цифрового кода
+    bool retry_start; // Один повтор первого запроса при обрыве связи
+    bool retried_start; // Повтор первого запроса уже отправлен
 } HostedMusicLoginPoll_t;
 
 static QueueHandle_t selections;
@@ -484,16 +487,18 @@ static bool LoginCodeStep(HostedMusicLoginStatus_t status)
 static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t *auth, HostedMusicLoginPoll_t *poll)
 {
     unsigned request = atomic_load(&login_request);
-    bool start = request != poll->request;
-    if (start)
+    bool changed = request != poll->request;
+    if (changed)
         *poll = (HostedMusicLoginPoll_t){ .request = request };
     MusicOrigin_t origin = request & LOGIN_ORIGIN_MASK;
     bool disconnect = (request & LOGIN_DISCONNECT) != 0;
     bool cancel = (request & LOGIN_CANCEL) != 0;
-    bool submit = start && (request & LOGIN_SUBMIT);
     int64_t now = esp_timer_get_time();
-    if (origin == MUSIC_ORIGIN_LOCAL || (!start && (!poll->next_at || now < poll->next_at)))
+    if (origin == MUSIC_ORIGIN_LOCAL || (!changed && (!poll->next_at || now < poll->next_at)))
         return;
+    bool start = changed || poll->retry_start;
+    bool submit = start && (request & LOGIN_SUBMIT);
+    poll->retry_start = false;
 
     HostedMusicLogin_t login = { .request = request, .status = HOSTED_LOGIN_FAILED };
     if (!start && now >= poll->expires_at) {
@@ -541,6 +546,14 @@ static void PollLogin(const MusicSettings_t *settings, const NetworkHttpsAuth_t 
                 if (poll->expires_at < poll->next_at)
                     poll->next_at = poll->expires_at;
             }
+        } else if (start && origin == MUSIC_ORIGIN_YANDEX && !disconnect && !submit && !poll->retried_start &&
+            (network == NETWORK_HTTPS_TIMEOUT || network == NETWORK_HTTPS_TRANSPORT_ERROR ||
+                network == NETWORK_HTTPS_OFFLINE)) {
+            // Повторный запуск Яндекс возвращает тот же код, если сервер успел его выдать.
+            login.status = HOSTED_LOGIN_LOADING;
+            poll->retry_start = true;
+            poll->retried_start = true;
+            poll->next_at = now + ACTIVE_RETRY_MS * 1000LL;
         } else if (submit && (network != NETWORK_HTTPS_HTTP_ERROR || status == 409 || status >= 500)) {
             // Повторный опрос показывает результат, даже если ответ на отправку потерян.
             login.status = HOSTED_LOGIN_CODE_SUBMITTING;
@@ -697,7 +710,8 @@ static void PollMusic(void *argument)
             }
             bool ready = result == NETWORK_HTTPS_OK || result == NETWORK_HTTPS_OFFLINE ||
                 result == NETWORK_HTTPS_CLOCK_UNAVAILABLE;
-            unsigned interval = now < active_until && ready ? ACTIVE_POLL_MS : ready ? POLL_MS : RETRY_MS;
+            unsigned interval = now < active_until ? (ready ? ACTIVE_POLL_MS : ACTIVE_RETRY_MS) :
+                (ready ? POLL_MS : RETRY_MS);
             poll_at = now + interval * 1000LL;
         }
         int64_t wake_at = login.next_at && login.next_at < poll_at ? login.next_at : poll_at;

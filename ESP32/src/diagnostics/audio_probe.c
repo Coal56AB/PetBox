@@ -10,6 +10,7 @@
 #include "audio/audio.h"
 #include "audio/speech_interrupt.h"
 #include "audio/wake_word.h"
+#include "network/hosted_music.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_heap_caps.h"
@@ -89,6 +90,8 @@ static void PrintHealth(void)
 {
     UiProbeStatus_t ui;
     Ui_ProbeStatus(&ui);
+    AudioStatus_t playback = {0};
+    Audio_Status(&playback);
     unsigned internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
     unsigned external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     unsigned wake_resets, wake_overflows;
@@ -100,7 +103,8 @@ static void PrintHealth(void)
         " internal=%u internal_min=%u internal_largest=%u psram=%u psram_min=%u psram_largest=%u"
         " lvgl=%u lvgl_largest=%u audio=%u speech=%u pair=%u source=%u recordings=%u name=%s"
         " timer=%u stopwatch=%u ringing=%u sleep=%u card=%u wake_resets=%u wake_overflows=%u"
-        " message_status=%u message_attempt=%u message_count=%u message_current=%u history_voice=%u history_play_clicks=%u\n",
+        " message_status=%u message_attempt=%u message_count=%u message_current=%u history_voice=%u history_play_clicks=%u"
+        " music_position=%u music_error=%u music_login=%u\n",
         (long long)(esp_timer_get_time() / 1000), (long long)ui.sampled_ms,
         (unsigned)esp_reset_reason(), Display_ProbeGestureDone(),
         ui.page ? ui.page : "starting", ui.carousel ? ui.carousel : "starting",
@@ -110,7 +114,9 @@ static void PrintHealth(void)
         ui.lvgl_free, ui.lvgl_largest, ui.audio, ui.speech, ui.pair, ui.source, ui.recordings, encoded, ui.timer,
         (unsigned)ui.stopwatch, (unsigned)ui.ringing,
         (unsigned)ui.sleep, (unsigned)ui.card, wake_resets, wake_overflows, ui.message_status, ui.message_attempt,
-        ui.message_count, ui.message_current, (unsigned)ui.history_voice, ui.history_play_clicks);
+        ui.message_count, ui.message_current, (unsigned)ui.history_voice, ui.history_play_clicks,
+        (unsigned)playback.music_elapsed_s, (unsigned)playback.music_track_error,
+        (unsigned)HostedMusic_LoginCopy(NULL, 0, NULL, 0));
     fflush(stdout);
 }
 

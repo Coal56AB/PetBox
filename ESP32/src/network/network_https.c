@@ -15,7 +15,7 @@
 #include "network.h"
 #include "network_clock.h"
 
-enum { IO_TIMEOUT_MS = 2000, GET_TIMEOUT_MS = 10000, POST_TIMEOUT_MS = 20000,
+enum { IO_TIMEOUT_MS = 2000, CONNECT_TIMEOUT_MS = 4500, GET_TIMEOUT_MS = 10000, POST_TIMEOUT_MS = 20000,
     STREAM_TIMEOUT_MS = 180000, STREAM_IDLE_MS = 5000, STREAM_POLL_MS = 10,
     READ_BYTES = 512, WRITE_BYTES = 1024, TYPE_BYTES = 128, VOICE_HEADER_BYTES = 1024,
     VOICE_PCM_BYTES_PER_MS = 32 }; // PCM16 моно, 16 кГц
@@ -203,33 +203,28 @@ static bool Canceled(const NetworkHttpsPayload_t *payload)
 }
 
 /* Общий срок отсчитывается монотонно, отключение сети прерывает обмен между вызовами SDK */
-static NetworkHttpsResult_t CheckWindow(int64_t deadline, int *timeout, const NetworkHttpsPayload_t *payload)
+static NetworkHttpsResult_t CheckWindow(int64_t deadline, const NetworkHttpsPayload_t *payload)
 {
     if (Canceled(payload))
         return NETWORK_HTTPS_CANCELED;
     if (!Online())
         return NETWORK_HTTPS_OFFLINE;
-    int64_t left = deadline - Now();
-    if (left <= 0)
+    if (deadline <= Now())
         return NETWORK_HTTPS_TIMEOUT;
-    if (timeout)
-        *timeout = left < IO_TIMEOUT_MS ? (int)left : IO_TIMEOUT_MS;
     return NETWORK_HTTPS_OK;
 }
 
 static NetworkHttpsResult_t PrepareIo(esp_http_client_handle_t client, int64_t deadline,
-    const NetworkHttpsPayload_t *payload, bool stream_upload)
+    const NetworkHttpsPayload_t *payload, int limit_ms)
 {
-    int timeout;
-    NetworkHttpsResult_t result = CheckWindow(deadline, &timeout, payload);
-    // В потоке кольцо PCM покрывает короткую задержку TCP без потери фразы.
-    if (result == NETWORK_HTTPS_OK && stream_upload) {
-        int64_t remaining = deadline - Now();
-        if (remaining <= 0)
-            return NETWORK_HTTPS_TIMEOUT;
-        timeout = remaining < STREAM_IDLE_MS ? (int)remaining : STREAM_IDLE_MS;
-    }
-    if (result == NETWORK_HTTPS_OK && esp_http_client_set_timeout_ms(client, timeout) != ESP_OK)
+    NetworkHttpsResult_t result = CheckWindow(deadline, payload);
+    if (result != NETWORK_HTTPS_OK)
+        return result;
+    int64_t remaining = deadline - Now();
+    if (remaining <= 0)
+        return NETWORK_HTTPS_TIMEOUT;
+    int timeout = remaining < limit_ms ? (int)remaining : limit_ms;
+    if (esp_http_client_set_timeout_ms(client, timeout) != ESP_OK)
         return NETWORK_HTTPS_TRANSPORT_ERROR;
     return result;
 }
@@ -240,7 +235,7 @@ static NetworkHttpsResult_t ReadBody(esp_http_client_handle_t client, char *body
     bool pcm)
 {
     while (!expected || *received < expected) {
-        NetworkHttpsResult_t result = PrepareIo(client, deadline, payload, false);
+        NetworkHttpsResult_t result = PrepareIo(client, deadline, payload, IO_TIMEOUT_MS);
         if (result != NETWORK_HTTPS_OK)
             return result;
         size_t remaining = (expected ? expected : capacity - 1) - *received;
@@ -248,7 +243,7 @@ static NetworkHttpsResult_t ReadBody(esp_http_client_handle_t client, char *body
         int length = remaining > READ_BYTES ? READ_BYTES : remaining ? (int)remaining : 1;
         char *destination = pcm ? body : remaining ? body + *received : &extra;
         int read = esp_http_client_read(client, destination, length);
-        result = CheckWindow(deadline, NULL, payload);
+        result = CheckWindow(deadline, payload);
         if (result != NETWORK_HTTPS_OK)
             return result;
         if (read == -ESP_ERR_HTTP_EAGAIN)
@@ -276,12 +271,14 @@ static NetworkHttpsResult_t WritePart(esp_http_client_handle_t client, const voi
 {
     const char *data = bytes;
     while (size) {
-        NetworkHttpsResult_t result = PrepareIo(client, deadline, payload, payload->stream != NULL);
+        // В потоке кольцо PCM покрывает короткую задержку TCP без потери фразы.
+        NetworkHttpsResult_t result = PrepareIo(client, deadline, payload,
+            payload->stream ? STREAM_IDLE_MS : IO_TIMEOUT_MS);
         if (result != NETWORK_HTTPS_OK)
             return result;
         int length = !payload->stream && size > WRITE_BYTES ? WRITE_BYTES : (int)size;
         int sent = esp_http_client_write(client, data, length);
-        result = CheckWindow(deadline, NULL, payload);
+        result = CheckWindow(deadline, payload);
         if (result != NETWORK_HTTPS_OK)
             return result;
         // Ноль в SSL transport соответствует истекшему ожиданию готовности сокета.
@@ -327,7 +324,7 @@ static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, char *f
 #endif
     for (;;) {
         int64_t window = idle < deadline ? idle : deadline;
-        NetworkHttpsResult_t result = CheckWindow(window, NULL, payload);
+        NetworkHttpsResult_t result = CheckWindow(window, payload);
         if (result != NETWORK_HTTPS_OK) {
 #ifdef PETBOX_AUDIO_DIAG
             if (payload->voice && result == NETWORK_HTTPS_TIMEOUT)
@@ -366,7 +363,7 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
     char *body, size_t capacity, size_t *received, int *http_status, int64_t *deadline_at)
 {
     int64_t deadline = *deadline_at;
-    NetworkHttpsResult_t result = PrepareIo(client, deadline, payload, false);
+    NetworkHttpsResult_t result = CheckWindow(deadline, payload);
     if (result != NETWORK_HTTPS_OK)
         return result;
     if (payload) {
@@ -420,17 +417,18 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             snprintf(size, sizeof(size), "%u", (unsigned)payload->suffix_size);
             header = esp_http_client_set_header(client, "X-PetBox-Music-Context", size);
         }
-        result = PrepareIo(client, deadline, payload, false);
-        if (result != NETWORK_HTTPS_OK)
-            return result;
         if (header != ESP_OK)
             return NETWORK_HTTPS_TRANSPORT_ERROR;
     }
     int request_size = 0;
     if (payload)
         request_size = payload->stream ? -1 : (int)(payload->prefix_size + payload->data_size + payload->suffix_size);
+    // Установление TCP и TLS имеет отдельный предел от обмена с уже открытым сервером.
+    result = PrepareIo(client, deadline, payload, CONNECT_TIMEOUT_MS);
+    if (result != NETWORK_HTTPS_OK)
+        return result;
     esp_err_t opened = esp_http_client_open(client, request_size);
-    result = PrepareIo(client, deadline, payload, false);
+    result = CheckWindow(deadline, payload);
     if (result != NETWORK_HTTPS_OK)
         return result;
     if (opened != ESP_OK) {
@@ -474,7 +472,7 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
     }
     int64_t length;
     do {
-        result = PrepareIo(client, header_deadline, payload, false);
+        result = PrepareIo(client, header_deadline, payload, IO_TIMEOUT_MS);
         if (result != NETWORK_HTTPS_OK)
             return result;
         length = esp_http_client_fetch_headers(client);
@@ -485,7 +483,7 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
 #endif
     if (length >= 0)
         *http_status = esp_http_client_get_status_code(client);
-    result = CheckWindow(deadline, NULL, payload);
+    result = CheckWindow(deadline, payload);
     if (result != NETWORK_HTTPS_OK)
         return result;
     if (length == -ESP_ERR_HTTP_EAGAIN)
@@ -583,7 +581,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     if (Canceled(payload))
         result = NETWORK_HTTPS_CANCELED;
     else if (result == NETWORK_HTTPS_OK)
-        result = CheckWindow(deadline, NULL, payload);
+        result = CheckWindow(deadline, payload);
     if (result != NETWORK_HTTPS_OK) {
         *received = 0;
         if (reader.voice) {
