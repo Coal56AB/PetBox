@@ -8,6 +8,7 @@
 #include "widgets.h"
 #include "media_layout.h"
 #include "message_assets.inc"
+#include "message_reaction_art.inc"
 
 enum {
     CURSOR_COUNT = 12, // Число предыдущих позиций чтения в памяти
@@ -32,6 +33,11 @@ static Row_t rows[MESSAGE_HISTORY_PAGE_COUNT]; // Строки от новой �
 static lv_obj_t *back_button, *next_button, *retry_button, *new_button, *confirmation;
 static lv_obj_t *pair_accept, *pair_cancel, *pair_confirmation, *manage_button;
 static lv_obj_t *compose_popup;
+static lv_obj_t *reaction_page, *reaction_icon; // Просмотр выбранной реакции
+static lv_obj_t *reaction_caption, *reaction_mark; // Фраза и маленький эмодзи в одной строке
+static bool reaction_open; // Реакция занимает экран истории
+static lv_img_dsc_t themed_art, themed_mark; // Снимки изображений в текущей палитре
+static uint8_t *reaction_pixels; // Буфер двух изображений в пуле LVGL
 static lv_obj_t *voice_page, *voice_progress, *voice_reply;
 static Label_t voice_title, voice_date, voice_elapsed, voice_duration;
 static lv_obj_t *voice_play_icon, *history_title, *history_menu;
@@ -69,6 +75,17 @@ static void (*open_action)(const MessageArchiveEntry_t *);
 static bool (*remove_action)(const char *id);
 static bool (*consent_action)(bool);
 static bool (*event_action)(MessageEvent_t);
+static const lv_img_dsc_t *const reaction_icons[] = {&heart_icon, &hug_icon, &flower_icon}; // Пиктограмма по типу реакции
+static const uint32_t reaction_colors[] = {MEDIA_HEART, MEDIA_HUG, MEDIA_FLOWER}; // Цвет по типу реакции
+static const lv_img_dsc_t *const reaction_artwork[] = {
+    &reaction_art_1fa77, &reaction_art_1fac2, &reaction_art_1f337
+}; // Иллюстрация по типу реакции
+static const lv_img_dsc_t *const reaction_marks[] = {
+    &reaction_mark_1f497, &reaction_mark_1f90d, &reaction_mark_2728
+}; // Маленький эмодзи по типу реакции
+static const char *const reaction_phrases[] = {
+    "Думаю о тебе", "Обнимаю крепко", "Это тебе"
+}; // Фраза по типу реакции
 
 static void Visible(lv_obj_t *object, bool visible)
 {
@@ -107,7 +124,7 @@ static bool CanDelete(void)
 
 static void Controls(void)
 {
-    bool modal = confirming || pair_confirming || composing || voice_open;
+    bool modal = confirming || pair_confirming || composing || voice_open || reaction_open;
     bool show_manage = managing;
     Visible(history_title, !modal && !managing);
     Visible(heading.object, !modal && managing);
@@ -199,7 +216,7 @@ static void Click(lv_event_t *event)
         return;
     }
 
-    if (confirming || pair_confirming || composing || voice_open)
+    if (confirming || pair_confirming || composing || voice_open || reaction_open)
         return;
     if (action == MANAGE && (managing || CanRevoke() || CanDelete())) {
         managing = !managing;
@@ -280,11 +297,53 @@ static void OpenVoice(const MessageArchiveEntry_t *entry)
     Controls();
 }
 
+/* Индексы и прозрачность сохраняются, яркость палитры задает светотень. */
+static void SetReactionImage(lv_obj_t *object, lv_img_dsc_t *image, const lv_img_dsc_t *source, uint8_t *pixels)
+{
+    lv_img_cache_invalidate_src(image);
+    memcpy(pixels, source->data, source->data_size);
+    *image = *source;
+    image->data = pixels;
+    lv_color_t accent = MediaTone(MEDIA_ACCENT);
+    lv_color_t low = lv_color_mix(accent, MediaTone(MEDIA_BACKGROUND), 102);
+    lv_color_t high = lv_color_mix(MediaTone(MEDIA_TEXT), accent, 140);
+    lv_color32_t *palette = (lv_color32_t *)pixels;
+    for (unsigned index = 0; index < 16; ++index) {
+        lv_color_t tone = lv_color_mix(high, low, palette[index].ch.red);
+        lv_color32_t rgb = { .full = lv_color_to32(tone) };
+        rgb.ch.alpha = palette[index].ch.alpha;
+        palette[index] = rgb;
+    }
+    lv_img_set_src(object, image);
+}
+
+/* Выбранная реакция получает цвета действующей палитры при открытии. */
+static void OpenReaction(MessageEvent_t reaction)
+{
+    if (!reaction_pixels)
+        reaction_pixels = lv_mem_alloc(REACTION_ART_BYTES + REACTION_MARK_BYTES);
+    if (reaction_pixels) {
+        SetReactionImage(reaction_icon, &themed_art, reaction_artwork[reaction], reaction_pixels);
+        SetReactionImage(reaction_mark, &themed_mark, reaction_marks[reaction], reaction_pixels + REACTION_ART_BYTES);
+        lv_obj_set_style_img_recolor_opa(reaction_icon, LV_OPA_TRANSP, 0);
+    } else {
+        lv_img_set_src(reaction_icon, reaction_icons[reaction]);
+        MediaStyle(reaction_icon, MEDIA_ACCENT, LV_STYLE_IMG_RECOLOR, LV_PART_MAIN);
+        lv_obj_set_style_img_recolor_opa(reaction_icon, LV_OPA_COVER, 0);
+    }
+    lv_obj_align(reaction_icon, LV_ALIGN_CENTER, 0, -30);
+    lv_label_set_text_static(reaction_caption, reaction_phrases[reaction]);
+    Visible(reaction_mark, reaction_pixels != NULL);
+    reaction_open = true;
+    Visible(reaction_page, true);
+    Controls();
+}
+
 /* В режиме правки первое касание сохраняет ID записи для подтверждения. */
 static void SelectRow(lv_event_t *event)
 {
     size_t index = (size_t)(uintptr_t)lv_event_get_user_data(event);
-    if (!active || pending || confirming || pair_confirming || composing || voice_open || index >= row_count)
+    if (!active || pending || confirming || pair_confirming || composing || voice_open || reaction_open || index >= row_count)
         return;
     if (managing && CanDelete()) {
         strcpy(delete_id, rows[index].entry.message.id);
@@ -294,7 +353,11 @@ static void SelectRow(lv_event_t *event)
     } else if (rows[index].entry.message.audio_id[0]) {
         OpenVoice(&rows[index].entry);
     } else if (open_action) {
-        open_action(&rows[index].entry);
+        const MessageArchiveEntry_t *entry = &rows[index].entry;
+        MessageEvent_t reaction = Messages_Event(&entry->message);
+        open_action(entry);
+        if (reaction != MESSAGE_EVENT_NONE)
+            OpenReaction(reaction);
     }
 }
 
@@ -312,15 +375,14 @@ static lv_obj_t *Button(lv_obj_t *parent, int x, int y, int width, const char *t
 
 static void BuildComposeChoice(lv_obj_t *root, int x, int y, const lv_img_dsc_t *caption, Action_t action)
 {
-    static const lv_img_dsc_t *const icons[] = {&mic_icon, &heart_icon, &hug_icon, &flower_icon};
-    static const uint32_t colors[] = {MEDIA_ACCENT, MEDIA_HEART, MEDIA_HUG, MEDIA_FLOWER};
-    unsigned index = action - COMPOSE_VOICE;
+    bool voice = action == COMPOSE_VOICE;
+    unsigned index = voice ? 0 : action - COMPOSE_HEART;
     lv_obj_t *target = MediaShape(root, x - 54, y, 108, 108, 0, MEDIA_BACKGROUND);
     lv_obj_set_style_bg_opa(target, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(target, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(target, Click, LV_EVENT_CLICKED, (void *)(uintptr_t)action);
     lv_obj_t *circle = MediaShape(target, 16, 0, 76, 76, 38, MEDIA_SELECTED);
-    MediaMask(circle, 38, 38, icons[index], colors[index]);
+    MediaMask(circle, 38, 38, voice ? &mic_icon : reaction_icons[index], voice ? MEDIA_ACCENT : reaction_colors[index]);
     MediaMask(target, 54, 91, caption, MEDIA_TEXT);
 }
 
@@ -473,6 +535,16 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
         Ui_ThemeStyle(Button(confirmation, 180, 85, 104, "Удалить", DELETE_ACCEPT), UI_TONE_STATUS, LV_PART_MAIN);
     }
     BuildVoicePage(root);
+    reaction_page = MediaShape(root, 0, 0, 360, 360, 0, MEDIA_BACKGROUND);
+    reaction_icon = lv_img_create(reaction_page);
+    lv_obj_t *phrase = MediaShape(reaction_page, 36, 224, 288, 42, 0, MEDIA_BACKGROUND);
+    lv_obj_set_style_bg_opa(phrase, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_column(phrase, 8, 0);
+    lv_obj_set_flex_flow(phrase, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(phrase, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    reaction_caption = lv_label_create(phrase);
+    MediaLabel(reaction_caption, &petbox_ui_title_font, MEDIA_TEXT);
+    reaction_mark = lv_img_create(phrase);
     MessageHistory_Leave();
     pair_state = -1;
     MessageHistory_Pair(MESSAGE_PAIR_UNCONFIGURED);
@@ -507,6 +579,8 @@ void MessageHistory_Storage(bool checked, bool available)
 void MessageHistory_Leave(void)
 {
     CloseVoice();
+    reaction_open = false;
+    Visible(reaction_page, false);
     active = pending = refresh_deferred = false;
     managing = false;
     pair_confirming = false;
@@ -517,6 +591,12 @@ void MessageHistory_Leave(void)
 
 bool MessageHistory_Back(void)
 {
+    if (reaction_open) {
+        reaction_open = false;
+        Visible(reaction_page, false);
+        Controls();
+        return true;
+    }
     if (voice_open) {
         CloseVoice();
         Controls();

@@ -3345,23 +3345,30 @@ static void PollMessageArchive(void)
 #ifdef PETBOX_AUDIO_DIAG
         int64_t started = Now(); // Начало чтения страницы архива, мкс
 #endif
-        AudioMessageHistory_t page = { .before = history.before, .serial = history.serial };
-        MessageArchiveEntry_t entries[AUDIO_MESSAGE_HISTORY_PAGE + 1]; // Последняя позиция отмечает еще одну страницу
+        AudioMessageHistory_t *page = message_history_cache;
+        page->before = history.before;
+        page->serial = history.serial;
+        page->ready = false;
+        page->has_older = false;
+        page->count = 0;
+        /* Последняя запись в буфере PSRAM отмечает наличие следующей страницы. */
+        size_t capacity = AUDIO_MESSAGE_HISTORY_PAGE + 1;
+        MessageArchiveEntry_t *entries = state.card ?
+            heap_caps_malloc(capacity * sizeof(*entries), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
         size_t count = 0;
-        MessageArchiveResult_t result = state.card ?
-            MessageArchive_ReadPage(message_directory, history.before, entries, AUDIO_MESSAGE_HISTORY_PAGE + 1, &count) :
+        MessageArchiveResult_t result = entries ?
+            MessageArchive_ReadPage(message_directory, history.before, entries, capacity, &count) :
             MESSAGE_ARCHIVE_IO;
-        page.ready = result == MESSAGE_ARCHIVE_OK || result == MESSAGE_ARCHIVE_NOT_FOUND;
-        if (page.ready) {
-            page.has_older = count > AUDIO_MESSAGE_HISTORY_PAGE;
-            page.count = count < AUDIO_MESSAGE_HISTORY_PAGE ? count : AUDIO_MESSAGE_HISTORY_PAGE;
-            memcpy(page.entries, entries, page.count * sizeof(*entries));
+        page->ready = result == MESSAGE_ARCHIVE_OK || result == MESSAGE_ARCHIVE_NOT_FOUND;
+        if (page->ready) {
+            page->has_older = count > AUDIO_MESSAGE_HISTORY_PAGE;
+            page->count = count < AUDIO_MESSAGE_HISTORY_PAGE ? count : AUDIO_MESSAGE_HISTORY_PAGE;
+            memcpy(page->entries, entries, page->count * sizeof(*entries));
         }
-        if (message_history_cache)
-            *message_history_cache = page;
-        xQueueOverwrite(message_history_results, &page);
+        heap_caps_free(entries);
+        xQueueOverwrite(message_history_results, page);
 #ifdef PETBOX_AUDIO_DIAG
-        ESP_LOGI("messages", "History page rows=%u result=%u read_ms=%u", (unsigned)page.count,
+        ESP_LOGI("messages", "History page rows=%u result=%u read_ms=%u", (unsigned)page->count,
             (unsigned)result, (unsigned)((Now() - started) / 1000));
 #endif
     }
@@ -4158,7 +4165,7 @@ bool Audio_MarkMessageDelivered(const char *id)
 
 bool Audio_RequestMessageHistory(uint64_t before)
 {
-    if (!message_history_jobs)
+    if (!message_history_jobs || !message_history_cache)
         return false;
     MessageHistoryRequest_t request = { .before = before, .serial = atomic_fetch_add(&message_history_serial, 1) + 1 };
     return xQueueOverwrite(message_history_jobs, &request) == pdTRUE;

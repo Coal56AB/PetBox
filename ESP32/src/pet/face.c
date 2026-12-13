@@ -21,9 +21,10 @@ static Shape_t glints[2], tongue, mouth_cover;
 static Face_t pose;
 static unsigned wink_side;
 static PetMood_t drawn_mood; // Выражение в текущем кадре лица
+static bool drawn_notice; // Поза ожидания под конвертом
 static bool speech_active, speech_wish; // Временная поза речи
 static unsigned speech_output; // Уровень отданного в I2S PCM, 0..100
-typedef enum { MESSAGE_OPEN, MESSAGE_REPEAT, MESSAGE_STOP, MESSAGE_REPLY, MESSAGE_CONTROL_COUNT } MessageControl_t;
+typedef enum { MESSAGE_OPEN, MESSAGE_STOP, MESSAGE_CONTROL_COUNT } MessageControl_t;
 static lv_obj_t *message_controls[MESSAGE_CONTROL_COUNT]; // Кнопки по назначению действия
 static void (*message_actions[MESSAGE_CONTROL_COUNT])(void); // Обработчики по назначению действия
 static lv_obj_t *message_unread; // Метка непрослушанного над конвертом
@@ -222,7 +223,7 @@ static void Gift_Mouth(lv_event_t *event)
     static const lv_point_t calm[] = {{10,25},{17,42},{26,53},{35,58},{43,56},{50,46},
         {57,56},{65,58},{74,53},{83,42},{90,25}};
     lv_color_t pink = face_colors[COLOR_EXPRESSION];
-    if (speech_output || Gift_OpenMouth(drawn_mood))
+    if (drawn_notice || speech_output || Gift_OpenMouth(drawn_mood))
         Gift_Oval(event, pink, 0, false);
     else if (drawn_mood == PET_GIGGLE)
         Gift_Path(event, smile, sizeof(smile) / sizeof(*smile), false, pink, 3, true);
@@ -397,15 +398,13 @@ static void MessageAction(lv_event_t *event)
         message_actions[action]();
 }
 
-void Face_MessageControls(void (*open)(void), void (*repeat)(void), void (*stop)(void), void (*reply)(void))
+void Face_MessageControls(void (*open)(void), void (*stop)(void))
 {
     message_actions[MESSAGE_OPEN] = open;
-    message_actions[MESSAGE_REPEAT] = repeat;
     message_actions[MESSAGE_STOP] = stop;
-    message_actions[MESSAGE_REPLY] = reply;
     lv_obj_t *open_button = lv_obj_get_parent(Ui_Button(face_root, 180, 55, 48, ""));
     lv_obj_set_size(open_button, 48, 48);
-    lv_obj_set_y(open_button, 31);
+    lv_obj_set_y(open_button, 45);
     lv_obj_set_style_radius(open_button, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     message_controls[MESSAGE_OPEN] = open_button;
     lv_obj_add_event_cb(open_button, DrawMessageIcon, LV_EVENT_DRAW_MAIN_END, NULL);
@@ -418,13 +417,11 @@ void Face_MessageControls(void (*open)(void), void (*repeat)(void), void (*stop)
     lv_obj_set_style_radius(message_unread, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(message_unread, LV_OPA_COVER, LV_PART_MAIN);
     Ui_ThemeStyle(message_unread, UI_TONE_ACCENT, LV_PART_MAIN);
-    message_controls[MESSAGE_REPEAT] = lv_obj_get_parent(Ui_Button(face_root, 180, 315, 132, "Повторить"));
     message_controls[MESSAGE_STOP] = lv_obj_get_parent(Ui_Button(face_root, 180, 315, 112, "Стоп"));
-    message_controls[MESSAGE_REPLY] = lv_obj_get_parent(Ui_Button(face_root, 238, 309, 106, "Ответить"));
     message_error.object = Ui_Label(face_root, 279, 196, "Звук недоступен");
     for (unsigned index = 0; index < MESSAGE_CONTROL_COUNT; ++index)
         lv_obj_add_event_cb(message_controls[index], MessageAction, LV_EVENT_CLICKED, (void *)(uintptr_t)index);
-    Face_Messages(false, 0, false, false, false, false, false);
+    Face_Messages(false, 0, false, false);
 }
 
 static void SetVisible(lv_obj_t *object, bool visible)
@@ -435,23 +432,14 @@ static void SetVisible(lv_obj_t *object, bool visible)
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
 
-void Face_Messages(bool visible, unsigned unread, bool wish, bool playing, bool repeat, bool reply, bool error)
+void Face_Messages(bool visible, unsigned unread, bool playing, bool error)
 {
     if (!message_controls[MESSAGE_OPEN])
         return;
-    (void)wish;
     SetVisible(message_controls[MESSAGE_OPEN], visible && unread);
     SetVisible(message_unread, visible && unread);
-    SetVisible(message_controls[MESSAGE_REPEAT], visible && repeat && !playing);
     SetVisible(message_controls[MESSAGE_STOP], visible && playing);
-    SetVisible(message_controls[MESSAGE_REPLY], visible && repeat && reply && !playing);
-    if (visible && repeat && !playing) {
-        lv_obj_set_x(message_controls[MESSAGE_REPEAT], reply ? 65 : 114);
-        lv_obj_set_y(message_controls[MESSAGE_REPEAT], reply ? 288 : 294);
-        lv_obj_set_width(message_controls[MESSAGE_REPEAT], reply ? 116 : 132);
-    }
     SetVisible(message_error.object, visible && error && !playing);
-
 }
 
 bool Face_MessageControlAt(int x, int y)
@@ -564,9 +552,31 @@ void Face_Draw(void)
     if (speech_active && face_pet.touch_expression == PET_TOUCH_NONE)
         face_pet.mood = PET_IDLE;
     Pet_Animate(&face_pet, &pose, now_ms);
-    PetMood_t mood = speech_wish ? PET_LOVE : face_pet.mood;
+    bool notice = message_controls[MESSAGE_OPEN] &&
+        !lv_obj_has_flag(message_controls[MESSAGE_OPEN], LV_OBJ_FLAG_HIDDEN) &&
+        !speech_active && !face_pet.tracking &&
+        face_pet.touch_expression == PET_TOUCH_NONE && face_pet.mood != PET_SLEEP;
+    PetMood_t mood = notice || speech_wish ? PET_LOVE : face_pet.mood;
+    if (drawn_notice != notice)
+        lv_obj_invalidate(mouth.object);
+    drawn_notice = notice;
     drawn_mood = mood;
     StyleFace(mood);
+    /* Сердца подняты и сдвинуты к конверту, остальные детали сохраняют устойчивую позу. */
+    if (notice) {
+        for (unsigned side = 0; side < 2; ++side) {
+            int sign = side ? 1 : -1;
+            Place(&eyes[side], 180 + sign * 57, 151, 47, 42);
+            Place(&brows[side], 180 + sign * 64, 113, 28, 6);
+            Place(&cheeks[side], 180 + sign * 85, 198, 26, 6);
+            SetVisible(pupils[side].object, false);
+        }
+        Place(&mouth, 180, 211, 34, 28);
+#ifndef PETBOX_FACE_GIFT
+        Place(&mouth_cover, 180, 202, 35, 0);
+#endif
+        return;
+    }
     int head_x = (int)lroundf(pose.x * 0.6f + pose.sway);
     int head_y = (int)lroundf(pose.y * 0.6f + pose.lift + pose.dance_lift);
 #ifdef PETBOX_FACE_GIFT

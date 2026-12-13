@@ -9,8 +9,17 @@ const char *Messages_EventText(MessageEvent_t event)
     case MESSAGE_EVENT_HEART: return "Сердечко";
     case MESSAGE_EVENT_HUG: return "Обнимаю";
     case MESSAGE_EVENT_FLOWER: return "Цветок для тебя";
+    default: return NULL;
     }
-    return NULL;
+}
+
+MessageEvent_t Messages_Event(const Message_t *entry)
+{
+    if (entry->type == SPEECH_MESSAGE_WISH && !entry->audio_id[0])
+        for (MessageEvent_t event = MESSAGE_EVENT_HEART; event <= MESSAGE_EVENT_FLOWER; ++event)
+            if (!strcmp(entry->text, Messages_EventText(event)))
+                return event;
+    return MESSAGE_EVENT_NONE;
 }
 
 /* Ограниченный алфавит не допускает разделителей пути в идентификаторах. */
