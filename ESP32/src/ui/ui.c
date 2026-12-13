@@ -4007,7 +4007,8 @@ void Ui_Update(void)
         SpeechStatus_t status = App_SpeechStatus(app);
         bool music_pending = status == SPEECH_STATUS_APPLIED && HostedMusic_Status() == HOSTED_MUSIC_PENDING;
         bool busy = app->speech_auto_send || status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE ||
-            app->speech_pending || app->audio.speech_reply || app->audio.speech_playing || music_pending;
+            app->speech_pending || app->audio.speech_reply || app->audio.speech_playing ||
+            app->audio.speech_action_pending || music_pending;
         // Пока сеть восстанавливается, токен диалога остается у шлюза.
         bool followup = app->audio.mode == AUDIO_QUIET && (status == SPEECH_STATUS_ANSWER ||
             status == SPEECH_STATUS_APPLIED || status == SPEECH_STATUS_OFFLINE ||

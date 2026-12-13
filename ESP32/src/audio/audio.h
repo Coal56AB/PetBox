@@ -22,6 +22,7 @@ typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUD
     AUDIO_ARCHIVE_PREVIOUS, AUDIO_ARCHIVE_NEXT, AUDIO_ARCHIVE_PLAY, AUDIO_ARCHIVE_DELETE,
     AUDIO_TRACK_PAGE, AUDIO_TRACK_SELECT, AUDIO_MUSIC_ORDER_NEXT, AUDIO_MUSIC_SEEK,
     AUDIO_SPEECH_START, AUDIO_SPEECH_WAKE, AUDIO_SPEECH_CANCEL, AUDIO_SPEECH_REPLAY, AUDIO_SPEECH_SEND, AUDIO_SPEECH_REPLY,
+    AUDIO_ACTION_VOICE,
     AUDIO_PERSONAL_TOGGLE, AUDIO_PERSONAL_STOP, AUDIO_MESSAGE_PLAY, AUDIO_MESSAGE_STOP, AUDIO_MESSAGE_DRAFT,
     AUDIO_MESSAGE_EVENT, AUDIO_DIALOGUE_PURR, AUDIO_TRACK_PLAY, AUDIO_HOSTED_TRACK_PLAY, AUDIO_MUSIC_ORDER_SET, AUDIO_MUSIC_SOURCE,
     AUDIO_MUSIC_SHUFFLE_TOGGLE, AUDIO_MUSIC_REPEAT_NEXT, AUDIO_MUSIC_START_SOURCE, AUDIO_MUSIC_FIND,
@@ -82,6 +83,7 @@ typedef struct {
     unsigned speech_ms;       // Длительность выделенной фразы, мс
     bool speech_playing;       // Идет прослушивание фразы
     bool speech_reply;         // Звучит готовый ответ питомца
+    bool speech_action_pending; // Звучит подтверждение или плеер ждёт начало трека
     uint32_t music_command_request; // Текущий номер фоновой команды плеера
     unsigned speech_output_level; // Пик отправленного речевого PCM с громкостью, 0-100
     bool speech_gateway;       // На карте задан адрес голосового шлюза
@@ -131,6 +133,14 @@ typedef enum { AUDIO_WAKE_QUIET, AUDIO_WAKE_DUCK_MUSIC } AudioWakeMusic_t;
 bool Audio_Init(Board_t *board, int volume, int sensitivity, MusicOrigin_t origin);
 /* Передает команду без ожидания файловой системы */
 void Audio_PreviewVolume(unsigned percent);
+typedef enum {
+    ACTION_VOICE_NONE,
+#define ACTION_CLIP(name, offset, frames) ACTION_VOICE_##name,
+#include "action_voice_data.inc"
+#undef ACTION_CLIP
+    ACTION_VOICE_COUNT,
+} AudioActionVoice_t;
+
 bool Audio_Command(AudioCommand_t command, int value);
 /* Передает номер фразы и выбор типа одним сообщением очереди. */
 bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind);

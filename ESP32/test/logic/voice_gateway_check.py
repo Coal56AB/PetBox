@@ -755,6 +755,23 @@ class VoiceGatewayTest(unittest.TestCase):
         model.assert_not_called()
         self.assertEqual(self.handler.reply.call_args.args[0], b"MUSIC START YANDEX")
 
+    def test_exact_player_commands_bypass_music_planner(self):
+        lookup = self.setup_music_planner()
+        for phrase, command in (
+                ("включи музыку", "включи музыку"),
+                ("продолжи воспроизведение", "включи музыку"),
+                ("поставь музыку на паузу", "пауза музыки"),
+                ("следующий трек", "следующий трек"),
+                ("предыдущий трек", "предыдущий трек"),
+                ("громче", "громче")):
+            with self.subTest(phrase=phrase), patch.object(gateway, "recognize", return_value=phrase), \
+                    patch.object(gateway, "generate_answer") as model:
+                gateway.SpeechHandler.speech(self.handler)
+                self.assertEqual(self.handler.reply.call_args.args[0], command.encode())
+                model.assert_not_called()
+        lookup.read_library.assert_not_called()
+        lookup.resolve.assert_not_called()
+
     def test_explicit_yandex_start_reports_missing_source(self):
         self.setup_music_planner()
         context = "23;0;0;0;0;1;1\nУтренний мотив\0".encode()
@@ -803,7 +820,7 @@ class VoiceGatewayTest(unittest.TestCase):
             reply = self.planner_speech("дай музыке отдохнуть", "new")
             self.assertEqual(reply.args[0], b"PLAN MUSIC PAUSE")
             self.assertEqual(reserve.chat.call_args.args[0], primary.call_args.args[1])
-            reply = self.planner_speech("следующий трек", reply.kwargs["conversation"])
+            reply = self.planner_speech("следующая", reply.kwargs["conversation"])
             self.assertEqual(reply.args[0].decode(), "следующий трек")
         self.assertEqual(primary.call_count, 2)
         self.assertEqual(reserve.chat.call_count, 2)

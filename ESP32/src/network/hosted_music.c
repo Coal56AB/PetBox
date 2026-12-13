@@ -651,6 +651,9 @@ static void PollMusic(void *argument)
     bool restoring = true; // Первый снимок сервиса содержит выбранный трек без пуска
     HostedMusicLoginPoll_t login = {0}; // Сроки и поколение отдельного сеанса входа
     for (;;) {
+        HostedMusicCommand_t command;
+        // Смена источника предшествует постановке команды. Снимок после приёма видит новый источник.
+        bool queued = commands && xQueueReceive(commands, &command, 0) == pdTRUE;
         MusicOrigin_t origin = atomic_load(&selected_origin);
         if (origin != last_origin) {
             active_until = 0;
@@ -661,8 +664,7 @@ static void PollMusic(void *argument)
             QueueCover(origin, covers[origin]);
         }
         uint64_t *after = &revisions[origin];
-        HostedMusicCommand_t command;
-        if (commands && xQueueReceive(commands, &command, 0) == pdTRUE && command.origin == origin) {
+        if (queued && command.origin == origin) {
             if (command.kind == HOSTED_TRACKS)
                 FetchTracks(settings, &auth, command.number, origin, command.playlist, command.request_id, false);
             else {

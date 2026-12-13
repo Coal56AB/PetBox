@@ -768,8 +768,13 @@ static SpeechStatus_t SaveVoiceSchedule(App_t *app, bool reminder, unsigned slot
     uint32_t serial;
     if (!SaveSchedule(app, reminder, slot, config, date, &serial))
         return SPEECH_STATUS_ERROR;
-    if (serial)
+    if (serial) {
         app->voice_schedule_write = serial;
+        if (reminder)
+            app->voice_schedule_phrase = config.enabled ? ACTION_VOICE_REMINDER_ON : ACTION_VOICE_REMINDER_OFF;
+        else
+            app->voice_schedule_phrase = config.enabled ? ACTION_VOICE_ALARM_ON : ACTION_VOICE_ALARM_OFF;
+    }
     return serial || !app->sensors.storage_error ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_ERROR;
 }
 
@@ -977,6 +982,56 @@ static SpeechStatus_t ApplyVoiceMusic(App_t *app, VoiceMusicAction_t action)
     return Audio_PlayTrack(action.generation, action.index) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
 }
 
+/* Короткая реплика относится к принятому действию. Запуск музыки подтверждает сам плеер. */
+static void SpeakVoiceAction(VoiceCommand_t command, VoiceMusicAction_t music, SpeechStatus_t status)
+{
+    AudioActionVoice_t phrase;
+    if (status == SPEECH_STATUS_BUSY || status == SPEECH_STATUS_ERROR)
+        phrase = ACTION_VOICE_UNAVAILABLE;
+    else if (status != SPEECH_STATUS_APPLIED)
+        return;
+    else if ((music.kind != VOICE_MUSIC_NONE && music.kind != VOICE_MUSIC_ORDER) ||
+        command == VOICE_COMMAND_MUSIC_PLAY)
+        return;
+    else if (music.kind == VOICE_MUSIC_ORDER)
+        phrase = ACTION_VOICE_ORDER;
+    else {
+        switch (command) {
+        case VOICE_COMMAND_OPEN: phrase = ACTION_VOICE_OPEN; break;
+        case VOICE_COMMAND_VOLUME_UP: phrase = ACTION_VOICE_LOUDER; break;
+        case VOICE_COMMAND_VOLUME_DOWN: phrase = ACTION_VOICE_QUIETER; break;
+        case VOICE_COMMAND_VOLUME_SET: phrase = ACTION_VOICE_VOLUME; break;
+        case VOICE_COMMAND_BRIGHTNESS_SET: phrase = ACTION_VOICE_BRIGHTNESS; break;
+        case VOICE_COMMAND_DND_ON: phrase = ACTION_VOICE_QUIET_ON; break;
+        case VOICE_COMMAND_DND_OFF: phrase = ACTION_VOICE_QUIET_OFF; break;
+        case VOICE_COMMAND_MUSIC_NEXT: phrase = ACTION_VOICE_NEXT; break;
+        case VOICE_COMMAND_MUSIC_PREVIOUS: phrase = ACTION_VOICE_PREVIOUS; break;
+        case VOICE_COMMAND_MUSIC_SEEK: phrase = ACTION_VOICE_SEEK; break;
+        case VOICE_COMMAND_MUSIC_PAUSE: case VOICE_COMMAND_TIMER_PAUSE:
+        case VOICE_COMMAND_STOPWATCH_PAUSE: phrase = ACTION_VOICE_PAUSE; break;
+        case VOICE_COMMAND_MUSIC_STOP: case VOICE_COMMAND_REC_STOP:
+        case VOICE_COMMAND_MESSAGE_STOP: case VOICE_COMMAND_ALARM_STOP: phrase = ACTION_VOICE_STOP; break;
+        case VOICE_COMMAND_TIMER_START: case VOICE_COMMAND_STOPWATCH_START: phrase = ACTION_VOICE_START; break;
+        case VOICE_COMMAND_TIMER_RESET: case VOICE_COMMAND_STOPWATCH_RESET: phrase = ACTION_VOICE_RESET; break;
+        case VOICE_COMMAND_TIMER_MINUTES: phrase = ACTION_VOICE_DURATION; break;
+        case VOICE_COMMAND_ALARM_TODAY: case VOICE_COMMAND_ALARM_TOMORROW:
+        case VOICE_COMMAND_ALARM_NEXT: phrase = ACTION_VOICE_ALARM_ON; break;
+        case VOICE_COMMAND_ALARM_OFF: phrase = ACTION_VOICE_ALARM_OFF; break;
+        case VOICE_COMMAND_ALARM_SNOOZE: phrase = ACTION_VOICE_SNOOZE; break;
+        case VOICE_COMMAND_REMINDER_TODAY: case VOICE_COMMAND_REMINDER_TOMORROW:
+        case VOICE_COMMAND_REMINDER_NEXT: phrase = ACTION_VOICE_REMINDER_ON; break;
+        case VOICE_COMMAND_REMINDER_OFF: phrase = ACTION_VOICE_REMINDER_OFF; break;
+        case VOICE_COMMAND_REC_START: phrase = ACTION_VOICE_RECORD; break;
+        case VOICE_COMMAND_REC_PLAY: case VOICE_COMMAND_MESSAGE_PLAY:
+        case VOICE_COMMAND_MESSAGE_REPEAT: phrase = ACTION_VOICE_PLAY; break;
+        case VOICE_COMMAND_MESSAGE_NEW: phrase = ACTION_VOICE_MESSAGE_NEW; break;
+        case VOICE_COMMAND_MESSAGE_REPLY: phrase = ACTION_VOICE_MESSAGE_REPLY; break;
+        default: phrase = ACTION_VOICE_DONE; break;
+        }
+    }
+    Audio_Command(AUDIO_ACTION_VOICE, phrase);
+}
+
 /* Каталог сверяется перед первым действием. После отказа следующие действия не выполняются. */
 static SpeechStatus_t ApplyVoicePlan(App_t *app, const char *text, bool music_only)
 {
@@ -993,6 +1048,8 @@ static SpeechStatus_t ApplyVoicePlan(App_t *app, const char *text, bool music_on
         VoicePlanStep_t step = plan.steps[index];
         SpeechStatus_t result = step.music.kind != VOICE_MUSIC_NONE ? ApplyVoiceMusic(app, step.music) :
             ApplyVoiceCommand(app, step.command, step.value);
+        if (result != SPEECH_STATUS_APPLIED || (index + 1 == plan.count && !app->voice_schedule_write))
+            SpeakVoiceAction(step.command, step.music, result);
         if (result != SPEECH_STATUS_APPLIED)
             return result;
     }
@@ -1006,8 +1063,8 @@ static void UpdateSpeech(App_t *app)
         (int32_t)(app->sensors.settings_write - app->voice_schedule_write) >= 0) {
         app->voice_schedule_write = 0;
         app->speech_report = app->sensors.storage_error ? SPEECH_STATUS_ERROR : SPEECH_STATUS_APPLIED;
-        if (PetSounds(app))
-            Audio_Command(AUDIO_SPEECH_REPLY, app->speech_report);
+        Audio_Command(AUDIO_ACTION_VOICE, app->sensors.storage_error ?
+            ACTION_VOICE_UNAVAILABLE : app->voice_schedule_phrase);
     }
     SpeechGatewayResponse_t response;
     bool received = SpeechGateway_Response(&response);
@@ -1021,14 +1078,14 @@ static void UpdateSpeech(App_t *app)
         } else if (!strncmp(response.text, "PLAN ", sizeof("PLAN ") - 1))
             ApplyVoicePlan(app, response.text, true);
         else if (action.kind != VOICE_MUSIC_NONE)
-            ApplyVoiceMusic(app, action);
+            SpeakVoiceAction(VOICE_COMMAND_NONE, action, ApplyVoiceMusic(app, action));
         else {
             VoiceCommand_t command = VoiceCommand_Parse(response.text);
             switch (command) {
             case VOICE_COMMAND_MUSIC_PLAY: case VOICE_COMMAND_MUSIC_PAUSE: case VOICE_COMMAND_MUSIC_STOP:
             case VOICE_COMMAND_MUSIC_NEXT: case VOICE_COMMAND_MUSIC_PREVIOUS:
             case VOICE_COMMAND_VOLUME_UP: case VOICE_COMMAND_VOLUME_DOWN:
-                ApplyVoiceCommand(app, command, 0);
+                SpeakVoiceAction(command, action, ApplyVoiceCommand(app, command, 0));
                 break;
             default: break;
             }
@@ -1073,8 +1130,12 @@ static void UpdateSpeech(App_t *app)
                 app->speech_report = ApplyVoicePlan(app, response.text, false);
             else {
                 VoiceMusicAction_t action = VoiceCommand_Music(response.text);
+                VoiceCommand_t command = action.kind == VOICE_MUSIC_NONE ?
+                    VoiceCommand_Parse(response.text) : VOICE_COMMAND_NONE;
                 app->speech_report = action.kind != VOICE_MUSIC_NONE ? ApplyVoiceMusic(app, action) :
-                    ApplyVoiceCommand(app, VoiceCommand_Parse(response.text), 0);
+                    ApplyVoiceCommand(app, command, 0);
+                if (!app->voice_schedule_write)
+                    SpeakVoiceAction(command, action, app->speech_report);
             }
         }
         if (app->voice_schedule_write && app->speech_report == SPEECH_STATUS_APPLIED &&
@@ -1086,6 +1147,7 @@ static void UpdateSpeech(App_t *app)
         if (app->message_composing)
             app->speech_report = SPEECH_STATUS_IDLE;
         if (!app->message_composing && app->voice_view == VOICE_VIEW_NONE && app->speech_report != SPEECH_STATUS_ANSWER &&
+            app->speech_report != SPEECH_STATUS_APPLIED &&
             PetSounds(app)) {
             SpeechStatus_t reply = response.result == NETWORK_HTTPS_OK || response.speech_unrecognized ?
                 app->speech_report : SPEECH_STATUS_GATEWAY_ERROR;
@@ -1304,7 +1366,8 @@ void App_Update(App_t *app, bool face_visible)
     static const unsigned activity[TEMPERAMENT_COUNT] = {70, 100, 160}; // Темп по характеру, проценты
     Pet_SetActivity(&app->pet, activity[app->settings.temperament], now);
     bool occupied = app->speech_auto_send || app->speech_pending || app->audio.speech_playing ||
-        app->audio.speech_reply || app->audio.mode == AUDIO_SPEECH || app->audio.mode == AUDIO_RECORD ||
+        app->audio.speech_reply || app->audio.speech_action_pending ||
+        app->audio.mode == AUDIO_SPEECH || app->audio.mode == AUDIO_RECORD ||
         app->audio.mode == AUDIO_REPLAY || app->audio.mode == AUDIO_MUSIC || app->alarms.ringing;
     if (occupied && !sleep_requested)
         App_Activity(app, now);

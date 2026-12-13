@@ -36,14 +36,22 @@ static const Clip_t loops[] = {
 };
 
 extern const uint8_t pet_voice_pcm[] asm("_binary_pet_voice_pcm_start");
-extern const uint8_t music_start_pcm[] asm("_binary_music_start_pcm_start");
-extern const uint8_t music_start_end[] asm("_binary_music_start_pcm_end");
+extern const uint8_t action_voice_pcm[] asm("_binary_action_voice_pcm_start");
 
-/* Голосовое подтверждение воспроизводится один раз перед запуском. */
-void PetVoice_StartMusic(PetVoice_t *voice)
+static const ClipInfo_t action_clips[ACTION_VOICE_COUNT] = {
+#define ACTION_CLIP(name, offset, frames) [ACTION_VOICE_##name] = {offset, frames},
+#include "action_voice_data.inc"
+#undef ACTION_CLIP
+};
+
+/* Голосовое подтверждение использует готовый клип из Flash. */
+void PetVoice_StartAction(PetVoice_t *voice, AudioActionVoice_t action)
 {
-    unsigned frames = ((uintptr_t)music_start_end - (uintptr_t)music_start_pcm) / 2;
-    *voice = (PetVoice_t){ .pcm = music_start_pcm, .frames = frames, .gain = 100, .attack = ATTACK };
+    if (action <= ACTION_VOICE_NONE || action >= ACTION_VOICE_COUNT)
+        return;
+    ClipInfo_t clip = action_clips[action];
+    *voice = (PetVoice_t){ .pcm = action_voice_pcm + 2 * clip.offset,
+        .frames = clip.frames, .gain = 100, .attack = ATTACK };
 }
 
 /* Долгая реакция использует отдельный источник с подготовленным стыком */
