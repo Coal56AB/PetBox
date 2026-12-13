@@ -3092,11 +3092,12 @@ void Ui_Touch(bool down, int x, int y)
     }
     if (screen_loading || carousel_drag.settling || target != page || app->alarms.ringing)
         return;
-    if (sleep_clock_visible && down) {
+    if (down && app->pet.mood == PET_SLEEP && (page == FACE || page == MESSAGE_HISTORY)) {
         face_control_touch = true;
         Gesture_Reset(&touch, false);
         lv_indev_wait_release(lv_indev_get_act());
         App_Contact(app, PET_WAKE, SOUND_WAKE);
+        target = FACE;
         return;
     }
     bool face = page == FACE;
@@ -3975,7 +3976,7 @@ void Ui_Update(void)
         wake_reconnect_until_ms = 0;
         next_frame = 0;
     }
-    if (app->voice_view != VOICE_VIEW_NONE) {
+    if (!screen_loading && app->voice_view != VOICE_VIEW_NONE) {
         static const Page_t voice_pages[] = { // Штатный экран по значению VoiceView_t
             [VOICE_VIEW_CLOCK] = CLOCK,
             [VOICE_VIEW_TIMER] = TIMER,
@@ -3998,7 +3999,7 @@ void Ui_Update(void)
         wake_next_ms = 0;
         wake_reconnect_until_ms = 0;
     }
-    if (wake_speech && page == SPEECH_PAGE && target == SPEECH_PAGE) {
+    if (!screen_loading && wake_speech && page == SPEECH_PAGE && target == SPEECH_PAGE) {
         SpeechStatus_t status = App_SpeechStatus(app);
         bool music_pending = status == SPEECH_STATUS_APPLIED && HostedMusic_Status() == HOSTED_MUSIC_PENDING;
         bool busy = app->speech_auto_send || status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE ||
@@ -4065,7 +4066,25 @@ void Ui_Update(void)
             next_frame = 0;
         }
     }
-    if (target != page) {
+    /* Часы готовы до загрузки лица. Сон в сообщениях сразу закрывает историю. */
+    bool was_sleep_clock = sleep_clock_visible;
+    bool can_show_sleep = app->pet.mood == PET_SLEEP && !welcome_active && !ringing && !app->finished;
+    if (!screen_loading) {
+        if (can_show_sleep && page == MESSAGE_HISTORY && target == MESSAGE_HISTORY)
+            target = FACE;
+        sleep_clock_visible = can_show_sleep && target == FACE &&
+            (was_sleep_clock || page != FACE || now - app->pet.since_ms >= SLEEP_FACE_MS);
+    }
+    if (sleep_clock_visible && (!was_sleep_clock || now >= next_frame)) {
+        ClockFace_ShowSleep(true, &app->sensors.date, app->sensors.clock_valid);
+        next_frame = now + 500;
+    } else if (was_sleep_clock && !sleep_clock_visible) {
+        ClockFace_ShowSleep(false, NULL, false);
+        next_frame = 0;
+    }
+
+    /* Второй переход ждет окончания текущей анимации экрана. */
+    if (target != page && !screen_loading) {
         Page_t previous_page = page;
         bool entering_wake = target == SPEECH_PAGE && wake_speech;
         bool returning_wake = page == SPEECH_PAGE && wake_speech && target == speech_return;
@@ -4203,7 +4222,7 @@ void Ui_Update(void)
         }
         if (PageScreen(page) == previous_screen)
             screen_loading = false;
-        else if (carousel_commit)
+        else if (carousel_commit || was_sleep_clock || sleep_clock_visible)
             lv_scr_load(PageScreen(page));
         else {
             bool face_carousel = (previous_page == FACE && IsUtility(page)) ||
@@ -4222,24 +4241,11 @@ void Ui_Update(void)
         if (practice_hint)
             Visible(practice_hint, welcome_active);
     }
-    bool show_sleep_clock = Ui_FaceVisible() && app->pet.mood == PET_SLEEP && !ringing && !app->finished &&
-        now - app->pet.since_ms >= SLEEP_FACE_MS;
-    if (show_sleep_clock != sleep_clock_visible) {
-        sleep_clock_visible = show_sleep_clock;
-        if (!sleep_clock_visible)
-            ClockFace_ShowSleep(false, NULL, false);
-        next_frame = 0;
-    }
 #ifdef PETBOX_AUDIO_DIAG
     PublishProbeUi(now);
 #endif
-    if (sleep_clock_visible) {
-        if (now >= next_frame) {
-            ClockFace_ShowSleep(true, &app->sensors.date, app->sensors.clock_valid);
-            next_frame = now + 500;
-        }
+    if (sleep_clock_visible)
         return;
-    }
     if (now < next_frame && (page != FACE || drawn_mood == app->pet.mood))
         return;
     if (page == FACE) {
