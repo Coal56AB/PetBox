@@ -21,6 +21,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "lwip/etharp.h"
 #include "mbedtls/platform_util.h"
 #include "nvs.h"
 
@@ -79,6 +80,17 @@ static PendingStation_t candidate;
 static unsigned active_slot = NETWORK_HOME_SLOTS;
 static unsigned tried_slots, failures;
 static int64_t connect_at, setup_until;
+
+void __real_netif_remove(struct netif *netif);
+
+/* TCP RST при удалении интерфейса снова создаёт ARP-записи после остановки.
+   Очистка проходит в задаче lwIP до возврата в esp-netif, который освобождает интерфейс. */
+void __wrap_netif_remove(struct netif *netif)
+{
+    __real_netif_remove(netif);
+    if (netif)
+        etharp_cleanup_netif(netif);
+}
 
 static int64_t Now(void)
 {

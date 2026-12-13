@@ -37,7 +37,8 @@ idf_component_register(
     PRIV_REQUIRES spi_flash mqtt espressif__mdns espressif__esp_audio_codec wake_model espressif__dl_fft)
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE PETBOX_MUSIC_VOICE)
-target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=sdmmc_read_sectors" "LINKER:--wrap=sdmmc_write_sectors")
+target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=sdmmc_read_sectors" "LINKER:--wrap=sdmmc_write_sectors"
+    "LINKER:--wrap=netif_remove")
 
 idf_component_get_property(petbox_mqtt mqtt COMPONENT_LIB)
 target_compile_options(${petbox_mqtt} PRIVATE "-include${CMAKE_CURRENT_LIST_DIR}/network/mqtt_task_stack.h")
