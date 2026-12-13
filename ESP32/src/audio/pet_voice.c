@@ -36,6 +36,15 @@ static const Clip_t loops[] = {
 };
 
 extern const uint8_t pet_voice_pcm[] asm("_binary_pet_voice_pcm_start");
+extern const uint8_t music_start_pcm[] asm("_binary_music_start_pcm_start");
+extern const uint8_t music_start_end[] asm("_binary_music_start_pcm_end");
+
+/* Голосовое подтверждение воспроизводится один раз перед запуском. */
+void PetVoice_StartMusic(PetVoice_t *voice)
+{
+    unsigned frames = ((uintptr_t)music_start_end - (uintptr_t)music_start_pcm) / 2;
+    *voice = (PetVoice_t){ .pcm = music_start_pcm, .frames = frames, .gain = 100, .attack = ATTACK };
+}
 
 /* Долгая реакция использует отдельный источник с подготовленным стыком */
 bool PetVoice_Start(PetVoice_t *voice, Sound_t sound, bool held, unsigned gain)

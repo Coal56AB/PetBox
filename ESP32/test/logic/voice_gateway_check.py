@@ -1110,6 +1110,7 @@ class VoiceGatewayTest(unittest.TestCase):
         for phrase, source, wire in (
                 ("включи яндекс музыку", "YANDEX", "MUSIC START YANDEX"),
                 ("включи вок музыку", "VK", "MUSIC START VK"),
+                ("включи вакам музыку", "VK", "MUSIC START VK"),
                 ("включи вк музыку", "VK", "MUSIC START VK")):
             with self.subTest(source=source):
                 context = "23;0;0;0;0;1;1\nУтренний мотив\0".encode()

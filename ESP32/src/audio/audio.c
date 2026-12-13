@@ -329,6 +329,9 @@ void AudioProbe_DspBlock(unsigned sequence, const int16_t *clean, unsigned flags
 #endif
 static Sound_t sound;
 static PetVoice_t voice;
+static PetVoice_t music_announcement; // Подтверждение перед запуском плеера
+static Request_t music_start; // Команда запуска после последнего блока подтверждения
+static bool music_start_pending; // Динамик ещё выводит подтверждение
 static atomic_int pet_state;
 static atomic_bool pet_on_face; // Фоновые реакции звучат только на обычном лице
 static atomic_bool pet_sleeping;
@@ -2050,6 +2053,34 @@ static void Command(Request_t request)
     }
 }
 
+/* Голосовой запуск ждёт завершения короткого подтверждения. */
+static void Dispatch(Request_t request)
+{
+    bool start = request.command == AUDIO_VOICE_MUSIC_PLAY || request.command == AUDIO_MUSIC_START_SOURCE ||
+        request.command == AUDIO_MUSIC_FIND || request.command == AUDIO_TRACK_PLAY;
+    if (request.command == AUDIO_VOICE_MUSIC_PLAY) {
+        if (state.mode == AUDIO_MUSIC)
+            return;
+        request.command = AUDIO_MUSIC_PLAY;
+    }
+    if (start && PlaybackBlocked())
+        return;
+    if (start && volume) {
+        music_start = request;
+        if (!music_start_pending)
+            PetVoice_StartMusic(&music_announcement);
+        music_start_pending = true;
+        return;
+    }
+    if (request.command == AUDIO_STOP || request.command == AUDIO_MUSIC_STOP || request.command == AUDIO_MUSIC_PAUSE ||
+        request.command == AUDIO_MUSIC_TOGGLE || request.command == AUDIO_MUSIC_PLAY ||
+        request.command == AUDIO_MUSIC_SOURCE || request.command == AUDIO_HOSTED_TRACK_PLAY) {
+        music_start_pending = false;
+        music_announcement = (PetVoice_t){0};
+    }
+    Command(request);
+}
+
 /* Синусоидальный голос с короткой атакой плавно затихает на границе каждой ноты */
 static int16_t Tone(Sound_t voice, uint32_t frame, unsigned frames)
 {
@@ -3702,7 +3733,16 @@ static void AudioTask(void *context)
             volume = level - 1;
         Request_t request;
         while (xQueueReceive(requests, &request, 0))
-            Command(request);
+            Dispatch(request);
+        if (music_start_pending) {
+            if (PlaybackBlocked()) {
+                music_start_pending = false;
+                music_announcement = (PetVoice_t){0};
+            } else if (!music_announcement.pcm && !Codec_OutputPending(&codec)) {
+                music_start_pending = false;
+                Command(music_start);
+            }
+        }
         if (voice_probe_pending && Now() >= voice_probe_after) {
             voice_probe_after = Now() + 1000000;
             NetworkStatus_t network;
@@ -3713,7 +3753,7 @@ static void AudioTask(void *context)
                 SpeechGateway_Probe(speech_url, speech_ca, speech_key))
                 voice_probe_pending = false;
         }
-        if (!PlaybackBlocked()) {
+        if (!music_start_pending && !PlaybackBlocked()) {
             PollHostedMusic();
             PollMusicError();
         }
@@ -3739,11 +3779,11 @@ static void AudioTask(void *context)
         PlayGatewayReply();
         /* Пока идёт запрос из тихого диалога, запись архива может задержать чтение PCM ответа. */
         bool waiting_quiet_reply = state.speech_status == SPEECH_STATUS_SENDING && !music_speech_captured;
-        if (AudioIdle() && !music_speech_until && !cue_left && !alarm_left && !waiting_quiet_reply) {
+        if (AudioIdle() && !music_start_pending && !music_speech_until && !cue_left && !alarm_left && !waiting_quiet_reply) {
             PollMessageArchive();
             PollMessageOutbox();
         }
-        if (BackupIo_Poll(state.card, AudioIdle() && !music_speech_until && !cue_left && !alarm_left))
+        if (BackupIo_Poll(state.card, AudioIdle() && !music_start_pending && !music_speech_until && !cue_left && !alarm_left))
             quiet_until = Now() + 350000;
         ApplyPetState();
         unsigned ring_level = atomic_load_explicit(&ring_volume, memory_order_relaxed);
@@ -3811,7 +3851,8 @@ static void AudioTask(void *context)
             vTaskDelay(pdMS_TO_TICKS(40));
             continue;
         }
-        bool listen_wake = wake_ready && AudioIdle() && !music_speech_until && volume && !cue_left && !alarm_left && !previewing &&
+        bool listen_wake = wake_ready && AudioIdle() && !music_start_pending && !music_speech_until &&
+            volume && !cue_left && !alarm_left && !previewing &&
             atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
         bool sensitive_wake = listen_wake && !wake_cue_left && !dialogue_purr_output && Now() >= quiet_until;
 #ifdef MUSIC_VOICE_ENABLED
@@ -3856,12 +3897,20 @@ static void AudioTask(void *context)
             ProbeWakeContinuous();
         music_wake = music_wake && !continuous;
 #endif
-        CaptureMusicVoice(stamp, state.speech_gateway && (state.mode == AUDIO_MUSIC || reply_probe || reply_listening) &&
+        CaptureMusicVoice(stamp, !music_start_pending && state.speech_gateway &&
+            (state.mode == AUDIO_MUSIC || reply_probe || reply_listening) &&
             !ringing && !timer_signal && (button_speech ||
                 (volume && atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED)), music_wake, reply_listening,
             music_speech_profile, probe_block);
 #endif
-        if (state.mode == AUDIO_QUIET || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH) {
+        if (music_start_pending) {
+            if (music_announcement.pcm) {
+                unsigned frames = PetVoice_Read(&music_announcement, mono, BLOCK);
+                memset(mono + frames, 0, (BLOCK - frames) * sizeof(*mono));
+                state.error = !WritePlayback(mono, true);
+                quiet_until = Now() + 350000;
+            }
+        } else if (state.mode == AUDIO_QUIET || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH) {
             for (unsigned index = 0; index < BLOCK; ++index)
                 mono[index] = ((int)input[index * MIC_FRAME_WORDS + MIC_FIRST_SLOT] +
                     input[index * MIC_FRAME_WORDS + MIC_SECOND_SLOT]) / 2;

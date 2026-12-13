@@ -18,6 +18,7 @@ typedef struct {
 
 /* Выбирает PCM и сбрасывает огибающую новой реакции */
 bool PetVoice_Start(PetVoice_t *voice, Sound_t sound, bool held, unsigned gain);
+void PetVoice_StartMusic(PetVoice_t *voice);
 /* Начинает плавное завершение с текущего положения источника */
 void PetVoice_End(PetVoice_t *voice, bool quick);
 /* Заполняет блок до границы завершения, сохраняя фазу огибающей */

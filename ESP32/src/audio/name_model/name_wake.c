@@ -380,6 +380,9 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
     float limit = fminf(2.65f, 1.65f + .24f * letters);
     if (!music && !analog && single_word && letters >= 5)
         limit = fminf(limit, 2.05f);
+    // У короткого имени похожая чужая реплика требует более строгого совпадения.
+    if (!music && !analog && single_word && letters == NAME_QUIET_SHORT_LETTERS)
+        limit = 1.85f;
     // Для длинной реплики поверх музыки короткое имя требует большей уверенности.
     if (analog && letters == 4 && active >= NAME_ANALOG_LONG_BLOCKS)
         limit = 1.8f;

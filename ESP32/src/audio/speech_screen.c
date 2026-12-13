@@ -5,13 +5,13 @@
 #include "ui/media_layout.h"
 #include "speech_assets.inc"
 
-enum { PRIMARY_WIDTH = 116, PRIMARY_Y = 315, READY_Y = 307,
+enum { PRIMARY_WIDTH = 116, RETRY_WIDTH = 142, PRIMARY_Y = 315, READY_Y = 307,
     DRAFT_CONTROL_Y = 55, DRAFT_CONTROL_HEIGHT = 36,
     ANSWER_Y = 258, ANSWER_HEIGHT = 57, ANSWER_WIDTH = 228, ANSWER_ACTION_Y = 54,
     LISTEN_RING_DIAMETER = 352, LISTEN_RING_WIDTH = 3, LISTEN_RING_UPDATE_MS = 90,
     VOICE_METER_COLUMNS = 13, VOICE_METER_STEP_MS = 70 };
 static Label_t caption, capture_label, send_label, answer_label, kind_label;
-static lv_obj_t *overlay, *send_button, *answer_panel, *listen_ring;
+static lv_obj_t *overlay, *send_button, *answer_panel, *listen_ring, *failure_ring;
 static uint32_t listen_ring_tick; // Последнее обновление яркости, мс
 static unsigned listen_ring_level; // Сглаженный уровень, 0-100
 static TransportButton_t replay;
@@ -140,6 +140,18 @@ void SpeechScreen_Build(lv_obj_t *root, void (*capture_or_cancel)(void), void (*
     lv_obj_set_style_border_width(listen_ring, LISTEN_RING_WIDTH, 0);
     lv_obj_clear_flag(listen_ring, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(listen_ring, LV_OBJ_FLAG_HIDDEN);
+
+    failure_ring = lv_obj_create(overlay);
+    lv_obj_remove_style_all(failure_ring);
+    lv_obj_set_size(failure_ring, LISTEN_RING_DIAMETER, LISTEN_RING_DIAMETER);
+    lv_obj_center(failure_ring);
+    lv_obj_set_style_radius(failure_ring, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(failure_ring, LISTEN_RING_WIDTH, 0);
+    lv_obj_set_style_border_color(failure_ring, MediaTone(MEDIA_RECORDING), 0);
+    lv_obj_clear_flag(failure_ring, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(failure_ring, LV_OBJ_FLAG_HIDDEN);
+    MediaShape(failure_ring, LISTEN_RING_DIAMETER / 2 - 2 - LISTEN_RING_WIDTH, 8, 4, 12, 2, MEDIA_RECORDING);
+    MediaShape(failure_ring, LISTEN_RING_DIAMETER / 2 - 2 - LISTEN_RING_WIDTH, 23, 4, 4, 2, MEDIA_RECORDING);
 
     answer_panel = lv_obj_create(overlay);
     lv_obj_remove_style_all(answer_panel);
@@ -296,9 +308,7 @@ void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
         [SPEECH_STATUS_INTERRUPTED] = "Прервано",
         [SPEECH_STATUS_ERROR] = "Ошибка",
         [SPEECH_STATUS_UNKNOWN] = "Не распознано",
-        [SPEECH_STATUS_GATEWAY_ERROR] = "Голос недоступен",
         [SPEECH_STATUS_OFFLINE] = "Нет Wi-Fi",
-        [SPEECH_STATUS_TIMEOUT] = "Нет ответа",
         [SPEECH_STATUS_DRAFT_SAVED] = "В очереди",
         [SPEECH_STATUS_DRAFT_SENT] = "Отправлено",
         [SPEECH_STATUS_DRAFT_DELIVERED] = "Доставлено"
@@ -315,7 +325,9 @@ void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
     } else if (!answering)
         Ui_Text(&answer_label, "");
 
-    bool ring_visible = !reading && (conversation || listening || replying ||
+    bool failed = status == SPEECH_STATUS_TIMEOUT || status == SPEECH_STATUS_GATEWAY_ERROR;
+    Visible(failure_ring, !reading && failed);
+    bool ring_visible = !reading && !failed && (conversation || listening || replying ||
         status == SPEECH_STATUS_SENDING || status == SPEECH_STATUS_SYNC_TIME);
     bool ring_opening = ring_visible && lv_obj_has_flag(listen_ring, LV_OBJ_FLAG_HIDDEN);
     Visible(listen_ring, ring_visible);
@@ -340,14 +352,15 @@ void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
 
     lv_obj_t *capture = lv_obj_get_parent(capture_label.object);
     Visible(capture, !reading);
-    lv_obj_set_x(capture, can_send ? 69 : ready ? 157 : 180 - PRIMARY_WIDTH / 2);
+    int action_width = can_send ? 90 : failed ? RETRY_WIDTH : PRIMARY_WIDTH;
+    lv_obj_set_x(capture, can_send ? 69 : ready ? 157 : 180 - action_width / 2);
     int action_y = answering ? ANSWER_ACTION_Y : can_send ? DRAFT_CONTROL_Y : ready ? READY_Y : PRIMARY_Y;
     int action_height = can_send ? DRAFT_CONTROL_HEIGHT : 43;
     lv_obj_set_y(capture, action_y - action_height / 2);
-    lv_obj_set_width(capture, can_send ? 90 : PRIMARY_WIDTH);
+    lv_obj_set_width(capture, action_width);
     lv_obj_set_height(capture, action_height);
     Ui_Text(&capture_label, "%s", replying ? "Стоп" : listening || status == SPEECH_STATUS_SENDING ?
-        "Отмена" : ready || can_send ? "Заново" : "Начать");
+        "Отмена" : ready || can_send ? "Заново" : failed ? "Повторить" : "Начать");
     Visible(replay.button, !reading && ready);
     Visible(lv_obj_get_parent(kind_label.object), !reading && can_send);
     Visible(send_button, !reading && can_send);

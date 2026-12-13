@@ -11,6 +11,7 @@
 /* Кодек принимает короткие блоки независимо от границ кадров MP3. */
 enum { INPUT_BYTES = 173, PCM_SAMPLES = 2304, DECODE_CALLS = 8, READ_CALLS = 8 };
 enum { SEEK_INPUT_BYTES = 2048, SEEK_PCM = 320, PREROLL_FRAMES = 8, OUTPUT_RATE = 16000 };
+enum { STREAM_BAD_FRAMES = 3 }; // Допустимое число подряд отброшенных кадров после начала потока
 typedef enum { SEEK_IDLE, SEEK_SCAN, SEEK_DISCARD } SeekStage_t;
 
 typedef struct {
@@ -49,6 +50,7 @@ struct Mp3Source {
     unsigned stagedBytes;                 // Накопленные байты с просмотром вперед
     unsigned pcmPos;                       // Позиция в монофоническом блоке, отсчеты
     unsigned pcmCount;                     // Число готовых монофонических отсчетов
+    unsigned badFrames;                    // Число пропущенных подряд кадров сетевого потока
     bool inputEnded;                       // Подтвержденный конец входного потока
     bool finished;                         // Последние отсчеты SRC уже получены
     bool failed;                           // Неустранимая ошибка файла или декодера
@@ -303,9 +305,17 @@ static void Decode(Mp3Source_t *source)
     }
     source->inputPos += raw.consumed;
     if (out.decoded_size) {
-        source->failed = !PreparePcm(source, out.decoded_size);
-        if (source->failed)
-            ESP_LOGW("mp3_source", "Unsupported decoded PCM format");
+        if (PreparePcm(source, out.decoded_size)) {
+            source->badFrames = 0;
+        } else if (source->read != ReadFile && source->rate && source->badFrames < STREAM_BAD_FRAMES) {
+            // После неудачного кадра парсер уже перешел к следующему участку MP3.
+            if (!source->badFrames)
+                ESP_LOGW("mp3_source", "Skipping invalid PCM frame at byte %llu", (unsigned long long)source->inputBytes);
+            ++source->badFrames;
+        } else {
+            ESP_LOGW("mp3_source", "Unsupported decoded PCM format at byte %llu", (unsigned long long)source->inputBytes);
+            source->failed = true;
+        }
     }
 }
 

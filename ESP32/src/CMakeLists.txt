@@ -29,7 +29,7 @@ idf_component_register(
          "audio/speech_direction_probe.c"
          "audio/speech_echo_evidence.c"
     INCLUDE_DIRS "."
-    EMBED_FILES "audio/pet_voice.pcm"
+    EMBED_FILES "audio/pet_voice.pcm" "audio/music_start.pcm"
     EMBED_TXTFILES "network/setup_portal.html" "network/portal_theme.js"
     REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format
              esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi hal
