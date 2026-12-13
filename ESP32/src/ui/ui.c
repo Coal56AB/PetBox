@@ -1391,7 +1391,8 @@ static lv_obj_t *carousel_glow[3]; // Свечение по номеру экр�
 
 static void CarouselGlow(void *object, int32_t opacity)
 {
-    lv_obj_set_style_bg_opa(object, (lv_opa_t)opacity, 0);
+    if (lv_obj_get_style_bg_opa(object, 0) != opacity)
+        lv_obj_set_style_bg_opa(object, (lv_opa_t)opacity, 0);
 }
 
 static void CarouselDotsBuild(lv_obj_t *layer)
@@ -1459,7 +1460,15 @@ static const lv_color_t *CarouselRow(const CarouselBackground_t *background, uns
     return raster ? (const lv_color_t *)raster->data + y * raster->header.w : NULL;
 }
 
-/* Смешиваются четыре цвета строки из PSRAM, а в полосу дисплея поступают готовые цвета. */
+/* Градиент сам закрывает полосу, поэтому LVGL пропускает заливку дисплея под ним. */
+static void CarouselBackgroundCover(lv_event_t *event)
+{
+    lv_cover_check_info_t *info = lv_event_get_param(event);
+    if (info->res != LV_COVER_RES_MASKED)
+        lv_event_set_cover_res(event, LV_COVER_RES_COVER);
+}
+
+/* Из четырех цветов растра получается повторяющийся узор готовой строки. */
 static void CarouselBackgroundDraw(lv_event_t *event)
 {
     lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
@@ -1485,13 +1494,14 @@ static void CarouselBackgroundDraw(lv_event_t *event)
         return;
     }
 
-    lv_color_t pixels[CAROUSEL_HEIGHT]; // Готовая строка по горизонтальной координате
+    /* Фон экранов непрозрачен. Узор сразу заполняет полосу программного RGB565. */
+    lv_color_t *pixels = context->buf;
+    unsigned stride = lv_area_get_width(context->buf_area);
+    pixels += (line.y1 - context->buf_area->y1) * stride + line.x1 - context->buf_area->x1;
     unsigned width = lv_area_get_width(&line);
     unsigned seed = LV_MIN(width, PLAYER_BACKDROP_REPEAT);
     unsigned phase = (incoming ? line.x1 : line.x1 - bounds.x1) % PLAYER_BACKDROP_REPEAT;
-    int bottom = line.y2;
-    draw.src_buf = pixels;
-    for (int y = line.y1; y <= bottom; ++y) {
+    for (int y = line.y1; y <= line.y2; ++y, pixels += stride) {
         const lv_color_t *a = CarouselRow(from, y - bounds.y1);
         const lv_color_t *b = CarouselRow(to, y - bounds.y1);
         for (unsigned x = 0; x < seed; ++x) {
@@ -1502,8 +1512,6 @@ static void CarouselBackgroundDraw(lv_event_t *event)
             count = LV_MIN(filled, width - filled);
             memcpy(pixels + filled, pixels, count * sizeof(*pixels));
         }
-        line.y1 = line.y2 = y;
-        lv_draw_sw_blend(context, &draw);
     }
 }
 
@@ -1554,6 +1562,7 @@ static void CarouselBlendBuild(void)
     carousel_drag.opacity = LV_OPA_TRANSP;
     carousel_drag.blend = true;
     lv_obj_add_event_cb(screen, CarouselBackgroundDraw, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(screen, CarouselBackgroundCover, LV_EVENT_COVER_CHECK, NULL);
     lv_obj_set_style_bg_opa(screen, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(current, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_img_opa(current, LV_OPA_TRANSP, 0);
@@ -1578,6 +1587,7 @@ static void CarouselDragReset(void)
         carousel_drag.blend = false;
         lv_obj_t *screen = PageScreen(page);
         lv_obj_remove_event_cb(screen, CarouselBackgroundDraw);
+        lv_obj_remove_event_cb(screen, CarouselBackgroundCover);
         lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
     }
     lv_obj_set_parent(adjacent_root, PageScreen(adjacent));
@@ -1686,6 +1696,7 @@ static void BuildDesignedClock(View_t *view)
     clock_weather_values[1].object = DesignLabel(weather, 218, 150, 156, "", &petbox_ui_weather_font, MEDIA_TEXT);
     clock_condition.object = DesignLabel(weather, 180, 199, 282, "", &petbox_ui_font, MEDIA_MUTED);
     clock_apparent.object = DesignLabel(weather, 180, 231, 248, "", &petbox_ui_font, MEDIA_TEXT);
+    lv_obj_set_style_opa(weather, LV_OPA_TRANSP, 0);
     Visible(weather, false);
     clock_morph_icon = DesignWeather(view->root, 145, 218, 94, 0);
     clock_morph_temp.object = DesignLabel(view->root, 220, 220, 156, "", &petbox_ui_number_font, MEDIA_TEXT);
@@ -3396,13 +3407,16 @@ static void Refresh(Page_t id, int64_t now)
         bool morphing = blend != 0 && blend != 255;
         Visible(clock_panels[0], blend != 255);
         Visible(clock_panels[1], blend != 0);
-        lv_obj_set_style_opa(clock_panels[0], 255 - blend, 0);
-        lv_obj_set_style_opa(clock_panels[1], blend, 0);
-        lv_obj_set_style_text_opa(view->detail.object, 255 - LV_MIN(255u, blend * 3u), 0);
-        lv_opa_t weather_text = blend <= 170 ? LV_OPA_TRANSP : (blend - 170) * 3;
-        lv_obj_set_style_text_opa(clock_city.object, weather_text, 0);
-        lv_obj_set_style_text_opa(clock_condition.object, weather_text, 0);
-        lv_obj_set_style_text_opa(clock_apparent.object, weather_text, 0);
+        /* Положение карусели уже инвалидирует кадр, неподвижные часы не меняют стили. */
+        if (lv_obj_get_style_opa(clock_panels[1], 0) != blend) {
+            lv_obj_set_style_opa(clock_panels[0], 255 - blend, 0);
+            lv_obj_set_style_opa(clock_panels[1], blend, 0);
+            lv_obj_set_style_text_opa(view->detail.object, 255 - LV_MIN(255u, blend * 3u), 0);
+            lv_opa_t weather_text = blend <= 170 ? LV_OPA_TRANSP : (blend - 170) * 3;
+            lv_obj_set_style_text_opa(clock_city.object, weather_text, 0);
+            lv_obj_set_style_text_opa(clock_condition.object, weather_text, 0);
+            lv_obj_set_style_text_opa(clock_apparent.object, weather_text, 0);
+        }
 
         bool valid = app->sensors.clock_valid;
         for (unsigned index = 0; index < 5; ++index)

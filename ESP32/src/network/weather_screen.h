@@ -10,6 +10,8 @@ void WeatherScreen_SetCompact(bool compact);
 const char *WeatherScreen_Condition(unsigned code);
 
 void WeatherScreen_DrawIcon(lv_draw_ctx_t *context, lv_point_t center, unsigned code, int scale);
+/* Цвета значка сохраняют контраст на черном фоне сна. */
+void WeatherScreen_DrawIconOnBlack(lv_draw_ctx_t *context, lv_point_t center, unsigned code, int scale);
 /* Обновляет открытый экран по согласованному снимку */
 void WeatherScreen_Refresh(void);
 /* Возвращает состояние вложенного редактора координат. */

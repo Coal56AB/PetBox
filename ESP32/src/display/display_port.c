@@ -4,6 +4,7 @@
 #include "diagnostics/performance.h"
 
 #include <stdatomic.h>
+#include <string.h>
 #include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "esp_check.h"
@@ -16,14 +17,17 @@
 #endif
 #include "panel_table.inc"
 
-/* Две полосы по шесть строк оставляют внутреннюю DMA-память для Wi-Fi и microSD. */
-enum { WIDTH = 360, STRIPE = 6 };
+/* Широкие полосы LVGL сокращают число обходов объектов. Буфер SPI остается во внутренней SRAM. */
+enum { WIDTH = 360, DRAW_ROWS = 36, DMA_ROWS = 12 };
+enum { DMA_IDLE, DMA_PART, DMA_LAST };
 static esp_lcd_panel_handle_t panel;
 static esp_lcd_panel_io_handle_t pixel_io;
 static lv_disp_drv_t display;
 static lv_indev_drv_t pointer;
 static lv_disp_draw_buf_t draw_buffer;
 static void *lvgl_pool;
+static lv_color_t *dma_pixels; // Пиксели полосы SPI по строкам
+static atomic_uint dma_state; // Состояние передачи и признак последней части полосы LVGL
 static TouchSample_t touch_sample;
 static TaskHandle_t graphics_task;
 static bool panel_showing = true; // Состояние выдачи изображения и инвалидирования LVGL
@@ -102,9 +106,13 @@ static bool TransferDone(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_da
 {
     atomic_store_explicit(&transferred, true, memory_order_relaxed);
     Performance_Done();
-    lv_disp_flush_ready(&display);
+    if (atomic_exchange(&dma_state, DMA_IDLE) == DMA_LAST)
+        lv_disp_flush_ready(&display);
     BaseType_t wake = pdFALSE;
     vTaskNotifyGiveFromISR(graphics_task, &wake);
+    /* SPI в ESP-IDF 5.5 игнорирует возвращаемое значение обработчика. */
+    if (wake)
+        portYIELD_FROM_ISR();
     return wake == pdTRUE;
 }
 
@@ -113,25 +121,62 @@ bool Display_HasTransfer(void)
     return atomic_load_explicit(&transferred, memory_order_relaxed);
 }
 
-/* Правый и нижний края окна у ESP-IDF исключены */
+/* Задача ждет возврата буфера только при занятой DMA */
+static void WaitFlush(lv_disp_drv_t *driver)
+{
+    Performance_Wait(true);
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
+    Performance_Wait(false);
+}
+
+/* Окно SPI заново задается для каждой части широкой полосы LVGL. */
+static bool QueueStripe(const lv_area_t *area, size_t count, unsigned state, bool last_frame)
+{
+    uint8_t columns[] = { area->x1 >> 8, area->x1, area->x2 >> 8, area->x2 };
+    uint8_t rows[] = { area->y1 >> 8, area->y1, area->y2 >> 8, area->y2 };
+    Performance_Flush(last_frame);
+    atomic_store(&dma_state, state);
+    if (esp_lcd_panel_io_tx_param(pixel_io, 0x02002a00, columns, sizeof(columns)) != ESP_OK ||
+        esp_lcd_panel_io_tx_param(pixel_io, 0x02002b00, rows, sizeof(rows)) != ESP_OK ||
+        esp_lcd_panel_io_tx_color(pixel_io, 0x32002c00, dma_pixels, count * sizeof(*dma_pixels)) != ESP_OK) {
+        atomic_store(&dma_state, DMA_IDLE);
+        Performance_Failed();
+        return false;
+    }
+    Performance_Queued();
+    return true;
+}
+
+/* Четная ширина RGB565 сохраняет длину DMA кратной четырем байтам. */
+static void RoundArea(lv_disp_drv_t *driver, lv_area_t *area)
+{
+    area->x1 &= ~1;
+    area->x2 |= 1;
+}
+
+/* Последняя часть возвращает LVGL полосу, пока следующая может рисоваться в другой. */
 static void Flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixels)
 {
     if (!panel_showing) {
         lv_disp_flush_ready(driver);
         return;
     }
-    /* Штатный драйвер скрывает ошибку последней транзакции RAMWR */
-    uint8_t columns[] = { area->x1 >> 8, area->x1, area->x2 >> 8, area->x2 };
-    uint8_t rows[] = { area->y1 >> 8, area->y1, area->y2 >> 8, area->y2 };
-    size_t bytes = lv_area_get_size(area) * sizeof(*pixels);
-    Performance_Flush(lv_disp_flush_is_last(driver));
-    if (esp_lcd_panel_io_tx_param(pixel_io, 0x02002a00, columns, sizeof(columns)) != ESP_OK ||
-        esp_lcd_panel_io_tx_param(pixel_io, 0x02002b00, rows, sizeof(rows)) != ESP_OK ||
-        esp_lcd_panel_io_tx_color(pixel_io, 0x32002c00, pixels, bytes) != ESP_OK) {
-        Performance_Failed();
-        lv_disp_flush_ready(driver);
+    unsigned width = lv_area_get_width(area);
+    lv_area_t stripe = *area;
+    for (int first = area->y1; first <= area->y2; first = stripe.y2 + 1) {
+        stripe.y1 = first;
+        stripe.y2 = LV_MIN(first + WIDTH * DMA_ROWS / width - 1, area->y2);
+        size_t count = lv_area_get_size(&stripe);
+        bool last = stripe.y2 == area->y2;
+        while (atomic_load(&dma_state) != DMA_IDLE)
+            WaitFlush(driver);
+        memcpy(dma_pixels, pixels, count * sizeof(*pixels));
+        if (!QueueStripe(&stripe, count, last ? DMA_LAST : DMA_PART, last && lv_disp_flush_is_last(driver))) {
+            lv_disp_flush_ready(driver);
+            return;
+        }
+        pixels += count;
     }
-    Performance_Queued();
 }
 
 /* Координаты одного отсчета поступают жестам и стандартным кнопкам */
@@ -173,7 +218,7 @@ static esp_err_t InitPanel(void)
 {
     spi_bus_config_t spi = { .sclk_io_num = 40, .data0_io_num = 46, .data1_io_num = 45,
         .data2_io_num = 42, .data3_io_num = 41, .data4_io_num = -1, .data5_io_num = -1,
-        .data6_io_num = -1, .data7_io_num = -1, .max_transfer_sz = WIDTH * STRIPE * 2 };
+        .data6_io_num = -1, .data7_io_num = -1, .max_transfer_sz = WIDTH * DMA_ROWS * 2 };
     ESP_RETURN_ON_ERROR(spi_bus_initialize(SPI2_HOST, &spi, SPI_DMA_CH_AUTO), "lcd", "SPI");
 
     esp_lcd_panel_io_spi_config_t link = { .cs_gpio_num = 21, .dc_gpio_num = -1,
@@ -205,14 +250,6 @@ static esp_err_t InitPanel(void)
     return esp_lcd_panel_disp_on_off(panel, true);
 }
 
-/* Задача ждет возврата буфера только при занятой DMA */
-static void WaitFlush(lv_disp_drv_t *driver)
-{
-    Performance_Wait(true);
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
-    Performance_Wait(false);
-}
-
 /* Подсветка остается выключенной до готовности графики */
 static esp_err_t InitBacklight(void)
 {
@@ -229,7 +266,7 @@ void *Display_LvglPool(size_t size)
     return size == LV_MEM_SIZE ? lvgl_pool : NULL;
 }
 
-/* Пул объектов находится в PSRAM, обе полосы передачи находятся во внутренней DMA памяти */
+/* Объекты и две полосы отрисовки находятся в PSRAM. Буфер SPI выделяется отдельно. */
 esp_err_t Display_Init(TouchSample_t sample)
 {
     graphics_task = xTaskGetCurrentTaskHandle();
@@ -237,10 +274,11 @@ esp_err_t Display_Init(TouchSample_t sample)
 
     lvgl_pool = heap_caps_malloc(LV_MEM_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     ESP_RETURN_ON_FALSE(lvgl_pool, ESP_ERR_NO_MEM, "lcd", "LVGL PSRAM");
-    lv_color_t *pixels = heap_caps_malloc(WIDTH * STRIPE * sizeof(*pixels), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    lv_color_t *next = heap_caps_malloc(WIDTH * STRIPE * sizeof(*next), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    lv_color_t *pixels = heap_caps_malloc(WIDTH * DRAW_ROWS * sizeof(*pixels), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    lv_color_t *next = heap_caps_malloc(WIDTH * DRAW_ROWS * sizeof(*next), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    dma_pixels = heap_caps_malloc(WIDTH * DMA_ROWS * sizeof(*dma_pixels), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     esp_err_t result = ESP_ERR_NO_MEM;
-    if (!pixels || !next)
+    if (!pixels || !next || !dma_pixels)
         goto failed;
     result = InitPanel();
     if (result == ESP_OK)
@@ -249,12 +287,13 @@ esp_err_t Display_Init(TouchSample_t sample)
         goto failed;
 
     lv_init();
-    lv_disp_draw_buf_init(&draw_buffer, pixels, next, WIDTH * STRIPE);
+    lv_disp_draw_buf_init(&draw_buffer, pixels, next, WIDTH * DRAW_ROWS);
     lv_disp_drv_init(&display);
     display.hor_res = WIDTH;
     display.ver_res = WIDTH;
     display.draw_buf = &draw_buffer;
     display.flush_cb = Flush;
+    display.rounder_cb = RoundArea;
     display.wait_cb = WaitFlush;
     display.render_start_cb = Performance_Start;
     if (!lv_disp_drv_register(&display))
@@ -271,6 +310,8 @@ lvgl_failed:
     lv_deinit();
     result = ESP_ERR_NO_MEM;
 failed:
+    heap_caps_free(dma_pixels);
+    dma_pixels = NULL;
     heap_caps_free(next);
     heap_caps_free(pixels);
     heap_caps_free(lvgl_pool);

@@ -13,7 +13,7 @@ typedef enum {
 
 /* Вид циферблата выбирает размер времени, подробный вид добавляет обод секунд. */
 void ClockFace_Build(lv_obj_t *screen);
-/* Центр экрана сна показывает только местное время. */
+/* Экран сна показывает местное время и краткую погоду из снимка сервиса. */
 void ClockFace_BuildSleep(lv_obj_t *screen);
 void ClockFace_ShowSleep(bool visible, const struct tm *date, bool valid);
 /* Повторный вход сразу показывает часы. */

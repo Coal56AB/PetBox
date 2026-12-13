@@ -9,6 +9,7 @@
 
 LV_FONT_DECLARE(lv_font_montserrat_48);
 LV_FONT_DECLARE(petbox_font);
+LV_FONT_DECLARE(petbox_ui_temperature_font);
 
 #include "clock_digits.inc"
 
@@ -22,40 +23,11 @@ enum { CENTER = 180, RIM = 168, WEATHER_Y = 214,
 enum { SLIDE_HALF_MS = 210, SLIDE_SHIFT_PX = 12 };
 static int shown_minute = -1, shown_second = -1;
 static lv_obj_t *sleep_backdrop; // Фон часов поверх лица
-static Label_t sleep_time; // Местное время до минуты
+static lv_obj_t *sleep_content; // Область времени и погоды
+static int sleep_minute = -1; // Минуты от полуночи, -1 при неизвестном времени
+static int sleep_weather_code = -1; // Код погодных условий, -1 без прогноза
+static int sleep_temperature; // Текущая температура, целые градусы Цельсия
 static int shown_weather_code = -1, shown_temperature;
-
-void ClockFace_BuildSleep(lv_obj_t *screen)
-{
-    sleep_backdrop = lv_obj_create(screen);
-    lv_obj_remove_style_all(sleep_backdrop);
-    lv_obj_set_size(sleep_backdrop, lv_pct(100), lv_pct(100));
-    lv_obj_center(sleep_backdrop);
-    lv_obj_set_style_bg_color(sleep_backdrop, lv_color_black(), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(sleep_backdrop, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_clear_flag(sleep_backdrop, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(sleep_backdrop, LV_OBJ_FLAG_HIDDEN);
-    sleep_time.object = lv_label_create(sleep_backdrop);
-    lv_obj_set_style_text_color(sleep_time.object, lv_color_white(), LV_PART_MAIN);
-    lv_obj_set_style_text_font(sleep_time.object, &lv_font_montserrat_48, LV_PART_MAIN);
-    lv_obj_center(sleep_time.object);
-}
-
-void ClockFace_ShowSleep(bool visible, const struct tm *date, bool valid)
-{
-    if (visible) {
-        if (valid)
-            Ui_Text(&sleep_time, "%02d:%02d", date->tm_hour, date->tm_min);
-        else
-            Ui_Text(&sleep_time, "--:--");
-    }
-    if (visible == lv_obj_has_flag(sleep_backdrop, LV_OBJ_FLAG_HIDDEN)) {
-        if (visible)
-            lv_obj_clear_flag(sleep_backdrop, LV_OBJ_FLAG_HIDDEN);
-        else
-            lv_obj_add_flag(sleep_backdrop, LV_OBJ_FLAG_HIDDEN);
-    }
-}
 static bool shown_text_font, shown_weather, shown_focus, shown_compact;
 static ClockAnimation_t shown_animation;
 static int morph_tenths; // Последняя текущая температура, десятые доли градуса
@@ -198,7 +170,7 @@ static const uint8_t *ScaledBitmap(const lv_font_t *font, uint32_t letter)
     return state->bitmap;
 }
 
-static void DrawText(lv_draw_ctx_t *ctx, int x, int y, const lv_font_t *font, const char *text, int scale, UiTone_t tone)
+static void DrawText(lv_draw_ctx_t *ctx, int x, int y, const lv_font_t *font, const char *text, int scale, lv_color_t color)
 {
     ScaledFont_t data = {.source = font, .scale = scale};
     lv_font_t scaled = {
@@ -221,10 +193,77 @@ static void DrawText(lv_draw_ctx_t *ctx, int x, int y, const lv_font_t *font, co
     lv_draw_label_dsc_t label;
     lv_draw_label_dsc_init(&label);
     label.font = font;
-    label.color = Ui_ThemeTone(tone);
+    label.color = color;
     lv_draw_label(ctx, &label, &box, text, NULL);
     if (data.bitmap)
         lv_mem_buf_release(data.bitmap);
+}
+
+/* Время занимает широкую хорду, краткая погода выровнена по центру под ним. */
+static void DrawSleep(lv_event_t *event)
+{
+    lv_draw_ctx_t *context = lv_event_get_draw_ctx(event);
+    lv_area_t box;
+    lv_obj_get_coords(lv_event_get_target(event), &box);
+    int x = (box.x1 + box.x2 + 1) / 2;
+    int y = box.y1 + (sleep_weather_code < 0 ? 82 : 50);
+    char time[16] = "--:--"; // Местное время по позиции знака
+    if (sleep_minute >= 0)
+        snprintf(time, sizeof(time), "%02d:%02d", sleep_minute / 60, sleep_minute % 60);
+    DrawText(context, x, y, sleep_minute >= 0 ? &clock_large_font : &lv_font_montserrat_48,
+        time, 155, lv_color_white());
+    if (sleep_weather_code < 0)
+        return;
+
+    char temperature[16]; // Округленная температура по позиции байта UTF-8
+    snprintf(temperature, sizeof(temperature), "%s%u°", sleep_temperature < 0 ? "−" : "",
+        (unsigned)LV_ABS(sleep_temperature));
+    int width = lv_txt_get_width(temperature, strlen(temperature), &petbox_ui_temperature_font, 0, LV_TEXT_FLAG_NONE);
+    int left = x - (64 + width) / 2;
+    y = box.y1 + 127;
+    WeatherScreen_DrawIconOnBlack(context, (lv_point_t){left + 26, y}, (unsigned)sleep_weather_code, 78);
+    DrawText(context, left + 64 + width / 2, y, &petbox_ui_temperature_font, temperature, 100, lv_color_white());
+}
+
+void ClockFace_BuildSleep(lv_obj_t *screen)
+{
+    sleep_backdrop = lv_obj_create(screen);
+    lv_obj_remove_style_all(sleep_backdrop);
+    lv_obj_set_size(sleep_backdrop, lv_pct(100), lv_pct(100));
+    lv_obj_center(sleep_backdrop);
+    lv_obj_set_style_bg_color(sleep_backdrop, lv_color_black(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(sleep_backdrop, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_clear_flag(sleep_backdrop, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(sleep_backdrop, LV_OBJ_FLAG_HIDDEN);
+
+    sleep_content = lv_obj_create(sleep_backdrop);
+    lv_obj_remove_style_all(sleep_content);
+    lv_obj_clear_flag(sleep_content, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(sleep_content, 300, 180);
+    lv_obj_center(sleep_content);
+    lv_obj_add_event_cb(sleep_content, DrawSleep, LV_EVENT_DRAW_MAIN_END, NULL);
+}
+
+void ClockFace_ShowSleep(bool visible, const struct tm *date, bool valid)
+{
+    if (!visible) {
+        lv_obj_add_flag(sleep_backdrop, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
+    WeatherStatus_t status;
+    Weather_Status(&status);
+    int minute = valid ? date->tm_hour * 60 + date->tm_min : -1;
+    int code = status.available ? (int)status.forecast.code : -1;
+    int tenths = status.forecast.current_deci_c;
+    int temperature = (tenths + (tenths < 0 ? -5 : 5)) / 10;
+    if (sleep_minute != minute || sleep_weather_code != code || sleep_temperature != temperature) {
+        sleep_minute = minute;
+        sleep_weather_code = code;
+        sleep_temperature = temperature;
+        lv_obj_invalidate(sleep_content);
+    }
+    lv_obj_clear_flag(sleep_backdrop, LV_OBJ_FLAG_HIDDEN);
 }
 
 static int Ease(int fraction)
@@ -251,7 +290,7 @@ static void DrawTime(lv_draw_ctx_t *ctx, const lv_area_t *box, int progress, int
         snprintf(text, sizeof(text), "%02d:%02d", shown_minute / 60, shown_minute % 60);
         int full_scale = shown_compact ? COMPACT_TEXT_SCALE : DETAIL_TEXT_SCALE;
         DrawText(ctx, x, time_y, shown_compact ? &clock_large_font : &lv_font_montserrat_48,
-            text, Between(full_scale, FOCUS_TEXT_SCALE, progress), UI_TONE_TEXT);
+            text, Between(full_scale, FOCUS_TEXT_SCALE, progress), Ui_ThemeTone(UI_TONE_TEXT));
     }
     else {
         int scale = Between(shown_compact ? COMPACT_DIGIT_SCALE : 100, 27, progress);
@@ -268,7 +307,7 @@ static void DrawMorph(lv_draw_ctx_t *ctx, const lv_area_t *box)
     DrawTime(ctx, box, Ease(phase), 0);
     if (!shown_weather) {
         if (shown_focus)
-            DrawText(ctx, x, box->y1 + FOCUS_TEMP_Y, &petbox_font, "Нет прогноза", 100, UI_TONE_MUTED);
+            DrawText(ctx, x, box->y1 + FOCUS_TEMP_Y, &petbox_font, "Нет прогноза", 100, Ui_ThemeTone(UI_TONE_MUTED));
         return;
     }
 
@@ -294,7 +333,7 @@ static void DrawMorph(lv_draw_ctx_t *ctx, const lv_area_t *box)
     int caption_x = focus ? box->x1 + FOCUS_TEMP_X : icon_x + Scaled((width + text_width) / 2 + WEATHER_GAP, fraction);
     int caption_y = focus ? icon_y + Scaled(FOCUS_TEMP_Y + 26 - (FOCUS_ICON_Y + 51), fraction) : icon_y;
     DrawText(ctx, caption_x, caption_y, focus ? &lv_font_montserrat_48 : &weather_numbers,
-        focus ? detailed : small, fraction, UI_TONE_TEXT);
+        focus ? detailed : small, fraction, Ui_ThemeTone(UI_TONE_TEXT));
 }
 
 /* Отсчет по часовой стрелке от верхней метки */

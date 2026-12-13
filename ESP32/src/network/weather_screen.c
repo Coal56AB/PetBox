@@ -19,6 +19,7 @@ typedef struct {
     lv_draw_ctx_t *context; // Контекст LVGL
     lv_point_t center;     // Центр в координатах кадра, пиксели
     int scale;             // Масштаб исходной геометрии, проценты
+    bool on_black;         // Значок расположен на черном фоне сна
 } WeatherGlyph_t;
 
 static lv_obj_t *forecast_panel, *editor_panel, *icon, *refresh_button, *place_button, *source;
@@ -68,11 +69,17 @@ const char *WeatherScreen_Condition(unsigned code)
     }
 }
 
+static lv_color_t GlyphColor(const WeatherGlyph_t *glyph, UiTone_t tone)
+{
+    lv_color_t color = Ui_ThemeTone(tone);
+    return glyph->on_black ? Ui_ReadableColor(lv_color_to32(color), 0x000000, 4.5f) : color;
+}
+
 static void Shape(const WeatherGlyph_t *glyph, int x, int y, int width, int height, int radius, UiTone_t tone)
 {
     lv_draw_rect_dsc_t fill;
     lv_draw_rect_dsc_init(&fill);
-    fill.bg_color = Ui_ThemeTone(tone);
+    fill.bg_color = GlyphColor(glyph, tone);
     fill.bg_opa = LV_OPA_COVER;
     fill.radius = radius == LV_RADIUS_CIRCLE ? radius : radius * glyph->scale / 100;
     int left = glyph->center.x + x * glyph->scale / 100;
@@ -85,7 +92,7 @@ static void Stroke(const WeatherGlyph_t *glyph, int x, int y, int to_x, int to_y
 {
     lv_draw_line_dsc_t pen;
     lv_draw_line_dsc_init(&pen);
-    pen.color = Ui_ThemeTone(tone);
+    pen.color = GlyphColor(glyph, tone);
     pen.width = (3 * glyph->scale + 50) / 100;
     pen.round_start = pen.round_end = 1;
     lv_point_t from = {glyph->center.x + x * glyph->scale / 100, glyph->center.y + y * glyph->scale / 100};
@@ -93,12 +100,12 @@ static void Stroke(const WeatherGlyph_t *glyph, int x, int y, int to_x, int to_y
     lv_draw_line(glyph->context, &pen, &from, &to);
 }
 
-void WeatherScreen_DrawIcon(lv_draw_ctx_t *context, lv_point_t center, unsigned code, int scale)
+static void DrawIcon(lv_draw_ctx_t *context, lv_point_t center, unsigned code, int scale, bool on_black)
 {
     Sky_t sky = WeatherIcon(code);
     if (sky == SKY_HIDDEN)
         return;
-    WeatherGlyph_t glyph = {context, center, scale};
+    WeatherGlyph_t glyph = {context, center, scale, on_black};
     if (sky == SKY_SUN || sky == SKY_PARTLY) {
         int sun_x = sky == SKY_PARTLY ? -18 : 0;
         int sun_y = sky == SKY_PARTLY ? -7 : 0;
@@ -137,6 +144,16 @@ void WeatherScreen_DrawIcon(lv_draw_ctx_t *context, lv_point_t center, unsigned 
         Stroke(&glyph, -6, 29, 5, 29, UI_TONE_STATUS);
         Stroke(&glyph, 5, 29, -1, 36, UI_TONE_STATUS);
     }
+}
+
+void WeatherScreen_DrawIcon(lv_draw_ctx_t *context, lv_point_t center, unsigned code, int scale)
+{
+    DrawIcon(context, center, code, scale, false);
+}
+
+void WeatherScreen_DrawIconOnBlack(lv_draw_ctx_t *context, lv_point_t center, unsigned code, int scale)
+{
+    DrawIcon(context, center, code, scale, true);
 }
 
 static void DrawWeather(lv_event_t *event)
