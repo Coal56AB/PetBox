@@ -44,6 +44,7 @@ typedef struct {
 
 typedef struct {
     unsigned slot; // Номер позиции от 0 до NETWORK_HOME_SLOTS - 1
+    uint32_t serial; // Номер запроса браузера
     HomeStation_t station; // Временные данные до DHCP
 } PendingStation_t;
 
@@ -61,6 +62,7 @@ typedef struct {
 
 static QueueHandle_t messages, snapshots, setup_snapshots;
 static atomic_bool overflow, credentials_pending, radio_active, speech_active;
+static uint32_t credentials_serial; // Счётчик запросов под флагом credentials_pending
 static NetworkStatus_t status;
 static NetworkSetupInfo_t setup_info;
 static bool setup_waiting_for_phone; // Домашняя сеть ждет открытия мастера на телефоне
@@ -297,6 +299,15 @@ static void HideSetup(void)
     xQueueOverwrite(setup_snapshots, &empty);
 }
 
+/* lwIP закрывает соединения, пока у интерфейса еще есть драйвер передачи. */
+static void DestroyWifiNetif(esp_netif_t *netif)
+{
+    if (!netif)
+        return;
+    esp_netif_action_stop(netif, NULL, 0, NULL);
+    esp_netif_destroy_default_wifi(netif);
+}
+
 /* Конец сеанса освобождает временную точку, оставляя станцию доступной */
 static void EndSetup(void)
 {
@@ -312,7 +323,7 @@ static void EndSetup(void)
     mbedtls_platform_zeroize(&candidate, sizeof(candidate));
     if (access_point) {
         esp_wifi_set_mode(WIFI_MODE_STA);
-        esp_netif_destroy_default_wifi(access_point);
+        DestroyWifiNetif(access_point);
         access_point = NULL;
     }
 }
@@ -365,7 +376,7 @@ static bool StopRadio(bool forget)
         return !forget;
     esp_err_t stopped = esp_wifi_stop();
     bool erased = !forget || (esp_wifi_set_storage(WIFI_STORAGE_FLASH) == ESP_OK && esp_wifi_restore() == ESP_OK);
-    esp_netif_destroy_default_wifi(station);
+    DestroyWifiNetif(station);
     station = NULL;
     driver_ready = esp_wifi_deinit() != ESP_OK;
     if (!driver_ready)
@@ -538,8 +549,13 @@ static void RejectCandidate(void)
 /* Принятые браузером данные до DHCP живут только в RAM драйвера. */
 static void ApplyCredentials(const PendingStation_t *pending)
 {
-    if (!status.setup_active || status.setup_connecting || Now() >= setup_until)
+    if (status.setup_connecting)
         return;
+    status.setup_serial = pending->serial;
+    if (!status.setup_active || Now() >= setup_until) {
+        status.setup_failed = true;
+        return;
+    }
     setup_until = Now() + SETUP_MS;
     setup_waiting_for_phone = false;
     status.setup_connecting = true;
@@ -678,6 +694,7 @@ static void HandleMessage(Message_t message)
         ApplyCredentials(incoming);
         mbedtls_platform_zeroize(incoming, sizeof(*incoming));
         free(incoming);
+        xQueueOverwrite(snapshots, &status);
         atomic_store(&credentials_pending, false);
     }
     else if (status.setup_connecting) {
@@ -859,7 +876,7 @@ void Network_SpeechActive(bool active)
 }
 
 /* SSID и пароль передаются ровно один раз и освобождаются сетевой задачей. */
-bool Network_SetupNetwork(unsigned slot, const char *ssid, const char *password)
+bool Network_SetupNetwork(unsigned slot, const char *ssid, const char *password, uint32_t *serial)
 {
     if (slot >= NETWORK_HOME_SLOTS || !ssid || !password || !messages)
         return false;
@@ -869,14 +886,22 @@ bool Network_SetupNetwork(unsigned slot, const char *ssid, const char *password)
         return false;
     if (key_bytes == PASSWORD_BYTES && strspn(password, "0123456789ABCDEFabcdef") != PASSWORD_BYTES)
         return false;
+    if (atomic_exchange(&credentials_pending, true))
+        return false;
     NetworkStatus_t state;
     Network_Status(&state);
-    if (!state.setup_active || state.setup_connecting || atomic_exchange(&credentials_pending, true))
+    if (!state.setup_active || state.setup_connecting) {
+        atomic_store(&credentials_pending, false);
         return false;
+    }
 
     PendingStation_t *next = calloc(1, sizeof(*next));
     if (next) {
+        if (++credentials_serial == 0)
+            ++credentials_serial;
+        *serial = credentials_serial;
         next->slot = slot;
+        next->serial = *serial;
         memcpy(next->station.ssid, ssid, name_bytes);
         memcpy(next->station.password, password, key_bytes);
         Message_t message = {CREDENTIALS, (uintptr_t)next};

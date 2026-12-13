@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #define NETWORK_SETUP_HOSTNAME "petbox"
 #define NETWORK_SETUP_NAME NETWORK_SETUP_HOSTNAME ".local"
@@ -25,6 +26,7 @@ typedef struct {
     bool enabled;        // Подтвержденная сеть разрешена после перезапуска
     bool setup_active;     // Страница настройки доступна
     bool setup_connecting; // Владелец сети проверяет данные из браузера
+    uint32_t setup_serial; // Номер последней принятой попытки подключения
     bool setup_failed;     // Последняя попытка настройки завершилась ошибкой
     bool setup_conflict;   // USB закрыт после совпадения с домашней сетью
     char home_ssid[33];     // Имя сохраненной домашней сети по позиции байта
@@ -52,7 +54,7 @@ void Network_RadioActive(bool active);
 /* Обмен вопросом и WAV включает тот же быстрый профиль Wi-Fi. */
 void Network_SpeechActive(bool active);
 /* Передает данные одной сети из активного сеанса без ожидания драйвера. */
-bool Network_SetupNetwork(unsigned slot, const char *ssid, const char *password);
+bool Network_SetupNetwork(unsigned slot, const char *ssid, const char *password, uint32_t *serial);
 /* Копирует снимок состояния без учетных данных */
 void Network_Status(NetworkStatus_t *status);
 /* Копирует секреты активного сеанса для местного экрана настройки */

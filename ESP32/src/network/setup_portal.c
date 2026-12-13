@@ -1,5 +1,6 @@
 #include "setup_portal.h"
 
+#include <inttypes.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -343,6 +344,7 @@ static esp_err_t ShowState(httpd_req_t *request)
     bool ok = root && cJSON_AddBoolToObject(root, "online", online) &&
         cJSON_AddBoolToObject(root, "usb", usb) &&
         cJSON_AddBoolToObject(root, "connecting", network.setup_connecting) &&
+        cJSON_AddNumberToObject(root, "wifiSerial", network.setup_serial) &&
         cJSON_AddBoolToObject(root, "failed", network.setup_failed) &&
         cJSON_AddStringToObject(root, "homeSsid", network.home_ssid) &&
         cJSON_AddStringToObject(root, "homeIp", network.home_ip) &&
@@ -670,15 +672,19 @@ static esp_err_t SetWifi(httpd_req_t *request)
     if (!Allow(request))
         return ESP_FAIL;
     char form[FORM_BYTES], ssid[33], password[65];
-    uint32_t slot;
+    uint32_t slot, serial;
     bool valid = ReceiveForm(request, form) && Field(form, "ssid", ssid, sizeof(ssid)) && *ssid &&
         Field(form, "password", password, sizeof(password)) && WifiSlot(form, &slot);
-    bool queued = valid && Network_SetupNetwork(slot, ssid, password);
+    bool queued = valid && Network_SetupNetwork(slot, ssid, password, &serial);
     mbedtls_platform_zeroize(form, sizeof(form));
     mbedtls_platform_zeroize(password, sizeof(password));
     if (!valid)
         return InvalidForm(request);
-    return queued ? Json(request, "202 Accepted", "{}") : Json(request, "409 Conflict", "{\"error\":\"wifi\"}");
+    if (!queued)
+        return Json(request, "409 Conflict", "{\"error\":\"wifi\"}");
+    char reply[32];
+    snprintf(reply, sizeof(reply), "{\"serial\":%" PRIu32 "}", serial);
+    return Json(request, "202 Accepted", reply);
 }
 
 static esp_err_t FindPlaces(httpd_req_t *request)

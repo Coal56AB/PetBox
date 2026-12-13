@@ -257,8 +257,9 @@
             padding: .6rem 0 max(.6rem, env(safe-area-inset-bottom)); background: var(--page);
         }
         .wizard-nav button { flex: 1 1 6rem; padding: 0 .65rem; }
-        .wizard :is(#home-ip, #home-ip-label, #wifi-slots, #saved-place) { display: none; }
-        .wizard .pet-name-form { display: grid; }
+        .wizard :is(#home-network, #wifi-slots, #saved-place) { display: none; }
+        #wizard-wifi-connected { margin: 0; overflow-wrap: anywhere; }
+        #wizard-handoff { margin: 0; }
         .wizard #wizard-current .head { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     </style>
 </head>
@@ -304,7 +305,7 @@
                 <button class="primary" id="connect" type="submit">Подключить</button>
             </form>
             <p class="note" id="wifi-note" role="status"></p>
-            <p class="note" id="wifi-candidate-note" role="status"></p>
+            <p id="wizard-wifi-connected" role="status" hidden></p>
         </section>
 
         <section class="panel" aria-labelledby="weather-title">
@@ -417,6 +418,7 @@
             <h1 id="wizard-title"></h1>
         </div>
         <div id="wizard-current"></div>
+        <p class="panel" id="wizard-handoff" hidden>Дальше следуйте подсказкам на экране колонки.</p>
         <nav class="wizard-nav" aria-label="Шаги настройки">
             <button type="button" class="secondary" id="wizard-back">Назад</button>
             <button type="button" class="secondary" id="wizard-skip">Пропустить</button>
@@ -489,7 +491,6 @@
     let wizardStep = 0;
     let wizardDone = false;
     let wizardSending = false;
-    let savedName = false;
     let savedCity = false;
     let pendingMusicPortal;
     let serviceSending = false;
@@ -524,7 +525,7 @@
     const save = element('save');
     const results = element('results');
     let active = 0;
-    let connecting = false;
+    let wifiAttempt;
     let searching = false;
     let saving = false;
     let settingsBusy = false;
@@ -688,15 +689,7 @@
         if (!wizard) return [];
         const main = document.querySelector('main');
         main.classList.add('wizard');
-        const name = document.createElement('section');
-        name.className = 'panel';
-        name.append(element('pet-name-form'), element('settings-note'));
-        const done = document.createElement('section');
-        done.className = 'panel';
-        const text = document.createElement('p');
-        text.textContent = 'Дальше колонка подскажет, как открыть музыку и другие функции.';
-        done.append(text);
-        const steps = [element('wifi').closest('section'), name, element('place').closest('section'), done];
+        const steps = [element('wifi').closest('section'), element('place').closest('section')];
         for (const step of steps) step.hidden = true;
         element('wizard-current').append(...steps);
         element('wizard-route').hidden = false;
@@ -705,19 +698,29 @@
 
     function showWizard() {
         if (!wizard) return;
-        const titles = ['Подключите Wi-Fi', 'Назовите колонку', 'Выберите город', 'Всё готово'];
-        for (const [index, panel] of wizardPanels.entries()) panel.hidden = index !== wizardStep;
+        const wifiConnected = latest.online && !wifiAttempt && !latest.connecting;
+        const titles = [wifiConnected ? 'Wi-Fi' : 'Подключите Wi-Fi', 'Выберите город'];
+        const weatherStep = wizardStep === 1;
+        wifi.hidden = element('wifi-note').hidden = !!wifiConnected;
+        const wifiStatus = element('wizard-wifi-connected');
+        wifiStatus.hidden = !wifiConnected;
+        note(wifiStatus.id, !wifiConnected ? '' : latest.homeSsid ?
+            'Колонка подключена к сети «' + latest.homeSsid + '».' : 'Колонка подключена к Wi-Fi.');
+        for (const [index, panel] of wizardPanels.entries()) panel.hidden = wizardDone || index !== wizardStep;
         element('wizard-progress').textContent = wizardDone ? '' : (wizardStep + 1) + ' из ' + titles.length;
         element('wizard-title').textContent = wizardDone ? 'Настройка завершена' : titles[wizardStep];
         element('wizard-back').hidden = wizardStep === 0;
-        const completed = [latest.online, savedName, savedCity || !!latest.place, true][wizardStep];
-        element('wizard-skip').hidden = completed || wizardStep === titles.length - 1;
+        const completed = weatherStep ? savedCity || !!latest.place : wifiConnected;
+        element('wizard-skip').hidden = completed;
         element('wizard-next').hidden = !completed;
-        element('wizard-next').textContent = wizardStep === titles.length - 1 ? 'Готово' : 'Дальше';
-        element('wizard-next').disabled = wizardSending || !portalAvailable || serviceSending;
-        element('wizard-skip').disabled = wizardSending || !portalAvailable || serviceSending;
-        element('wizard-back').disabled = wizardSending || serviceSending;
+        element('wizard-next').textContent = weatherStep ? 'Готово' : 'Дальше';
+        const busy = wizardSending || serviceSending || (weatherStep && saving);
+        element('wizard-next').disabled = busy || !portalAvailable;
+        element('wizard-skip').disabled = busy || !portalAvailable ||
+            (wizardStep === 0 && (!!wifiAttempt || !!latest.connecting));
+        element('wizard-back').disabled = busy;
         element('wizard-next').closest('nav').hidden = wizardDone;
+        element('wizard-handoff').hidden = !wizardDone;
     }
 
     function moveWizard(delta) {
@@ -766,7 +769,9 @@
         showServices();
         showWizard();
         const ready = portalAvailable && (latest.usb || (latest.online && latest.searchReady !== false));
-        const wifiBusy = !portalAvailable || connecting || !!latest.connecting;
+        const connecting = !!wifiAttempt || !!latest.connecting;
+        element('connect').textContent = connecting ? 'Подключаю…' : 'Подключить';
+        const wifiBusy = !portalAvailable || connecting;
         element('connect').disabled = wifiSlots.disabled = wifiSsid.disabled = wifiPassword.disabled =
             element('reveal').disabled = wifiBusy;
         city.disabled = country.disabled = !ready || searching || saving;
@@ -852,8 +857,31 @@
         }
     }
 
+    function showWifiResult(state) {
+        if (!wifiAttempt) return;
+        const {serial, previous, ssid, until} = wifiAttempt;
+        const current = serial ? state.wifiSerial === serial : state.wifiSerial && state.wifiSerial !== previous;
+        if (current && !state.connecting) {
+            wifiAttempt = undefined;
+            if (state.failed) {
+                note('wifi-note', 'Не удалось подключиться. Проверьте имя и пароль сети Wi-Fi 2,4 ГГц.', 'error');
+            } else if (state.online && state.homeSsid === ssid) {
+                clearWifiPassword();
+                note('wifi-note', wizard ? '' : 'Колонка подключена к Wi-Fi.', 'success');
+            } else {
+                note('wifi-note', 'Колонка не подтвердила подключение. Попробуйте ещё раз.', 'error');
+            }
+        } else if (!current && Date.now() >= until) {
+            wifiAttempt = undefined;
+            note('wifi-note', 'Колонка не подтвердила подключение. Попробуйте ещё раз.', 'error');
+        } else {
+            note('wifi-note', 'Колонка подключается к домашней сети. Подождите.');
+        }
+    }
+
     function showState(state) {
         latest = state;
+        showWifiResult(state);
         const name = typeof state.petName === 'string' && state.petName ? state.petName : 'esp';
         if (element('device-brand').textContent !== name) {
             element('device-brand').textContent = name;
@@ -861,7 +889,7 @@
         }
         PetBoxTheme.apply(state.face_background);
         const badge = element('status');
-        const mode = state.online ? 'online' : state.connecting || connecting ? 'connecting' : state.failed ? 'failed' : 'offline';
+        const mode = state.connecting || wifiAttempt ? 'connecting' : state.online ? 'online' : state.failed ? 'failed' : 'offline';
         const caption = {online: 'Wi-Fi подключен', connecting: 'Подключение', failed: 'Сеть недоступна', offline: 'Временная сеть'}[mode];
         if (badge.textContent !== caption) badge.textContent = caption;
         badge.dataset.state = mode;
@@ -905,9 +933,6 @@
         if (phase)
             note('update-note', updateNotes[phase] || (!state.searchReady ? 'Подключите Wi-Fi и дождитесь синхронизации времени' : ''),
                 phase === 'failed' ? 'error' : '');
-        const candidateFailed = !connecting && !state.connecting && state.failed;
-        const candidateNote = state.online ? 'Новая сеть не подключилась' : 'Проверьте имя сети и пароль';
-        note('wifi-candidate-note', candidateFailed ? candidateNote : '', 'error');
         if (!searching && !saving && !results.children.length) {
             const text = element('place-note').textContent;
             if (!state.usb && !state.online) note('place-note', 'Сначала подключите Wi-Fi');
@@ -929,7 +954,10 @@
             const badge = element('status');
             badge.textContent = 'Нет связи';
             badge.dataset.state = 'lost';
-            note('wifi-candidate-note', '');
+            if (wifiAttempt) {
+                note('wifi-note', latest.usb ? 'Связь с колонкой прервалась. Проверьте USB-подключение.' :
+                    'Связь с колонкой прервалась. Подключите телефон снова к Wi-Fi колонки и вернитесь сюда.', 'error');
+            }
             controls();
             throw error;
         }
@@ -1093,7 +1121,6 @@
         const name = petName.value;
         if (await saveSetting('petName', name)) {
             latest.petName = name;
-            savedName = true;
             nameDrafted = false;
             controls();
         }
@@ -1154,18 +1181,20 @@
         event.preventDefault();
         if (element('connect').disabled) return;
         const data = new FormData(wifi);
-        connecting = true;
-        note('wifi-note', '');
-        showState({...latest, online: false, failed: false});
+        wifiAttempt = {ssid: data.get('ssid'), previous: latest.wifiSerial, until: Date.now() + 25000};
+        note('wifi-note', 'Колонка подключается к домашней сети. Подождите.');
+        controls();
         try {
-            await request('/api/wifi', data);
-            clearWifiPassword();
+            const reply = await request('/api/wifi', data, 5000);
+            wifiAttempt.serial = reply.serial;
         } catch (error) {
-            note('wifi-note', error.name === 'AbortError' ? 'Ответ не получен' : error.message, 'error');
-        } finally {
-            connecting = false;
-            controls();
+            if (error.code) {
+                wifiAttempt = undefined;
+                note('wifi-note', error.message, 'error');
+            }
         }
+        try { await readState(); }
+        catch { /* Опрос возобновится после восстановления связи. */ }
     });
 
     function showResults(matches, countryCode) {
@@ -1365,25 +1394,27 @@
     const wizardPanels = configureWizard();
     if (wizard) {
         element('wizard-back').addEventListener('click', () => moveWizard(-1));
-        element('wizard-skip').addEventListener('click', () => moveWizard(1));
-        element('wizard-next').addEventListener('click', async () => {
+        const advanceWizard = async () => {
             if (wizardStep < wizardPanels.length - 1) {
                 moveWizard(1);
                 return;
             }
             wizardSending = true;
+            note('wizard-note', '');
             showWizard();
             try {
                 await request('/api/setup', {action: 'complete'});
                 wizardDone = true;
-                note('wizard-note', 'Дальше следуйте подсказкам на экране колонки.', 'success');
             } catch (error) {
                 note('wizard-note', 'Связь потеряна. Подключитесь к колонке и повторите.', 'error');
             } finally {
                 wizardSending = false;
                 showWizard();
+                if (wizardDone) element('wizard-title').focus();
             }
-        });
+        };
+        element('wizard-skip').addEventListener('click', advanceWizard);
+        element('wizard-next').addEventListener('click', advanceWizard);
     } else {
         window.addEventListener('hashchange', openServicePanel);
         openServicePanel();

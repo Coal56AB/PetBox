@@ -57,7 +57,7 @@ typedef enum { GO_SETTINGS, GO_EDIT, GO_PALETTE, GO_LOCATOR, GO_MEASURE, GO_ALAR
     OPEN_UTILITY_PREFS, REPLAY_WELCOME, GO_ADVANCED, OPEN_TIMER, OPEN_COUNTDOWN, OPEN_STOPWATCH,
     OPEN_PET, OPEN_SOUND, OPEN_CONNECTION, OPEN_DEVICE, OPEN_DND, OPEN_SOUNDS, OPEN_SLEEP, OPEN_CHARACTER, OPEN_GENDER,
     OPEN_CLOCK_MODES, SELECT_CLOCK_TIME, SELECT_CLOCK_WEATHER, SELECT_CLOCK_ALTERNATE, CYCLE_PLAYER_SOURCE,
-    TOGGLE_PLAYER_BACKDROP, GO_MUSIC_LOGIN, GO_REMOTE_ACCESS } Action_t;
+    TOGGLE_PLAYER_BACKDROP, GO_MUSIC_LOGIN, GO_REMOTE_ACCESS, WELCOME_PET_NEXT } Action_t;
 typedef enum { DATE_DAY, DATE_MONTH, DATE_YEAR, DATE_HOUR, DATE_MINUTE, DATE_FIELDS } DateField_t;
 typedef struct {
     lv_obj_t *root;         // Постоянный экран
@@ -87,6 +87,7 @@ static int64_t welcome_setup_until; // Ожидаемый срок запуск�
 static WelcomeStep_t welcome_step; // Текущий шаг знакомства
 static lv_obj_t *practice_hint; // Подсказка поверх часов во время практики
 static lv_obj_t *settings_welcome; // Повтор знакомства в дополнительных настройках
+static lv_obj_t *welcome_pet_next; // Продолжение из настроек питомца
 
 static Page_t page, target;
 static Page_t last_carousel_page = CLOCK; // Последняя вкладка после выхода к питомцу
@@ -107,15 +108,32 @@ static void StartWelcomeSetup(void)
         welcome_setup_until = App_Now() + 5000;
 }
 
-/* Практика начинается после закрытия настроек из браузера или явного пропуска. */
-static void PracticeWelcome(void)
+/* Настройки питомца доступны после браузерного шага и его пропуска. */
+static void OfferWelcomePet(void)
 {
     if (welcome_step == WELCOME_NETWORK) {
-        welcome_restart = SetupPortal_RestartNeeded();
+        welcome_restart |= SetupPortal_RestartNeeded();
         welcome_close_setup = true;
     }
     WelcomeScreen_CloseQr();
+    welcome_step = WELCOME_PET;
+}
+
+/* Выбор сервисов использует экран из раздела подключений. */
+static void OfferWelcomeServices(void)
+{
+    welcome_step = WELCOME_SERVICES;
+    target = MUSIC_LOGIN_PAGE;
+}
+
+/* Завершение выбора сервисов открывает практику жеста. */
+static void PracticeWelcome(void)
+{
+    if (!welcome_active || welcome_step != WELCOME_SERVICES || target != MUSIC_LOGIN_PAGE ||
+        screen_loading || touch.skip_click)
+        return;
     welcome_step = WELCOME_PRACTICE;
+    target = WELCOME_PAGE;
 }
 
 /* Кнопка завершает настройку и при необходимости применяет подключения. */
@@ -125,7 +143,9 @@ static void ChooseWelcome(WelcomeAction_t action)
         return;
     if (action == WELCOME_SKIP) {
         if (welcome_step == WELCOME_START || welcome_step == WELCOME_NETWORK)
-            PracticeWelcome();
+            OfferWelcomePet();
+        else if (welcome_step == WELCOME_PET)
+            OfferWelcomeServices();
         else if (welcome_step == WELCOME_PRACTICE)
             welcome_step = WELCOME_DONE;
     }
@@ -145,6 +165,8 @@ static void ChooseWelcome(WelcomeAction_t action)
         else
             StartWelcomeSetup();
     }
+    else if (action == WELCOME_OPEN && welcome_step == WELCOME_PET)
+        target = SETTINGS_PET;
 }
 LV_FONT_DECLARE(petbox_ui_font);
 LV_FONT_DECLARE(petbox_ui_title_font);
@@ -504,6 +526,10 @@ static void Click(lv_event_t *event)
     if (screen_loading || touch.skip_click || target != page)
         return;
     Action_t action = (Action_t)(intptr_t)lv_event_get_user_data(event);
+    if (action == WELCOME_PET_NEXT && welcome_active && welcome_step == WELCOME_PET) {
+        OfferWelcomeServices();
+        return;
+    }
     if (page == UTILITY_PREFS) {
         ChangeUtilityPrefs(action);
         return;
@@ -2064,6 +2090,9 @@ static void Build(Page_t id)
         pet_gender_value = DesignPetOption(view, 247, 182, "Пол", OPEN_GENDER);
         pet_character_value = DesignPetOption(view, 113, 254, "Характер", OPEN_CHARACTER);
         pet_sleep_value = DesignPetOption(view, 247, 254, "Сон через", OPEN_SLEEP);
+        welcome_pet_next = DesignClick(view->root, 116, 295, 128, 40, 20, MEDIA_ACCENT, WELCOME_PET_NEXT);
+        DesignLabel(welcome_pet_next, 64, 20, 128, "Далее", &petbox_ui_font, MEDIA_ON_ACCENT);
+        Visible(welcome_pet_next, welcome_active);
         return;
     }
     if (id == SETTINGS_SOUND) {
@@ -3152,6 +3181,8 @@ void Ui_Touch(bool down, int x, int y)
     if (welcome_active && page == WELCOME_PAGE) {
         if (welcome_step == WELCOME_PRACTICE && action == TOUCH_SWIPE_RIGHT)
             target = CLOCK;
+        else if (welcome_step == WELCOME_PET && action == TOUCH_SWIPE_RIGHT)
+            welcome_step = WELCOME_START;
         return;
     }
     if (welcome_active && page == CLOCK) {
@@ -3214,7 +3245,7 @@ void Ui_Touch(bool down, int x, int y)
         return;
     }
     if (page == PALETTE && released) {
-        if (action == TOUCH_SWIPE_LEFT)
+        if (action == TOUCH_SWIPE_LEFT && !welcome_active)
             target = FACE;
         else if (action == TOUCH_SWIPE_RIGHT)
             target = SETTINGS_PET;
@@ -3237,7 +3268,13 @@ void Ui_Touch(bool down, int x, int y)
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == MUSIC_LOGIN_PAGE || page == REMOTE_ACCESS_PAGE)) {
-        if (page == REMOTE_ACCESS_PAGE || !MusicLoginScreen_Back())
+        if (page == MUSIC_LOGIN_PAGE && MusicLoginScreen_Back())
+            return;
+        if (page == MUSIC_LOGIN_PAGE && welcome_active && welcome_step == WELCOME_SERVICES) {
+            welcome_step = WELCOME_PET;
+            target = WELCOME_PAGE;
+        }
+        else
             target = CONNECTIONS;
         return;
     }
@@ -3248,7 +3285,8 @@ void Ui_Touch(bool down, int x, int y)
     if (action == TOUCH_SWIPE_RIGHT && (page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE ||
         page == CONNECTIONS || page == SETTINGS_PET || page == SETTINGS_SOUND ||
         page == SETTINGS_DEVICE)) {
-        target = page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE ? CONNECTIONS : SETTINGS_HOME;
+        target = page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE ? CONNECTIONS :
+            page == SETTINGS_PET && welcome_active ? WELCOME_PAGE : SETTINGS_HOME;
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && page == WEATHER_PAGE) {
@@ -3745,6 +3783,7 @@ static void Refresh(Page_t id, int64_t now)
         RefreshLevel(light_slider, &light_value, SET_LIGHT);
         break;
     case SETTINGS_PET:
+        Visible(welcome_pet_next, welcome_active);
         Ui_Text(&view->action, "%s", *app->settings.pet_name ? app->settings.pet_name : "Задать");
         Ui_Text(&pet_gender_value, "%s", app->settings.pet_male ? "Мужской" : "Женский");
         Ui_Text(&pet_character_value, "%s", temperament[Setting_Value(&app->settings, SET_TEMPERAMENT)]);
@@ -3923,10 +3962,10 @@ void Ui_Update(void)
     if (welcome_active && welcome_step == WELCOME_NETWORK && SetupPortal_Completed()) {
         NetworkSetupInfo_t info;
         if (Network_SetupInfo(&info) && !info.usb)
-            PracticeWelcome();
+            OfferWelcomePet();
     }
     if (welcome_active && !ringing && !app->finished && target == FACE)
-        target = WELCOME_PAGE;
+        target = welcome_step == WELCOME_SERVICES ? MUSIC_LOGIN_PAGE : WELCOME_PAGE;
     if (ringing != was_ringing) {
         if (ringing)
             target = FACE;
@@ -4113,6 +4152,8 @@ void Ui_Update(void)
             pages[page] = (View_t){0};
             Build(page);
         }
+        if (page == MUSIC_LOGIN_PAGE)
+            MusicLoginScreen_SetWelcome(welcome_active && welcome_step == WELCOME_SERVICES ? PracticeWelcome : NULL);
         if (page == SPEECH_PAGE) {
             Visible(face_track.object, false);
             Visible(face_artist.object, false);

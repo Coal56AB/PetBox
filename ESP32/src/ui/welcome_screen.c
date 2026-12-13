@@ -7,6 +7,7 @@ static lv_obj_t *notice; // Пример уведомления на телеф�
 static Label_t notice_network; // Имя сети в примере
 static lv_obj_t *welcome_root, *wifi_dialog; // Экран и открытый QR-код
 static bool qr_manual, qr_wifi; // Выбор ручного режима и тип открытого кода
+static bool phone_connected; // Подключение на предыдущем кадре
 static void (*choose_action)(WelcomeAction_t action); // Команда контроллеру экрана
 
 /* Кнопка передает действие контроллеру знакомства. */
@@ -50,6 +51,8 @@ void WelcomeScreen_Build(lv_obj_t *screen, void (*choose)(WelcomeAction_t action
             Ui_ThemeStyle(button, UI_TONE_ACCENT, LV_PART_MAIN);
         else
             lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, LV_PART_MAIN);
+        if (index == WELCOME_OPEN)
+            Ui_ThemeStyle(button, UI_TONE_CARD, LV_STATE_USER_1);
         lv_obj_add_event_cb(button, Choose, LV_EVENT_CLICKED, (void *)(intptr_t)index);
     }
 }
@@ -70,24 +73,37 @@ void WelcomeScreen_Show(WelcomeStep_t step, const NetworkSetupInfo_t *info, bool
 {
     const char *heading = "", *description = "", *open = NULL, *next = NULL, *skip = NULL;
     bool connected = info && info->phone_connected;
+    /* Смена этапа подключения сбрасывает предыдущий выбор ручных данных. */
+    if (connected != phone_connected) {
+        qr_manual = false;
+        phone_connected = connected;
+    }
     if (step != WELCOME_NETWORK || !info || (wifi_dialog && qr_wifi == connected)) {
         WelcomeScreen_CloseQr();
         if (step != WELCOME_NETWORK || !info)
             qr_manual = false;
     }
-    if (step == WELCOME_NETWORK && info && !qr_manual)
+    if (step == WELCOME_NETWORK && info && !connected && !qr_manual)
         WelcomeScreen_WifiQr(info);
     switch (step) {
     case WELCOME_START:
         heading = "Привет!";
-        open = "Настроить";
+        open = "Настроить Wi-Fi";
         skip = "Позже";
         break;
     case WELCOME_NETWORK:
         heading = connected ? "Нажмите уведомление" : info ? "Подключите телефон" :
             starting ? "Подождите немного" : "Сеть недоступна";
-        open = info ? "Показать QR" : starting ? NULL : "Повторить";
+        open = connected ? "Не появилось?" : info ? "Показать QR" : starting ? NULL : "Повторить";
+        if (connected && qr_manual)
+            open = "Показать QR";
         skip = "Позже";
+        break;
+    case WELCOME_PET:
+    case WELCOME_SERVICES:
+        heading = "Настройте питомца";
+        open = "Настроить";
+        skip = "Пропустить";
         break;
     case WELCOME_PRACTICE:
         heading = "Попробуйте жест";
@@ -97,20 +113,21 @@ void WelcomeScreen_Show(WelcomeStep_t step, const NetworkSetupInfo_t *info, bool
     case WELCOME_DONE:
         heading = "Всё готово";
         description = restart ? "Применю настройки\nи включусь снова." :
-            "Удерживайте экран,\nчтобы открыть настройки.";
+            "Удержание экрана\nоткроет настройки.";
         next = restart ? "Применить" : "Готово";
         break;
     }
     bool connection = step == WELCOME_NETWORK && info && !connected;
-    lv_obj_set_y(title.object, (step == WELCOME_NETWORK && info ? 69 : 106) - 13);
-    lv_obj_set_y(hint.object, (connection ? 104 : 147) - 13);
-    lv_obj_set_y(network.object, (connected ? 108 : 136) - 13);
+    bool centered = step == WELCOME_START || step == WELCOME_PET || step == WELCOME_SERVICES;
+    lv_obj_set_y(title.object, (centered ? 132 : connection ? 69 : 106) - 13);
+    lv_obj_set_y(hint.object, (info ? 104 : 147) - 13);
+    lv_obj_set_y(network.object, (connected ? 226 : 136) - 13);
     Ui_Text(&title, "%s", heading);
     Ui_Text(&hint, "%s", description);
-    if (connected)
+    if (connected && qr_manual)
         Ui_Text(&network, "http://%s/setup", info->host);
     else
-        Ui_Text(&network, "%s", info ? info->ssid : "");
+        Ui_Text(&network, "%s", connection ? info->ssid : "");
     Ui_Text(&password, info && !connected ? "Пароль %s" : "", info ? info->key : "");
     if (connected) {
         Ui_Text(&notice_network, "%s", info->ssid);
@@ -121,6 +138,14 @@ void WelcomeScreen_Show(WelcomeStep_t step, const NetworkSetupInfo_t *info, bool
     ShowChoice(WELCOME_OPEN, open);
     ShowChoice(WELCOME_NEXT, next);
     ShowChoice(WELCOME_SKIP, skip);
+    /* Приветствие и действия образуют компактную группу в центре круга. */
+    lv_obj_t *open_button = lv_obj_get_parent(actions[WELCOME_OPEN].object);
+    lv_obj_set_y(open_button, (centered ? 191 : connected && qr_manual ? 267 : 254) - 21);
+    if (connected)
+        lv_obj_add_state(open_button, LV_STATE_USER_1);
+    else
+        lv_obj_clear_state(open_button, LV_STATE_USER_1);
+    lv_obj_set_y(lv_obj_get_parent(actions[WELCOME_SKIP].object), (centered ? 242 : 306) - 21);
 }
 
 /* Закрытие возвращает адрес страницы и данные сети. */
@@ -162,13 +187,13 @@ void WelcomeScreen_WifiQr(const NetworkSetupInfo_t *info)
     lv_obj_clear_flag(wifi_dialog, LV_OBJ_FLAG_SCROLLABLE);
     Ui_ThemeStyle(wifi_dialog, UI_TONE_SCREEN, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(wifi_dialog, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_t *label = Ui_Label(wifi_dialog, qr_wifi ? 66 : 53, 274,
-        qr_wifi ? "Подключитесь к Wi-Fi" : "Нажмите уведомление\n«Войти в сеть»");
+    lv_obj_t *label = Ui_Label(wifi_dialog, 66, 248,
+        qr_wifi ? "Подключитесь к Wi-Fi" : "Откройте настройки");
     lv_obj_t *frame = lv_obj_create(wifi_dialog);
     lv_obj_remove_style_all(frame);
     lv_obj_clear_flag(frame, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(frame, 174, 174);
-    lv_obj_align(frame, LV_ALIGN_CENTER, 0, qr_wifi ? -9 : 0);
+    lv_obj_set_size(frame, 166, 166);
+    lv_obj_align(frame, LV_ALIGN_CENTER, 0, -8);
     lv_obj_set_style_bg_color(frame, lv_color_white(), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(frame, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_t *code = lv_qrcode_create(frame, 144, lv_color_black(), lv_color_white());

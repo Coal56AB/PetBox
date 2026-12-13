@@ -3,7 +3,8 @@
 #include "lvgl.h"
 #include "network/network.h"
 
-typedef enum { WELCOME_START, WELCOME_NETWORK, WELCOME_PRACTICE, WELCOME_DONE } WelcomeStep_t;
+typedef enum { WELCOME_START, WELCOME_NETWORK, WELCOME_PET, WELCOME_SERVICES,
+    WELCOME_PRACTICE, WELCOME_DONE } WelcomeStep_t;
 typedef enum { WELCOME_OPEN, WELCOME_NEXT, WELCOME_SKIP } WelcomeAction_t;
 
 /* Экран ведет от подключения телефона к короткой практике. */
