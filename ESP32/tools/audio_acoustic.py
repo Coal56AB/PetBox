@@ -357,7 +357,7 @@ def main():
     suite.add_argument("--group", required=True, choices=("tune", "holdout"))
     suite.add_argument("--repeats", type=int, default=2, choices=range(1, 21), metavar="1..20")
     suite.add_argument("--volumes", type=int, nargs="+", default=[25, 50, 75], choices=range(1, 101))
-    suite.add_argument("--dsp", type=int, default=0, choices=range(25), metavar="0..24")
+    suite.add_argument("--dsp", type=int, default=0, choices=range(30), metavar="0..29")
     suite.add_argument("--gain", type=int, default=12, choices=range(12, 31, 3), metavar="12..30")
     suite.add_argument("--mic-delay", type=int, choices=range(129), metavar="0..128")
     suite.add_argument("--continuous", action="store_true")

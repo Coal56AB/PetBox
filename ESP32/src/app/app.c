@@ -159,6 +159,14 @@ uint32_t App_Adjust(App_t *app, Setting_t field, int delta)
         Audio_Command(AUDIO_VOLUME, value);
     else if (field == SET_SENSE)
         Audio_Command(AUDIO_SENSITIVITY, value);
+    else if (field == SET_SLEEP) {
+        /* Новый срок начинается при изменении настройки, в том числе из браузера. */
+        int64_t now = App_Now();
+        if (app->pet.mood == PET_SLEEP || app->pet.mood == PET_DROWSY)
+            Pet_React(&app->pet, PET_IDLE, now, true);
+        else
+            App_Activity(app, now);
+    }
     return Services_Save(&app->settings);
 }
 

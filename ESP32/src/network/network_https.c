@@ -16,7 +16,7 @@
 #include "network_clock.h"
 
 enum { IO_TIMEOUT_MS = 2000, CONNECT_TIMEOUT_MS = 4500, GET_TIMEOUT_MS = 10000, POST_TIMEOUT_MS = 20000,
-    STREAM_TIMEOUT_MS = 180000, STREAM_IDLE_MS = 5000, STREAM_POLL_MS = 10,
+    STREAM_TIMEOUT_MS = 180000, VOICE_WRITE_IDLE_MS = 5000, STREAM_POLL_MS = 10,
     READ_BYTES = 512, WRITE_BYTES = 1024, TYPE_BYTES = 128, VOICE_HEADER_BYTES = 1024,
     VOICE_PCM_BYTES_PER_MS = 32 }; // PCM16 моно, 16 кГц
 
@@ -270,10 +270,10 @@ static NetworkHttpsResult_t WritePart(esp_http_client_handle_t client, const voi
     size_t size, int64_t deadline, const NetworkHttpsPayload_t *payload)
 {
     const char *data = bytes;
+    const unsigned idle_ms = payload->voice || payload->stream ? VOICE_WRITE_IDLE_MS : IO_TIMEOUT_MS;
     while (size) {
-        // В потоке кольцо PCM покрывает короткую задержку TCP без потери фразы.
-        NetworkHttpsResult_t result = PrepareIo(client, deadline, payload,
-            payload->stream ? STREAM_IDLE_MS : IO_TIMEOUT_MS);
+        // Запись WAV и поток PCM пережидают короткую паузу TCP в пределах срока запроса.
+        NetworkHttpsResult_t result = PrepareIo(client, deadline, payload, idle_ms);
         if (result != NETWORK_HTTPS_OK)
             return result;
         int length = !payload->stream && size > WRITE_BYTES ? WRITE_BYTES : (int)size;
@@ -318,7 +318,7 @@ static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, char *f
         if (result != NETWORK_HTTPS_OK)
             return result;
     }
-    int64_t idle = Now() + STREAM_IDLE_MS;
+    int64_t idle = Now() + VOICE_WRITE_IDLE_MS;
 #ifdef PETBOX_AUDIO_DIAG
     size_t pcm_written = 0; // Уже отправленные байты PCM
 #endif
@@ -354,7 +354,7 @@ static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, char *f
 #ifdef PETBOX_AUDIO_DIAG
         pcm_written += size;
 #endif
-        idle = Now() + STREAM_IDLE_MS;
+        idle = Now() + VOICE_WRITE_IDLE_MS;
     }
 }
 
@@ -436,7 +436,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         *connect_timeout = cause == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT || cause == ESP_ERR_ESP_TLS_FAILED_CONNECT_TO_HOST;
 #ifdef PETBOX_AUDIO_DIAG
         if (payload && payload->voice)
-            ESP_LOGI("voice_https", "Open failed err=%s tls=%s", esp_err_to_name(opened), esp_err_to_name(cause));
+            ESP_LOGI("voice_https", "Open failed err=%s tls=%s errno=%d", esp_err_to_name(opened), esp_err_to_name(cause),
+                esp_http_client_get_errno(client));
 #endif
         return opened == ESP_ERR_TIMEOUT || cause == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT ?
             NETWORK_HTTPS_TIMEOUT : NETWORK_HTTPS_TRANSPORT_ERROR;

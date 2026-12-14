@@ -19,7 +19,7 @@
 #include "weather_service.h"
 
 enum { URL_BYTES = 272, TOKEN_BYTES = 97, RESPONSE_BYTES = 384, POLL_MS = 4000, SAVE_POLL_MS = 250, SNAPSHOT_MS = 30000 };
-enum { PAIR_LIFETIME_MS = 300000, PAIR_CLOCK_WAIT_MS = 20000 };
+enum { PAIR_LIFETIME_MS = 300000, PAIR_RETRY_MS = 20000 };
 enum { SNAPSHOT_JSON_BYTES = 1024 };
 
 typedef struct {
@@ -181,12 +181,16 @@ static void RegisterPair(RemoteSettings_t *remote, const NetworkHttpsAuth_t *aut
     snprintf(url, sizeof(url), "%.*s/api/device/pair", (int)base, remote->url);
     char json[32]; // Тело запроса по позиции байта
     size_t length = snprintf(json, sizeof(json), "{\"code\":\"%s\"}", code);
-    NetworkHttpsPayload_t payload = { .content_type = "application/json", .data = json, .data_size = length };
+    NetworkHttpsPayload_t payload = { .content_type = "application/json", .data = json, .data_size = length,
+        .retry_connect = true };
     size_t received;
     int status;
     int64_t now = esp_timer_get_time() / 1000;
     NetworkHttpsResult_t reply = NetworkHttps_SendAuth(url, false, auth, &payload,
         remote->response, sizeof(remote->response), &received, &status);
+    bool retry = reply == NETWORK_HTTPS_CLOCK_UNAVAILABLE || reply == NETWORK_HTTPS_TRANSPORT_ERROR ||
+        reply == NETWORK_HTTPS_TIMEOUT || (reply == NETWORK_HTTPS_HTTP_ERROR && status >= 500);
+    int64_t finished_at = esp_timer_get_time() / 1000;
     taskENTER_CRITICAL(&pair_guard);
     if (generation != pair_generation) {
         taskEXIT_CRITICAL(&pair_guard);
@@ -197,7 +201,7 @@ static void RegisterPair(RemoteSettings_t *remote, const NetworkHttpsAuth_t *aut
         pair_until = now + PAIR_LIFETIME_MS;
         pair_status = REMOTE_PAIR_READY;
     }
-    else if (reply != NETWORK_HTTPS_CLOCK_UNAVAILABLE || now - pair_requested_at >= PAIR_CLOCK_WAIT_MS)
+    else if (!retry || finished_at - pair_requested_at >= PAIR_RETRY_MS)
         pair_status = REMOTE_PAIR_FAILED;
     taskEXIT_CRITICAL(&pair_guard);
 }

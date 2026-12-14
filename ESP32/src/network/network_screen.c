@@ -560,7 +560,7 @@ void RemoteAccessScreen_Refresh(void)
         lv_obj_add_flag(remote_qr_frame, LV_OBJ_FLAG_HIDDEN);
     const char *heading = !configured ? "Доступ не настроен" : !enabled ? "Доступ выключен" :
         !remote_pair_requested ? "Доступ включён" : status == REMOTE_PAIR_WAIT ? "Получение кода" :
-        status == REMOTE_PAIR_FAILED ? "Не удалось подключиться" : ready ? "" : "Код истёк";
+        status == REMOTE_PAIR_FAILED ? "Ошибка подключения" : ready ? "" : "Код истёк";
     Ui_Text(&remote_heading, "%s", heading);
     Ui_Text(&remote_code_text, "%s", ready ? code : "");
     if (enabled && !ready && status != REMOTE_PAIR_WAIT)

@@ -8,8 +8,10 @@ from datetime import datetime
 import math
 from pathlib import Path
 import re
+import struct
 import sys
 import time
+import zlib
 
 import serial
 
@@ -106,7 +108,7 @@ class Stand:
                 self.low[key] = min(fields[key], self.low.get(key, fields[key]))
         return fields
 
-    def expect(self, timeout=4, **expected):
+    def expect(self, timeout=4, poll=0.18, **expected):
         deadline = time.monotonic() + timeout
         while True:
             if "done" not in expected:
@@ -117,12 +119,12 @@ class Stand:
             if time.monotonic() >= deadline:
                 actual = {key: fields.get(key) for key in expected}
                 raise RuntimeError(f"Ожидалось {expected}, получено {actual}")
-            time.sleep(0.18)
+            time.sleep(min(poll, max(0, deadline - time.monotonic())))
 
     def gesture(self, x, y, end_x, end_y, ms):
         self.check_stop()
         fields = self.exchange(f"gesture {x} {y} {end_x} {end_y} {ms}", b"PETGESTURE ")
-        gesture_id = int(fields[0].removeprefix("id="))
+        gesture_id = int(fields[0].split("=", 1)[1])
         released = self.expect(timeout=ms / 1000 + 4, done=gesture_id)
         self.check_stop()
         return released
@@ -157,7 +159,7 @@ class Stand:
         if page == "face":
             if state["sleep"]:
                 self.touch(180, 160, sleep=0)
-            page = state["carousel"]
+            page = "player" if state["audio"] == 2 else state["carousel"]
             self.swipe("right", page)
         if page not in CAROUSEL:
             raise RuntimeError(f"Для перехода к {destination} откройте лицо или карусель. Сейчас {page}")
@@ -167,17 +169,45 @@ class Stand:
 
     def wait(self, seconds):
         deadline = time.monotonic() + seconds
-        while (remaining := deadline - time.monotonic()) > 0:
+        while time.monotonic() < deadline:
             self.check_stop()
             self.health()
-            time.sleep(min(2, remaining))
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
+
+    def frame(self, path):
+        size, checksum, swapped = self.exchange("frame", b"PETFRAME ")
+        if int(size) != 360 * 360 * 2:
+            raise RuntimeError(f"Неверный размер кадра {size}")
+        data = bytearray()
+        deadline = time.monotonic() + 15
+        while len(data) < int(size) and time.monotonic() < deadline:
+            data.extend(self.port.read(min(8192, int(size) - len(data))))
+        if len(data) != int(size) or zlib.adler32(data) != int(checksum, 16):
+            raise RuntimeError("Неполный или повреждённый кадр")
+        for line in (b"", b"PETDONE"):
+            if self.port.readline().strip() != line:
+                raise RuntimeError("Не получено подтверждение конца кадра")
+
+        def chunk(name, content):
+            return struct.pack(">I", len(content)) + name + content + struct.pack(">I", zlib.crc32(name + content))
+
+        pixels = bytearray()
+        for row in range(360):
+            pixels.append(0)
+            for offset in range(row * 720, (row + 1) * 720, 2):
+                color = int.from_bytes(data[offset:offset + 2], "big" if swapped == "1" else "little")
+                pixels.extend(((color >> 11) * 255 // 31, ((color >> 5) & 63) * 255 // 63,
+                               (color & 31) * 255 // 31))
+        header = struct.pack(">IIBBBBB", 360, 360, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
+                         chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
 
     def summary(self):
         if not self.first:
             return
         self.report(f"Страницы {', '.join(sorted(self.pages))}")
         self.report(f"Сценарии {dict(self.checks)}")
-        self.report(f"Uptime {self.first['uptime_ms']} → {self.previous['uptime_ms']} мс")
+        self.report(f"Uptime {self.first['uptime_ms']} - {self.previous['uptime_ms']} мс")
         for key in MEMORY:
             self.report(f"{key} байт: начало={self.first[key]} минимум={self.low[key]} конец={self.previous[key]}")
 
@@ -206,7 +236,7 @@ def clock_and_timer(stand):
     stand.touch(142, 282, timer=0)
     stand.swipe("right", "clock")
     stand.touch(180, 165, ms=950, page="clock_settings")
-    stand.touch(180, 152, page="clock_mode")
+    stand.touch(180, 174, page="clock_mode")
     stand.swipe("right", "clock_settings")
     stand.touch(180, 260, page="weather")
     stand.swipe("right", "clock_settings")
@@ -260,11 +290,21 @@ def player(stand):
     stand.swipe("right", "player")
 
 
+def carousel(stand):
+    for index, page in enumerate(CAROUSEL):
+        stand.utility(page)
+        stand.swipe("left", "face")
+        stand.swipe("right", page)
+        stand.swipe("up", CAROUSEL[(index + 1) % len(CAROUSEL)])
+        stand.swipe("down", page)
+
+
 def music(stand):
     stand.utility("player")
     if stand.health()["audio"] == 2:
         raise RuntimeError("Для проверки пуска остановите уже играющую музыку")
-    stand.touch(180, 255, audio=2)
+    stand.touch(180, 255)
+    stand.expect(timeout=25, audio=2)
     stand.wait(2.5)
     stand.touch(244, 255, audio=2)
     stand.wait(2.5)
@@ -276,42 +316,78 @@ def music(stand):
 
 
 SCENARIOS = {"face": face_and_messages, "clock": clock_and_timer, "settings": settings, "player": player,
-             "music": music, "extended_settings": extended_settings}
+             "music": music, "extended_settings": extended_settings, "carousel": carousel}
 
 
-def acoustic(stand, wav, endpoint, destination="face"):
+def acoustic(stand, wav, endpoint, origin="face", destination=None):
     from audio_acoustic import play
 
-    stand.utility("clock")
-    stand.swipe("left", "face")
+    stand.utility(origin if origin in CAROUSEL else "clock")
+    if origin in ("face", "messages"):
+        stand.swipe("left", "face")
+    if origin == "messages":
+        stand.swipe("left", "messages")
     with ThreadPoolExecutor(1) as audio:
         playback = audio.submit(play, wav, endpoint, 0, 0)
         stand.expect(timeout=25, page="speech")
         playback.result()
-    if destination == "face":
+    if destination is None:
         stand.expect(timeout=35, speech=SPEECH_ANSWER)
         stand.expect(timeout=30, speech=SPEECH_WAITING)
         stand.touch(180, 315)
-    stand.expect(timeout=60, page=destination)
+    stand.expect(timeout=60, page=destination or origin)
+    if destination is None and origin == "messages":
+        stand.swipe("right", "face")
 
 
 def recorder(stand, wav, endpoint):
-    acoustic(stand, wav, endpoint, "recorder")
+    acoustic(stand, wav, endpoint, destination="recorder")
     stand.touch(175, 302, page="archive")
     stand.swipe("right", "recorder")
     stand.swipe("left", "face")
+
+
+def sleep_and_wake(stand, origin, timeout, frames):
+    stand.utility("clock")
+    stand.swipe("left", "face")
+    if origin == "messages":
+        stand.swipe("left", "messages")
+    if frames:
+        stand.frame(frames / f"{origin}-before.png")
+    stand.expect(timeout=timeout, poll=2, page="face", sleep=1)
+    if frames:
+        stand.frame(frames / f"{origin}-sleep.png")
+    stand.touch(180, 160, page="face", sleep=0)
+    if frames:
+        stand.frame(frames / f"{origin}-awake.png")
 
 
 def run(stand, args):
     if args.command == "status":
         stand.health()
         return
+    if args.command == "frame":
+        stand.frame(args.path)
+        return
     if args.command == "gesture":
         stand.initialized()
         if args.end is None:
             args.end = (args.x, args.y)
+        if args.frame_span:
+            stand.exchange("frame-span begin", b"PETSPAN ")
         stand.gesture(args.x, args.y, *args.end, args.ms)
         stand.wait(0.4)
+        if args.frame_span:
+            fields = dict(item.split("=", 1) for item in stand.exchange("frame-span end", b"PETSPAN "))
+            frames, elapsed = int(fields["frames"]), int(fields["elapsed_us"])
+            if frames < 2 or not elapsed:
+                raise RuntimeError("За время жеста передано меньше двух кадров")
+            stand.report(f"{(frames - 1) * 1_000_000 / elapsed:.1f} кадр/с, наибольшая пауза "
+                         f"{int(fields['max_gap_us']) / 1000:.1f} мс")
+        return
+    if args.command == "sleep":
+        sleep_and_wake(stand, args.origin, args.timeout, args.frames)
+        stand.checks[f"sleep/{args.origin}"] += 1
         return
     deadline = time.monotonic() + args.seconds
     while True:
@@ -323,9 +399,10 @@ def run(stand, args):
             if not args.once and time.monotonic() >= deadline:
                 return
         if args.speech_wav:
-            stand.report("Акустическое обращение через устройство вывода ПК")
-            acoustic(stand, args.speech_wav, args.endpoint)
-            stand.checks["acoustic"] += 1
+            origin = args.speech_pages[stand.checks["cycles"] % len(args.speech_pages)]
+            stand.report(f"Акустическое обращение со страницы {origin}")
+            acoustic(stand, args.speech_wav, args.endpoint, origin)
+            stand.checks[f"acoustic/{origin}"] += 1
             if not args.once and time.monotonic() >= deadline:
                 return
         if args.recorder_wav:
@@ -348,17 +425,26 @@ def main():
     parser.add_argument("--log", type=Path, help="Путь к журналу, по умолчанию stdout")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status")
+    frame = commands.add_parser("frame")
+    frame.add_argument("path", type=Path)
     gesture = commands.add_parser("gesture")
     gesture.add_argument("x", type=int)
     gesture.add_argument("y", type=int)
     gesture.add_argument("--end", type=int, nargs=2)
     gesture.add_argument("--ms", type=int, default=110)
+    gesture.add_argument("--frame-span", action="store_true", help="Интервалы DMA во время движения экрана")
+    sleep = commands.add_parser("sleep")
+    sleep.add_argument("origin", choices=("face", "messages"))
+    sleep.add_argument("--timeout", type=int, default=2100)
+    sleep.add_argument("--frames", type=Path, help="Существующий каталог для кадров до сна, во сне и после касания")
+    sleep.add_argument("--stop-file", type=Path, help="Создание файла завершает ожидание сна")
     soak = commands.add_parser("soak")
     soak.add_argument("--seconds", type=float, default=10800)
     soak.add_argument("--interval", type=float, default=15)
     soak.add_argument("--once", action="store_true", help="Однократный проход всех выбранных сценариев")
     soak.add_argument("--scenarios", choices=SCENARIOS, nargs="+", default=["face", "clock", "settings", "player"])
     soak.add_argument("--speech-wav", type=Path, help="WAV с обращением и вопросом о времени, Windows")
+    soak.add_argument("--speech-pages", choices=("face", "messages", *CAROUSEL), nargs="+", default=["face"])
     soak.add_argument("--recorder-wav", type=Path, help="WAV с обращением и командой открыть диктофон")
     soak.add_argument("--endpoint", help="Точный идентификатор аудиовыхода Windows")
     soak.add_argument("--stop-file", type=Path, help="Создание файла завершает прогон после отпускания касания")

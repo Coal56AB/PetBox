@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "display/display_port.h"
+#include "diagnostics/performance.h"
 #include "ui/ui.h"
 #include "audio/audio.h"
 #include "audio/speech_interrupt.h"
@@ -104,7 +105,8 @@ static void PrintHealth(void)
         " lvgl=%u lvgl_largest=%u audio=%u speech=%u pair=%u source=%u recordings=%u name=%s"
         " timer=%u stopwatch=%u ringing=%u sleep=%u card=%u wake_resets=%u wake_overflows=%u"
         " message_status=%u message_attempt=%u message_count=%u message_current=%u history_voice=%u history_play_clicks=%u"
-        " music_position=%u music_error=%u music_login=%u\n",
+        " music_position=%u music_error=%u music_login=%u mood=%u brightness=%u track=%u reply=%u"
+        " music_duration=%u music_order=%u music_title_tag=%u\n",
         (long long)(esp_timer_get_time() / 1000), (long long)ui.sampled_ms,
         (unsigned)esp_reset_reason(), Display_ProbeGestureDone(),
         ui.page ? ui.page : "starting", ui.carousel ? ui.carousel : "starting",
@@ -116,14 +118,50 @@ static void PrintHealth(void)
         (unsigned)ui.sleep, (unsigned)ui.card, wake_resets, wake_overflows, ui.message_status, ui.message_attempt,
         ui.message_count, ui.message_current, (unsigned)ui.history_voice, ui.history_play_clicks,
         (unsigned)playback.music_elapsed_s, (unsigned)playback.music_track_error,
-        (unsigned)HostedMusic_LoginCopy(NULL, 0, NULL, 0));
+        (unsigned)HostedMusic_LoginCopy(NULL, 0, NULL, 0), ui.mood, Display_ProbeBrightness(),
+        playback.track_number, (unsigned)playback.speech_reply, (unsigned)playback.music_duration_s,
+        (unsigned)playback.play_order, RawChecksum((const uint8_t *)playback.title,
+            strnlen(playback.title, sizeof(playback.title))));
     fflush(stdout);
 }
 
 static void ProbeCommand(const char *line)
 {
+    if (!strcmp(line, "frame-span begin")) {
+        Performance_ProbeBegin();
+        puts("PETSPAN ready");
+        fflush(stdout);
+        return;
+    }
+    if (!strcmp(line, "frame-span end")) {
+        PerformanceSpan_t span = Performance_ProbeEnd();
+        printf("PETSPAN frames=%u elapsed_us=%u max_gap_us=%u\n", span.frames, span.elapsed_us, span.max_gap_us);
+        fflush(stdout);
+        return;
+    }
     if (!strcmp(line, "health")) {
         PrintHealth();
+        return;
+    }
+    if (!strcmp(line, "frame")) {
+        const unsigned bytes = 360 * 360 * sizeof(lv_color_t);
+        lv_color_t *frame = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (frame && Display_ProbeFrame(frame)) {
+            flockfile(stdout);
+            esp_log_level_t level = esp_log_level_get("*");
+            esp_log_level_set("*", ESP_LOG_NONE);
+            printf("PETFRAME %u %08x %u\n", bytes, RawChecksum((const uint8_t *)frame, bytes), LV_COLOR_16_SWAP);
+            fflush(stdout);
+            bool sent = SendRaw((const uint8_t *)frame, bytes);
+            puts(sent ? "\nPETDONE" : "\nPETERROR usb_transfer");
+            fflush(stdout);
+            esp_log_level_set("*", level);
+            funlockfile(stdout);
+        } else {
+            puts("PETERROR frame");
+            fflush(stdout);
+        }
+        free(frame);
         return;
     }
     if (!strncmp(line, "gesture ", 8)) {

@@ -19,6 +19,19 @@ class ProbeNotReady(RuntimeError):
     pass
 
 
+def read_line(port, deadline):
+    """Сохраняет фрагменты строки при паузах USB до перевода строки."""
+    line = bytearray()
+    while time.monotonic() < deadline:
+        fragment = port.readline()
+        if not fragment and not line:
+            break
+        line.extend(fragment)
+        if line.endswith(b"\n"):
+            return bytes(line).strip()
+    return b""
+
+
 def read_exact(port, size, deadline):
     data = bytearray()
     while len(data) < size and time.monotonic() < deadline:
@@ -57,7 +70,7 @@ def exchange(port, command, seconds, channels=4, volume=50, dsp=0, gain=12, cont
         if now >= next_ping:
             port.write(b"\nping\n")
             next_ping = now + 0.6
-        line = port.readline().strip()
+        line = read_line(port, deadline)
         if line == b"PETREADY":
             break
         if line and log:
@@ -91,7 +104,7 @@ def exchange(port, command, seconds, channels=4, volume=50, dsp=0, gain=12, cont
     data = None
     frame_bytes = channels * 2
     while time.monotonic() < deadline:
-        line = port.readline().strip()
+        line = read_line(port, deadline)
         if line and log:
             log.write(line.decode("utf-8", errors="replace") + "\n")
             log.flush()
@@ -208,7 +221,10 @@ def main():
                 playback = pool.submit(play, args.play, args.endpoint, args.delay, args.level_db, False)
 
         for attempt in range(2):
-            with serial.Serial(args.port, 115200, timeout=0.25, write_timeout=2) as port:
+            port = serial.Serial(baudrate=115200, timeout=0.25, write_timeout=2)
+            port.port = args.port
+            port.dtr = port.rts = False
+            with port:
                 if args.reset and not attempt:
                     port.dtr = False
                     port.rts = True

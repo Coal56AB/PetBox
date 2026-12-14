@@ -32,6 +32,7 @@ enum {
 typedef struct {
     uint8_t label[NAME_STATES]; // Класс по индексу состояния CTC
     float score[NAME_STATES];   // Лучшая оценка пути по индексу состояния CTC
+    float last_gap, blank_gap;  // Разрыв логитов последней буквы на двух завершающих путях
     unsigned count;           // Число состояний
 } NameTarget_t;
 
@@ -53,6 +54,7 @@ typedef struct {
     bool prepared;           // Начальная тишина рассчитана для текущей модели
     bool separated;          // Между голосовыми блоками обнаружена длинная пауза
     bool discard;            // Длинная реплика должна закончиться перед новой попыткой
+    bool quiet_ending;       // Путь последней буквы короткого однословного имени в тишине
 } NameDetector_t;
 
 static pww_engine_t *engine;
@@ -208,6 +210,7 @@ bool NameWake_MatchesText(const char *name, const char *transcript)
 
 static void BeginTarget(NameTarget_t *target)
 {
+    target->last_gap = target->blank_gap = INFINITY;
     target->score[0] = 0;
     for (unsigned index = 1; index < target->count; ++index)
         target->score[index] = -INFINITY;
@@ -261,6 +264,19 @@ static void Advance(NameTarget_t *target, const float *frame, float best)
     }
 }
 
+/* Подтверждение последней буквы следует за тем же путём, что и оценка имени. */
+static void AdvanceEnding(NameTarget_t *target, const float *frame, float best)
+{
+    unsigned blank = target->count - 1; // Последний пропуск
+    unsigned letter = blank - 1; // Последняя буква
+    if (target->score[letter] > target->score[blank])
+        target->blank_gap = target->last_gap;
+    bool stays = target->score[letter] >= target->score[letter - 1] &&
+        (target->label[letter] == target->label[letter - 2] || target->score[letter] >= target->score[letter - 2]);
+    float gap = best - frame[target->label[letter]];
+    target->last_gap = stays ? fminf(target->last_gap, gap) : gap;
+}
+
 static void ScoreFrame(const float *frame)
 {
     unsigned best = 0;
@@ -268,8 +284,10 @@ static void ScoreFrame(const float *frame)
         if (frame[label] > frame[best])
             best = label;
     }
-    if (best >= 2 && !detector->music && !detector->analog)
+    if (best >= 2)
         detector->heard_letters |= UINT32_C(1) << (best - 2);
+    if (detector->quiet_ending)
+        AdvanceEnding(&detector->target, frame, frame[best]);
     Advance(&detector->target, frame, frame[best]);
 }
 
@@ -343,6 +361,8 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
         memcpy(detector->pending, detector->start_pending, sizeof(detector->pending));
         detector->separated = false;
         detector->heard_letters = 0;
+        detector->quiet_ending = !music && !analog && detector->target.count / 2 == NAME_QUIET_SHORT_LETTERS &&
+            !memchr(detector->target.label, 1, detector->target.count);
         BeginTarget(&detector->target);
         for (unsigned index = 0; index < detector->recent; ++index) {
             unsigned age = detector->recent - index;
@@ -372,9 +392,6 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
     unsigned active = detector->active - detector->quiet;
     detector->active = 0;
     float distance = Distance(&detector->target);
-#ifdef PETBOX_AUDIO_DIAG
-    ESP_LOGI("wake_name", "Name distance=%.2f blocks=%u", distance, active);
-#endif
     bool single_word = memchr(detector->target.label, 1, detector->target.count) == NULL;
     // В тишине длинное однословное имя требует подтверждения всех частей слова.
     float limit = fminf(2.65f, 1.65f + .24f * letters);
@@ -391,7 +408,9 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
     // В тишине разнесённые во времени звуки не складываются в однословное имя.
     bool continuous = music || analog || !detector->separated || !single_word;
     bool matched = active >= minimum && distance <= limit && continuous;
-    if (matched && !music && !analog && single_word && letters == NAME_QUIET_SHORT_LETTERS) {
+    bool weak_music = music && distance > 2.0f;
+    bool check_letters = !analog || weak_music;
+    if (matched && check_letters && single_word && letters == NAME_QUIET_SHORT_LETTERS) {
         // Сходный шум проходит по пути CTC без отчётливого подтверждения букв имени.
         uint32_t expected = 0;
         for (unsigned index = 1; index < detector->target.count; index += 2)
@@ -401,10 +420,25 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
         if (__builtin_popcount(expected) == NAME_QUIET_SHORT_LETTERS) {
             // Последняя буква отличает имя от похожего слова с тем же началом.
             uint32_t ending = UINT32_C(1) << (detector->target.label[detector->target.count - 2] - 2);
-            matched = (heard & ending) && (heard & (heard - 1));
+            // Сильное совпадение поверх цифровой опоры всё равно подтверждается буквой имени.
+            unsigned required = weak_music ? 3 : music ? 1 : 2;
+            unsigned distinct = __builtin_popcount(heard);
+            bool end_heard = (heard & ending) != 0;
+            if (!end_heard && !music && !analog && detector->quiet_ending && distinct >= required) {
+                unsigned end = detector->target.count - 1;
+                float gap = detector->target.score[end - 1] >= detector->target.score[end] ?
+                    detector->target.last_gap : detector->target.blank_gap;
+                end_heard = gap <= 1.0f;
+            }
+            matched = distinct >= required && ((music && !weak_music) || end_heard);
+#ifdef PETBOX_AUDIO_DIAG
+            ESP_LOGI("wake_name", "Name letters=%u end=%u required=%u", distinct, (unsigned)end_heard, required);
+#endif
         }
     }
-#ifndef PETBOX_AUDIO_DIAG
+#ifdef PETBOX_AUDIO_DIAG
+    ESP_LOGI("wake_name", "Name distance=%.2f blocks=%u match=%u", distance, active, (unsigned)matched);
+#else
     if (matched && !music && !analog)
         ESP_LOGI("wake_name", "Quiet match distance=%.2f blocks=%u", (double)distance, active);
 #endif

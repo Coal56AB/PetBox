@@ -161,6 +161,7 @@ static bool music_wake_listening; // Непрерывная подача раз�
 enum { MUSIC_VOICE_MIC_DELAY = 64 }; // Отсчёты микрофона между DMA и входом AEC, 4 мс
 enum { MUSIC_WAKE_VOLUME_MAX = 25, MUSIC_WAKE_GAIN_DB = 21 }; // Громкость плеера в процентах и усиление микрофонов в дБ
 enum { MUSIC_ANALOG_VOLUME_MIN = 50, MUSIC_ANALOG_GAIN_DB = 18 }; // Нижняя громкость профиля, % и усиление микрофонов, дБ
+enum { MUSIC_ANALOG_QUIET_MIN = 5, MUSIC_ANALOG_QUIET_MAX = 15 }; // Границы аналоговой опоры при тихой музыке, %
 enum { MUSIC_ANALOG_REF_SLOT = 0, MUSIC_ANALOG_REF_GAIN = 16 }; // Слот отвода MIC3 и масштаб к PCM цифровой опоры
 #ifdef PETBOX_AUDIO_DIAG
 enum { MUSIC_VOICE_HISTORY = PROBE_MIC_DELAY_MAX }; // Предельная задержка стенда, отсчёты
@@ -1007,6 +1008,12 @@ static bool PlaybackBlocked(void)
         atomic_load_explicit(&ring_volume, memory_order_relaxed);
 }
 
+/* После тихого захвата динамик остаётся свободным для ответа. */
+static bool WaitingQuietReply(void)
+{
+    return state.speech_status == SPEECH_STATUS_SENDING && !music_speech_captured;
+}
+
 static void RequestPet(Sound_t effect, int64_t queued_us)
 {
     int64_t now = Now();
@@ -1212,11 +1219,11 @@ static void PlayGatewayReply(void)
     if (state.speech_status == SPEECH_STATUS_SENDING && state.speech_sent &&
         state.speech_request == reply.request) {
         state.speech_status = SPEECH_STATUS_ANSWER;
-        bool audible = volume && !alarm_left &&
+        bool audible = volume && !alarm_left && !atomic_load_explicit(&ring_volume, memory_order_relaxed) &&
             atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED &&
             !atomic_load_explicit(&speech_cancel, memory_order_relaxed);
         // Молчаливая команда плеера сохраняет воспроизведение. Только голосовой ответ занимает динамик.
-        if (audible && music_speech_captured && state.mode == AUDIO_MUSIC)
+        if (audible && state.mode == AUDIO_MUSIC)
             ToggleMusic();
         if (audible && AudioIdle()) {
             stream = reply.stream;
@@ -2584,8 +2591,10 @@ static SpeechInterruptProfile_t MusicSpeechProfile(bool reply)
 #endif
     if (reply)
         return SPEECH_INTERRUPT_PROFILE_REPLY;
+    // На тихой музыке аналоговый отвод отделяет речь от фактического сигнала динамика.
+    bool quiet_music = volume >= MUSIC_ANALOG_QUIET_MIN && volume <= MUSIC_ANALOG_QUIET_MAX;
     // Аналоговая опора продолжает измерять динамик после приглушения.
-    if (volume >= MUSIC_ANALOG_VOLUME_MIN || music_speech_until)
+    if (quiet_music || volume >= MUSIC_ANALOG_VOLUME_MIN || music_speech_until)
         return SPEECH_INTERRUPT_PROFILE_ANALOG;
     if (volume <= MUSIC_WAKE_VOLUME_MAX)
         return SPEECH_INTERRUPT_PROFILE_WAKE;
@@ -3803,7 +3812,8 @@ static void AudioTask(void *context)
                 SpeechGateway_Probe(speech_url, speech_ca, speech_key))
                 voice_probe_pending = false;
         }
-        if (!action_voice.pcm && !music_start_pending && !music_speech_until && !PlaybackBlocked()) {
+        if (!action_voice.pcm && !music_start_pending && !music_speech_until && !PlaybackBlocked() &&
+            !WaitingQuietReply()) {
             PollHostedMusic();
             PollMusicError();
         }
@@ -3828,10 +3838,9 @@ static void AudioTask(void *context)
 #endif
         PlayGatewayReply();
         /* Пока идёт запрос из тихого диалога, запись архива может задержать чтение PCM ответа. */
-        bool waiting_quiet_reply = state.speech_status == SPEECH_STATUS_SENDING && !music_speech_captured;
         bool idle_between_replies = AudioIdle() && !action_voice.pcm && !music_start_pending &&
             !music_speech_until && !cue_left && !alarm_left;
-        if (idle_between_replies && !waiting_quiet_reply) {
+        if (idle_between_replies && !WaitingQuietReply()) {
             PollMessageArchive();
             PollMessageOutbox();
         }
@@ -4103,22 +4112,24 @@ bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity, Mus
     volume = initial_volume;
     sensitivity = initial_sensitivity;
     state.ready = board->bus && Codec_Init(&codec, board->bus) == ESP_OK;
-    requests = xQueueCreate(16, sizeof(Request_t));
-    snapshots = xQueueCreate(1, sizeof(state));
-    track_pages = xQueueCreate(1, sizeof(AudioTrackPage_t));
+    // Эти очереди обслуживают задачи. Внутренняя память остаётся у Wi-Fi и DMA.
+    unsigned psram = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    requests = xQueueCreateWithCaps(16, sizeof(Request_t), psram);
+    snapshots = xQueueCreateWithCaps(1, sizeof(state), psram);
+    track_pages = xQueueCreateWithCaps(1, sizeof(AudioTrackPage_t), psram);
     music_catalog_lock = xSemaphoreCreateMutex();
     if (music_catalog_lock)
         music_catalog = heap_caps_calloc(1, sizeof(*music_catalog), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    message_store_jobs = xQueueCreate(1, sizeof(AudioMessageStore_t));
+    message_store_jobs = xQueueCreateWithCaps(1, sizeof(AudioMessageStore_t), psram);
     message_store_results = xQueueCreate(1, sizeof(bool));
-    message_unheard = xQueueCreate(1, sizeof(AudioMessageIncoming_t));
-    message_outgoing = xQueueCreate(1, sizeof(AudioMessageOutgoing_t));
+    message_unheard = xQueueCreateWithCaps(1, sizeof(AudioMessageIncoming_t), psram);
+    message_outgoing = xQueueCreateWithCaps(1, sizeof(AudioMessageOutgoing_t), psram);
     message_sent = xQueueCreate(1, MESSAGE_ID_BYTES);
     message_receipt = xQueueCreate(1, MESSAGE_ID_BYTES);
     message_delivered = xQueueCreate(1, MESSAGE_ID_BYTES);
     message_history_cache = heap_caps_calloc(1, sizeof(*message_history_cache), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     message_history_jobs = xQueueCreate(1, sizeof(MessageHistoryRequest_t));
-    message_history_results = xQueueCreateWithCaps(1, sizeof(AudioMessageHistory_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    message_history_results = xQueueCreateWithCaps(1, sizeof(AudioMessageHistory_t), psram);
     message_delete_jobs = xQueueCreate(1, MESSAGE_ID_BYTES);
     message_delete_results = xQueueCreate(1, sizeof(AudioMessageDeletion_t));
     BackupIo_Init();

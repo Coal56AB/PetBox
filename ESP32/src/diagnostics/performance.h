@@ -19,3 +19,15 @@ void Performance_Done(void);
 void Performance_Failed(void);
 /* Публикует секундный срез в штатный монитор порта */
 void Performance_Report(void);
+
+#ifdef PETBOX_AUDIO_DIAG
+typedef struct {
+    unsigned frames;        // Число полностью переданных кадров
+    unsigned elapsed_us;    // Между первым и последним кадром, мкс
+    unsigned max_gap_us;    // Наибольший интервал окончания двух кадров, мкс
+} PerformanceSpan_t;
+
+/* Выделяет одну серию из потока штатного счётчика DMA. */
+void Performance_ProbeBegin(void);
+PerformanceSpan_t Performance_ProbeEnd(void);
+#endif

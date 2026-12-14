@@ -1,4 +1,5 @@
 #include "carousel_digits.h"
+#include "esp_heap_caps.h"
 
 /* Полноцветный формат с альфа-каналом поддерживает плавное масштабирование LVGL. */
 #if LV_COLOR_DEPTH == 32
@@ -1157,3 +1158,30 @@ static const lv_img_dsc_t clock_10 = { .header.cf = LV_IMG_CF_TRUE_COLOR_ALPHA, 
 const lv_img_dsc_t *const petbox_carousel_digits[11] = {
     &clock_0, &clock_1, &clock_2, &clock_3, &clock_4, &clock_5, &clock_6, &clock_7, &clock_8, &clock_9, &clock_10
 };
+
+/* Масштабная анимация сохраняет исходные цвет и альфа. В натуральный размер нужен только альфа-слой. */
+const lv_img_dsc_t *CarouselDigits_Source(unsigned index, unsigned zoom)
+{
+    static lv_img_dsc_t images[11]; // Маски по цифре, двоеточие последним
+    static bool unavailable[11]; // Отметки отказа выделения по тому же индексу
+    const lv_img_dsc_t *source = petbox_carousel_digits[index];
+    if (zoom != LV_IMG_ZOOM_NONE || unavailable[index])
+        return source;
+    lv_img_dsc_t *image = &images[index];
+    if (image->data)
+        return image;
+
+    unsigned pixels = source->header.w * source->header.h; // Размер одной маски, байты
+    uint8_t *mask = heap_caps_malloc(pixels, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!mask) {
+        unavailable[index] = true;
+        return source;
+    }
+    for (unsigned pixel = 0; pixel < pixels; ++pixel)
+        mask[pixel] = source->data[(pixel + 1) * LV_IMG_PX_SIZE_ALPHA_BYTE - 1];
+    *image = *source;
+    image->header.cf = LV_IMG_CF_ALPHA_8BIT;
+    image->data_size = pixels;
+    image->data = mask;
+    return image;
+}

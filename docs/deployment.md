@@ -2,7 +2,9 @@
 
 Один Linux-сервер с systemd обслуживает пару PetBox. Nginx принимает HTTPS на 443, Mosquitto принимает MQTTS на 8883, внутренние службы слушают только loopback. Для параллельной работы у каждой колонки свои голосовой шлюз и музыкальный портал. Служба сообщений общая, у каждого устройства свои учётные данные MQTT и HTTPS. Домашний компьютер после настройки не нужен.
 
-Профиль с облачным распознаванием задаёт `stt_backend: "groq"` и `groq_stt: {"model": "whisper-large-v3-turbo", "key_env": "GROQ_API_KEY"}`. Ключ используется и для основного Qwen через Groq. GigaChat остаётся следующим поставщиком в очереди `llm` со своим ключом. Озвучку выполняет Piper на CPU. Поля `gigaam_model`, `vosk_model` и `music_vosk_fallback` для этого профиля не нужны. Пример голосового профиля приведён в [описании облачного стенда](cloud-experiment.md#голосовой-профиль).
+Профиль с облачным распознаванием задаёт `stt_backend: "groq"` и `groq_stt: {"model": "whisper-large-v3-turbo", "key_env": "GROQ_API_KEY"}`. Ключ используется и для основного Qwen через Groq. GigaChat остаётся следующим поставщиком в очереди `llm` со своим ключом. Озвучку выполняет Piper на CPU. Пример голосового профиля приведён в [описании облачного стенда](cloud-experiment.md#голосовой-профиль).
+
+Для местного резерва в профиле `groq` или `cloud` задайте `cloud_stt_fallback: "gigaam"` и каталог модели в `gigaam_model`. Для Vosk используйте `cloud_stt_fallback: "vosk"` и `vosk_model`. После 429 шлюз использует резерв на время `Retry-After`. При временной ошибке или тайм-ауте резерв обрабатывает текущую реплику. По истечении паузы шлюз снова обращается к основному поставщику. [Экспорт GigaAM v3 CTC](https://huggingface.co/istupakov/gigaam-v3-onnx/tree/322c3b29492673eb7d0b434bfa9dfb8653e34d02) · [Модели Vosk](https://alphacephei.com/vosk/models)
 
 Для стенда используется Linux x86-64 с Ubuntu 24.04 LTS. На стенде [D-187](agent/decisions.md#d-187--active--2026-12-04--сменяемые-облачные-модели-голосового-шлюза) стек с Vosk small и Piper занимал до 486 МиБ RSS при одном голосовом клиенте и имитаторе облака. Для двух профилей измерьте общую память и время ответа при одновременных диалогах на выбранном VPS. Ёмкость архива зависит от числа вложений. Минута PCM16 16 кГц занимает около 1,9 МБ.
 
@@ -215,6 +217,75 @@ server {
 ```
 
 Если опубликована AAAA, добавьте к серверам соответственно `listen [::]:80;` и `listen [::]:443 ssl;`. Активируйте файл ссылкой в `/etc/nginx/sites-enabled/` и проверьте `nginx -t`.
+
+### Удалённые настройки за Nginx
+
+`remote_settings.py` принимает запросы по HTTPS. Nginx подключается к нему по loopback с проверкой сертификата. Служба работает от пользователя `petbox-settings` и хранит SQLite в постоянном каталоге.
+
+```sh
+useradd --system --user-group --no-create-home --shell /usr/sbin/nologin petbox-settings
+install -d -o root -g petbox-settings -m 0750 /etc/petbox/settings
+install -d -o petbox-settings -g petbox-settings -m 0700 /var/lib/petbox-settings
+install -o root -g petbox-settings -m 0640 /etc/letsencrypt/live/petbox.example.net/fullchain.pem /etc/petbox/settings/cert.pem
+install -o root -g petbox-settings -m 0640 /etc/letsencrypt/live/petbox.example.net/privkey.pem /etc/petbox/settings/key.pem
+```
+
+`/etc/petbox/settings/config.json` задаёт HTTPS origin страницы, адрес службы и постоянный каталог SQLite:
+
+```json
+{
+  "listen": {"host": "127.0.0.1", "port": 9461, "cert": "/etc/petbox/settings/cert.pem", "key": "/etc/petbox/settings/key.pem"},
+  "origin": "https://petbox.example.net",
+  "data_dir": "/var/lib/petbox-settings",
+  "devices": {}
+}
+```
+
+В `devices` добавьте отдельный токен для каждого устройства и ограничьте чтение файла.
+
+```sh
+chown root:petbox-settings /etc/petbox/settings/config.json
+chmod 0640 /etc/petbox/settings/config.json
+```
+
+`/etc/systemd/system/petbox-settings.service`:
+
+```ini
+[Unit]
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=petbox-settings
+Group=petbox-settings
+ExecStart=/srv/petbox/venv/bin/python -u /srv/petbox/app/ESP32/tools/remote_settings.py /etc/petbox/settings/config.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/petbox-settings
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+```
+
+В существующем HTTPS `server` Nginx добавьте маршрут перед обработчиком `location /`. Upstream тоже HTTPS, сертификат проверяется по системному хранилищу доверия:
+
+```nginx
+location ~ ^/(?:settings|theme\.js|api/settings|api/pair|api/device/settings|api/device/pair)$ {
+    proxy_pass https://127.0.0.1:9461;
+    proxy_ssl_name petbox.example.net;
+    proxy_ssl_server_name on;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_ssl_verify_depth 4;
+}
+```
+
+После настройки выполните `systemctl daemon-reload`, `systemctl enable --now petbox-settings`, проверьте `nginx -t`, перезагрузите Nginx и откройте `https://petbox.example.net/settings`. При продлении сертификата повторите две команды `install` для PEM-файлов и перезапустите службу.
 
 ### Два голоса Piper
 

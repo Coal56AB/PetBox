@@ -9,6 +9,7 @@
 #include "widgets.h"
 #include "value_wheel.h"
 #include "audio/player_backdrop.h"
+#include "carousel_cache.h"
 #include "clock_face.h"
 #include "utility_art.h"
 #include "welcome_screen.h"
@@ -34,10 +35,11 @@
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "lvgl.h"
+#include "src/draw/sw/lv_draw_sw.h"
 #include "src/draw/sw/lv_draw_sw_blend.h"
 #include "diagnostics/performance.h"
-#ifdef PETBOX_AUDIO_DIAG
 #include "display/display_port.h"
+#ifdef PETBOX_AUDIO_DIAG
 #include "freertos/FreeRTOS.h"
 #endif
 
@@ -69,6 +71,7 @@ static View_t pages[PAGE_COUNT];
 static App_t *app;
 static TouchGesture_t touch;
 static bool screen_loading;
+static bool display_slide; // Входящий экран движется поверх уже выведенного предыдущего
 static bool face_control_touch; // Начавшееся на кнопке касание остается у LVGL
 static PetColor_t color_role;
 static uint32_t draft_colors[PET_COLOR_COUNT];   // RGB888 по детали лица
@@ -91,6 +94,23 @@ static lv_obj_t *welcome_pet_next; // Продолжение из настрое
 
 static Page_t page, target;
 static Page_t last_carousel_page = CLOCK; // Последняя вкладка после выхода к питомцу
+enum {
+    CLOCK_PUSH_DISTANCE_PX = 96, // Горизонтальное смещение до подготовки кадра, пиксели
+    CLOCK_MORPH_MS = 420,        // Длительность смены часов и погоды, мс
+};
+static struct {
+    int64_t contact_ms;  // Начало жеста, мс
+    Page_t origin;       // Страница в начале жеста
+    Page_t destination;  // Страница в ожидаемом направлении
+    unsigned minute;     // Минута от начала года
+    unsigned color;      // Цвет темы RGB565
+    uint16_t flags;      // Выбранный режим часов
+    int64_t weather_utc; // Время получения прогноза, с UTC
+    uint32_t place;      // Версия выбранного места
+    bool queued;         // Ожидается обновление экрана
+    bool ready;          // Растр доступен
+    bool released;       // Жест завершился в ожидаемом направлении
+} clock_push;
 /* Первый запуск и повтор используют одну последовательность экранов. */
 static void StartWelcome(void)
 {
@@ -194,21 +214,24 @@ static int64_t clock_slide_started_ms; // Вход на экран часов, �
 static bool clock_weather_target; // Вид прогноза на экране и цель перехода
 static Page_t timer_return = CLOCK; // Экран под уведомлением таймера
 static Page_t speech_return = RECORDER; // Экран, с которого открыли запись
+static bool page_back_swipe; // Обратный сдвиг по жесту текущего экрана
 static bool speech_reading; // Открыт текст входящего сообщения
 static bool wake_speech; // Открытый голосовой разговор с главного экрана
 static int64_t wake_next_ms; // Момент повторного захвата или возврата, мс
 static int64_t wake_reconnect_until_ms; // Крайний срок ожидания сети в разговоре, мс
 static bool sleep_clock_visible; // Часы замещают мимику после засыпания
+static int64_t sleep_clock_at_ms; // Момент смены экрана после приглушения, мс
 enum { SLEEP_FACE_MS = 45000 }; // Лицо перед появлением часов, мс
+enum { WAKE_DEFER_MS = 900 }; // Запас на окончание перехода или короткой реакции, мс
 
 bool Ui_FaceVisible(void)
 {
     return page == FACE && target == FACE && !screen_loading;
 }
 
-bool Ui_SleepClockVisible(void)
+bool Ui_SleepClockDimming(void)
 {
-    return sleep_clock_visible;
+    return sleep_clock_at_ms != 0;
 }
 static bool profile, setting_clock;
 /* Скрытые замеры остаются совместимыми с сохраненными данными версии 5 */
@@ -305,10 +328,12 @@ static lv_obj_t *player_backdrop_switch; // Переключатель фона 
 static Label_t sound_value, light_value, music_value, connection_state, connection_name;
 
 
+enum { PLAYER_COVER_WIDTH = 132 }; // Ширина обложки после масштабирования, пиксели
 static lv_obj_t *player_progress; // Шкала показывает положение при известной длительности
 static lv_obj_t *player_error_shade; // Затемнение и сообщение поверх плеера
 static lv_obj_t *player_note, *player_cover; // Заглушка и обложка текущего трека
 static lv_img_dsc_t player_cover_image; // Дескриптор и буфер принадлежат графическому потоку
+static lv_img_dsc_t player_cover_raster; // Масштабированные цвет и прозрачность в PSRAM
 static uint64_t player_cover_revision; // Номер загруженной в буфер обложки
 
 static Label_t face_track, face_artist; // Название и исполнитель трека во время танца
@@ -334,6 +359,17 @@ static Label_t free_memory[MEMORY_COUNT]; // Свободные КБ по Memory
 static bool IsUtility(Page_t id)
 {
     return id == CLOCK || id == PLAYER || id == SETTINGS_HOME;
+}
+
+/* Прямая выдача сохраняет подложку на проверенных входах в непрозрачные дочерние экраны. */
+static bool UsesDirectSlide(Page_t from, Page_t to)
+{
+    return (from == CLOCK && (to == ALARMS || to == TIMER)) || (from == PLAYER && to == TRACKS_PAGE) ||
+        (from == SETTINGS_HOME && (to == SETTINGS_PET || to == SETTINGS_SOUND ||
+                                  to == CONNECTIONS || to == SETTINGS_DEVICE)) ||
+        (from == SETTINGS_PET && to == PET_NAME_PAGE) ||
+        (from == SETTINGS_DEVICE && (to == EDITOR || to == DIAGNOSTICS)) ||
+        (from == CLOCK_PREFS_PAGE && to == CLOCK_MODE_PAGE);
 }
 
 static lv_obj_t *PageScreen(Page_t id)
@@ -1362,7 +1398,7 @@ static void DesignDigitsScale(lv_obj_t **digits, int y, unsigned a, unsigned b, 
     unsigned values[] = { a / 10u % 10u, a % 10u, 10u, b / 10u % 10u, b % 10u };
     int x = 180 - (int)(124u * zoom / 256u);
     for (unsigned index = 0; index < 5; ++index) {
-        const lv_img_dsc_t *glyph = petbox_carousel_digits[values[index]];
+        const lv_img_dsc_t *glyph = CarouselDigits_Source(values[index], zoom);
         unsigned width = glyph->header.w * zoom / 256u;
         if (lv_img_get_src(digits[index]) != glyph)
             lv_img_set_src(digits[index], glyph);
@@ -1510,17 +1546,19 @@ static void CarouselBackgroundDraw(lv_event_t *event)
     unsigned width = lv_area_get_width(&line);
     unsigned seed = LV_MIN(width, PLAYER_BACKDROP_REPEAT);
     unsigned phase = (incoming ? line.x1 : line.x1 - bounds.x1) % PLAYER_BACKDROP_REPEAT;
+    lv_color_t row[CAROUSEL_HEIGHT]; // Временная строка без повторного чтения из буфера кадра
     for (int y = line.y1; y <= line.y2; ++y, pixels += stride) {
         const lv_color_t *a = CarouselRow(from, y - bounds.y1);
         const lv_color_t *b = CarouselRow(to, y - bounds.y1);
         for (unsigned x = 0; x < seed; ++x) {
             unsigned index = (x + phase) % PLAYER_BACKDROP_REPEAT;
-            pixels[x] = lv_color_mix(b ? b[index] : to->color, a ? a[index] : from->color, opacity);
+            row[x] = lv_color_mix(b ? b[index] : to->color, a ? a[index] : from->color, opacity);
         }
         for (unsigned filled = seed, count; filled < width; filled += count) {
             count = LV_MIN(filled, width - filled);
-            memcpy(pixels + filled, pixels, count * sizeof(*pixels));
+            memcpy(row + filled, row, count * sizeof(*row));
         }
+        memcpy(pixels, row, width * sizeof(*row));
     }
 }
 
@@ -1579,11 +1617,244 @@ static void CarouselBlendBuild(void)
     lv_obj_set_style_bg_img_opa(adjacent, LV_OPA_TRANSP, 0);
 }
 
+static void Refresh(Page_t id, int64_t now);
+static bool PlayerProgress(void);
+
+static struct {
+    struct tm date;              // Минута, показанная на сохранённых часах
+    uint16_t flags;              // Параметры экранов приборов
+    uint32_t color;              // Цвет оформления RGB888
+    uint64_t selection, cover;   // Редакции выбора трека и обложки
+    uint32_t elapsed, duration;  // Положение и длительность, с
+    int64_t elapsed_at;          // Время последней проверки положения, мс
+    unsigned order, origin;      // Порядок воспроизведения и источник музыки
+    unsigned track, total;       // Номер дорожки и число дорожек
+    AudioMode_t mode;            // Режим аудиозадачи
+    bool paused, seekable;       // Пауза и доступность перемотки
+    bool shuffle;                // Случайный порядок в каталоге
+    bool configured, selected;   // Состояние музыкального сервиса
+    char title[AUDIO_TRACK_TITLE_BYTES]; // Метаданные сохранённой дорожки
+    int64_t weather_utc;         // Время поступления прогноза, с UTC
+    uint32_t weather_place;      // Редакция места прогноза
+    bool preparing, stale;       // Подготовка идёт, снимок требует освобождения
+    bool active;                // Драйвер дисплея выдаёт полосы карусели
+    int distance;               // Последнее выведенное смещение, пиксели
+    int64_t retry_at;            // Ближайшая повторная подготовка, мс
+} carousel_raster;
+
+/* Снимки подходят для статичных часов и плеера без активной загрузки. */
+static bool CarouselRasterAllowed(int64_t now)
+{
+    if ((page != CLOCK && page != PLAYER) || target != page || screen_loading || display_slide || welcome_active ||
+        sleep_clock_visible || app->alarms.ringing || app->finished || now < app->reminder_until_ms ||
+        !app->audio.ready || app->audio.music_buffering || app->audio.music_seeking || app->audio.music_track_error ||
+        app->audio.error || !app->sensors.clock_valid ||
+        (app->settings.utility_flags & (UTILITY_CLOCK_SLIDESHOW | UTILITY_CLOCK_WEATHER_FOCUS | UTILITY_PLAYER_PLAIN)) ||
+        clock_weather_target || clock_morph_started || player_seek.applying || player_seek.seconds ||
+        !pages[CLOCK].root || !pages[PLAYER].root)
+        return false;
+    bool idle = app->audio.mode == AUDIO_QUIET;
+    bool playing = app->audio.mode == AUDIO_MUSIC && !app->audio.music_paused &&
+        app->audio.music_origin != MUSIC_ORIGIN_LOCAL && app->audio.music_duration_s && *app->audio.title;
+    if (!idle && !playing)
+        return false;
+    if (app->audio.music_origin == MUSIC_ORIGIN_LOCAL)
+        return true;
+    bool connected = false;
+    return HostedMusic_Status() == HOSTED_MUSIC_IDLE &&
+        HostedMusic_Account(app->audio.music_origin, &connected) && connected;
+}
+
+/* Изменение метаданных или скачок позиции отдают текущий жест штатной отрисовке. */
+static bool CarouselRasterMatches(int64_t now)
+{
+    if (carousel_raster.stale || !CarouselRasterAllowed(now))
+        return false;
+    const AudioStatus_t *audio = &app->audio;
+    uint32_t elapsed = audio->music_elapsed_s;
+    if (elapsed < carousel_raster.elapsed ||
+        (uint64_t)elapsed - carousel_raster.elapsed > (uint64_t)LV_MAX(0, now - carousel_raster.elapsed_at) / 1000 + 2)
+        return false;
+    const struct tm *date = &app->sensors.date, *saved = &carousel_raster.date;
+    WeatherStatus_t weather;
+    Weather_Status(&weather);
+    bool matches = date->tm_year == saved->tm_year && date->tm_yday == saved->tm_yday &&
+        date->tm_hour == saved->tm_hour && date->tm_min == saved->tm_min &&
+        carousel_raster.flags == app->settings.utility_flags &&
+        carousel_raster.color == Settings_Color(&app->settings, COLOR_BACKGROUND) &&
+        carousel_raster.selection == audio->music_selection_revision && carousel_raster.cover == audio->music_cover_revision &&
+        carousel_raster.duration == audio->music_duration_s && carousel_raster.mode == audio->mode &&
+        carousel_raster.paused == audio->music_paused && carousel_raster.seekable == audio->music_seekable &&
+        carousel_raster.order == audio->play_order && carousel_raster.origin == audio->music_origin &&
+        carousel_raster.track == audio->track_number && carousel_raster.total == audio->track_total &&
+        carousel_raster.shuffle == audio->music_shuffle && carousel_raster.configured == audio->music_service_configured &&
+        carousel_raster.selected == audio->music_service_selected && !strcmp(carousel_raster.title, audio->title) &&
+        carousel_raster.weather_utc == weather.received_utc && carousel_raster.weather_place == weather.location_serial;
+    if (matches && elapsed != carousel_raster.elapsed) {
+        carousel_raster.elapsed = elapsed;
+        carousel_raster.elapsed_at = now;
+    }
+    return matches;
+}
+
+/* Бегущие строки остаются на обычной отрисовке, снимки содержат только неподвижный текст. */
+static bool CarouselRasterPrepare(int64_t now)
+{
+    Refresh(CLOCK, now);
+    Refresh(PLAYER, now);
+    const lv_obj_t *labels[] = {pages[PLAYER].value.object, pages[PLAYER].detail.object};
+    for (unsigned index = 0; index < sizeof(labels) / sizeof(*labels); ++index) {
+        lv_point_t text;
+        const lv_obj_t *label = labels[index];
+        lv_txt_get_size(&text, lv_label_get_text(label), lv_obj_get_style_text_font(label, 0),
+            lv_obj_get_style_text_letter_space(label, 0), lv_obj_get_style_text_line_space(label, 0),
+            LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (text.x > lv_obj_get_width(label))
+            return false;
+    }
+    if (!CarouselCache_Begin(pages[CLOCK].root, pages[PLAYER].root, player_progress, player_elapsed.object))
+        return false;
+    const AudioStatus_t *audio = &app->audio;
+    WeatherStatus_t weather;
+    Weather_Status(&weather);
+    carousel_raster.date = app->sensors.date;
+    carousel_raster.flags = app->settings.utility_flags;
+    carousel_raster.color = Settings_Color(&app->settings, COLOR_BACKGROUND);
+    carousel_raster.selection = audio->music_selection_revision;
+    carousel_raster.cover = audio->music_cover_revision;
+    carousel_raster.elapsed = audio->music_elapsed_s;
+    carousel_raster.elapsed_at = now;
+    carousel_raster.duration = audio->music_duration_s;
+    carousel_raster.mode = audio->mode;
+    carousel_raster.paused = audio->music_paused;
+    carousel_raster.seekable = audio->music_seekable;
+    carousel_raster.order = audio->play_order;
+    carousel_raster.origin = audio->music_origin;
+    carousel_raster.track = audio->track_number;
+    carousel_raster.total = audio->track_total;
+    carousel_raster.shuffle = audio->music_shuffle;
+    carousel_raster.configured = audio->music_service_configured;
+    carousel_raster.selected = audio->music_service_selected;
+    strlcpy(carousel_raster.title, audio->title, sizeof(carousel_raster.title));
+    carousel_raster.weather_utc = weather.received_utc;
+    carousel_raster.weather_place = weather.location_serial;
+    return true;
+}
+
+/* Один градиент закрывает всю полосу. Неподвижные элементы накладываются в координатах своей вкладки. */
+static void CarouselRasterFill(int y, unsigned rows, lv_color_t *pixels)
+{
+    const CarouselBackground_t *a = &carousel_drag.backgrounds[0], *b = &carousel_drag.backgrounds[1];
+    unsigned from = page == CLOCK ? 0 : 1;
+    int first_y = carousel_drag.direction * carousel_drag.distance;
+    int next_y = carousel_drag.direction * (carousel_drag.distance - CAROUSEL_HEIGHT);
+    for (unsigned row = 0; row < rows; ++row, pixels += CAROUSEL_HEIGHT, ++y) {
+        const lv_color_t *ar = CarouselRow(a, y), *br = CarouselRow(b, y);
+        unsigned seed = (ar || br) ? PLAYER_BACKDROP_REPEAT : 1;
+        for (unsigned x = 0; x < seed; ++x)
+            pixels[x] = lv_color_mix(br ? br[x] : b->color, ar ? ar[x] : a->color, carousel_drag.opacity);
+        for (unsigned filled = seed, count; filled < CAROUSEL_HEIGHT; filled += count) {
+            count = LV_MIN(filled, CAROUSEL_HEIGHT - filled);
+            memcpy(pixels + filled, pixels, count * sizeof(*pixels));
+        }
+        int local = y - first_y;
+        if (local >= 0 && local < CAROUSEL_HEIGHT)
+            CarouselCache_BlendRow(from, local, pixels);
+        else {
+            local = y - next_y;
+            if (local >= 0 && local < CAROUSEL_HEIGHT)
+                CarouselCache_BlendRow(1 - from, local, pixels);
+        }
+    }
+}
+
+/* Живой элемент рисуется внутри своей вкладки и переданной полосы. */
+static void CarouselRasterDrawObject(lv_draw_ctx_t *context, lv_obj_t *object, const lv_area_t *bounds)
+{
+    if (!object || lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN))
+        return;
+    lv_area_t object_area, clip;
+    lv_obj_get_coords(object, &object_area);
+    if (!_lv_area_intersect(&clip, bounds, &object_area))
+        return;
+    const lv_area_t *saved = context->clip_area;
+    context->clip_area = &clip;
+    lv_obj_redraw(context, object);
+    lv_draw_wait_for_finish(context);
+    context->clip_area = saved;
+}
+
+/* Позиция и время плеера меняются и в движении. Точки закреплены на экране. */
+static void CarouselRasterOverlay(lv_draw_ctx_t *context, const lv_area_t *stripe)
+{
+    lv_area_t player, clip;
+    lv_obj_get_coords(pages[PLAYER].root, &player);
+    if (_lv_area_intersect(&clip, stripe, &player)) {
+        CarouselRasterDrawObject(context, player_progress, &clip);
+        CarouselRasterDrawObject(context, player_elapsed.object, &clip);
+    }
+    CarouselRasterDrawObject(context, carousel_dots, stripe);
+}
+
+static void CarouselRasterStop(void)
+{
+    if (carousel_raster.active) {
+        Display_DirectEnd();
+        carousel_raster.active = false;
+    }
+}
+
+/* Подготовка уступает касанию и не освобождает большие буферы посреди жеста. */
+static void CarouselRasterPoll(int64_t now)
+{
+    bool moving_between_rasters = (target != page || screen_loading) &&
+        (page == CLOCK || page == PLAYER) && (target == CLOCK || target == PLAYER) &&
+        !sleep_clock_visible && !app->alarms.ringing && !app->finished && now >= app->reminder_until_ms;
+    if (carousel_raster.active && (!carousel_drag.active || moving_between_rasters))
+        CarouselRasterStop();
+    // Снимки переживают штатную смену двух вкладок. После загрузки снова проверяются их данные.
+    if (moving_between_rasters)
+        return;
+    bool ready = CarouselCache_Ready();
+    if ((ready || carousel_raster.preparing) && !CarouselRasterMatches(now)) {
+        CarouselRasterStop();
+        carousel_raster.stale = true;
+    }
+    if (carousel_raster.active && carousel_drag.active) {
+        bool progress = PlayerProgress();
+        if (progress || carousel_raster.distance != carousel_drag.distance || Display_DirectPending()) {
+            lv_obj_update_layout(PageScreen(page));
+            if (Display_DirectFrame(CarouselRasterFill, CarouselRasterOverlay))
+                carousel_raster.distance = carousel_drag.distance;
+            else
+                CarouselRasterStop();
+        }
+        return;
+    }
+    if (touch.down || carousel_drag.active || screen_loading)
+        return;
+    if (carousel_raster.stale) {
+        CarouselCache_Clear();
+        carousel_raster.preparing = carousel_raster.stale = false;
+        carousel_raster.retry_at = now + 1000;
+        return;
+    }
+    if (carousel_raster.preparing) {
+        carousel_raster.preparing = CarouselCache_Step() && !CarouselCache_Ready();
+        return;
+    }
+    if (!ready && now >= carousel_raster.retry_at && CarouselRasterAllowed(now)) {
+        carousel_raster.retry_at = now + 5000;
+        carousel_raster.preparing = CarouselRasterPrepare(now);
+    }
+}
+
 /* Обе вкладки возвращаются в свои оболочки перед штатной сменой экрана. */
 static void CarouselDragReset(void)
 {
     if (!carousel_drag.active)
         return;
+    CarouselRasterStop();
     lv_anim_del(&carousel_drag, CarouselDragPosition);
     Page_t adjacent = carousel_drag.next;
     lv_obj_t *current_root = pages[page].root;
@@ -1619,8 +1890,6 @@ static bool CarouselFastRelease(const TouchGesture_t *trace, int direction, uint
 {
     return Gesture_ReleaseSpeedY(trace, now, CAROUSEL_SPEED_WINDOW_MS) * direction >= CAROUSEL_FLING_PX_S;
 }
-
-static void Refresh(Page_t id, int64_t now);
 
 static void WeatherShape(lv_draw_ctx_t *context, int x, int y, int width, int height,
                          int radius, uint32_t color, unsigned scale)
@@ -2318,7 +2587,7 @@ static void Build(Page_t id)
         lv_obj_set_height(view->detail.object, petbox_ui_font.line_height);
         lv_obj_set_style_anim_speed(view->detail.object, 20, LV_PART_MAIN);
 
-        lv_obj_t *art = MediaShape(view->root, 114, 25, 132, 124, 13, MEDIA_SELECTED);
+        lv_obj_t *art = MediaShape(view->root, 114, 25, PLAYER_COVER_WIDTH, 124, 13, MEDIA_SELECTED);
         lv_obj_set_style_clip_corner(art, true, LV_PART_MAIN);
         player_note = DesignLabel(art, 66, 62, 132, LV_SYMBOL_AUDIO, &lv_font_montserrat_48, MEDIA_TEXT);
         player_cover = lv_img_create(art);
@@ -2528,6 +2797,43 @@ static void PlayerBackdropStyle(bool visible)
         PlayerLoadingBackdrop(visible);
 }
 
+/* Обложка масштабируется при загрузке, а сдвиг использует готовые пиксели. */
+static void SetPlayerCover(void)
+{
+    const unsigned size = HOSTED_MUSIC_COVER_SIZE; // Ширина и высота исходной обложки, пиксели
+    lv_draw_img_dsc_t draw;
+    lv_draw_img_dsc_init(&draw);
+    draw.zoom = PLAYER_COVER_WIDTH * LV_IMG_ZOOM_NONE / size;
+    draw.pivot = (lv_point_t){ size / 2, size / 2 };
+    draw.antialias = 1;
+    lv_area_t bounds;
+    _lv_img_buf_get_transformed_area(&bounds, size, size, 0, draw.zoom, &draw.pivot);
+    size_t count = (size_t)lv_area_get_width(&bounds) * lv_area_get_height(&bounds);
+    if (!player_cover_raster.data) {
+        size_t bytes = count * (sizeof(lv_color_t) + sizeof(lv_opa_t)); // Цвет и альфа, байты
+        player_cover_raster.data = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        player_cover_raster.data_size = bytes;
+        player_cover_raster.header.cf = LV_IMG_CF_RGB565A8;
+        player_cover_raster.header.w = lv_area_get_width(&bounds);
+        player_cover_raster.header.h = lv_area_get_height(&bounds);
+    }
+    if (player_cover_raster.data) {
+        lv_color_t *colors = (lv_color_t *)player_cover_raster.data;
+        lv_opa_t *alpha = (lv_opa_t *)(colors + count);
+        lv_draw_sw_transform(NULL, &bounds, player_cover_image.data, size, size, size, &draw,
+            LV_IMG_CF_TRUE_COLOR, colors, alpha);
+        lv_img_cache_invalidate_src(&player_cover_raster);
+        lv_img_set_zoom(player_cover, LV_IMG_ZOOM_NONE);
+        lv_img_set_src(player_cover, &player_cover_raster);
+    } else {
+        lv_img_cache_invalidate_src(&player_cover_image);
+        lv_img_set_zoom(player_cover, draw.zoom);
+        lv_img_set_src(player_cover, &player_cover_image);
+    }
+    lv_obj_center(player_cover);
+    lv_obj_invalidate(player_cover);
+}
+
 /* Новая композиция сразу скрывает прежнюю обложку до получения своей. */
 static void RefreshPlayerCover(uint64_t revision)
 {
@@ -2546,11 +2852,7 @@ static void RefreshPlayerCover(uint64_t revision)
                 pixels[index] = (uint16_t)(pixels[index] >> 8 | pixels[index] << 8);
 #endif
             player_cover_revision = revision;
-            lv_img_cache_invalidate_src(&player_cover_image);
-            lv_img_set_src(player_cover, &player_cover_image);
-            lv_img_set_zoom(player_cover, 132 * 256 / HOSTED_MUSIC_COVER_SIZE);
-            lv_obj_center(player_cover);
-            lv_obj_invalidate(player_cover);
+            SetPlayerCover();
         }
     }
     bool show_cover = revision && revision == player_cover_revision;
@@ -2939,6 +3241,40 @@ static unsigned PlayerSeekPosition(unsigned elapsed, unsigned duration, bool ser
     return LV_CLAMP(0, preview, limit);
 }
 
+/* Шкала и прошедшее время используют одну позицию в покое и при сдвиге. */
+static bool PlayerProgress(void)
+{
+    static unsigned shown = UINT_MAX; // Положение в последней подписи, с
+    static lv_obj_t *shown_label;      // Подпись с сохранённым положением
+    unsigned duration = app->audio.music_duration_s;
+    bool visible = duration > 0;
+    bool changed = lv_obj_has_flag(player_progress, LV_OBJ_FLAG_HIDDEN) == visible ||
+        lv_obj_has_flag(player_elapsed.object, LV_OBJ_FLAG_HIDDEN) == visible;
+    Visible(player_progress, visible);
+    Visible(player_elapsed.object, visible);
+    if (!visible)
+        return changed;
+
+    unsigned elapsed = app->audio.music_elapsed_s;
+    unsigned position = LV_MIN(elapsed, duration);
+    if (player_seek.applying)
+        position = LV_MIN(player_seek.position_s, duration);
+    else if (player_seek.seconds && PlayerSeekSameTrack())
+        position = PlayerSeekPosition(elapsed, duration, app->audio.music_origin != MUSIC_ORIGIN_LOCAL);
+    int32_t value = (1000ULL * position) / duration;
+    if (lv_bar_get_value(player_progress) != value) {
+        lv_bar_set_value(player_progress, value, LV_ANIM_OFF);
+        changed = true;
+    }
+    if (shown_label != player_elapsed.object || shown != position) {
+        PlayerTime(&player_elapsed, position);
+        shown_label = player_elapsed.object;
+        shown = position;
+        changed = true;
+    }
+    return changed;
+}
+
 /* Новый шаг заменяет число коротким переходом и продлевает показ. */
 static void PlayerSeekCueShow(bool continued)
 {
@@ -3051,6 +3387,11 @@ static bool CarouselTouch(bool down, bool released, int x, int y, int64_t now)
         Refresh(adjacent, now);
         lv_obj_set_parent(pages[adjacent].root, PageScreen(page));
         CarouselBlendBuild();
+        if (carousel_drag.blend && ((page == CLOCK && adjacent == PLAYER) ||
+            (page == PLAYER && adjacent == CLOCK)) && CarouselCache_Ready() && CarouselRasterMatches(now)) {
+            carousel_raster.active = Display_DirectBegin();
+            carousel_raster.distance = -1;
+        }
         CarouselDotsSelect(page, false);
         lv_indev_wait_release(lv_indev_get_act());
     }
@@ -3078,6 +3419,36 @@ static bool CarouselTouch(bool down, bool released, int x, int y, int64_t now)
 }
 
 /* Владельцем всего контакта остается экран первого касания */
+/* Предварительная отрисовка не меняет решение обработчика жеста. */
+static void QueueClockPush(bool down, bool released, int x, int64_t now, TouchAction_t action)
+{
+    if (released && clock_push.contact_ms == touch.start_ms) {
+        clock_push.released = action == (clock_push.destination == CLOCK ? TOUCH_SWIPE_RIGHT : TOUCH_SWIPE_LEFT);
+        return;
+    }
+    if ((page != FACE && page != CLOCK) || !down || !touch.down || touch.blocked || touch.expressed ||
+        touch.count < 3 || welcome_active ||
+        clock_push.contact_ms == touch.start_ms)
+        return;
+    int dx = x - touch.origin_x;
+    int distance = abs(dx);
+    if (distance < CLOCK_PUSH_DISTANCE_PX || touch.cross_travel * 4 > distance || touch.travel > 1.16f * distance ||
+        distance * 1000 < (now - touch.start_ms) * NAV_PX_PER_S)
+        return;
+    if (page == CLOCK && dx < 0)
+        clock_push.destination = FACE;
+    else if (page == FACE && last_carousel_page == CLOCK && dx > 0)
+        clock_push.destination = CLOCK;
+    else
+        return;
+    if (clock_push.ready)
+        Display_DiscardPush();
+    clock_push.origin = page;
+    clock_push.contact_ms = touch.start_ms;
+    clock_push.queued = true;
+    clock_push.ready = clock_push.released = false;
+}
+
 void Ui_Touch(bool down, int x, int y)
 {
     if (down) {
@@ -3113,6 +3484,9 @@ void Ui_Touch(bool down, int x, int y)
     bool face_touch = face || (wake_face && (touch.down ? touch.face : !SpeechScreen_AnswerAt(x, y)));
     EyeHit_t eye = face_touch && started ? Face_EyeAt(x, y) : EYE_OUTSIDE;
     TouchAction_t action = Gesture_Sample(&touch, face_touch, down, x, y, eye, now);
+    QueueClockPush(down, released, x, now, action);
+    if (action == TOUCH_SWIPE_RIGHT)
+        page_back_swipe = true;
     if (!welcome_active && IsUtility(page) && CarouselTouch(down, released, x, y, now))
         return;
 
@@ -3267,7 +3641,9 @@ void Ui_Touch(bool down, int x, int y)
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && page == TIMER) {
-        CloseTimer();
+        // Жест, начатый до сигнала, оставляет новое уведомление открытым.
+        if (!app->finished || touch.start_ms > app->deadline_ms)
+            CloseTimer();
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == NETWORK_PAGE || page == NETWORK_SETUP_PAGE ||
@@ -3426,8 +3802,8 @@ static void Refresh(Page_t id, int64_t now)
             clock_weather_target = desired;
             clock_morph_started = slideshow ? now : 0;
         }
-        unsigned blend = !clock_morph_started || now - clock_morph_started >= 420 ? 255u :
-            (unsigned)((now - clock_morph_started) * 255 / 420);
+        unsigned blend = !clock_morph_started || now - clock_morph_started >= CLOCK_MORPH_MS ? 255u :
+            (unsigned)((now - clock_morph_started) * 255 / CLOCK_MORPH_MS);
         if (!clock_weather_target)
             blend = 255u - blend;
         bool morphing = blend != 0 && blend != 255;
@@ -3640,19 +4016,10 @@ static void Refresh(Page_t id, int64_t now)
                 player_seek.until_ms = 0;
             }
         }
-        Visible(player_progress, duration > 0);
-        Visible(player_elapsed.object, duration > 0);
+        PlayerProgress();
         Visible(player_duration.object, duration > 0);
-        if (duration) {
-            unsigned position = LV_MIN(elapsed, duration);
-            if (player_seek.applying)
-                position = LV_MIN(player_seek.position_s, duration);
-            else if (player_seek.seconds && PlayerSeekSameTrack())
-                position = PlayerSeekPosition(elapsed, duration, service);
-            lv_bar_set_value(player_progress, (1000ULL * position) / duration, LV_ANIM_OFF);
-            PlayerTime(&player_elapsed, position);
+        if (duration)
             PlayerTime(&player_duration, duration);
-        }
         const lv_img_dsc_t *transport = app->audio.mode == AUDIO_MUSIC ? &pause_icon : &play_icon;
         if (lv_img_get_src(player_action_icon) != transport)
             lv_img_set_src(player_action_icon, transport);
@@ -3900,6 +4267,7 @@ static void PublishProbeUi(int64_t now)
         .timer = app->finished ? 2 : app->running,
         .stopwatch = app->stopwatch.running,
         .ringing = app->alarms.ringing != 0,
+        .mood = app->pet.mood,
         .sleep = sleep_clock_visible,
         .card = app->audio.card,
     };
@@ -3909,6 +4277,72 @@ static void PublishProbeUi(int64_t now)
     portEXIT_CRITICAL(&probe_ui_lock);
 }
 #endif
+
+static void DiscardClockPush(void)
+{
+    Display_DiscardPush();
+    clock_push.ready = clock_push.queued = clock_push.released = false;
+}
+
+/* Неактивные часы готовятся в том же состоянии, что при входе на вкладку. */
+static void RefreshIncomingClock(int64_t now)
+{
+    int64_t slide = clock_slide_started_ms;
+    int64_t morph = clock_morph_started;
+    bool weather = clock_weather_target;
+    clock_slide_started_ms = now;
+    clock_morph_started = 0;
+    clock_weather_target = false;
+    touch.down = false;
+    Refresh(CLOCK, now);
+    touch.down = true;
+    clock_slide_started_ms = slide;
+    clock_morph_started = morph;
+    clock_weather_target = weather;
+}
+
+/* Кадр часов действителен только в том жесте, для которого он был подготовлен. */
+static void PrepareClockPush(int64_t now, bool overlay)
+{
+    if (!clock_push.queued && !clock_push.ready)
+        return;
+    if (overlay || welcome_active || screen_loading || !app->sensors.clock_valid ||
+        page != clock_push.origin || (touch.down ? target != page : !clock_push.released ||
+            target != clock_push.destination) || app->audio.mode != AUDIO_QUIET ||
+        !pages[CLOCK].root || !pages[FACE].root) {
+        DiscardClockPush();
+        return;
+    }
+    unsigned color = lv_obj_get_style_bg_color(pages[CLOCK].root, 0).full;
+    if (color != lv_obj_get_style_bg_color(pages[FACE].root, 0).full ||
+        (page == CLOCK && clock_morph_started && now - clock_morph_started < CLOCK_MORPH_MS)) {
+        DiscardClockPush();
+        return;
+    }
+    const struct tm *date = &app->sensors.date;
+    unsigned minute = ((unsigned)date->tm_yday * 24 + date->tm_hour) * 60 + date->tm_min;
+    WeatherStatus_t weather;
+    Weather_Status(&weather);
+    uint16_t flags = app->settings.utility_flags;
+    if (clock_push.ready) {
+        if (color != clock_push.color || minute != clock_push.minute ||
+            flags != clock_push.flags || weather.received_utc != clock_push.weather_utc ||
+            weather.location_serial != clock_push.place)
+            DiscardClockPush();
+        return;
+    }
+    clock_push.queued = false;
+    if (!touch.down)
+        return;
+    if (page == FACE)
+        RefreshIncomingClock(now);
+    clock_push.ready = Display_PreparePush(PageScreen(CLOCK));
+    clock_push.color = color;
+    clock_push.minute = minute;
+    clock_push.flags = flags;
+    clock_push.weather_utc = weather.received_utc;
+    clock_push.place = weather.location_serial;
+}
 
 /* Лицо, приборы и диагностика получают снимки с разными периодами */
 void Ui_Update(void)
@@ -3970,9 +4404,18 @@ void Ui_Update(void)
         wake_next_ms = 0;
         wake_reconnect_until_ms = 0;
     }
-    bool wake = Audio_TakeWake() && page == target && !screen_loading && !welcome_active && page != SPEECH_PAGE;
+    // Подтверждённое обращение пережидает переход и короткую занятость аудио.
+    static int64_t wake_until;
+    bool wake_allowed = !welcome_active && page != SPEECH_PAGE && !ringing && !app->finished;
+    bool detected = Audio_TakeWake();
+    if (!wake_allowed)
+        wake_until = 0;
+    else if (detected)
+        wake_until = now + WAKE_DEFER_MS;
+    bool wake = page == target && !screen_loading && now < wake_until;
     if ((wake || button_dialogue) && !ringing && !app->finished &&
             App_BeginWakeSpeech(app, true, button_dialogue, wake && music)) {
+        wake_until = 0;
         speech_return = page;
         target = SPEECH_PAGE;
         wake_speech = true;
@@ -4071,14 +4514,19 @@ void Ui_Update(void)
             next_frame = 0;
         }
     }
-    /* Часы готовы до загрузки лица. Сон в сообщениях сразу закрывает историю. */
+    /* Лицо или история сменяются часами в конце приглушения подсветки. */
     bool was_sleep_clock = sleep_clock_visible;
     bool can_show_sleep = app->pet.mood == PET_SLEEP && !welcome_active && !ringing && !app->finished;
     if (!screen_loading) {
-        if (can_show_sleep && page == MESSAGE_HISTORY && target == MESSAGE_HISTORY)
+        bool history = page == MESSAGE_HISTORY && target == MESSAGE_HISTORY;
+        bool face = target == FACE && (was_sleep_clock || page != FACE || now - app->pet.since_ms >= SLEEP_FACE_MS);
+        if (!can_show_sleep || (!face && !history))
+            sleep_clock_at_ms = 0;
+        else if (!sleep_clock_at_ms)
+            sleep_clock_at_ms = now + UI_SLEEP_LIGHT_FADE_MS;
+        sleep_clock_visible = sleep_clock_at_ms && now >= sleep_clock_at_ms;
+        if (history && sleep_clock_visible)
             target = FACE;
-        sleep_clock_visible = can_show_sleep && target == FACE &&
-            (was_sleep_clock || page != FACE || now - app->pet.since_ms >= SLEEP_FACE_MS);
     }
     if (sleep_clock_visible && (!was_sleep_clock || now >= next_frame)) {
         ClockFace_ShowSleep(true, &app->sensors.date, app->sensors.clock_valid);
@@ -4088,7 +4536,18 @@ void Ui_Update(void)
         next_frame = 0;
     }
 
+    bool overlay = ringing || app->finished || now < app->reminder_until_ms;
+    CarouselRasterPoll(now);
+    PrepareClockPush(now, overlay || was_sleep_clock || sleep_clock_visible);
+    if (overlay)
+        Display_ForgetSlide();
+    if (display_slide && !Display_SlideStep(target != page || overlay)) {
+        display_slide = false;
+        lv_scr_load(PageScreen(page));
+    }
     /* Второй переход ждет окончания текущей анимации экрана. */
+    if (target == page)
+        page_back_swipe = false;
     if (target != page && !screen_loading) {
         Page_t previous_page = page;
         bool entering_wake = target == SPEECH_PAGE && wake_speech;
@@ -4145,7 +4604,9 @@ void Ui_Update(void)
         screen_loading = true;
         Gesture_Reset(&touch, true);
         App_ReleaseTouch(app, now, true);
-        lv_scr_load_anim_t transition = LV_SCR_LOAD_ANIM_FADE_ON;
+        // Сдвиг рисует непрозрачный экран без полноэкранного слоя смешивания LVGL.
+        lv_scr_load_anim_t transition = page_back_swipe ? LV_SCR_LOAD_ANIM_OUT_RIGHT : LV_SCR_LOAD_ANIM_OVER_LEFT;
+        page_back_swipe = false;
         if (leaving_wake && target == MESSAGE_HISTORY)
             transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
         else if (returning_wake || ((page == FACE || leaving_wake) && IsUtility(target)) ||
@@ -4156,6 +4617,10 @@ void Ui_Update(void)
             transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
         else if (IsUtility(page) && IsUtility(target))
             transition = target == NextUtility(page, 1) ? LV_SCR_LOAD_ANIM_MOVE_TOP : LV_SCR_LOAD_ANIM_MOVE_BOTTOM;
+        bool reverse_slide = transition == LV_SCR_LOAD_ANIM_OUT_RIGHT && UsesDirectSlide(target, page) && !overlay &&
+            !carousel_commit && !was_sleep_clock && !sleep_clock_visible;
+        if (!reverse_slide)
+            Display_ForgetSlide();
         CarouselDotsSelect(target, !carousel_commit && IsUtility(page) && IsUtility(target));
         page = target;
         if (page == PLAYER || page == TRACKS_PAGE)
@@ -4235,13 +4700,53 @@ void Ui_Update(void)
             screen_loading = false;
         else if (carousel_commit || was_sleep_clock || sleep_clock_visible)
             lv_scr_load(PageScreen(page));
+        else if (reverse_slide) {
+            lv_obj_t *dots = IsUtility(page) ? carousel_dots : NULL;
+            // Перед последней выдачей исходного экрана индикатор остаётся скрытым.
+            if (dots)
+                Visible(dots, false);
+            Refresh(page, now);
+            display_slide = Display_ReverseSlideBegin(PageScreen(page), dots, CAROUSEL_TRANSITION_MS);
+            if (!display_slide) {
+                if (dots)
+                    Visible(dots, true);
+                Display_ForgetSlide();
+                lv_scr_load_anim(PageScreen(page), transition, CAROUSEL_TRANSITION_MS, 0, false);
+            }
+        }
+        else if (transition == LV_SCR_LOAD_ANIM_OVER_LEFT && UsesDirectSlide(previous_page, page) &&
+                !overlay) {
+            // Скрытые точки карусели удаляются из памяти панели до прямой выдачи полос.
+            if (IsUtility(previous_page))
+                lv_refr_now(NULL);
+            Refresh(page, now);
+            display_slide = Display_SlideBegin(PageScreen(page), CAROUSEL_TRANSITION_MS);
+            if (!display_slide)
+                lv_scr_load_anim(PageScreen(page), transition, CAROUSEL_TRANSITION_MS, 0, false);
+        }
         else {
             bool face_carousel = (previous_page == FACE && IsUtility(page)) ||
                 (IsUtility(previous_page) && page == FACE);
-            if (entering_wake || returning_wake || face_carousel)
-                FaceTransitionBackgroundBegin(previous_root, pages[page].root);
-            lv_scr_load_anim(PageScreen(page), transition, CAROUSEL_TRANSITION_MS, 0, false);
+            bool clock_pair = (previous_page == FACE && page == CLOCK) || (previous_page == CLOCK && page == FACE);
+            bool left = transition == LV_SCR_LOAD_ANIM_MOVE_LEFT;
+            bool direction = transition == (page == FACE ? LV_SCR_LOAD_ANIM_MOVE_LEFT : LV_SCR_LOAD_ANIM_MOVE_RIGHT);
+            if (clock_pair && direction && !overlay && !welcome_active &&
+                lv_obj_get_style_bg_color(previous_root, 0).full ==
+                    lv_obj_get_style_bg_color(pages[page].root, 0).full) {
+                if (page == CLOCK)
+                    Refresh(page, now);
+                else
+                    Face_Draw();
+                display_slide = Display_PushBegin(previous_screen, PageScreen(page),
+                    page == CLOCK ? carousel_dots : NULL, CAROUSEL_TRANSITION_MS, left);
+            }
+            if (!display_slide) {
+                if (entering_wake || returning_wake || face_carousel)
+                    FaceTransitionBackgroundBegin(previous_root, pages[page].root);
+                lv_scr_load_anim(PageScreen(page), transition, CAROUSEL_TRANSITION_MS, 0, false);
+            }
         }
+        DiscardClockPush();
         next_frame = 0;
     }
     if (page == CLOCK) {
@@ -4356,6 +4861,7 @@ void Ui_Update(void)
     }
     else
         Refresh(page, now);
-    bool animated = page == SPEECH_PAGE || (page == CLOCK && clock_morph_started && now - clock_morph_started < 420);
+    bool animated = page == SPEECH_PAGE ||
+        (page == CLOCK && clock_morph_started && now - clock_morph_started < CLOCK_MORPH_MS);
     next_frame = now + (page == FACE ? 16 : animated ? 25 : page == DIAGNOSTICS ? 500 : 80);
 }

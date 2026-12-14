@@ -566,6 +566,7 @@ static void SpeechTask(void *context)
             .context = &job,
             .voice = &voice,
             .response_wait_ms = SPEECH_GATEWAY_RESPONSE_WAIT_MS,
+            .retry_connect = true,
             .ca_pem = job.ca_pem,
             .receive_pcm = job.music_only ? NULL : ReceivePcm,
             .reply_limit_seconds = job.music_only ? 0 : SPEECH_GATEWAY_PCM_MAX_SECONDS,
@@ -690,8 +691,9 @@ static void SpeechTask(void *context)
 /* Вход вмещает пробу без номера и один реальный запрос. */
 static bool InitGateway(void)
 {
-    QueueHandle_t inbox = xQueueCreate(2, sizeof(SpeechJob_t));
-    QueueHandle_t outbox = xQueueCreate(1, sizeof(SpeechGatewayResponse_t));
+    unsigned psram = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    QueueHandle_t inbox = xQueueCreateWithCaps(2, sizeof(SpeechJob_t), psram);
+    QueueHandle_t outbox = xQueueCreateWithCaps(1, sizeof(SpeechGatewayResponse_t), psram);
     QueueHandle_t clips = xQueueCreate(1, sizeof(SpeechGatewayClip_t));
     QueueHandle_t audio = xQueueCreate(1, sizeof(SpeechGatewayReply_t));
     enum { SPEECH_STACK_BYTES = 8192 }; // Запас для первого TLS-соединения, байты
@@ -706,9 +708,9 @@ static bool InitGateway(void)
         return true;
     }
     if (inbox)
-        vQueueDelete(inbox);
+        vQueueDeleteWithCaps(inbox);
     if (outbox)
-        vQueueDelete(outbox);
+        vQueueDeleteWithCaps(outbox);
     if (clips)
         vQueueDelete(clips);
     if (audio)

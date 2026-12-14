@@ -268,7 +268,7 @@ static bool ParseTracks(char *body, unsigned first, HostedMusicTracks_t *result)
 }
 
 static HostedTracksStatus_t ReadTrackPage(const MusicSettings_t *settings, const NetworkHttpsAuth_t *auth,
-    HostedMusicTracks_t *result)
+    HostedMusicTracks_t *result, bool advance)
 {
     unsigned first = result->page.first, playlist = result->playlist;
     MusicOrigin_t origin = result->origin;
@@ -285,6 +285,14 @@ static HostedTracksStatus_t ReadTrackPage(const MusicSettings_t *settings, const
     if (playlist && playlist != HOSTED_MUSIC_PLAYLISTS)
         snprintf(url + size, sizeof(url) - size, "&playlist=%u", playlist);
     NetworkHttpsResult_t network = NetworkHttps_GetAuth(url, auth, body, RESPONSE_BYTES, &received, &status);
+    bool retry = network == NETWORK_HTTPS_TIMEOUT || network == NETWORK_HTTPS_TRANSPORT_ERROR ||
+        (network == NETWORK_HTTPS_HTTP_ERROR && (status == 502 || status == 503 || status == 504));
+    if (advance && retry && origin == atomic_load(&selected_origin)) {
+        /* Повтор чтения списка предшествует команде запуска следующего трека. */
+        ESP_LOGI("host_music", "Retry tracks for next track: source=%s https=%d http=%d",
+            ProviderName(origin), network, status);
+        network = NetworkHttps_GetAuth(url, auth, body, RESPONSE_BYTES, &received, &status);
+    }
     if (network != NETWORK_HTTPS_OK) {
         ESP_LOGW("host_music", "Tracks request: source=%s first=%u playlist=%u https=%d http=%d",
             ProviderName(origin), first, playlist, network, status);
@@ -303,7 +311,7 @@ static void FetchTracks(const MusicSettings_t *settings, const NetworkHttpsAuth_
 {
     HostedMusicTracks_t result = { .origin = origin, .playlist = playlist, .page.first = first,
         .request_id = request_id };
-    result.status = ReadTrackPage(settings, auth, &result);
+    result.status = ReadTrackPage(settings, auth, &result, false);
     result.page.first = first;
     if ((!refreshing || result.status == HOSTED_TRACKS_READY) && origin == atomic_load(&selected_origin))
         xQueueOverwrite(tracks, &result);
@@ -358,7 +366,7 @@ static HostedMusicStatus_t FindQueueNext(const MusicSettings_t *settings, const 
         return HOSTED_MUSIC_QUEUE_END;
     HostedMusicTracks_t current = { .origin = command->origin, .playlist = command->playlist,
         .page.first = 1 };
-    if (ReadTrackPage(settings, auth, &current) != HOSTED_TRACKS_READY)
+    if (ReadTrackPage(settings, auth, &current, true) != HOSTED_TRACKS_READY)
         return HOSTED_MUSIC_FAILED;
     if (!current.page.total ||
         command->origin != atomic_load(&selected_origin))

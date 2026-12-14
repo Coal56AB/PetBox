@@ -100,6 +100,7 @@ typedef struct {
     float prediction_dot;               // Корреляция оценки эха и остатка за блок
     unsigned next;                      // Следующая позиция в кольце
     unsigned learned;                   // Отсчёты от начала настройки
+    unsigned training_updates;          // Начальные шаги фильтра при активной аналоговой опоре
     unsigned tracking_samples;          // Отсчёты незавершённого блока оценки
     bool tracking;                      // Разрешение подстройки после начальной настройки
 } ReferenceFilter_t;
@@ -569,8 +570,12 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
     bool stable = true;
     if (UsesSensitiveDetector(worker)) {
         // Порог снижается после серии активных блоков с ослаблением не менее 18 дБ.
+        // Аналоговый отвод и микрофон имеют разное усиление. Модель оценивает эхо в шкале микрофона.
+        float reference = (float)worker->reference_power;
+        if (worker->profile == SPEECH_INTERRUPT_PROFILE_ANALOG && echo > reference)
+            reference = echo;
         if (worker->stable_echo < 12 && reference_active) {
-            if (residual * 64.0f <= (float)worker->reference_power)
+            if (residual * 64.0f <= reference)
                 ++worker->stable_echo;
             else
                 worker->stable_echo = 0;
@@ -748,6 +753,7 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
 static void FilterReference(InterruptWorker_t *worker, unsigned count, bool continuous)
 {
     ReferenceFilter_t *filter = &worker->linear_reference;
+    bool analog = worker->profile == SPEECH_INTERRUPT_PROFILE_ANALOG;
     for (unsigned index = 0; index < count; ++index) {
         float sample = worker->reference[index];
         float mic = worker->mic[index];
@@ -768,9 +774,12 @@ static void FilterReference(InterruptWorker_t *worker, unsigned count, bool cont
         else if (clean < INT16_MIN)
             clean = INT16_MIN;
         worker->output[index] = (int16_t)clean;
-        bool learning = filter->learned < 2 * INTERRUPT_RATE;
+        // Ожидание облачного потока не расходует начальную настройку на тишине.
+        bool learning = analog ? filter->training_updates < INTERRUPT_RATE : filter->learned < 2 * INTERRUPT_RATE;
         if ((learning || filter->tracking) && !(filter->learned & 1u) && !worker->raw_clipped[index] &&
             filter->power > 100000.0f) {
+            if (analog && learning)
+                ++filter->training_updates;
             float error = mic - 0.97f * filter->previous_mic;
             for (unsigned tap = 0; tap < REFERENCE_TAPS; ++tap)
                 error -= filter->weights[tap] * basis[tap];

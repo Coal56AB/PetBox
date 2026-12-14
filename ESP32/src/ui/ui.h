@@ -2,12 +2,14 @@
 
 #include "app/app.h"
 
+enum { UI_SLEEP_LIGHT_FADE_MS = 180 }; // Длительность изменения подсветки, мс
+
 /* Готовит страницы и выводит персонажа */
 void Ui_Init(App_t *app);
 /* Начальный экран открыт и неподвижен */
 bool Ui_FaceVisible(void);
-/* Часы сна занимают открытый главный экран. */
-bool Ui_SleepClockVisible(void);
+/* Перед часами сна и во время их показа подсветка опускается до минимума. */
+bool Ui_SleepClockDimming(void);
 /* Яркость для дисплея учитывает текущее положение ползунка до сохранения. */
 unsigned Ui_BacklightLevel(void);
 /* Принимает отсчеты сенсора в задаче LVGL */
@@ -37,6 +39,7 @@ typedef struct {
     unsigned timer;         // 0: пауза, 1: отсчет, 2: завершение
     bool stopwatch;         // Секундомер отсчитывает время
     bool ringing;           // Будильник подает сигнал
+    unsigned mood;          // Состояние питомца по PetMood_t
     bool sleep;             // Видны часы сна
     bool card;              // Приложение видит microSD
 } UiProbeStatus_t;

@@ -26,20 +26,43 @@ static void TouchSample(bool down, int x, int y)
     Ui_Touch(down, x, y);
 }
 
-/* Сон приглушает подсветку лишь на открытом лице питомца */
-static unsigned BacklightLevel(int64_t now_ms)
+/* Сон приглушает подсветку на лице и при переходе из истории к часам. */
+static unsigned BacklightLevel(int64_t now_ms, bool *dimmed)
 {
     unsigned normal = Ui_BacklightLevel();
-    if (!Ui_FaceVisible() || app.alarms.ringing || app.finished || now_ms < reveal_until_ms ||
+    *dimmed = false;
+    bool clock = Ui_SleepClockDimming();
+    if ((!Ui_FaceVisible() && !clock) || app.alarms.ringing || app.finished || now_ms < reveal_until_ms ||
         (!app.settings.dnd && now_ms < app.reminder_until_ms))
         return normal;
     if (app.pet.mood != PET_DROWSY && app.pet.mood != PET_SLEEP)
         return normal;
+    *dimmed = true;
     unsigned minimum = Setting_Min(SET_LIGHT);
-    if (Ui_SleepClockVisible())
+    if (clock)
         return minimum;
-    unsigned dimmed = (normal + 1) / 2;
-    return dimmed > minimum ? dimmed : minimum;
+    unsigned reduced = (normal + 1) / 2;
+    return reduced > minimum ? reduced : minimum;
+}
+
+/* Переходы сна меняют подсветку постепенно. Ползунок яркости действует сразу. */
+static void UpdateBacklight(int64_t now_ms)
+{
+    static int64_t started_ms; // Начало текущего изменения, мс
+    static unsigned start, target, level; // Уровни подсветки, проценты
+    static bool was_dimmed;
+    bool dimmed;
+    unsigned next = BacklightLevel(now_ms, &dimmed);
+    if (next != target) {
+        start = level;
+        target = next;
+        started_ms = dimmed || was_dimmed ? now_ms : 0;
+    }
+    was_dimmed = dimmed;
+    int64_t elapsed = now_ms - started_ms;
+    level = !started_ms || elapsed >= UI_SLEEP_LIGHT_FADE_MS ? target :
+        (start * (UI_SLEEP_LIGHT_FADE_MS - elapsed) + target * elapsed) / UI_SLEEP_LIGHT_FADE_MS;
+    Display_Brightness(level);
 }
 
 /* Ядро 1 владеет LVGL и прикладными состояниями */
@@ -65,10 +88,12 @@ static void UiTask(void *unused)
         if (screen) {
             lv_tick_inc((uint32_t)(now - previous_ms));
             Ui_Update();
+#ifdef PETBOX_AUDIO_DIAG
+            Display_ProbePoll();
+#endif
             lv_timer_handler();
             OtaBoot_ReportHealth(startup_ok && app.audio.ready && Display_HasTransfer());
-            unsigned level = BacklightLevel(now);
-            Display_Brightness(level);
+            UpdateBacklight(now);
             Performance_Report();
         }
         previous_ms = now;
