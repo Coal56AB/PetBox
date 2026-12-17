@@ -95,6 +95,21 @@ class GigaAmTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "завершён"):
             stream.feed(b"\x00\x00")
 
+    def test_candidate_accepts_one_weak_token_only_in_a_clear_sentence(self):
+        model = asr.GigaAm.__new__(asr.GigaAm)
+        model._audio = Mock(return_value=object())
+        model._model = Mock()
+        recognize = model._model.with_timestamps.return_value.recognize
+        sentence = "расскажи почему зимой дни короче"
+        for text, scores, expected in (
+            (sentence, [-.5] + [-.01] * 10, True),
+            (sentence, [-.5] * 3 + [-.01] * 8, False),
+            ("продолжение следует", [-.5] + [-.01] * 10, False),
+        ):
+            with self.subTest(text=text, scores=scores):
+                recognize.return_value = Mock(text=text, logprobs=scores)
+                self.assertEqual(model.recognize_candidate(b"\x00\x00"), (text, expected))
+
     def test_loud_cut_keeps_overlap_and_does_not_repeat_boundary_word(self):
         pcm = b"\xe8\x03" * (asr.CHUNK_SAMPLES * 2 + 23)
         model = asr.GigaAm.__new__(asr.GigaAm)

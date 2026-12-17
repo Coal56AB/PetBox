@@ -87,3 +87,4 @@ CONFIG_MDNS_PREDEF_NETIF_ETH=n
 
 # Параллельные TLS-потоки не выделяют буферы аппаратного AES во внутренней RAM.
 # CONFIG_MBEDTLS_HARDWARE_AES is not set
+CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS=y

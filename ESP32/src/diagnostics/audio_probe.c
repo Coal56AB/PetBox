@@ -12,6 +12,7 @@
 #include "audio/speech_interrupt.h"
 #include "audio/wake_word.h"
 #include "network/hosted_music.h"
+#include "sensors/services.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_heap_caps.h"
@@ -141,6 +142,11 @@ static void ProbeCommand(const char *line)
     }
     if (!strcmp(line, "health")) {
         PrintHealth();
+        return;
+    }
+    if (!strcmp(line, "short-button")) {
+        puts(Services_ProbeShortButton() ? "PETBUTTON" : "PETERROR short_button");
+        fflush(stdout);
         return;
     }
     if (!strcmp(line, "frame")) {

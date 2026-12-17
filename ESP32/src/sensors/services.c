@@ -315,6 +315,15 @@ ButtonEvent_t Services_Button(void)
     return event;
 }
 
+#ifdef PETBOX_AUDIO_DIAG
+/* Стенд воспроизводит штатное событие короткого нажатия. */
+bool Services_ProbeShortButton(void)
+{
+    ButtonEvent_t event = BUTTON_SHORT; // Событие из очереди физической кнопки
+    return buttons && xQueueSend(buttons, &event, 0) == pdTRUE;
+}
+#endif
+
 /* Несколько изменений до записи объединяются в последний снимок */
 uint32_t Services_Save(const Settings_t *settings)
 {

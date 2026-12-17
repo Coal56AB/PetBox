@@ -55,6 +55,14 @@ typedef enum {
     NETWORK_HTTPS_STREAM_WAIT, NETWORK_HTTPS_STREAM_DATA, NETWORK_HTTPS_STREAM_END, NETWORK_HTTPS_STREAM_ERROR
 } NetworkHttpsStream_t;
 
+/* Сеанс TLS принадлежит одной задаче и сохраняется между запросами к одному шлюзу. */
+typedef struct {
+    void *client; // Дескриптор клиента SDK с билетом TLS
+    char url[256]; // Проверенный адрес шлюза в байтах UTF-8
+    const char *ca_pem; // Долгоживущий PEM или системный пакет при NULL
+    const char *key; // Долгоживущий ключ устройства или NULL
+} NetworkHttpsSession_t;
+
 typedef struct {
     const char *content_type; // Content-Type запроса, строка ASCII
     const void *prefix;       // Первый участок тела, доступный до возврата функции
@@ -73,6 +81,7 @@ typedef struct {
     NetworkHttpsStream_t (*stream)(void *context, const void **data, size_t *size); // Неблокирующий источник PCM либо NULL
     NetworkHttpsResult_t (*receive_pcm)(void *context, const void *data, size_t size, size_t total); // Данные ответа в байтах; NULL открывает поток
     unsigned reply_limit_seconds; // Предел потокового звука, секунд, либо 0 для базового режима
+    NetworkHttpsSession_t *session; // Необязательный сеанс HTTPS POST голосовой задачи
 } NetworkHttpsPayload_t;
 
 typedef struct {

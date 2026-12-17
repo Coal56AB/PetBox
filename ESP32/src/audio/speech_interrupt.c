@@ -540,7 +540,9 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
     if (atomic_load(&rearm) == current) {
         xQueueReset(output_frames);
         worker->triggered = false;
-        worker->history_count = 0;
+        // Повторная проверка в том же ответе использует слышанное до первой паузы.
+        if (worker->profile != SPEECH_INTERRUPT_PROFILE_REPLY)
+            worker->history_count = 0;
         worker->votes = 0;
         atomic_store(&detected, 0);
         unsigned pending = current;
@@ -651,6 +653,14 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
     if (near_end)
         flags |= SPEECH_INTERRUPT_DIAG_NEAR;
 #endif
+    if (!worker->triggered || worker->profile == SPEECH_INTERRUPT_PROFILE_REPLY) {
+        worker->history[worker->history_next] = worker->block;
+        if (worker->profile == SPEECH_INTERRUPT_PROFILE_REPLY)
+            memcpy(worker->history[worker->history_next].samples, worker->reply_history, sizeof(worker->reply_history));
+        worker->history_next = (worker->history_next + 1) % INTERRUPT_HISTORY_BLOCKS;
+        if (worker->history_count < INTERRUPT_HISTORY_BLOCKS)
+            ++worker->history_count;
+    }
     if (worker->triggered) {
         Send(&worker->block);
 #ifdef PETBOX_AUDIO_DIAG
@@ -658,12 +668,6 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
 #endif
         return;
     }
-    worker->history[worker->history_next] = worker->block;
-    if (worker->profile == SPEECH_INTERRUPT_PROFILE_REPLY)
-        memcpy(worker->history[worker->history_next].samples, worker->reply_history, sizeof(worker->reply_history));
-    worker->history_next = (worker->history_next + 1) % INTERRUPT_HISTORY_BLOCKS;
-    if (worker->history_count < INTERRUPT_HISTORY_BLOCKS)
-        ++worker->history_count;
 #ifdef PETBOX_SPEECH_INTERRUPT_DIAG
     ++worker->blocks;
     worker->active += reference_active;

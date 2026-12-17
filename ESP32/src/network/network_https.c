@@ -1,5 +1,6 @@
 #include "network_https.h"
 
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
@@ -63,6 +64,8 @@ static void StoreVoiceHeader(char *response, size_t capacity, bool *seen, const 
 static esp_err_t ReadVoiceHeader(esp_http_client_event_t *event)
 {
     VoiceHeaderReader_t *reader = event->user_data;
+    if (!reader || !reader->voice)
+        return ESP_OK;
     if (event->event_id == HTTP_EVENT_ON_DATA) {
         reader->closed = true;
         return ESP_OK;
@@ -427,17 +430,26 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
     result = PrepareIo(client, deadline, payload, CONNECT_TIMEOUT_MS);
     if (result != NETWORK_HTTPS_OK)
         return result;
+#ifdef PETBOX_AUDIO_DIAG
+    int64_t opened_at = esp_timer_get_time(); // Начало открытия HTTPS, мкс
+#endif
     esp_err_t opened = esp_http_client_open(client, request_size);
+#ifdef PETBOX_AUDIO_DIAG
+    int64_t connected_at = esp_timer_get_time(); // Конец открытия HTTPS, мкс
+#endif
     result = CheckWindow(deadline, payload);
     if (result != NETWORK_HTTPS_OK)
         return result;
     if (opened != ESP_OK) {
         esp_err_t cause = esp_http_client_get_and_clear_last_tls_error(client, NULL, NULL);
-        *connect_timeout = cause == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT || cause == ESP_ERR_ESP_TLS_FAILED_CONNECT_TO_HOST;
+        int socket_error = esp_http_client_get_errno(client);
+        // Повтор до записи заголовков допустим и при временном исчерпании сетевых буферов.
+        *connect_timeout = cause == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT || cause == ESP_ERR_ESP_TLS_FAILED_CONNECT_TO_HOST ||
+            (cause == ESP_ERR_ESP_TLS_CANNOT_CREATE_SOCKET && socket_error == ENOBUFS);
 #ifdef PETBOX_AUDIO_DIAG
         if (payload && payload->voice)
             ESP_LOGI("voice_https", "Open failed err=%s tls=%s errno=%d", esp_err_to_name(opened), esp_err_to_name(cause),
-                esp_http_client_get_errno(client));
+                socket_error);
 #endif
         return opened == ESP_ERR_TIMEOUT || cause == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT ?
             NETWORK_HTTPS_TIMEOUT : NETWORK_HTTPS_TRANSPORT_ERROR;
@@ -465,6 +477,9 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             return result;
     }
 
+#ifdef PETBOX_AUDIO_DIAG
+    int64_t uploaded_at = esp_timer_get_time(); // Конец отправки запроса, мкс
+#endif
     int64_t header_deadline = deadline;
     bool wait = !payload || payload->response_wait_ms;
     if (payload && payload->response_wait_ms) {
@@ -480,6 +495,10 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         length = esp_http_client_fetch_headers(client);
     } while (wait && length == -ESP_ERR_HTTP_EAGAIN);
 #ifdef PETBOX_AUDIO_DIAG
+    if (payload && payload->voice && payload->receive_pcm)
+        ESP_LOGI("voice_https", "connect_ms=%lld write_ms=%lld headers_ms=%lld",
+            (long long)((connected_at - opened_at) / 1000), (long long)((uploaded_at - connected_at) / 1000),
+            (long long)((esp_timer_get_time() - uploaded_at) / 1000));
     if (length < 0 && payload && payload->voice)
         ESP_LOGI("voice_https", "Headers unavailable code=%lld", (long long)length);
 #endif
@@ -513,6 +532,24 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         return NETWORK_HTTPS_BODY_TOO_LARGE;
     return ReadBody(client, body, capacity, (size_t)length, received, deadline, payload, false);
 }
+
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+/* Новый запрос сохраняет адрес назначения, а остальные заголовки относятся только к одному обмену. */
+static bool ResetSessionHeaders(esp_http_client_handle_t client, VoiceHeaderReader_t *reader)
+{
+    char *value = NULL; // Заголовок Host принадлежит клиенту до очистки
+    if (esp_http_client_get_header(client, "Host", &value) != ESP_OK || !value)
+        return false;
+    char *host = strdup(value);
+    if (!host)
+        return false;
+    bool ready = esp_http_client_delete_all_headers(client) == ESP_OK &&
+        esp_http_client_set_header(client, "Host", host) == ESP_OK &&
+        esp_http_client_set_user_data(client, reader) == ESP_OK;
+    free(host);
+    return ready;
+}
+#endif
 
 /* GET и POST используют одинаковые проверки TLS, чтение и освобождение клиента. */
 static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t method,
@@ -555,6 +592,15 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     const char *ca_pem = payload ? payload->ca_pem : NULL;
     if (auth && auth->ca_pem)
         ca_pem = auth->ca_pem;
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+    NetworkHttpsSession_t *session = payload ? payload->session : NULL;
+    const char *key = auth ? auth->password : NULL;
+    if (session && session->client &&
+        (strcmp(session->url, url) || session->ca_pem != ca_pem || session->key != key)) {
+        esp_http_client_cleanup(session->client);
+        session->client = NULL;
+    }
+#endif
     esp_http_client_config_t config = {
         .url = url,
         .method = method,
@@ -569,19 +615,49 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         .disable_auto_redirect = true,
         .max_authorization_retries = -1,
         .buffer_size = READ_BYTES,
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+        .save_client_session = session != NULL,
+        .buffer_size_tx = session || (payload && payload->receive_pcm) ? VOICE_HEADER_BYTES : 0,
+        .event_handler = session || (reader.voice && !reader.voice->music_only) ? ReadVoiceHeader : NULL,
+        .user_data = &reader,
+#else
         .buffer_size_tx = payload && payload->receive_pcm ? VOICE_HEADER_BYTES : 0,
         .event_handler = reader.voice && !reader.voice->music_only ? ReadVoiceHeader : NULL,
         .user_data = reader.voice && !reader.voice->music_only ? &reader : NULL
+#endif
     };
     unsigned attempts = payload && payload->retry_connect ? 2 : 1;
     NetworkHttpsResult_t result;
     bool connect_timeout;
     do {
         connect_timeout = false;
-        esp_http_client_handle_t client = esp_http_client_init(&config);
+        esp_http_client_handle_t client = NULL; // Клиент выполняет текущий обмен в этой задаче
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+        if (session && session->client) {
+            client = session->client;
+            session->client = NULL;
+            if (!ResetSessionHeaders(client, &reader)) {
+                esp_http_client_cleanup(client);
+                client = NULL;
+            }
+        }
+#endif
+        if (!client)
+            client = esp_http_client_init(&config);
         if (!client)
             return Canceled(payload) ? NETWORK_HTTPS_CANCELED : NETWORK_HTTPS_TRANSPORT_ERROR;
         result = Exchange(client, payload, body, capacity, received, http_status, &deadline, &connect_timeout);
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+        if (session && result == NETWORK_HTTPS_OK && strlen(url) < sizeof(session->url)) {
+            esp_http_client_close(client);
+            esp_http_client_set_user_data(client, NULL);
+            session->client = client;
+            session->ca_pem = ca_pem;
+            session->key = key;
+            strlcpy(session->url, url, sizeof(session->url));
+            break;
+        }
+#endif
         esp_http_client_cleanup(client);
     } while (connect_timeout && --attempts);
     if (Canceled(payload))

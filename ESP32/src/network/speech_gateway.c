@@ -70,7 +70,7 @@ static atomic_bool voice_pet_male;           // Пол из настроек п�
 static atomic_uint probe_state;             // Состояние фоновой пробы между аудио и сетью
 enum { STREAM_RING_BYTES = 192000, STREAM_CHUNK_BYTES = 2048 }; // Байты PCM16
 enum {
-    PROBE_WINDOW_US = 2000000, // Срок фоновой пробы, мкс
+    PROBE_WINDOW_US = 5000000, // Открытие HTTPS и короткий ответ фоновой пробы, мкс
     PROBE_WAIT_MS = 500,       // Ожидание заголовков, мс
     PROBE_ATTEMPTS = 3         // Максимум сетевых попыток до подтверждения
 };
@@ -440,7 +440,7 @@ static bool ProbeCanceled(void *context)
     return atomic_load_explicit(&active, memory_order_acquire) || esp_timer_get_time() >= *deadline;
 }
 
-static bool ProbeStream(const SpeechJob_t *job)
+static bool ProbeStream(const SpeechJob_t *job, NetworkHttpsSession_t *session)
 {
     int64_t deadline = esp_timer_get_time() + PROBE_WINDOW_US;
     const NetworkHttpsPayload_t payload = {
@@ -449,6 +449,7 @@ static bool ProbeStream(const SpeechJob_t *job)
         .context = &deadline,
         .response_wait_ms = PROBE_WAIT_MS,
         .ca_pem = job->ca_pem,
+        .session = session,
     };
     char body[sizeof("pcm16")]; // ASCII-ответ и завершающий нуль
     size_t received;
@@ -478,13 +479,14 @@ static void SpeechTask(void *context)
     size_t acknowledged_size = 0; // Размер сохранённого каталога, байты
     bool synchronized = false;
     bool stream_from_reply = false; // Обычный ответ имеет приоритет перед пробой
+    static NetworkHttpsSession_t session; // Билет TLS использует только эта задача
     unsigned probe_attempts = 0; // Число фоновых сетевых попыток до первого диалога
     for (;;) {
         SpeechJob_t job;
         if (xQueueReceive(inbox, &job, portMAX_DELAY) != pdTRUE)
             continue;
         if (!job.request) {
-            bool done = stream_from_reply || ProbeStream(&job);
+            bool done = stream_from_reply || ProbeStream(&job, &session);
             ++probe_attempts;
             atomic_store_explicit(&probe_state, done || probe_attempts >= PROBE_ATTEMPTS ?
                 PROBE_DONE : PROBE_IDLE, memory_order_release);
@@ -570,6 +572,7 @@ static void SpeechTask(void *context)
             .ca_pem = job.ca_pem,
             .receive_pcm = job.music_only ? NULL : ReceivePcm,
             .reply_limit_seconds = job.music_only ? 0 : SPEECH_GATEWAY_PCM_MAX_SECONDS,
+            .session = job.music_only ? NULL : &session,
         };
         SpeechGatewayResponse_t result = {
             .request = job.request,

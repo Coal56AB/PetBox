@@ -38,6 +38,9 @@ void Services_FinishWelcome(bool restart);
 bool Services_Init(Board_t *board);
 /* Возвращает очередной распознанный жест BOOT */
 ButtonEvent_t Services_Button(void);
+#ifdef PETBOX_AUDIO_DIAG
+bool Services_ProbeShortButton(void);
+#endif
 /* Передает завершающее значение всей группы параметров в NVS */
 uint32_t Services_Save(const Settings_t *settings);
 /* Передает подтвержденную копию для записи и перезапуска после успеха. */

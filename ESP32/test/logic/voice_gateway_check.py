@@ -465,6 +465,21 @@ class SpeechStreamTest(unittest.TestCase):
             self.assertEqual(response.read().decode(), "запусти таймер")
         self.server.cloud.recognize.assert_called_once_with(wav)
 
+    def test_cloud_fallback_receives_stream_with_the_same_quiet_gate(self):
+        self.server.recognizer_factory = None
+        primary = Mock(return_value="продолжение следует")
+        reserve = Mock(return_value="")
+        self.server.cloud_stt = gateway.TranscriptionFallback(primary, reserve, check_quiet_speech=True)
+        self.server.cloud_stt_streaming = True
+        pcm = b"\x01\x00\x02\x00"
+        request = self.request(b"X-PetBox-Dialogue-Entry: quiet_wake\r\n")
+        request.sendall(b"4\r\n" + pcm + b"\r\n0\r\n\r\n")
+        response, payload = self.response(request)
+        self.assertEqual(response.status, 422)
+        self.assertEqual(json.loads(payload)["error"], "speech_not_recognized")
+        primary.assert_called_once_with(gateway.pcm_wav(pcm))
+        reserve.assert_called_once_with(gateway.pcm_wav(pcm), followup=True)
+
 
 class VoiceGatewayTest(unittest.TestCase):
     def setUp(self):
