@@ -10,6 +10,13 @@ LV_FONT_DECLARE(lv_font_montserrat_20);
 LV_FONT_DECLARE(lv_font_montserrat_38);
 
 enum { DIGIT_COUNT = 10, OPTION_LIMIT = 10000, OPTION_BYTES = 5, LINE_SPACE = 13, SMALL_ZOOM = 135 };
+enum {
+    FLING_SLOW_PX = 2,    // Скорость без усиления, пикселей за опрос LVGL
+    FLING_GAIN = 3,       // Множитель скорости выше порога
+    FLING_MAX_PX = 90,   // Верхняя граница усиленной скорости, пикселей за опрос
+    FLING_MS_PER_PX = 2, // Добавочное время доката, мс на пиксель
+    FLING_MAX_MS = 700   // Предел длительности доката, мс
+};
 
 typedef struct {
     lv_img_dsc_t image; // Сглаженная маска цифры в исходном размере
@@ -69,6 +76,39 @@ static int FirstCenter(lv_obj_t *wheel)
 static int RowStep(void)
 {
     return lv_font_montserrat_20.line_height + LINE_SPACE;
+}
+
+/* После каждого опроса LVGL сохраняется усиленная скорость только для доката колеса. */
+static void WheelFlingSample(lv_event_t *event)
+{
+    const lv_roller_t *roller = (const lv_roller_t *)lv_event_get_current_target(event);
+    lv_indev_t *input = lv_indev_get_act();
+    if (!input || lv_indev_get_type(input) != LV_INDEV_TYPE_POINTER || !roller->moved ||
+        lv_indev_get_scroll_obj(input))
+        return;
+    lv_coord_t *velocity = &input->proc.types.pointer.scroll_throw_vect_ori.y;
+    int speed = abs(*velocity);
+    if (speed <= FLING_SLOW_PX || speed < abs(input->proc.types.pointer.scroll_throw_vect_ori.x))
+        return;
+    int boosted = FLING_SLOW_PX + (speed - FLING_SLOW_PX) * FLING_GAIN;
+    boosted = LV_MIN(boosted, LV_MAX(speed, FLING_MAX_PX));
+    *velocity = *velocity < 0 ? -boosted : boosted;
+}
+
+/* Длинный докат длится дольше, короткий выбор сохраняет штатное время. */
+static void WheelFlingAfter(lv_event_t *event)
+{
+    lv_obj_t *wheel = lv_event_get_current_target(event);
+    if (!((const lv_roller_t *)wheel)->moved)
+        return;
+    lv_anim_t *animation = lv_anim_get(lv_obj_get_child(wheel, 0), NULL);
+    if (!animation || animation->act_time != 0)
+        return;
+    int distance = abs(animation->end_value - animation->start_value);
+    if (distance > RowStep()) {
+        unsigned duration = animation->time + (distance - RowStep()) * FLING_MS_PER_PX;
+        lv_anim_set_time(animation, LV_MIN(duration, FLING_MAX_MS));
+    }
 }
 
 static void DrawNumber(lv_draw_ctx_t *draw, int x, int y, unsigned value, int distance, int step, lv_opa_t opacity)
@@ -212,6 +252,8 @@ lv_obj_t *ValueWheel_Create(lv_obj_t *parent, uint16_t minimum, uint16_t count,
     lv_obj_set_style_bg_opa(wheel, LV_OPA_TRANSP, LV_PART_SELECTED);
     lv_obj_set_pos(wheel, x - VALUE_WHEEL_WIDTH / 2, y - VALUE_WHEEL_HEIGHT / 2);
     lv_obj_set_size(wheel, VALUE_WHEEL_WIDTH, VALUE_WHEEL_HEIGHT);
+    lv_obj_add_event_cb(wheel, WheelFlingSample, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(wheel, WheelFlingAfter, LV_EVENT_RELEASED, NULL);
 
     WheelState_t *state = PrepareDigits() ? lv_mem_alloc(sizeof(*state)) : NULL;
     if (state) {
