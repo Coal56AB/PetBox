@@ -23,6 +23,11 @@ enum {
     WAKE_FRAME_SAMPLES = 512,    /* Отсчётов PCM в блоке WakeNet10 */
     WAKE_QUEUE_FRAMES = 4,      /* Блоков WakeNet в очереди без ожидания */
     NAME_QUEUE_FRAMES = 16,     // Блоков с учётом обработки предыстории имени
+    NAME_RETRY_FRAMES = 48,     // Предел повторной оценки, блоки по 32 мс
+    NAME_RETRY_NEAR = 6,        // Блоки внешней речи по 10 мс после приглушения
+    NAME_RETRY_PHASE = WAKE_FRAME_SAMPLES / 2, // Сдвиг границы PCM, отсчёты
+    NAME_DUCK_GAIN_ONE = 256,   // Усиление очищенной речи Q8 до приглушения
+    NAME_DUCK_GAIN_LOW = 512,   // Компенсация тихих слогов имени после приглушения, Q8
     WAKE_PRIORITY = 2,
     NAME_PRIORITY = 4,
     WAKE_STACK_BYTES = 12288,   /* Стек задачи в PSRAM, байт */
@@ -33,6 +38,10 @@ typedef struct {
     unsigned personal;                   // Редакция имени, ноль для штатной модели
     bool music;                          // Кадр прошёл музыкальное эхоподавление
     int near_blocks;                     // Признаки внешней речи в порции PCM, -1 без аналоговой опоры
+    unsigned near_late;                  // Признаки внешней речи во второй половине порции
+    unsigned duck_near;                  // Признаки внешней речи при приглушении
+    bool retry_candidate;                // Громкая музыка с подтверждаемым приглушением
+    bool ducked;                         // Динамик достиг уровня приглушения
     int16_t samples[WAKE_FRAME_SAMPLES]; /* Отсчёты по порядку поступления */
 } WakeFrame;
 
@@ -52,6 +61,7 @@ static atomic_uint name_revision; // Ноль для штатного имени
 static unsigned name_serial;      // Монотонная редакция под name_guard
 static unsigned selected_name;    // Редакция имени, выбранная аудиозадачей
 static bool selected_music;       // Акустический тракт выбранного имени
+static int name_duck_gain = NAME_DUCK_GAIN_ONE; // Текущее усиление очищенного входа имени, Q8
 
 void WakeWord_SetName(const char *value)
 {
@@ -195,6 +205,41 @@ void WakeWord_DiagCounters(unsigned *resets, unsigned *overflows)
 }
 #endif
 
+/* Повторная оценка с другим положением границ 512 отсчётов использует тот же поток и признаки AEC. */
+static bool RetryName(const WakeFrame *history, unsigned next, unsigned count, unsigned epoch)
+{
+    unsigned first = (next + NAME_RETRY_FRAMES - count) % NAME_RETRY_FRAMES;
+    unsigned near = 0;
+    for (unsigned index = 0; index < count; ++index)
+        near += history[(first + index) % NAME_RETRY_FRAMES].duck_near;
+    if (near < NAME_RETRY_NEAR)
+        return false;
+
+    int16_t samples[WAKE_FRAME_SAMPLES]; // Соседние половины исходных блоков PCM
+    bool matched = false;
+    NameWake_Reset();
+    for (unsigned index = 1; index < count && !matched; ++index) {
+        if (epoch != atomic_load(&generation) || uxQueueMessagesWaiting(frames) >= NAME_QUEUE_FRAMES - 2)
+            break;
+        const WakeFrame *left = &history[(first + index - 1) % NAME_RETRY_FRAMES];
+        const WakeFrame *right = &history[(first + index) % NAME_RETRY_FRAMES];
+        memcpy(samples, left->samples + NAME_RETRY_PHASE, NAME_RETRY_PHASE * sizeof(*samples));
+        memcpy(samples + NAME_RETRY_PHASE, right->samples, NAME_RETRY_PHASE * sizeof(*samples));
+        matched = NameWake_Feed(samples, WAKE_FRAME_SAMPLES, true,
+            left->near_late + right->near_blocks - right->near_late);
+    }
+#ifdef PETBOX_AUDIO_DIAG
+    ESP_LOGI("wake_name", "Name phase retry: frames=%u duck_near=%u match=%u", count, near, matched);
+#endif
+    // После тихого конца модель снова получает исходную фазу и её последнюю предысторию.
+    NameWake_Reset();
+    for (unsigned age = NAME_WAKE_HISTORY_BLOCKS; age; --age) {
+        const WakeFrame *frame = &history[(next + NAME_RETRY_FRAMES - age) % NAME_RETRY_FRAMES];
+        NameWake_Feed(frame->samples, WAKE_FRAME_SAMPLES, true, frame->near_blocks);
+    }
+    return matched;
+}
+
 /* Модель и её состояние принадлежат только задаче распознавания. */
 static void WakeWord_Task(void *context)
 {
@@ -223,6 +268,10 @@ static void WakeWord_Task(void *context)
     unsigned applied_name = 0; // Имя, обработанное владельцем модели
     bool name_ready = false;
     bool personal_priority = false;
+    WakeFrame *retry_history = NULL; // Кольцо очищенной дорожки и признаков AEC в PSRAM
+    unsigned retry_next = 0, retry_count = 0, retry_pending = 0; // Позиция, заполнение и размер повторной оценки
+    bool retry_ducked = false, retry_used = false; // Погашение одной попытки до нового приглушения
+    bool retry_allocated = false; // Попытка выделения кольца в текущем потоке
     WakeFrame frame;
     while (true) {
         if (xQueueReceive(frames, &frame, portMAX_DELAY) != pdTRUE || frame.generation != atomic_load(&generation))
@@ -248,6 +297,9 @@ static void WakeWord_Task(void *context)
                 threshold = requested;
             }
             active = frame.generation;
+            retry_next = retry_count = retry_pending = 0;
+            retry_ducked = retry_used = false;
+            retry_allocated = retry_history != NULL;
             if (frame.personal)
                 NameWake_Reset();
         }
@@ -272,6 +324,31 @@ static void WakeWord_Task(void *context)
                     NameWake_Reset();
             }
             wake = name_ready && NameWake_Feed(frame.samples, WAKE_FRAME_SAMPLES, frame.music, frame.near_blocks);
+            if (name_ready && frame.retry_candidate && frame.music && frame.near_blocks >= 0) {
+                if (!retry_allocated) {
+                    retry_history = heap_caps_malloc(NAME_RETRY_FRAMES * sizeof(*retry_history), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                    retry_allocated = true;
+                }
+                if (frame.ducked && !retry_ducked)
+                    retry_used = false;
+                retry_ducked = frame.ducked;
+                if (retry_history) {
+                    retry_history[retry_next] = frame;
+                    retry_next = (retry_next + 1) % NAME_RETRY_FRAMES;
+                    if (retry_count < NAME_RETRY_FRAMES)
+                        ++retry_count;
+                    unsigned completed = NameWake_RetryBlocks();
+                    // Соседний тихий блок завершает вторую фазу без искусственных отсчётов.
+                    if (!wake && !retry_used && retry_pending && frame.near_blocks < NAME_WAKE_ANALOG_NEAR_BLOCKS) {
+                        retry_used = true;
+                        wake = RetryName(retry_history, retry_next, retry_pending, active);
+                    }
+                    retry_pending = completed && completed < retry_count && completed < NAME_RETRY_FRAMES ? completed + 1 : 0;
+                }
+            } else {
+                retry_next = retry_count = retry_pending = 0;
+                retry_ducked = retry_used = false;
+            }
         } else
             wake = iface->detect(model, frame.samples) == WAKENET_DETECTED;
         if (wake) {
@@ -319,9 +396,10 @@ void WakeWord_Reset(void)
     atomic_store(&generation, next ? next : 1);
     atomic_store(&detected, 0);
     written = 0;
+    name_duck_gain = NAME_DUCK_GAIN_ONE;
 }
 
-static bool Feed(const int16_t *samples, size_t count, int near_voice)
+static bool Feed(const int16_t *samples, size_t count, int near_voice, bool retry_candidate, bool ducked)
 {
     if (!atomic_load(&ready))
         return false;
@@ -331,17 +409,50 @@ static bool Feed(const int16_t *samples, size_t count, int near_voice)
         return true;
     }
 
+    if (!count)
+        return false;
+    // Уровень тихих слогов после приглушения восстанавливается только перед моделью заданного имени.
+    bool compensate = selected_name && selected_music && near_voice >= 0 && retry_candidate;
+    if (!compensate)
+        name_duck_gain = NAME_DUCK_GAIN_ONE;
+    int start_gain = name_duck_gain;
+    int target_gain = compensate && ducked ? NAME_DUCK_GAIN_LOW : NAME_DUCK_GAIN_ONE;
+    int difference = target_gain - start_gain;
+    name_duck_gain += difference >= -1 && difference <= 1 ? difference : difference / 2;
+    int change = name_duck_gain - start_gain;
+    size_t total = count, offset = 0;
+
     while (count) {
-        if (!written)
+        if (!written) {
             pending->near_blocks = near_voice < 0 ? -1 : 0;
+            pending->near_late = pending->duck_near = 0;
+            pending->retry_candidate = retry_candidate;
+            pending->ducked = ducked;
+        } else {
+            pending->retry_candidate &= retry_candidate;
+            pending->ducked |= ducked;
+        }
         if (near_voice > 0) {
             ++pending->near_blocks;
+            if (written >= NAME_RETRY_PHASE)
+                ++pending->near_late;
+            if (ducked)
+                ++pending->duck_near;
             near_voice = 0;
         }
         size_t available = WAKE_FRAME_SAMPLES - written;
         size_t copied = count < available ? count : available;
-        memcpy(pending->samples + written, samples, copied * sizeof(*samples));
+        if (start_gain == NAME_DUCK_GAIN_ONE && !change)
+            memcpy(pending->samples + written, samples, copied * sizeof(*samples));
+        else {
+            for (size_t index = 0; index < copied; ++index) {
+                int gain = start_gain + (int)((int64_t)change * (int64_t)(offset + index + 1) / (int64_t)total);
+                int value = (int)samples[index] * gain / NAME_DUCK_GAIN_ONE;
+                pending->samples[written + index] = value > INT16_MAX ? INT16_MAX : value < INT16_MIN ? INT16_MIN : value;
+            }
+        }
         written += copied;
+        offset += copied;
         samples += copied;
         count -= copied;
         if (written == WAKE_FRAME_SAMPLES) {
@@ -365,10 +476,10 @@ static bool Feed(const int16_t *samples, size_t count, int near_voice)
 
 bool WakeWord_Feed(const int16_t *samples, size_t count)
 {
-    return Feed(samples, count, -1);
+    return Feed(samples, count, -1, false, false);
 }
 
-bool WakeWord_FeedAnalog(const int16_t *samples, size_t count, bool near_voice)
+bool WakeWord_FeedAnalog(const int16_t *samples, size_t count, bool near_voice, bool retry_candidate, bool ducked)
 {
-    return Feed(samples, count, near_voice);
+    return Feed(samples, count, near_voice, retry_candidate, ducked);
 }

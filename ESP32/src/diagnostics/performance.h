@@ -25,9 +25,14 @@ typedef struct {
     unsigned frames;        // Число полностью переданных кадров
     unsigned elapsed_us;    // Между первым и последним кадром, мкс
     unsigned max_gap_us;    // Наибольший интервал окончания двух кадров, мкс
+    unsigned motion_frames; // Число кадров непосредственно во время перехода
+    unsigned motion_elapsed_us; // Интервал между первым и последним кадром перехода, мкс
+    unsigned motion_max_gap_us; // Наибольший интервал кадров перехода, мкс
 } PerformanceSpan_t;
 
 /* Выделяет одну серию из потока штатного счётчика DMA. */
 void Performance_ProbeBegin(void);
 PerformanceSpan_t Performance_ProbeEnd(void);
+/* Задача графики отмечает границы движения экрана. */
+void Performance_ProbeMotion(bool active);
 #endif

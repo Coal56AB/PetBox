@@ -15,17 +15,17 @@ enum {
     NAME_TARGET = 84,         // Максимум букв и пробелов с учётом чтения цифр
     NAME_STATES = 2 * NAME_TARGET + 1,
     NAME_PCM_BLOCK = 512,    // Отсчёты PCM в одном блоке владельца WakeNet
-    NAME_HISTORY = 6,        // Блоки PCM перед началом голоса
     NAME_QUIET_BLOCKS = 20,   // Блоки PCM по 32 мс до окончания обращения в тишине
     NAME_QUIET_WORD_GAP = 10, // Пауза между частями однословного имени, блоки по 32 мс
     NAME_QUIET_SHORT_LETTERS = 4, // Длина короткого имени с проверкой различимых букв
+    NAME_QUIET_SHORT_MIN_BLOCKS = 6, // Минимум активных блоков по 32 мс для короткого имени
+    NAME_QUIET_WEAK_BLOCKS = 16, // Граница короткого слабого совпадения, блоки по 32 мс
     NAME_MUSIC_QUIET_BLOCKS = 6, // Тихие блоки PCM по 32 мс после имени на цифровой опоре
     NAME_ANALOG_QUIET_BLOCKS = 9, // Блоки по 32 мс после признака речи на аналоговой опоре
-    NAME_ANALOG_NEAR_BLOCKS = 2, // Блоки по 10 мс с внешним голосом в порции PCM
     NAME_ANALOG_LONG_BLOCKS = 21, // Блоки по 32 мс для строгого сравнения короткого имени
     NAME_MIN_LIMIT = 115,     // Предел длительности короткого имени, блоки PCM
     NAME_BLOCKS_PER_SYMBOL = 6, // Запас времени на букву или пробел длинного имени, блоки PCM
-    NAME_START_MIN = 30,      // Минимальный средний модуль PCM16 в тишине
+    NAME_START_MIN = 24,      // Минимальный средний модуль PCM16 в тишине
     NAME_MUSIC_START_MIN = 55 // Минимальный средний модуль PCM16 после подавления музыки
 };
 
@@ -39,7 +39,7 @@ typedef struct {
 typedef struct {
     NameTarget_t target;      // Полное заданное имя
     float pending[MEL_BANDS];  // Первый мел-кадр пары по индексу полосы
-    int16_t history[NAME_HISTORY][NAME_PCM_BLOCK]; // Предыстория по номеру блока и отсчёта PCM16
+    int16_t history[NAME_WAKE_HISTORY_BLOCKS][NAME_PCM_BLOCK]; // Предыстория по номеру блока и отсчёта PCM16
     float start_pending[MEL_BANDS]; // Незавершённый мел-кадр начальной тишины
     unsigned position;       // Следующий блок записи в историю
     unsigned recent;         // Доступные блоки предыстории по 32 мс
@@ -59,6 +59,7 @@ typedef struct {
 
 static pww_engine_t *engine;
 static NameDetector_t *detector;
+static unsigned retry_blocks; // Порции завершённого кандидата вместе с предысторией
 static void MelFrame(const float *frame, void *unused);
 
 /* Русские имена используют исходные буквы. Латиница получает русское чтение. */
@@ -242,6 +243,7 @@ bool NameWake_Set(const char *name)
 
 void NameWake_Reset(void)
 {
+    retry_blocks = 0;
     if (!engine || !detector)
         return;
     detector->position = detector->recent = 0;
@@ -322,8 +324,14 @@ static float Distance(const NameTarget_t *target)
     return -fmaxf(target->score[end - 1], target->score[end]) / (end / 2);
 }
 
+unsigned NameWake_RetryBlocks(void)
+{
+    return retry_blocks;
+}
+
 bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_blocks)
 {
+    retry_blocks = 0;
     if (count != NAME_PCM_BLOCK)
         return false;
     bool analog = near_blocks >= 0;
@@ -338,8 +346,10 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
     float mean = (float)sum / count;
     unsigned quiet_limit = analog ? NAME_ANALOG_QUIET_BLOCKS :
         music ? NAME_MUSIC_QUIET_BLOCKS : NAME_QUIET_BLOCKS;
-    bool voice = analog ? near_blocks >= NAME_ANALOG_NEAR_BLOCKS :
-        mean >= fmaxf(music ? NAME_MUSIC_START_MIN : NAME_START_MIN, detector->background * 2.4f + 12);
+    // В тишине тихое имя лишь подаётся модели. Подтверждение по буквам и расстоянию остаётся строгим.
+    float gate = music ? fmaxf(NAME_MUSIC_START_MIN, detector->background * 2.4f + 12) :
+        fmaxf(NAME_START_MIN, detector->background * 1.6f + 7);
+    bool voice = analog ? near_blocks >= NAME_WAKE_ANALOG_NEAR_BLOCKS : mean >= gate;
     if (voice) {
         // Пауза в конце только завершает фразу. Разрыв учитывается при возобновлении голоса.
         if (!music && !analog && detector->active && detector->quiet >= NAME_QUIET_WORD_GAP)
@@ -366,13 +376,13 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
         BeginTarget(&detector->target);
         for (unsigned index = 0; index < detector->recent; ++index) {
             unsigned age = detector->recent - index;
-            FeedModel(detector->history[(detector->position + NAME_HISTORY - age) % NAME_HISTORY]);
+            FeedModel(detector->history[(detector->position + NAME_WAKE_HISTORY_BLOCKS - age) % NAME_WAKE_HISTORY_BLOCKS]);
         }
         detector->active = 1;
     }
     memcpy(detector->history[detector->position], samples, sizeof(detector->history[0]));
-    detector->position = (detector->position + 1) % NAME_HISTORY;
-    if (detector->recent < NAME_HISTORY)
+    detector->position = (detector->position + 1) % NAME_WAKE_HISTORY_BLOCKS;
+    if (detector->recent < NAME_WAKE_HISTORY_BLOCKS)
         ++detector->recent;
     if (!detector->active)
         return false;
@@ -390,6 +400,7 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
         return false;
 
     unsigned active = detector->active - detector->quiet;
+    unsigned completed = detector->active - 1;
     detector->active = 0;
     float distance = Distance(&detector->target);
     bool single_word = memchr(detector->target.label, 1, detector->target.count) == NULL;
@@ -405,6 +416,9 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
         limit = 1.8f;
     // У короткого всплеска поверх музыки нет длительности полного имени.
     unsigned minimum = music ? (letters < 4 ? 4 : letters) : 3;
+    // Пять активных блоков клавиатурного шума дали ложное короткое имя в тихой комнате.
+    if (!music && !analog && single_word && letters == NAME_QUIET_SHORT_LETTERS)
+        minimum = NAME_QUIET_SHORT_MIN_BLOCKS;
     // В тишине разнесённые во времени звуки не складываются в однословное имя.
     bool continuous = music || analog || !detector->separated || !single_word;
     bool matched = active >= minimum && distance <= limit && continuous;
@@ -430,7 +444,13 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
                     detector->target.last_gap : detector->target.blank_gap;
                 end_heard = gap <= 1.0f;
             }
-            matched = distinct >= required && ((music && !weak_music) || end_heard);
+            // Сильный путь по целому имени компенсирует неразличимую последнюю гласную.
+            bool strong_quiet = !music && !analog && (distance <= .90f ||
+                (distance <= 1.50f && distinct >= 3));
+            matched = distinct >= required && ((music && !weak_music) || end_heard || strong_quiet);
+            // Слабое краткое совпадение двух букв оказалось чужим обращением к соседней колонке.
+            if (!music && !analog && distinct == 2 && active < NAME_QUIET_WEAK_BLOCKS && distance > 1.65f)
+                matched = false;
 #ifdef PETBOX_AUDIO_DIAG
             ESP_LOGI("wake_name", "Name letters=%u end=%u required=%u", distinct, (unsigned)end_heard, required);
 #endif
@@ -442,5 +462,8 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
     if (matched && !music && !analog)
         ESP_LOGI("wake_name", "Quiet match distance=%.2f blocks=%u", (double)distance, active);
 #endif
+    // У близкого кандидата есть длительность имени, даже если буквенная проверка его отклонила.
+    if (!matched && analog && music && active >= minimum && distance <= limit)
+        retry_blocks = completed + NAME_WAKE_HISTORY_BLOCKS + 2;
     return matched;
 }

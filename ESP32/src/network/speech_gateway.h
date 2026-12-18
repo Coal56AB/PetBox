@@ -74,3 +74,4 @@ bool SpeechGateway_TakeReply(SpeechGatewayReply_t *reply);
 unsigned SpeechGateway_ReadPcm(SpeechGatewayPcm_t *pcm, int16_t *samples, unsigned count, bool *ended, bool *failed);
 /* Освобождает право чтения. После остановки сети освобождается кольцо. */
 void SpeechGateway_ClosePcm(SpeechGatewayPcm_t *pcm);
+bool SpeechGateway_PcmEnded(SpeechGatewayPcm_t *pcm);

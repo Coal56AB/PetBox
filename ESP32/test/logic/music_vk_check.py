@@ -20,7 +20,7 @@ from urllib.request import Request, urlopen
 
 import music_portal_check
 from music_portal import MusicPortal
-from music_vk import VKMusic, media_url
+from music_vk import VKMusic, VKMusicRedirect, media_url
 from music_vk_relay import HLS, VKRelay
 from music_yandex import MusicError
 
@@ -134,6 +134,28 @@ class VKMusicTest(unittest.TestCase):
                 server.relay_source(code, "192.0.2.1")
             server.expires = time.monotonic() - 1
             self.assertEqual(self.request(server, path, auth=None)[0], 404)
+
+    def test_mp3_grant_uses_server_cdn_connection(self):
+        self.vk.import_token(TOKEN)
+        audio = b"\xff\xfb\xb0\x64" + b"\x00" * 64
+        with self.portal(RelayFixture()) as server:
+            self.assertEqual(self.request(server, "/api/vk/play", {"id": "321_12"})[0], 200)
+            status, selection = self.request(server, "/device/selection", auth="device")
+            self.assertEqual(status, 200)
+            path = urlsplit(selection["url"]).path
+            self.assertTrue(path.startswith("/device/vk-audio/"))
+            with patch("music_portal.open_vk_mp3", return_value=io.BytesIO(audio)) as open_stream:
+                self.assertEqual(self.request(server, path, auth=None), (200, audio))
+                open_stream.assert_called_once_with(self.api.url)
+
+    def test_mp3_redirect_rejects_foreign_cdn(self):
+        redirect = VKMusicRedirect()
+        origin = Request(CDN + "/track.mp3", headers={"Range": "bytes=500-"})
+        target = "https://vd1.okcdn.ru/?sig=x&expires=1&id=2"
+        request = redirect.redirect_request(origin, None, 302, "Found", {}, target)
+        self.assertEqual((request.full_url, request.get_header("Range")), (target, "bytes=500-"))
+        with self.assertRaises(MusicError):
+            redirect.redirect_request(origin, None, 302, "Found", {}, "https://other.example/track.mp3")
 
     def test_device_distinguishes_ffmpeg_failure_from_end_of_vk_stream(self):
         self.vk.import_token(TOKEN)
@@ -329,7 +351,7 @@ class VKMusicTest(unittest.TestCase):
             yield SimpleNamespace(stdout=io.BytesIO(), poll=lambda: 0, kill=lambda: None)
 
         with patch("music_vk_relay.shutil.which", return_value="ffmpeg"), \
-                patch("music_vk_relay.build_opener", return_value=SimpleNamespace(open=open_cdn)), \
+                patch("music_vk.build_opener", return_value=SimpleNamespace(open=open_cdn)), \
                 patch("music_vk_relay.subprocess.Popen", side_effect=fake_ffmpeg):
             relay = VKRelay("https://petbox.example", "ffmpeg")
             with relay.seek_stream(CDN + "/track.mp3", False, 32):

@@ -142,8 +142,13 @@ typedef enum {
 } AudioActionVoice_t;
 
 bool Audio_Command(AudioCommand_t command, int value);
+typedef enum { ACTION_VALUE_NONE, ACTION_VALUE_MINUTES, ACTION_VALUE_SECONDS, ACTION_VALUE_CLOCK } AudioActionValue_t;
+/* Передает реплику действия, параметр и громкость до выключения звука (0 означает обычную). */
+bool Audio_ActionVoice(AudioActionVoice_t phrase, int number, AudioActionValue_t units, unsigned previous_volume);
 /* Передает номер фразы и выбор типа одним сообщением очереди. */
 bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind);
+/* Получение текстового ответа освобождает аудиотракт для принятых команд. */
+void Audio_SpeechResolved(uint32_t request);
 /* Голосовой разговор заранее выделяет номер для потоковой отправки. */
 bool Audio_WakeSpeech(bool announce, uint32_t request, AudioWakeMusic_t music, const char *reason);
 /* Забирает одно локальное срабатывание слова активации. */

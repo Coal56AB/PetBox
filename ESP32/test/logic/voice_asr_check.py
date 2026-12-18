@@ -2,7 +2,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 try:
     import numpy as np
@@ -98,6 +98,8 @@ class GigaAmTest(unittest.TestCase):
     def test_candidate_accepts_one_weak_token_only_in_a_clear_sentence(self):
         model = asr.GigaAm.__new__(asr.GigaAm)
         model._audio = Mock(return_value=object())
+        model._np = Mock()
+        model._np.max.return_value = 1.0
         model._model = Mock()
         recognize = model._model.with_timestamps.return_value.recognize
         sentence = "расскажи почему зимой дни короче"
@@ -108,7 +110,182 @@ class GigaAmTest(unittest.TestCase):
         ):
             with self.subTest(text=text, scores=scores):
                 recognize.return_value = Mock(text=text, logprobs=scores)
-                self.assertEqual(model.recognize_candidate(b"\x00\x00"), (text, expected))
+                self.assertEqual(model.recognize_candidate(b"\x00\x00"), (text, expected, False))
+
+    def test_candidate_tries_gain_for_missed_or_uncertain_speech(self):
+        model = asr.GigaAm.__new__(asr.GigaAm)
+        model._audio = Mock(return_value=MagicMock())
+        model._np = Mock()
+        model._np.max.return_value = .1
+        model._model = Mock()
+        recognize = model._model.with_timestamps.return_value.recognize
+        recognized = Mock(text="включи музыку", logprobs=[-.1])
+        blank = Mock(text="", logprobs=[])
+        weak = Mock(text="включи музыку", logprobs=[-.5])
+        for first, second, expected in (
+            (blank, recognized, ("включи музыку", False, True)),
+            (blank, blank, ("", True, False)),
+            (weak, recognized, ("включи музыку", True, False)),
+            (recognized, blank, ("включи музыку", True, False)),
+        ):
+            with self.subTest(first=first.text, second=second.text):
+                recognize.side_effect = [first, second]
+                self.assertEqual(model.recognize_candidate(b"\x01\x00"), expected)
+
+    def test_long_candidate_preserves_short_boundary_and_requires_two_stable_decodes(self):
+        model = asr.GigaAm.__new__(asr.GigaAm)
+        model._audio = Mock(return_value=MagicMock())
+        model._np = Mock()
+        model._np.max.return_value = .1
+        model._model = Mock()
+        recognize = model._model.with_timestamps.return_value.recognize
+        text = "подробно расскажи почему зимой дни становятся короче"
+        strong = Mock(text=text, logprobs=[-.5] + [-.01] * 19)
+        weak = Mock(text=text, logprobs=[-.85] + [-.01] * 19)
+        different = Mock(text=text.replace("зимой", "летом"), logprobs=strong.logprobs)
+        two_words = Mock(text="включи музыку", logprobs=[-.01] * 10)
+        short = b"\x01\x00" * asr.FAST_SPEECH_SAMPLES
+        long = short + b"\x01\x00"
+        recognize.side_effect = [strong]
+        self.assertEqual(model.recognize_candidate(short), (text, True, False))
+        self.assertEqual(recognize.call_count, 1)
+        for first, second, expected, calls in (
+            (strong, strong, (text, True, False), 2),
+            (strong, different, (text, False, True), 2),
+            (strong, weak, (text, False, True), 2),
+            (weak, strong, (text, False, True), 1),
+            (two_words, two_words, ("включи музыку", False, True), 1),
+        ):
+            recognize.reset_mock()
+            recognize.side_effect = [first, second]
+            self.assertEqual(model.recognize_candidate(long), expected)
+            self.assertEqual(recognize.call_count, calls)
+        recognize.reset_mock()
+        recognize.side_effect = [strong, strong]
+        self.assertEqual(model.recognize_candidate(b"\x01\x00" * asr.LONG_CANDIDATE_SAMPLES), (text, True, False))
+        self.assertEqual(model.recognize_candidate(b"\x01\x00" * (asr.LONG_CANDIDATE_SAMPLES + 1)), (None, False, False))
+        self.assertEqual(recognize.call_count, 2)
+        recognize.reset_mock()
+        recognize.side_effect = [strong, strong]
+        remember = Mock()
+        self.assertEqual(model.recognize_candidate(long,prepared=True,remember=remember), (text,False,True))
+        self.assertEqual(recognize.call_count,1)
+        remember.assert_called_once()
+        self.assertEqual(remember.call_args.args[0](), (text, True, False))
+        self.assertEqual(recognize.call_count, 2)
+        recognize.reset_mock()
+        recognize.side_effect = [strong, strong]
+        model.recognize_candidate(long, prepared=True, remember=remember)
+        verify = remember.call_args.args[0]
+        model._np.pad.return_value = MagicMock()
+        self.assertEqual(verify(long + b"\x00\x01"), (text, False, True))
+        self.assertEqual(recognize.call_count, 1)
+        self.assertEqual(verify(long + bytes(3200)), (text, True, False))
+        model._audio.assert_called_with(long + bytes(3200))
+        self.assertEqual(recognize.call_count, 2)
+        for full, original, expected, calls in (
+            (strong, different, (text, True, False), 1),
+            (weak, strong, (text, True, False), 2),
+            (weak, weak, (text, False, True), 2),
+            (weak, different, (text, False, True), 2),
+            (different, different, (different.text, True, False), 2),
+            (different, strong, (text, False, True), 2),
+        ):
+            recognize.reset_mock()
+            recognize.side_effect = [full, original]
+            self.assertEqual(verify(long + b"\x00\x01", resumed=True), expected)
+            self.assertEqual(recognize.call_count, calls)
+
+    def test_long_aligned_token_evidence_requires_two_exact_passes(self):
+        model = asr.GigaAm.__new__(asr.GigaAm)
+        model._audio = Mock(return_value=MagicMock())
+        model._np = Mock()
+        model._np.max.return_value = .1
+        model._model = Mock()
+        recognize = model._model.with_timestamps.return_value.recognize
+        text = "подробно расскажи почему зимой дни становятся короче"
+        tokens = list(text)
+        first = Mock(text=text,tokens=tokens,logprobs=[-.9]+[-.01]*(len(tokens)-1))
+        complement = Mock(text=text,tokens=tokens,logprobs=[-.2,-.9]+[-.01]*(len(tokens)-2))
+        same_weak = Mock(text=text,tokens=tokens,logprobs=[-.9]+[-.02]*(len(tokens)-1))
+        incompatible = Mock(text=text,tokens=tokens[::-1],logprobs=complement.logprobs)
+        weak_average = Mock(text=text,tokens=tokens,logprobs=[-.1]*len(tokens))
+        pcm = b"\x01\x00" * (asr.FAST_SPEECH_SAMPLES+1)
+        for alternate, expected in ((complement,True),(same_weak,False),(incompatible,False),(weak_average,False)):
+            recognize.reset_mock()
+            recognize.side_effect = [first,alternate]
+            self.assertEqual(model.recognize_candidate(pcm),(text,expected,not expected))
+            self.assertEqual(recognize.call_count,2)
+        recognize.reset_mock()
+        recognize.side_effect = [first,complement]
+        remember = Mock()
+        self.assertEqual(model.recognize_candidate(pcm,prepared=True,remember=remember),(text,False,True))
+        self.assertEqual(remember.call_args.args[0](pcm+bytes(3200)),(text,True,False))
+        self.assertEqual(recognize.call_count,2)
+
+    def test_long_candidate_noisy_or_gain_recovered_text_is_not_accepted_without_cloud(self):
+        model = asr.GigaAm.__new__(asr.GigaAm)
+        model._audio = Mock(return_value=MagicMock())
+        model._np = Mock()
+        model._np.max.return_value = .1
+        model._model = Mock()
+        recognize = model._model.with_timestamps.return_value.recognize
+        long = b"\x01\x00" * (asr.FAST_SPEECH_SAMPLES + 1)
+        empty = Mock(text="", logprobs=[])
+        recovered = Mock(text="включи музыку", logprobs=[-.1])
+        for first, second, expected in ((empty, empty, ("", False, True)),
+                                       (empty, recovered, ("включи музыку", False, True))):
+            recognize.side_effect = [first, second]
+            self.assertEqual(model.recognize_candidate(long), expected)
+        model._audio.return_value = None
+        self.assertEqual(model.recognize_candidate(long), ("", True, False))
+        model._audio.return_value = MagicMock()
+        model._np.max.return_value = 0
+        recognize.side_effect = [empty]
+        self.assertEqual(model.recognize_candidate(long), ("", False, True))
+
+    def test_prepared_candidate_reuses_only_confident_unchanged_prefix_beyond_limit(self):
+        pcm = b"\x01\x00" * (asr.FAST_SPEECH_SAMPLES - asr.STREAM_PREPARE_PAUSE_BYTES // 2)
+        pause = bytes(asr.STREAM_PREPARE_PAUSE_BYTES)
+        tail = bytes(4 * asr.RATE * 2)
+        for result, expected in ((('уверенный ответ',True,False), ('уверенный ответ',True,False)),
+                                 (('слабый ответ',False,True), None),
+                                 (('',True,False), None)):
+            recognize = Mock(return_value=result)
+            prepared = asr.PreparedSpeech(recognize)
+            audio = bytearray()
+            for block in (pcm, pause, tail):
+                audio.extend(block)
+                prepared.feed(block,audio)
+            recognize.assert_called_once_with(pcm + pause)
+            self.assertEqual(prepared.finish(),expected)
+            continuation = b"\x01\x00" * asr.RATE
+            audio.extend(continuation)
+            prepared.feed(continuation,audio)
+            self.assertIsNone(prepared.finish())
+
+    def test_prepared_long_retry_after_internal_pause_is_bounded_and_chunk_independent(self):
+        start = b"\x01\x00" * asr.RATE
+        pause = bytes(asr.STREAM_PREPARE_PAUSE_BYTES)
+        continuation = b"\x01\x00" * (asr.FAST_SPEECH_SAMPLES - asr.RATE + asr.RATE // 3)
+        tail = bytes(3 * asr.RATE * 2)
+        result = ("подробный ответ",True,False)
+        recognize = Mock(return_value=result)
+        prepared = asr.PreparedSpeech(recognize,asr.LONG_CANDIDATE_SAMPLES)
+        audio = bytearray()
+        for block in (start,pause,continuation,tail):
+            audio.extend(block)
+            prepared.feed(block,audio)
+        self.assertEqual(recognize.call_count,2)
+        self.assertEqual(recognize.call_args.args[0],start + pause + continuation + pause)
+        self.assertEqual(prepared.finish(),result)
+        later = b"\x02\x00" * asr.RATE
+        audio.extend(later)
+        prepared.feed(later,audio)
+        audio.extend(tail)
+        prepared.feed(tail,audio)
+        self.assertIsNone(prepared.finish())
+        self.assertEqual(recognize.call_count,2)
 
     def test_loud_cut_keeps_overlap_and_does_not_repeat_boundary_word(self):
         pcm = b"\xe8\x03" * (asr.CHUNK_SAMPLES * 2 + 23)

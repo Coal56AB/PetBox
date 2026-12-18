@@ -22,10 +22,10 @@ typedef struct {
     SpeechMessageKind_t speech_reply_kind; // Тип принятого ответа
     bool speech_pending;       // Ответ еще может исполнить команду
     bool speech_auto_send;     // Слово активации разрешило отправку одного вопроса
+    bool speech_retry_used; // Диалог уже предлагал повтор нераспознанной реплики
     VoiceView_t voice_view;    // Экран, запрошенный голосовой командой
     bool music_dialogue_requested; // Короткое нажатие во время музыки
     uint32_t voice_schedule_write; // Запись расписания, ожидающая результата NVS
-    AudioActionVoice_t voice_schedule_phrase; // Реплика после сохранения расписания
     int64_t speech_clock_until_ms; // Монотонный предел ожидания сетевых часов перед автоотправкой, мс
     Messages_t messages;       // Текущие метаданные личных сообщений
     SpeechMessageKind_t message_notice; // Самая свежая ожидающая реакция

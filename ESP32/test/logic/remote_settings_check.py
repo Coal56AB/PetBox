@@ -163,6 +163,16 @@ class RemoteSettingsCheck(unittest.TestCase):
             self.assertEqual(self.publish("device-one", dict(one, volume=35), job["id"])[0], 200)
             self.assertEqual(self.settings("owner-one")["last_result"], {"id": job["id"], "saved": True})
 
+    def test_sleep_can_be_disabled_and_reported(self):
+        with self.server():
+            self.assertEqual(self.publish("device-one", VALUES)[0], 200)
+            code, queued = self.queue("owner-one", "sleep", 0)
+            self.assertEqual(code, 202)
+            job = queued["pending"]["id"]
+            self.assertEqual(self.publish("device-one", dict(VALUES, sleep=0), job)[0], 200)
+            self.assertEqual(self.settings("owner-one")["values"]["sleep"], 0)
+            self.assertEqual(self.queue("owner-one", "sleep", -1)[0], 400)
+
     def test_origin_json_and_target_boundaries(self):
         path = "/api/settings"
         data = {"setting": "brightness", "value": 55}

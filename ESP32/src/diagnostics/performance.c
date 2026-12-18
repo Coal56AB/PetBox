@@ -30,7 +30,9 @@ static bool baseline;
 #ifdef PETBOX_AUDIO_DIAG
 static PerformanceSpan_t probe_span;
 static int64_t probe_first_us, probe_last_us; // Монотонные метки полной передачи, мкс
+static int64_t probe_motion_first_us, probe_motion_last_us; // Метки кадров движения, мкс
 static atomic_bool probe_active;
+static atomic_bool probe_motion;
 static bool probe_enabled_performance; // Счётчик включён для текущей серии USB
 
 void Performance_ProbeBegin(void)
@@ -50,6 +52,11 @@ PerformanceSpan_t Performance_ProbeEnd(void)
     return result;
 }
 
+void Performance_ProbeMotion(bool active)
+{
+    atomic_store(&probe_motion, active);
+}
+
 static void ProbeFrameDone(int64_t at)
 {
     if (!atomic_load(&probe_active))
@@ -62,6 +69,16 @@ static void ProbeFrameDone(int64_t at)
     } else
         probe_first_us = at;
     probe_last_us = at;
+    if (atomic_load(&probe_motion)) {
+        if (probe_span.motion_frames++) {
+            unsigned gap = at - probe_motion_last_us;
+            if (gap > probe_span.motion_max_gap_us)
+                probe_span.motion_max_gap_us = gap;
+            probe_span.motion_elapsed_us = at - probe_motion_first_us;
+        } else
+            probe_motion_first_us = at;
+        probe_motion_last_us = at;
+    }
 }
 #endif
 

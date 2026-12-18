@@ -20,6 +20,8 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "Server" / "VoiceGateway"))
 import voice_gateway as gateway
+import voice_llm
+from voice_piper import PiperSynthesizer
 from voice_music import ACCOUNTS_HEADER, VoiceDecision, VoiceStep, command_from_model, correct_music_service, model_result
 
 
@@ -88,6 +90,247 @@ class SpeechStreamTest(unittest.TestCase):
         self.assertEqual(response.getheader("Content-Type"), "text/plain; charset=utf-8")
         self.assertEqual(payload.decode(), "запусти таймер")
         self.assertEqual(self.chunks, [b"\x01\x00\x02\x00"])
+
+    def test_piper_chunked_reply_starts_before_second_sentence(self):
+        first = b"\x01\x00" * 100
+        second = b"\x02\x00" * 100
+        release = threading.Event()
+        self.addCleanup(release.set)
+        cloud = Mock()
+        cloud.chat.return_value = b'{"choices":[{"message":{"content":"Hello. Welcome."}}]}'
+        self.server.cloud = cloud
+        self.server.llama_endpoint = None
+        self.server.llama_model = "cloud-chat"
+        self.server.recognizer_factory.return_value.FinalResult.return_value = '{"text":"расскажи короткую сказку"}'
+        self.server.piper = Mock()
+
+        def stream(*args):
+            yield first
+            if not release.wait(3):
+                raise RuntimeError("second sentence blocked")
+            yield second
+
+        self.server.piper.stream_pcm.side_effect = stream
+        link = self.request(b"X-PetBox-Reply: pcm16\r\nX-PetBox-Reply-Limit: 60\r\nX-PetBox-Reply-Stream: pcm16\r\n")
+        link.sendall(b"4\r\n\x01\x00\x02\x00\r\n0\r\n\r\n")
+        response = http.client.HTTPResponse(link)
+        self.addCleanup(response.close)
+        response.begin()
+        self.assertEqual(response.status, 200)
+        self.assertTrue(response.chunked)
+        self.assertEqual(response.read(len(first)), first)
+        release.set()
+        self.assertEqual(response.read(), second)
+        self.server.piper.synthesize.assert_not_called()
+
+    def model_provider(self, send):
+        requests = []
+
+        class Completion(BaseHTTPRequestHandler):
+            def do_POST(self):
+                prompt = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append(prompt)
+                send(self, prompt)
+
+            def log_message(self, *_args):
+                pass
+
+        upstream = HTTPServer(("127.0.0.1", 0), Completion)
+        worker = threading.Thread(target=upstream.serve_forever)
+        worker.start()
+        self.addCleanup(upstream.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(upstream.shutdown)
+        self.server.llama_endpoint = None
+        self.server.llama_model = "fake-model"
+        with patch.dict(os.environ, {"TEST_SSE_KEY": "fake-secret"}):
+            self.server.llm = voice_llm.LlmPool([{
+                "provider":"groq", "model":"fake-model", "key_env":"TEST_SSE_KEY", "free":True,
+                "url":f"https://127.0.0.1:{upstream.server_port}/v1/chat/completions", "timeout":3}])
+        self.server.recognizer_factory.return_value.FinalResult.return_value = (
+            '{"text":"объясни почему небо голубое"}')
+        self.server.piper = Mock()
+        transport = patch.object(voice_llm, "CloudConnection", side_effect=lambda address, timeout: gateway.ModelConnection(address, timeout=timeout))
+        transport.start()
+        self.addCleanup(transport.stop)
+        return requests
+
+    @staticmethod
+    def model_event(handler, text, finish=None):
+        event = {"model":"fake-model", "choices":[{"delta":{"content":text}, "finish_reason":finish}]}
+        handler.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
+        handler.wfile.flush()
+
+    @staticmethod
+    def model_headers(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        handler.end_headers()
+
+    @staticmethod
+    def model_buffered(handler, text):
+        payload = json.dumps({"choices":[{"message":{"content":text}}]}).encode()
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(payload)))
+        handler.end_headers()
+        handler.wfile.write(payload)
+
+    def model_speech(self, streaming=True):
+        headers = b"X-PetBox-Reply: pcm16\r\nX-PetBox-Conversation: new\r\n"
+        if streaming:
+            headers += b"X-PetBox-Reply-Limit: 60\r\nX-PetBox-Reply-Stream: pcm16\r\n"
+        link = self.request(headers)
+        self.model_link = link
+        link.sendall(b"4\r\n\x01\x00\x02\x00\r\n0\r\n\r\n")
+        response = http.client.HTTPResponse(link)
+        self.addCleanup(response.close)
+        response.begin()
+        return response
+
+    def test_llm_sse_first_pcm_before_model_eof_and_full_history(self):
+        release, finished = threading.Event(), threading.Event()
+        first, second = b"\x01\x00" * 100, b"\x02\x00" * 100
+
+        def send(handler, prompt):
+            self.model_headers(handler)
+            self.model_event(handler, "Свет рас")
+            self.model_event(handler, "сеивается.")
+            self.model_event(handler, " ")
+            if release.wait(2):
+                self.model_event(handler, "Поэтому небо голубое.", "stop")
+            finished.set()
+
+        requests = self.model_provider(send)
+        self.addCleanup(release.set)
+        # Реальный Piper возвращает генератор с close().
+        def synthesize(text, gender):
+            yield first if text == "Свет рассеивается." else second
+        self.server.piper.stream_pcm.side_effect = synthesize
+        response = self.model_speech()
+        self.assertTrue(response.chunked)
+        self.assertEqual(response.read(len(first)), first)
+        self.assertFalse(finished.is_set())
+        self.assertEqual(base64.b64decode(response.getheader("X-PetBox-Answer")).decode(), "ANSWER Свет рассеивается.")
+        release.set()
+        self.assertEqual(response.read(), bytes(4160) + second)
+        token = response.getheader(gateway.CONVERSATION_HEADER)
+        self.assertEqual(self.server.conversations.active[token][1][-1][1], "Свет рассеивается. Поэтому небо голубое.")
+        resumed = self.server.conversations.resume_pcm(token, 0)
+        self.assertEqual(resumed[0], first + bytes(4160) + second)
+        self.assertEqual(resumed[2].decode(), "ANSWER Свет рассеивается. Поэтому небо голубое.")
+        self.assertEqual([prompt["stream"] for prompt in requests], [True])
+        instructions = requests[0]["messages"][0]["content"]
+        self.assertIn("не больше 8 слов",instructions)
+        self.assertIn("Не предваряй ответ словами «Коротко», «Детально»",instructions)
+
+    def test_llm_sse_broken_before_first_sentence_falls_back_without_duplication(self):
+        pcm = b"\x02\x00" * 100
+
+        def send(handler, prompt):
+            if prompt["stream"]:
+                self.model_headers(handler)
+                self.model_event(handler, "Незавершённый текст")
+            else:
+                self.model_buffered(handler, "Готовый ответ.")
+
+        requests = self.model_provider(send)
+        def synthesize(text, gender):
+            yield pcm
+        self.server.piper.stream_pcm.side_effect = synthesize
+        response = self.model_speech()
+        self.assertEqual(response.read(), pcm)
+        self.server.piper.stream_pcm.assert_called_once_with("Готовый ответ.", "female")
+        self.assertEqual([prompt["stream"] for prompt in requests], [True, False])
+
+    def test_llm_sse_unsupported_provider_retries_buffered(self):
+        pcm = b"\x02\x00" * 100
+
+        def send(handler, prompt):
+            if prompt["stream"]:
+                handler.send_response(415)
+                handler.end_headers()
+            else:
+                self.model_buffered(handler, "Обычный ответ.")
+
+        requests = self.model_provider(send)
+        def synthesize(text, gender):
+            yield pcm
+        self.server.piper.stream_pcm.side_effect = synthesize
+        self.assertEqual(self.model_speech().read(), pcm)
+        self.server.piper.stream_pcm.assert_called_once_with("Обычный ответ.", "female")
+        self.assertEqual([prompt["stream"] for prompt in requests], [True, False])
+
+    def test_llm_sse_broken_after_first_sentence_leaves_incomplete_pcm(self):
+        pcm = b"\x03\x00" * 100
+
+        def send(handler, prompt):
+            self.model_headers(handler)
+            self.model_event(handler, "Первая фраза. ")
+
+        requests = self.model_provider(send)
+        def synthesize(text, gender):
+            yield pcm
+        self.server.piper.stream_pcm.side_effect = synthesize
+        response = self.model_speech()
+        self.assertEqual(response.read(len(pcm)), pcm)
+        with self.assertRaises(http.client.IncompleteRead):
+            response.read()
+        token = response.getheader(gateway.CONVERSATION_HEADER)
+        self.assertIsNone(self.server.conversations.resume_pcm(token, 0))
+        self.assertNotIn(token, self.server.conversations.active)
+        self.assertEqual([prompt["stream"] for prompt in requests], [True])
+
+    def test_llm_sse_old_client_uses_buffered_completion(self):
+        pcm = b"\x04\x00" * 100
+        requests = self.model_provider(lambda handler, prompt: self.model_buffered(handler, "Обычный ответ."))
+        self.server.piper.synthesize.return_value = gateway.pcm_wav(pcm)
+        response = self.model_speech(streaming=False)
+        self.assertFalse(response.chunked)
+        self.assertEqual(response.read(), pcm)
+        self.assertEqual([prompt["stream"] for prompt in requests], [False])
+        self.server.piper.stream_pcm.assert_not_called()
+
+    def test_llm_sse_keeps_compound_action_on_buffered_path(self):
+        decision = json.dumps({"steps":[{"action":"VOLUME_SET","index":50,"query":None},
+                                         {"action":"TIMER_START","index":0,"query":None}], "answer":""})
+        requests = self.model_provider(lambda handler, prompt: self.model_buffered(handler, decision))
+        self.server.recognizer_factory.return_value.FinalResult.return_value = (
+            '{"text":"поставь громкость на пять и запусти таймер"}')
+        response = self.model_speech()
+        self.assertEqual(response.read(), b"PLAN VOLUME SET 50;TIMER START")
+        self.assertEqual([prompt["stream"] for prompt in requests], [False])
+        self.assertIn("response_format", requests[0])
+        self.server.piper.stream_pcm.assert_not_called()
+
+    def test_llm_sse_client_cancel_keeps_complete_pcm(self):
+        release = threading.Event()
+        first, second = b"\x01\x00" * 100, b"\x02\x00" * 100
+
+        def send(handler, prompt):
+            self.model_headers(handler)
+            self.model_event(handler, "Первая фраза. ")
+            if release.wait(2):
+                self.model_event(handler, "Вторая фраза.", "stop")
+
+        requests = self.model_provider(send)
+        self.addCleanup(release.set)
+        def synthesize(text, gender):
+            yield first if text == "Первая фраза." else second
+        self.server.piper.stream_pcm.side_effect = synthesize
+        response = self.model_speech()
+        self.assertEqual(response.read(len(first)), first)
+        token = response.getheader(gateway.CONVERSATION_HEADER)
+        response.close()
+        self.model_link.close()
+        release.set()
+        deadline = time.monotonic() + 2
+        while not self.server.monitor.snapshot()["events"] and time.monotonic() < deadline:
+            time.sleep(.01)
+        resumed = self.server.conversations.resume_pcm(token, 100)
+        self.assertEqual(resumed[0], bytes(4160) + second)
+        self.assertEqual(self.server.conversations.active[token][1][-1][1], "Первая фраза. Вторая фраза.")
+        self.assertEqual([prompt["stream"] for prompt in requests], [True])
 
     def test_hybrid_stream_uses_local_recognition_and_cloud_answer(self):
         pcm = b"\x01\x00\x02\x00"
@@ -480,6 +723,66 @@ class SpeechStreamTest(unittest.TestCase):
         primary.assert_called_once_with(gateway.pcm_wav(pcm))
         reserve.assert_called_once_with(gateway.pcm_wav(pcm), followup=True)
 
+    def test_cloud_stream_prepares_ctc_before_eof_and_avoids_second_pass(self):
+        self.server.recognizer_factory = None
+        primary = Mock()
+        reserve = Mock()
+
+        def candidate(wav):
+            self.started_recognition.set()
+            return "запусти таймер", True, False
+
+        local = Mock(side_effect=candidate)
+        self.server.cloud_stt = gateway.TranscriptionFallback(primary, reserve, check_quiet_speech=True,
+                                                               quiet_candidate=local)
+        self.server.cloud_stt_streaming = True
+        request = self.request(b"X-PetBox-Dialogue-Entry: quiet_wake\r\n")
+        pcm = b"\x01\x00" * 16000 + bytes(6400)
+        request.sendall(f"{len(pcm):x}\r\n".encode() + pcm + b"\r\n")
+        self.assertTrue(self.started_recognition.wait(2))
+        # Уверенный кандидат завершился до EOF.
+        with self.server.cloud_stt.prepare_lock:
+            pass
+        request.sendall(b"c80\r\n" + bytes(3200) + b"\r\n0\r\n\r\n")
+        response, payload = self.response(request)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(payload.decode(), "запусти таймер")
+        local.assert_called_once()
+        primary.assert_not_called()
+        reserve.assert_not_called()
+
+    def test_cloud_stream_reads_eof_and_starts_cloud_while_ctc_is_running(self):
+        self.server.recognizer_factory = None
+        local_started, local_release, cloud_started = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(local_release.set)
+
+        def candidate(wav, *, cancelled, remember):
+            local_started.set()
+            self.assertTrue(local_release.wait(2))
+            return "запусти таймер",False,True
+
+        def primary(wav):
+            cloud_started.set()
+            return "запусти таймер"
+
+        reserve = Mock()
+        local = Mock(side_effect=candidate)
+        self.server.cloud_stt = gateway.TranscriptionFallback(primary,reserve,check_quiet_speech=True,
+                                                               quiet_candidate=Mock(),prepared_candidate=local)
+        self.server.cloud_stt_streaming = True
+        request = self.request(b"X-PetBox-Dialogue-Entry: quiet_wake\r\n")
+        pcm = b"\x01\x00" * (5 * 16000 + 3200) + bytes(6400)
+        request.sendall(f"{len(pcm):x}\r\n".encode() + pcm + b"\r\n")
+        self.assertTrue(local_started.wait(2))
+        request.sendall(b"c80\r\n" + bytes(3200) + b"\r\n0\r\n\r\n")
+        self.assertTrue(cloud_started.wait(2))
+        self.assertFalse(local_release.is_set())
+        local_release.set()
+        response,payload = self.response(request)
+        self.assertEqual((response.status,payload.decode()),(200,"запусти таймер"))
+        local.assert_called_once()
+        reserve.assert_not_called()
+
 
 class VoiceGatewayTest(unittest.TestCase):
     def setUp(self):
@@ -498,6 +801,57 @@ class VoiceGatewayTest(unittest.TestCase):
                                    llama_endpoint=(1234, "/v1/chat/completions"), llama_model="petbox",
                                    tts_command=["synthesizer"], conversations=gateway.Conversations()),
         )
+
+    def test_first_sentence_cut_uses_only_complete_sentence_or_long_semicolon_clause(self):
+        text = "Облака образуются при остывании водяного пара; затем капли растут."
+        cut = gateway.sentence_cut(text,first=True)
+        self.assertEqual(text[:cut],"Облака образуются при остывании водяного пара; ")
+        self.assertEqual(gateway.sentence_cut(text),0)
+        self.assertEqual(gateway.sentence_cut("Коротко; подробнее расскажу позже.",first=True),0)
+        self.assertEqual(gateway.sentence_cut("Когда воздух остывает, появляются капли воды",first=True),0)
+
+    def test_piper_stream_disconnect_keeps_complete_pcm_for_resume(self):
+        first, second = b"\x01\x00" * 100, b"\x02\x00" * 100
+        for fail_synthesis in (False, True):
+            def stream(*args):
+                yield first
+                if fail_synthesis:
+                    raise ValueError("bad synthesis")
+                yield second
+
+            piper = Mock()
+            piper.stream_pcm.side_effect = stream
+            self.handler.send_response = Mock()
+            self.handler.send_header = Mock()
+            self.handler.end_headers = Mock()
+            self.handler.wfile = Mock()
+            self.handler.wfile.write.side_effect = BrokenPipeError()
+            self.handler.reply_piper_stream(piper, "Ответ", "female", "dialogue", b"caption", "token")
+            resumed = self.handler.server.conversations.resume_pcm("token", 50)
+            if fail_synthesis:
+                self.assertIsNone(resumed)
+            else:
+                self.assertEqual(resumed[0], first[100:] + second)
+
+    def test_piper_stream_synthesis_limits_and_sentence_pause(self):
+        first = b"\x01\x00" * 160
+        second = b"\x02\x00" * 160
+        voice = Mock(config=SimpleNamespace(sample_rate=16000))
+        piper = PiperSynthesizer.__new__(PiperSynthesizer)
+        piper.voices = {"female": (voice, None)}
+        piper.np = None
+        piper.lock = threading.Lock()
+        voice.synthesize.return_value = iter(SimpleNamespace(sample_rate=16000, sample_width=2,
+            sample_channels=1, audio_int16_bytes=pcm) for pcm in (first, second))
+        stream = piper.stream_pcm("Два предложения.")
+        self.assertEqual(next(stream), first)
+        self.assertEqual(next(stream), bytes(4160) + second)
+        with self.assertRaises(StopIteration):
+            next(stream)
+        voice.synthesize.return_value = iter((SimpleNamespace(sample_rate=16000, sample_width=2,
+            sample_channels=1, audio_int16_bytes=first * 6001),))
+        with self.assertRaises(ValueError):
+            next(piper.stream_pcm("Длинный ответ."))
 
     def test_trace_records_final_answer_and_bounded_caption(self):
         long_answer = "Поговорим об этом чуть подробнее. " * 3
@@ -770,6 +1124,33 @@ class VoiceGatewayTest(unittest.TestCase):
         model.assert_not_called()
         self.assertEqual(self.handler.reply.call_args.args[0], b"MUSIC START YANDEX")
 
+    def test_explanation_uses_conversation_path_with_music_available(self):
+        lookup = self.setup_music_planner()
+        for phrase in ("расскажи почему зимой дни короче чем летом", "подробно расскажи как образуются облака",
+                       "расскажи подробно как возникают морские приливы и отливы",
+                       "подробно объясню как работает компас почему стрелка указывает на север",
+                       "подробно объясним как работает компас почему стрелка указывает на север",
+                       "где находится самая высокая гора", "что означает слово горизонт",
+                       "поправка, цвет янтаря синий",
+                       "запомни цвет проекта", "какого цвета теперь проект янтарь"):
+            with self.subTest(phrase=phrase), patch.object(gateway, "recognize", return_value=phrase), \
+                    patch.object(gateway, "generate_answer", return_value="Синий.") as model, \
+                    patch.object(gateway, "synthesize", return_value=(self.wav, 10)):
+                gateway.SpeechHandler.speech(self.handler)
+            self.assertNotIn("plan", model.call_args.kwargs)
+            self.assertNotIn("catalog", model.call_args.kwargs)
+        lookup.read_library.assert_not_called()
+
+    def test_conversation_with_following_action_keeps_planner(self):
+        self.setup_music_planner()
+        for phrase in ("запомни цвет проекта и поставь таймер на пять минут",
+                       "расскажи как возникает дождь и поставь таймер на пять минут"):
+            with self.subTest(phrase=phrase), patch.object(gateway, "recognize", return_value=phrase), \
+                    patch.object(gateway, "generate_answer", return_value=gateway.VoiceDecision((), "Хорошо.")) as model, \
+                    patch.object(gateway, "synthesize", return_value=(self.wav, 10)):
+                gateway.SpeechHandler.speech(self.handler)
+            self.assertTrue(model.call_args.kwargs["plan"])
+
     def test_exact_player_commands_bypass_music_planner(self):
         lookup = self.setup_music_planner()
         for phrase, command in (
@@ -1000,6 +1381,9 @@ class VoiceGatewayTest(unittest.TestCase):
             ("включи музыку", "включи музыку"), ("продолжи музыку", "включи музыку"),
             ("продолжи воспроизведение", "включи музыку"), ("сними музыку с паузы", "включи музыку"),
             ("пауза музыки", "пауза музыки"), ("поставь музыку на паузу", "пауза музыки"),
+            ("музыку на паузу", "пауза музыки"), ("слышь музыку на паузу", "пауза музыки"),
+            ("слушай музыку на паузу", "пауза музыки"), ("давай музыку на паузу", "пауза музыки"),
+            ("пожалуйста музыку на паузу", "пауза музыки"),
             ("приостанови музыку", "пауза музыки"),
             ("останови музыку", "пауза музыки"), ("выключи музыку", "пауза музыки"),
             ("останови воспроизведение", "останови музыку"),
@@ -1047,6 +1431,13 @@ class VoiceGatewayTest(unittest.TestCase):
             ("сделай музыку громче", "громче"), ("сделай музыку потише", "тише"),
             ("не делай музыку громче", None),
             ("поставь музыку на паузу", "пауза музыки"), ("погода", None),
+            ("музыку на паузу", "пауза музыки"), ("слышь музыку на паузу", "пауза музыки"),
+            ("слушай музыку на паузу", "пауза музыки"), ("давай музыку на паузу", "пауза музыки"),
+            ("пожалуйста музыку на паузу", "пауза музыки"),
+            ("слушай, музыку на паузу", "пауза музыки"),
+            ("не музыку на паузу", None), ("слышь не музыку на паузу", None),
+            ("музыку на паузу сейчас", None), ("слышь музыку на паузу песни", None),
+            ("он сказал музыку на паузу", None), ("в песне поют музыку на паузу", None),
             ("запусти таймер", None), ("не включай следующую", None),
             ("мы сказали включи следующую", None), ("", None),
         ):
@@ -1082,6 +1473,8 @@ class VoiceGatewayTest(unittest.TestCase):
                 ("переключи на предыдущий", "следующий трек", gateway.MUSIC_NO_COMMAND, True),
                 ("переключи на следующий шаг", "переключи на следующий трек", gateway.MUSIC_NO_COMMAND, True),
                 ("приостанови таймер", "приостанови музыку", gateway.MUSIC_NO_COMMAND, True),
+                ("музыку на паузу сейчас", "музыку на паузу", gateway.MUSIC_NO_COMMAND, True),
+                ("не музыку на паузу", "музыку на паузу", gateway.MUSIC_NO_COMMAND, False),
                 ("не включай предыдущую", "предыдущая", gateway.MUSIC_NO_COMMAND, False)):
             with self.subTest(primary=primary):
                 backup.reset_mock(return_value=True)
@@ -1115,6 +1508,21 @@ class VoiceGatewayTest(unittest.TestCase):
             self.handler.speech()
         model.assert_not_called()
         self.assertEqual(self.handler.reply.call_args.args[0], b"MUSIC START YANDEX")
+
+    def test_explicit_music_start_and_polite_synonyms(self):
+        for phrase in ("включи музыку", "давай включим музыку", "вруби музыку", "пожалуйста включи музыку",
+                       "не могла бы включить музыку"):
+            with self.subTest(phrase=phrase):
+                _, _, reply = self.request(phrase, "new", audio=False)
+                self.assertEqual(reply[0], "включи музыку".encode())
+        catalog = gateway.parse_context("23;0;0;0;1;7\nУтренний мотив\0".encode())
+        for phrase in ("не могла бы включить яндекс музыку", "вруби яндекс музыку",
+                       "давай включим яндекс музыку", "включи пожалуйста яндекс музыку"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(gateway.direct_command(phrase, catalog), "MUSIC START YANDEX")
+        decision = VoiceDecision((VoiceStep("MUSIC_PLAY", 0),), "")
+        self.assertIsNone(command_from_model(decision, catalog, "не могла бы не включить музыку"))
+        self.assertIsNone(command_from_model(decision, catalog, "не включай музыку"))
 
     def test_remote_music_context_guards_source_and_local_indices(self):
         catalog = gateway.parse_context("23;0;0;0;1;3\nУтренний мотив\0".encode())
@@ -1612,7 +2020,9 @@ class VoiceGatewayTest(unittest.TestCase):
             self.assertFalse(gateway.corroborates_petbox_wake(phrase))
 
     def test_numeric_volume_without_model_during_music(self):
-        for phrase, volume in (("громкость десять", 10), ("громкость один", 1)):
+        for phrase, volume in (("громкость десять", 100), ("громкость один", 10),
+                               ("громкость пять", 50), ("поставь громкость на 10 процентов", 10),
+                               ("выставь громкость 5", 50), ("громкость 37", 37)):
             with self.subTest(phrase=phrase):
                 _, _, reply = self.request(phrase)
                 self.assertEqual(reply[0], f"PLAN VOLUME SET {volume}".encode())
@@ -1698,7 +2108,9 @@ class VoiceGatewayTest(unittest.TestCase):
         self.handler.headers[gateway.LOCAL_INFO_HEADER] = "09:05;-37;71"
         for phrase, answer in (
             ("который час", "Сейчас 09:05."), ("сколько времени", "Сейчас 09:05."),
+            ("сейчас час", "Сейчас 09:05."), ("скажи который час", "Сейчас 09:05."),
             ("которая сейчас час", "Сейчас 09:05."), ("которая сейчас часом", "Сейчас 09:05."),
+            ("которая сейчас часа", "Сейчас 09:05."), ("какой сейчас час", "Сейчас 09:05."),
             ("скажи время", "Сейчас 09:05."), ("какая погода", "Сейчас минус 3,7 градуса, снег."),
             ("погода", "Сейчас минус 3,7 градуса, снег."), ("скажи погоду", "Сейчас минус 3,7 градуса, снег."),
         ):

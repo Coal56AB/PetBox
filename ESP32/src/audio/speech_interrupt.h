@@ -60,6 +60,9 @@ enum {
     SPEECH_INTERRUPT_DIAG_NEAR = 1u << 5,
     SPEECH_INTERRUPT_DIAG_TRIGGER = 1u << 6,
     SPEECH_INTERRUPT_DIAG_DIRECTION = 1u << 7,
+    SPEECH_INTERRUPT_DIAG_WEAK_REPLY = 1u << 8,
+    SPEECH_INTERRUPT_DIAG_DUCK_FLOOR = 1u << 9,
+    SPEECH_INTERRUPT_DIAG_NAME_START = 1u << 10,
 };
 
 void SpeechInterrupt_SetDiagMode(SpeechInterruptDiagMode_t mode);
@@ -78,9 +81,10 @@ void SpeechInterrupt_Rearm(void);
 /* Микрофон и реальный вывод совпадают по времени. При перегрузке ожидания нет. */
 bool SpeechInterrupt_Feed(const int16_t mic_first[SPEECH_INTERRUPT_SAMPLES],
     const int16_t mic_second[SPEECH_INTERRUPT_SAMPLES],
-    const int16_t reference[SPEECH_INTERRUPT_SAMPLES], unsigned sequence, SpeechInterruptProfile_t profile);
+    const int16_t reference[SPEECH_INTERRUPT_SAMPLES], unsigned sequence, SpeechInterruptProfile_t profile,
+    bool loud_reply, bool music_ducked, bool hosted_music);
 /* Непрерывный выход для WakeNet. Пропущенные блоки или смена сессии отмечены разрывом. */
-bool SpeechInterrupt_ReadClean(int16_t clean[SPEECH_INTERRUPT_SAMPLES], bool *gap, unsigned *sequence, bool *voice);
+bool SpeechInterrupt_ReadClean(int16_t clean[SPEECH_INTERRUPT_SAMPLES], bool *gap, unsigned *sequence, bool *voice, bool *name_voice);
 /* Однократное подтверждение перебивания делает доступной очищенную предысторию. */
 bool SpeechInterrupt_Triggered(void);
 /* После срабатывания выдаёт очищенные блоки и признак речи по порядку. */

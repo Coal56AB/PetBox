@@ -14,9 +14,13 @@
 #include "esp_lcd_st77916.h"
 #include "esp_timer.h"
 #include "panel_table.inc"
+#ifdef PETBOX_AUDIO_DIAG
+#include "freertos/semphr.h"
+#endif
 
 /* Широкие полосы LVGL сокращают число обходов объектов. Буфер SPI остается во внутренней SRAM. */
 enum { WIDTH = 360, DRAW_ROWS = 36, DMA_ROWS = 12 };
+enum { DIRECT_FRAME_PRIORITY = 5 }; // Приоритет сборки кадра над обработкой имени
 enum { DMA_IDLE, DMA_PART, DMA_LAST };
 static esp_lcd_panel_handle_t panel;
 static esp_lcd_panel_io_handle_t pixel_io;
@@ -74,8 +78,59 @@ static lv_color_t *probe_render; // Буфер активного снимка �
 static unsigned probe_pixels; // Число отрисованных пикселей снимка
 static atomic_bool probe_frame_ok;
 
+enum { SHADOW_OFF, SHADOW_BEGIN, SHADOW_ON, SHADOW_END };
+enum { SHADOW_TIMEOUT_MS = 1500 }; // Срок ответа на команду USB, мс
+static atomic_uint shadow_state; // Запрос USB и подтверждённое состояние графической задачи
+static lv_color_t *shadow_pixels; // Пиксели успешно поставленных полос по индексу y * WIDTH + x
+static StaticSemaphore_t shadow_lock_storage; // Память блокировки между записью полосы и чтением USB
+static SemaphoreHandle_t shadow_lock; // Владелец растра на время копирования
+static int shadow_rows; // Число начальных полноширинных строк, -1 при ошибке передачи
+static bool shadow_last; // Полоса завершает целый кадр
+
+/* USB запрашивает смену режима. Буфер выделяет и освобождает графическая задача. */
+bool Display_ProbeShadow(bool enable)
+{
+    unsigned goal = enable ? SHADOW_ON : SHADOW_OFF;
+    if (atomic_load(&shadow_state) == goal)
+        return true;
+    if (enable && !Display_HasTransfer())
+        return false;
+    unsigned request = enable ? SHADOW_BEGIN : SHADOW_END;
+    atomic_store(&shadow_state, request);
+    int64_t deadline = esp_timer_get_time() + SHADOW_TIMEOUT_MS * 1000;
+    while (atomic_load(&shadow_state) == request && esp_timer_get_time() < deadline)
+        vTaskDelay(1);
+    if (enable)
+        atomic_compare_exchange_strong(&shadow_state, &request, SHADOW_END);
+    return atomic_load(&shadow_state) == goal;
+}
+
+/* Чтение допускается после последней полосы. Предыдущие частичные кадры уже лежат в растре. */
+static bool ReadShadow(lv_color_t *pixels)
+{
+    int64_t deadline = esp_timer_get_time() + SHADOW_TIMEOUT_MS * 1000;
+    while (esp_timer_get_time() < deadline) {
+        if (xSemaphoreTake(shadow_lock, 1) == pdTRUE) {
+            bool failed = shadow_rows < 0;
+            // Последняя полоса уже в очереди. Следующая запись в растр ждёт снимка USB.
+            while (!failed && shadow_last && atomic_load(&dma_state) != DMA_IDLE && esp_timer_get_time() < deadline)
+                vTaskDelay(1);
+            bool ready = !failed && shadow_last && atomic_load(&dma_state) == DMA_IDLE;
+            if (ready)
+                memcpy(pixels, shadow_pixels, WIDTH * WIDTH * sizeof(*pixels));
+            xSemaphoreGive(shadow_lock);
+            if (ready || failed)
+                return ready;
+        }
+        vTaskDelay(1);
+    }
+    return false;
+}
+
 bool Display_ProbeFrame(lv_color_t *pixels)
 {
+    if (atomic_load(&shadow_state) == SHADOW_ON)
+        return ReadShadow(pixels);
     if (!Display_HasTransfer())
         return false;
     atomic_store(&probe_frame_ok, false);
@@ -87,6 +142,34 @@ bool Display_ProbeFrame(lv_color_t *pixels)
 
 void Display_ProbePoll(void)
 {
+    unsigned state = atomic_load(&shadow_state);
+    if (state == SHADOW_BEGIN || state == SHADOW_END) {
+        heap_caps_free(shadow_pixels);
+        shadow_pixels = NULL;
+        if (state == SHADOW_BEGIN && panel_showing && !slide_pixels && !direct_active &&
+            lv_disp_is_invalidation_enabled(NULL)) {
+            if (!shadow_lock)
+                shadow_lock = xSemaphoreCreateMutexStatic(&shadow_lock_storage);
+            if (shadow_lock)
+                shadow_pixels = heap_caps_malloc(WIDTH * WIDTH * sizeof(*shadow_pixels),
+                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (shadow_pixels) {
+                shadow_rows = 0;
+                shadow_last = false;
+                lv_obj_invalidate(lv_layer_top());
+                lv_refr_now(NULL);
+                int64_t deadline = esp_timer_get_time() + SHADOW_TIMEOUT_MS * 1000;
+                while (atomic_load(&dma_state) != DMA_IDLE && esp_timer_get_time() < deadline)
+                    vTaskDelay(1);
+                if (shadow_rows != WIDTH || !shadow_last || atomic_load(&dma_state) != DMA_IDLE) {
+                    heap_caps_free(shadow_pixels);
+                    shadow_pixels = NULL;
+                }
+            }
+        }
+        unsigned result = shadow_pixels ? SHADOW_ON : SHADOW_OFF;
+        atomic_compare_exchange_strong(&shadow_state, &state, result);
+    }
     // Полный снимок ждёт возврата инвалидирования и загрузки конечного экрана.
     if (slide_pixels || direct_active)
         return;
@@ -204,9 +287,29 @@ static bool QueueStripe(const lv_area_t *area, size_t count, unsigned state, boo
         esp_lcd_panel_io_tx_color(pixel_io, 0x32002c00, dma_pixels, count * sizeof(*dma_pixels)) != ESP_OK) {
         atomic_store(&dma_state, DMA_IDLE);
         Performance_Failed();
+#ifdef PETBOX_AUDIO_DIAG
+        if (shadow_pixels) {
+            xSemaphoreTake(shadow_lock, portMAX_DELAY);
+            shadow_rows = -1;
+            xSemaphoreGive(shadow_lock);
+        }
+#endif
         return false;
     }
     Performance_Queued();
+#ifdef PETBOX_AUDIO_DIAG
+    if (shadow_pixels) {
+        unsigned width = lv_area_get_width(area);
+        xSemaphoreTake(shadow_lock, portMAX_DELAY);
+        for (int y = area->y1; y <= area->y2; ++y)
+            memcpy(shadow_pixels + y * WIDTH + area->x1, dma_pixels + (y - area->y1) * width,
+                width * sizeof(*shadow_pixels));
+        if (shadow_rows == area->y1 && width == WIDTH)
+            shadow_rows = area->y2 + 1;
+        shadow_last = last_frame;
+        xSemaphoreGive(shadow_lock);
+    }
+#endif
     return true;
 }
 
@@ -236,6 +339,10 @@ bool Display_DirectFrame(DisplayDirectFill_t fill, DisplayDirectOverlay_t overla
 {
     if (!direct_active || !panel_showing || !fill)
         return false;
+    // Между кадрами и при удержании пальца действует обычный приоритет графики.
+    UBaseType_t priority = uxTaskPriorityGet(NULL);
+    if (priority < DIRECT_FRAME_PRIORITY)
+        vTaskPrioritySet(NULL, DIRECT_FRAME_PRIORITY);
     lv_draw_ctx_t *context = display.draw_ctx;
     void *saved_buf = context->buf;
     lv_area_t *saved_area = context->buf_area;
@@ -280,6 +387,8 @@ bool Display_DirectFrame(DisplayDirectFill_t fill, DisplayDirectOverlay_t overla
         atomic_store(&probe_frame, NULL);
     }
 #endif
+    if (priority < DIRECT_FRAME_PRIORITY)
+        vTaskPrioritySet(NULL, priority);
     if (!ok)
         Display_DirectEnd();
     return ok;
@@ -418,20 +527,43 @@ bool Display_PushBegin(lv_obj_t *outgoing, lv_obj_t *incoming, lv_obj_t *dots,
     return true;
 }
 
+/* Край левой вкладки открывает точки после ухода лица и закрывает их при обратном движении. */
+void Display_DrawPushDots(lv_draw_ctx_t *context, lv_obj_t *dots, int width)
+{
+    if (!dots || width <= WIDTH * 3 / 4)
+        return;
+    lv_area_t bounds, clip;
+    lv_obj_get_coords(dots, &bounds);
+    if (width <= bounds.x1 || !_lv_area_intersect(&clip, context->clip_area, &bounds))
+        return;
+    clip.x2 = LV_MIN(clip.x2, width - 1);
+    if (clip.x1 > clip.x2)
+        return;
+    const lv_area_t *saved = context->clip_area;
+    context->clip_area = &clip;
+    lv_draw_mask_fade_param_t mask;
+    int16_t id = -1;
+    if (width < WIDTH) {
+        unsigned start = WIDTH * 3 / 4;
+        lv_opa_t opacity = LV_OPA_COVER * (width - start) / (WIDTH - start);
+        lv_draw_mask_fade_init(&mask, &bounds, opacity, bounds.y1, opacity, bounds.y2);
+        id = lv_draw_mask_add(&mask, NULL);
+    }
+    if (width >= WIDTH || id >= 0) {
+        lv_obj_redraw(context, dots);
+        lv_draw_wait_for_finish(context);
+    }
+    if (id >= 0)
+        lv_draw_mask_remove_id(id);
+    context->clip_area = saved;
+}
+
 /* Два растра делят полосу. Индикатор карусели сохраняет координаты. */
 static bool DrawPushFrame(unsigned width)
 {
-    enum { DOTS_FADE_FROM = WIDTH * 3 / 4 }; // Смещение до появления точек, пиксели
     unsigned left_count = push_left ? WIDTH - width : width;
     const lv_color_t *left = push_left ? push_outgoing + width : slide_pixels + WIDTH - width;
     const lv_color_t *right = push_left ? slide_pixels : push_outgoing;
-    lv_area_t dots = {0, WIDTH, 0, WIDTH};
-    bool show_dots = slide_dots && width > DOTS_FADE_FROM;
-    if (show_dots) {
-        // Точки набирают яркость после ухода лица из правой части кадра.
-        lv_obj_set_style_opa(slide_dots, LV_OPA_COVER * (width - DOTS_FADE_FROM) / (WIDTH - DOTS_FADE_FROM), 0);
-        lv_obj_get_coords(slide_dots, &dots);
-    }
     lv_draw_ctx_t *context = display.draw_ctx;
     void *saved_buf = context->buf;
     lv_area_t *saved_area = context->buf_area;
@@ -455,13 +587,11 @@ static bool DrawPushFrame(unsigned width)
                 memcpy(dest + left_count, right + offset, (WIDTH - left_count) * sizeof(*dest));
         }
         lv_area_t stripe = {0, y, WIDTH - 1, y + rows - 1};
-        lv_area_t clip;
-        if (show_dots && _lv_area_intersect(&clip, &stripe, &dots)) {
+        if (slide_dots) {
             context->buf = dma_pixels;
             context->buf_area = &stripe;
-            context->clip_area = &clip;
-            lv_obj_redraw(context, slide_dots);
-            lv_draw_wait_for_finish(context);
+            context->clip_area = &stripe;
+            Display_DrawPushDots(context, slide_dots, left_count);
         }
 #ifdef PETBOX_AUDIO_DIAG
         if (capture)
@@ -486,17 +616,24 @@ static bool DrawPushFrame(unsigned width)
 
 bool Display_ReverseSlideBegin(lv_obj_t *incoming, lv_obj_t *dots, unsigned duration_ms)
 {
-    if (!incoming || !duration_ms || !reverse_cache || lv_scr_act() != cache_screen || slide_pixels || !panel_showing ||
+    if (!incoming || !duration_ms || incoming == lv_scr_act() || slide_pixels || !panel_showing ||
         !lv_disp_is_invalidation_enabled(NULL))
         return false;
+    // После вложенного перехода родительская страница могла остаться вне экрана.
+    lv_obj_set_pos(incoming, 0, 0);
     lv_obj_update_layout(incoming);
     lv_area_t bounds;
     lv_obj_get_coords(incoming, &bounds);
     if (bounds.x1 || bounds.y1 || bounds.x2 != WIDTH - 1 || bounds.y2 != WIDTH - 1)
         return false;
     lv_refr_now(NULL);
-    if (!reverse_cache)
-        return false;
+    if (!reverse_cache || cache_screen != lv_scr_act()) {
+        // Уход во вложенный экран расходует прежний растр. Снимок нужен только при возврате.
+        Display_ForgetSlide();
+        reverse_cache = CapturePush(lv_scr_act());
+        if (!reverse_cache)
+            return false;
+    }
     StartSlide(reverse_cache, duration_ms);
     reverse_cache = NULL;
     cache_screen = NULL;

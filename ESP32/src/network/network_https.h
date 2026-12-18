@@ -61,7 +61,11 @@ typedef struct {
     char url[256]; // Проверенный адрес шлюза в байтах UTF-8
     const char *ca_pem; // Долгоживущий PEM или системный пакет при NULL
     const char *key; // Долгоживущий ключ устройства или NULL
+    unsigned fresh_at_s; // Время первого подключения без сохраненного клиента, секунды работы
 } NetworkHttpsSession_t;
+
+/* Сетевой владелец освобождает клиент и его билет перед полным обновлением TLS. */
+void NetworkHttps_ClearSession(NetworkHttpsSession_t *session);
 
 typedef struct {
     const char *content_type; // Content-Type запроса, строка ASCII
@@ -76,6 +80,7 @@ typedef struct {
     NetworkHttpsVoiceHeaders_t *voice; // Необязательные заголовки голосового шлюза
     const char *pair_revision; // Значение ревизии пары в десятичной записи либо NULL
     unsigned response_wait_ms; // Предельное ожидание заголовков, мс, или один вызов SDK при нуле
+    unsigned connect_timeout_ms; // Особый предел открытия фонового соединения, мс, либо 0
     bool retry_connect; // Повтор соединения только до передачи команды серверу
     const char *ca_pem; // Необязательный доверенный PEM для запроса без учетных данных
     NetworkHttpsStream_t (*stream)(void *context, const void **data, size_t *size); // Неблокирующий источник PCM либо NULL

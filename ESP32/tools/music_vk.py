@@ -21,6 +21,23 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class VKMusicRedirect(HTTPRedirectHandler):
+    def http_error_308(self, req, fp, code, msg, headers):
+        return self.http_error_302(req, fp, 307, msg, headers)
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not media_url(newurl, web_mp3=True):
+            raise MusicError(502, "vk_track_unavailable")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_vk_mp3(url, byte_range=None):
+    if not media_url(url, web_mp3=True):
+        raise MusicError(502, "vk_track_unavailable")
+    headers = {"Range": byte_range} if byte_range else {}
+    return build_opener(VKMusicRedirect()).open(Request(url, headers=headers), timeout=8)
+
+
 def media_url(url, *, web_mp3=False):
     if not https_url(url, 2048):
         return False

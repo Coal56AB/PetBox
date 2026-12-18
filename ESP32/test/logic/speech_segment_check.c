@@ -87,6 +87,26 @@ static void BufferedSpeech(void)
     assert(SpeechSegment_Push(&speech, true) == SPEECH_ACTIVE);
 }
 
+/* После речи продолжающаяся печать не удерживает активную запись. */
+static void SpeechWithTyping(void)
+{
+    SpeechSegment_t speech;
+    SpeechSegment_Reset(&speech, true);
+    for (unsigned block = 0; block < 90; ++block)
+        SpeechSegment_Push(&speech, SpeechSegment_Activity(&speech, block % 7 != 3));
+    assert(speech.state == SPEECH_ACTIVE);
+    unsigned end = speech.blocks;
+    for (unsigned block = 0; block < SPEECH_SILENCE_BLOCKS; ++block) {
+        bool click = block % 11 < 2;
+        SpeechSegment_Push(&speech, SpeechSegment_Activity(&speech, click));
+    }
+    for (unsigned block = 0; block < SPEECH_ACTIVITY_WINDOW && speech.state == SPEECH_ACTIVE; ++block)
+        SpeechSegment_Push(&speech, SpeechSegment_Activity(&speech, block % 11 < 2));
+    assert(speech.state == SPEECH_READY);
+    assert(speech.blocks <= end + SPEECH_SILENCE_BLOCKS + SPEECH_ACTIVITY_WINDOW);
+    assert(speech.end >= end);
+}
+
 int main(void)
 {
     WakeWithGaps();
@@ -95,5 +115,6 @@ int main(void)
     LongSpeech();
     LongPause();
     BufferedSpeech();
+    SpeechWithTyping();
     puts("speech segment: OK");
 }

@@ -25,7 +25,7 @@ PORTAL_THEME = Path(__file__).resolve().parents[1] / "src" / "network" / "portal
 
 SETTING_RANGES = {
     "brightness": (5, 100), "volume": (0, 100), "sensitivity": (0, 100),
-    "sleep": (1, 30), "sounds": (0, 1), "dnd": (0, 1), "temperament": (0, 2),
+    "sleep": (0, 30), "sounds": (0, 1), "dnd": (0, 1), "temperament": (0, 2),
 }
 PET_NAME_SETTING = "pet_name"
 PET_NAME = re.compile(r"[A-Za-z0-9А-Яа-яЁё]+(?: [A-Za-z0-9А-Яа-яЁё]+)*")

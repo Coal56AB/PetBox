@@ -70,9 +70,14 @@ static void UiTask(void *unused)
 {
     bool screen = Display_Init(TouchSample) == ESP_OK;
     if (screen) {
-        Ui_Init(&app);
-        Display_Brightness(app.settings.values[SET_LIGHT]);
-        ESP_LOGI("ui", "PetBox display ready");
+        if (Ui_Init(&app)) {
+            Display_Brightness(app.settings.values[SET_LIGHT]);
+            ESP_LOGI("ui", "PetBox display ready");
+        }
+        else {
+            screen = false;
+            ESP_LOGE("ui", "UI memory unavailable");
+        }
     }
     else
         ESP_LOGE("ui", "LCD unavailable");

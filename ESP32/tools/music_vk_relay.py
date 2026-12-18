@@ -14,9 +14,9 @@ import threading
 import time
 from urllib.parse import urljoin, urlsplit
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, build_opener
+from urllib.request import build_opener
 
-from music_vk import NoRedirect, media_url
+from music_vk import NoRedirect, media_url, open_vk_mp3
 from music_yandex import MusicError, https_url, open_yandex_mp3, yandex_mp3_url
 
 
@@ -267,13 +267,7 @@ class VKRelay:
                 elif yandex:
                     server.open_source = lambda byte_range: open_yandex_mp3(source, byte_range)
                 else:
-                    opener = build_opener(NoRedirect()).open
-
-                    def open_source(byte_range):
-                        headers = {"Range": byte_range} if byte_range else {}
-                        return opener(Request(source, headers=headers), timeout=8)
-
-                    server.open_source = open_source
+                    server.open_source = lambda byte_range: open_vk_mp3(source, byte_range)
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 try:

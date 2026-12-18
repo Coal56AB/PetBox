@@ -47,8 +47,15 @@ enum {
     INTERRUPT_WARM_BLOCKS = 24,     // Блоки активного вывода для адаптации фильтра
     INTERRUPT_VOTE_BLOCKS = 20,     // Окно оценки речи, блоки
     INTERRUPT_VOTES_NEEDED = 5,     // Минимум речевых блоков в окне
+    INTERRUPT_NAME_START_VOTES = 12, // Подтверждения ослабления эха в окне 32 блоков
+    INTERRUPT_NAME_HOLD_BLOCKS = 40, // Продолжение короткого имени после двух подтверждённых блоков
+    INTERRUPT_NAME_HOLD_PAUSE = 30,  // Пауза между проверками короткого имени, блоки
     INTERRUPT_REPLY_VOTES = 2,      // Блоки для паузы перед проверкой внешнего голоса
+    INTERRUPT_REPLY_WEAK_VOTES = 4, // Блоки тихой речи перед проверочной паузой громкого ответа
+    INTERRUPT_REPLY_WEAK_MAX_RMS = 180, // Верхняя граница слабого остатка, PCM16
+    INTERRUPT_REPLY_SETTLE_BLOCKS = 60, // Начальная адаптация до слабого кандидата, блоки по 10 мс
     INTERRUPT_MIN_RMS = 95,          // Минимальная амплитуда очищенной речи, PCM16
+    INTERRUPT_REPLY_MIN_RMS = 60,    // Нижний порог ответа до проверки в паузе, PCM16
     INTERRUPT_CLIP_LEVEL = 30000,   // Абсолютная амплитуда клиппинга входа, PCM16
     INTERRUPT_CLIPPED_MAX = 3,      // Допустимое число ограниченных отсчётов в блоке
     INTERRUPT_PLATEAU_LEVEL = 22000, // Амплитуда проверки плоской вершины, PCM16
@@ -66,6 +73,9 @@ typedef struct {
     unsigned generation;                              // Номер непрерывной сессии
     unsigned sequence;                                // Идентификатор исходного блока, ноль вне прогона
     SpeechInterruptProfile_t profile;                 // Рабочий тракт обработки блока
+    bool loud_reply;                                  // Голосовой ответ звучит на верхнем участке шкалы
+    bool music_ducked;                                // Подтверждённое приглушение музыкального кандидата
+    bool hosted_music;                                // Громкая музыка Яндекса или VK на аналоговой опоре
     bool raw_clipped[SPEECH_INTERRUPT_SAMPLES];       // Насыщение любого входа до пространственного FIR
 #ifdef PETBOX_AUDIO_DIAG
     SpeechInterruptDiagMode_t mode;                   // Режим сравнения в диагностической сборке
@@ -83,6 +93,7 @@ typedef struct {
     unsigned clean_index;                             // Позиция блока в непрерывном выходе
     int16_t samples[SPEECH_INTERRUPT_SAMPLES];          // Очищенные отсчёты по времени
     bool speech;                                      // Речь в очищенном блоке
+    bool name_voice;                                  // Признак речи только для границ локального имени
 } InterruptOutput_t;
 
 enum { REFERENCE_TAPS = 128 }; // Отводы линейной модели динамика
@@ -150,6 +161,7 @@ typedef struct {
     uint64_t reference_power;                            // Сумма квадратов отсчётов вывода
     float recent_echo_power;                             // Спадающий максимум энергии недавнего эха
     float residual_ratio;                                // Оценка отношения остатка AEC к удалённому эху
+    float recent_reference_power, duck_reference_power;  // Недавняя и исходная энергия опоры до приглушения
     int16_t near_short[INTERRUPT_CORR_BLOCK];              // Усреднённые отсчёты очищенного блока
     int16_t ref_short[INTERRUPT_REF_HISTORY];              // Кольцо усреднённых отсчётов вывода
     unsigned ref_next;                                   // Позиция записи в кольце опоры
@@ -160,12 +172,19 @@ typedef struct {
     unsigned clip_tail;                                  // Оставшиеся защитные блоки после насыщения
     unsigned warm;                                       // Оставшиеся блоки адаптации
     unsigned votes;                                      // Речь по возрасту блока, младший бит новый
+    unsigned reply_weak_votes;                           // Число последовательных блоков тихого остатка
+    bool loud_reply;                                     // Усиленная проверка кандидата громкого ответа
+    bool music_ducked;                                   // Подтверждённое приглушение текущего музыкального кандидата
+    bool hosted_music;                                   // Громкая музыка Яндекса или VK на аналоговой опоре
     bool triggered;                                      // История опубликована в этой сессии
     aec_handle_t *wake_aec;                               // Независимое эхоподавление для WakeNet
     aec_handle_t *reply_aec;                              // Полнодуплексное эхоподавление ответа
     SpeechInterruptProfile_t profile;                    // Текущий рабочий тракт обработки
     vad_handle_t sensitive_vad;                          // VAD для тихого остаточного сигнала
     unsigned stable_echo;                                // Число блоков со слабым остаточным эхом
+    uint32_t name_echo_votes;                             // Блоки ослабления эха в окне 32 по 10 мс
+    unsigned name_hold, name_hold_pause;                  // Остаток проверки имени и паузы между проверками, блоки
+    bool name_echo_ready, name_near_previous;             // Начальная проверка эха и предыдущий сильный блок имени
     ReferenceFilter_t linear_reference;                  // Линейная адаптивная модель динамика
 #ifdef PETBOX_AUDIO_DIAG
     SpeechInterruptDiagMode_t mode;                     // Текущий режим сравнения
@@ -270,9 +289,23 @@ static const float spatial_wide[] = {
     0.01470123f, -0.02982493f, -0.05674448f, -0.00310107f, 0.07296122f, 0.05075921f, -0.01611940f, -0.05809139f,
 };
 enum { SPATIAL_WIDE_TAPS = sizeof(spatial_wide) / sizeof(*spatial_wide), SPATIAL_WIDE_DELAY = 4 };
+enum {
+    SPATIAL_GAIN_BLOCKS = 20,      // Блоки подтверждённого эха для поправки усиления
+    SPATIAL_GAIN_WINDOW = 100,     // Первые активные блоки музыки, до одной секунды воспроизведения
+    SPATIAL_GAIN_MIN_RMS = 500,    // Нижняя амплитуда опоры и оценки эха, PCM16
+    SPATIAL_GAIN_REF_LAG = 32,     // Максимальная задержка от отвода до микрофона, отсчёты
+    SPATIAL_GAIN_RAMP_BLOCKS = 12  // Плавное применение поправки, блоки по 10 мс
+};
 static int16_t spatial_history[SPATIAL_WIDE_TAPS]; // Последние отсчёты микрофона 2, PCM16
 static int16_t spatial_delay[SPATIAL_WIDE_DELAY]; // Задержка микрофона 1 для широкополосного FIR, PCM16
 static unsigned spatial_next; // Индекс следующего отсчёта в кольце
+static struct {
+    float scale, target;              // Действующая и оценённая поправка чувствительности микрофонов
+    float dot, power;                 // Сумма произведений и энергия оценки
+    unsigned observed, accepted;     // Блоки с начала окна и число подтверждённых блоков эха
+    unsigned ramp;                    // Оставшиеся блоки плавного изменения поправки
+    bool enabled;                    // Тракт громкой музыки сервиса допускает настройку
+} spatial_gain = { .scale = 1.0f, .target = 1.0f };
 
 #ifdef PETBOX_AUDIO_DIAG
 typedef struct {
@@ -311,6 +344,8 @@ static void ResetWideSpatial(void)
     memset(spatial_history, 0, sizeof(spatial_history));
     memset(spatial_delay, 0, sizeof(spatial_delay));
     spatial_next = 0;
+    memset(&spatial_gain, 0, sizeof(spatial_gain));
+    spatial_gain.scale = spatial_gain.target = 1.0f;
 }
 
 static void ClearBlock(InterruptWorker_t *worker)
@@ -416,19 +451,25 @@ static void StartStream(InterruptWorker_t *worker, unsigned current)
     worker->wake_block.generation = current;
     worker->wake_block.clean_index = 0;
     worker->wake_block.speech = false;
+    worker->wake_block.name_voice = false;
     memset(worker->wake_clarity, 0, sizeof(worker->wake_clarity));
     worker->filled = 0;
     worker->history_next = 0;
     worker->history_count = 0;
     worker->votes = 0;
+    worker->reply_weak_votes = 0;
     worker->mic_previous = 0;
     worker->clip_tail = 0;
     worker->ref_next = worker->ref_count = 0;
     worker->recent_echo_power = 0.0f;
+    worker->recent_reference_power = worker->duck_reference_power = 0.0f;
     worker->residual_ratio = 0.01f;
     worker->warm = INTERRUPT_WARM_BLOCKS;
     worker->triggered = false;
     worker->stable_echo = 0;
+    worker->name_echo_votes = 0;
+    worker->name_hold = worker->name_hold_pause = 0;
+    worker->name_echo_ready = worker->name_near_previous = false;
     memset(&worker->linear_reference, 0, sizeof(worker->linear_reference));
 #ifdef PETBOX_AUDIO_DIAG
     worker->quiet_reference = 0;
@@ -544,6 +585,7 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
         if (worker->profile != SPEECH_INTERRUPT_PROFILE_REPLY)
             worker->history_count = 0;
         worker->votes = 0;
+        worker->reply_weak_votes = 0;
         atomic_store(&detected, 0);
         unsigned pending = current;
         atomic_compare_exchange_strong(&rearm, &pending, 0);
@@ -568,7 +610,8 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
     bool coherent_echo = peak_corr >= 0.38f;
     float echo = (float)worker->echo_power;
     float residual = (float)worker->clean_power;
-    unsigned min_rms = INTERRUPT_MIN_RMS;
+    unsigned min_rms = worker->profile == SPEECH_INTERRUPT_PROFILE_REPLY ? INTERRUPT_REPLY_MIN_RMS :
+        INTERRUPT_MIN_RMS;
     bool stable = true;
     if (UsesSensitiveDetector(worker)) {
         // Порог снижается после серии активных блоков с ослаблением не менее 18 дБ.
@@ -583,6 +626,13 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
                 worker->stable_echo = 0;
         }
         stable = worker->stable_echo >= 12;
+        // Локальное имя допускает прерывистую подтверждённую адаптацию, пока основной тракт ещё не стабилен.
+        if (worker->hosted_music && !stable && !worker->music_ducked) {
+            worker->name_echo_votes = (worker->name_echo_votes << 1) |
+                (reference_active && residual * 64.0f <= reference);
+            if (__builtin_popcount(worker->name_echo_votes) >= INTERRUPT_NAME_START_VOTES)
+                worker->name_echo_ready = true;
+        }
         min_rms = 40;
     }
 #ifdef PETBOX_AUDIO_DIAG
@@ -612,6 +662,19 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
         --worker->warm;
 
     float echo_floor = worker->recent_echo_power * worker->residual_ratio * 3.5f;
+    float reference_power = (float)worker->reference_power;
+    bool duck_floor = false;
+    if (worker->music_ducked && worker->profile == SPEECH_INTERRUPT_PROFILE_ANALOG && worker->triggered) {
+        if (!worker->duck_reference_power)
+            worker->duck_reference_power = fmaxf(worker->recent_reference_power, reference_power);
+        // Только измеренное падение опоры на 10 дБ разрешает меньший порог. Оценка остатка остаётся замороженной.
+        if (worker->duck_reference_power > 0 && reference_power <= worker->duck_reference_power * .1f) {
+            echo_floor *= reference_power / worker->duck_reference_power;
+            duck_floor = true;
+        }
+    } else
+        worker->duck_reference_power = 0;
+    worker->recent_reference_power = fmaxf(reference_power, worker->recent_reference_power * .88f);
     float minimum = SPEECH_INTERRUPT_SAMPLES * min_rms * min_rms;
     float threshold = echo_floor > minimum ? echo_floor : minimum;
     bool clip_guard = saturated || worker->clip_tail != 0;
@@ -624,10 +687,31 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
     if (atomic_load_explicit(&diag_pause_gate, memory_order_relaxed) && worker->quiet_reference < 3)
         near_end = false;
 #endif
+    bool name_voice = near_end;
+    if (worker->hosted_music && worker->profile == SPEECH_INTERRUPT_PROFILE_ANALOG && !stable &&
+        worker->name_echo_ready && !worker->music_ducked && !warming) {
+        bool voiced = speech && !coherent_echo && !clip_guard;
+        bool strong = voiced && residual > threshold;
+        if (worker->name_hold_pause)
+            --worker->name_hold_pause;
+        // Два соседних сильных блока поддерживают короткую проверку слабых слогов имени.
+        if (strong && worker->name_near_previous && !worker->name_hold_pause) {
+            worker->name_hold = INTERRUPT_NAME_HOLD_BLOCKS;
+            worker->name_hold_pause = INTERRUPT_NAME_HOLD_BLOCKS + INTERRUPT_NAME_HOLD_PAUSE;
+        }
+        name_voice = strong || (worker->name_hold && voiced);
+        if (worker->name_hold)
+            --worker->name_hold;
+        worker->name_near_previous = strong;
+    } else {
+        worker->name_hold = worker->name_hold_pause = 0;
+        worker->name_near_previous = false;
+    }
     worker->block.speech = speech && !coherent_echo;
     if ((worker->wake_aec || SpeakerReference(worker->profile)) &&
         current == atomic_load(&generation)) {
         worker->wake_block.speech = near_end;
+        worker->wake_block.name_voice = name_voice;
         // Переполнение отмечается разрывом при чтении следующего доступного блока.
         BaseType_t queued = xQueueSend(clean_frames, &worker->wake_block, 0);
         ++worker->wake_block.clean_index;
@@ -652,6 +736,12 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
         flags |= SPEECH_INTERRUPT_DIAG_WARMING;
     if (near_end)
         flags |= SPEECH_INTERRUPT_DIAG_NEAR;
+    if (name_voice && !near_end)
+        flags |= SPEECH_INTERRUPT_DIAG_NAME_START;
+    if (duck_floor)
+        flags |= SPEECH_INTERRUPT_DIAG_DUCK_FLOOR;
+#else
+    (void)duck_floor;
 #endif
     if (!worker->triggered || worker->profile == SPEECH_INTERRUPT_PROFILE_REPLY) {
         worker->history[worker->history_next] = worker->block;
@@ -697,7 +787,21 @@ static void CompleteBlock(InterruptWorker_t *worker, vad_handle_t vad)
     if (worker->profile == SPEECH_INTERRUPT_PROFILE_REPLY)
         votes_needed = INTERRUPT_REPLY_VOTES;
     bool trigger_candidate = near_end && (unsigned)__builtin_popcount(worker->votes) >= votes_needed;
+    // При громком ответе порог остаточного эха скрывает несколько блоков внешней речи.
+    // Четыре последовательных слабых речевых блока запускают проверку, подтверждение остаётся на сыром входе.
+    bool weak_reply = worker->loud_reply && worker->profile == SPEECH_INTERRUPT_PROFILE_REPLY &&
+        worker->wake_block.clean_index >= INTERRUPT_REPLY_SETTLE_BLOCKS && stable && !warming &&
+        speech && !coherent_echo && !clip_guard && residual >= minimum && residual <= threshold &&
+        residual <= SPEECH_INTERRUPT_SAMPLES * INTERRUPT_REPLY_WEAK_MAX_RMS * INTERRUPT_REPLY_WEAK_MAX_RMS;
+    if (!weak_reply)
+        worker->reply_weak_votes = 0;
+    else if (worker->reply_weak_votes < INTERRUPT_REPLY_WEAK_VOTES)
+        ++worker->reply_weak_votes;
+    if (worker->reply_weak_votes >= INTERRUPT_REPLY_WEAK_VOTES)
+        trigger_candidate = true;
 #ifdef PETBOX_AUDIO_DIAG
+    if (weak_reply)
+        flags |= SPEECH_INTERRUPT_DIAG_WEAK_REPLY;
     unsigned sequence = worker->block.sequence;
     if (worker->mode == SPEECH_INTERRUPT_DIAG_DIRECTIONAL_REPLY) {
         // Направление с почти пустым очищенным выходом может совпасть с собственным эхом.
@@ -1354,6 +1458,9 @@ static void InterruptTask(void *context)
             }
         }
         worker->profile = input.profile;
+        worker->loud_reply = input.loud_reply;
+        worker->music_ducked = input.music_ducked;
+        worker->hosted_music = input.hosted_music;
         if (SpeakerReference(worker->profile) && !worker->sensitive_vad)
             continue;
         if (input.generation != worker->block.generation)
@@ -1444,20 +1551,72 @@ static void FixedSpatialBlock(int16_t *output, const int16_t *first, const int16
     }
 }
 
-/* Четыре отсчёта задержки первого канала учитывают фазу собственного динамика. */
-static void WideSpatialBlock(InterruptInput_t *input, const int16_t *first, const int16_t *second)
+/* Отвод динамика подтверждает собственное эхо независимо от сходства сигналов двух микрофонов. */
+static bool SpatialGainReference(const int16_t *first, const int16_t *reference)
 {
+    for (unsigned lag = 0; lag <= SPATIAL_GAIN_REF_LAG; lag += INTERRUPT_DECIMATION) {
+        int64_t dot = 0;
+        uint64_t mic_power = 0, reference_power = 0;
+        for (unsigned index = SPATIAL_GAIN_REF_LAG; index < SPEECH_INTERRUPT_SAMPLES; index += INTERRUPT_DECIMATION) {
+            int mic = first[index - SPATIAL_WIDE_DELAY];
+            int ref = reference[index - lag];
+            dot += mic * ref;
+            mic_power += mic * mic;
+            reference_power += ref * ref;
+        }
+        float cross = (float)dot;
+        if (reference_power >= (SPEECH_INTERRUPT_SAMPLES - SPATIAL_GAIN_REF_LAG) / INTERRUPT_DECIMATION *
+                SPATIAL_GAIN_MIN_RMS * SPATIAL_GAIN_MIN_RMS &&
+            mic_power && cross * cross >= .25f * (float)mic_power * (float)reference_power)
+            return true;
+    }
+    return false;
+}
+
+/* Четыре отсчёта задержки первого канала учитывают фазу собственного динамика. */
+static void WideSpatialBlock(InterruptInput_t *input, const int16_t *first, const int16_t *second,
+    const int16_t *reference, bool normalize)
+{
+    if (spatial_gain.enabled != normalize) {
+        memset(&spatial_gain, 0, sizeof(spatial_gain));
+        spatial_gain.scale = spatial_gain.target = 1.0f;
+        spatial_gain.enabled = normalize;
+    }
+    float start_scale = spatial_gain.scale;
+    if (spatial_gain.ramp) {
+        spatial_gain.scale += (spatial_gain.target - spatial_gain.scale) / spatial_gain.ramp;
+        --spatial_gain.ramp;
+    }
+    float scale_step = (spatial_gain.scale - start_scale) / SPEECH_INTERRUPT_SAMPLES;
+    bool calibrating = normalize && spatial_gain.observed < SPATIAL_GAIN_WINDOW &&
+        spatial_gain.accepted < SPATIAL_GAIN_BLOCKS;
+    bool learning = calibrating && !input->music_ducked;
+    bool clipped = false;
+    uint64_t reference_power = 0;
+    float mic_power = 0, predicted_power = 0, dot = 0;
     for (unsigned index = 0; index < SPEECH_INTERRUPT_SAMPLES; ++index) {
         int mic1 = first[index];
         int mic2 = second[index];
         input->raw_clipped[index] = abs(mic1) >= INTERRUPT_CLIP_LEVEL || abs(mic2) >= INTERRUPT_CLIP_LEVEL;
         unsigned delay = spatial_next % SPATIAL_WIDE_DELAY;
         float residual = spatial_delay[delay];
+        float delayed = residual;
         spatial_delay[delay] = mic1;
         spatial_history[spatial_next] = mic2;
         for (unsigned tap = 0; tap < SPATIAL_WIDE_TAPS; ++tap)
             residual -= spatial_wide[tap] * spatial_history[(spatial_next - tap) % SPATIAL_WIDE_TAPS];
         spatial_next = (spatial_next + 1) % SPATIAL_WIDE_TAPS;
+        float predicted = delayed - residual;
+        if (learning) {
+            clipped |= input->raw_clipped[index];
+            int ref = reference[index];
+            reference_power += ref * ref;
+            mic_power += delayed * delayed;
+            predicted_power += predicted * predicted;
+            dot += delayed * predicted;
+        }
+        if (start_scale != 1.0f || scale_step != 0)
+            residual -= (start_scale + scale_step * (index + 1) - 1.0f) * predicted;
         residual *= 8;
         if (residual > INT16_MAX)
             residual = INT16_MAX;
@@ -1465,6 +1624,34 @@ static void WideSpatialBlock(InterruptInput_t *input, const int16_t *first, cons
             residual = INT16_MIN;
         input->mic_first[index] = (int16_t)residual;
     }
+#ifdef PETBOX_AUDIO_DIAG
+    if (scale_step != 0 && !spatial_gain.ramp)
+        ESP_LOGI("interrupt", "Music spatial gain applied=%.3f", (double)spatial_gain.scale);
+#endif
+    // Буферизация потока и приглушение не расходуют окно настройки по реальному выводу.
+    if (!learning || reference_power < SPEECH_INTERRUPT_SAMPLES * SPATIAL_GAIN_MIN_RMS * SPATIAL_GAIN_MIN_RMS)
+        return;
+    ++spatial_gain.observed;
+    // Почти совпадающие формы сигнала и активная опора ограничивают настройку собственным эхом.
+    if (!clipped && predicted_power >= SPEECH_INTERRUPT_SAMPLES * SPATIAL_GAIN_MIN_RMS * SPATIAL_GAIN_MIN_RMS &&
+        dot > 0 && dot * dot >= .9801f * mic_power * predicted_power && SpatialGainReference(first, reference)) {
+        spatial_gain.dot += dot;
+        spatial_gain.power += predicted_power;
+        ++spatial_gain.accepted;
+    }
+    if (spatial_gain.accepted == SPATIAL_GAIN_BLOCKS) {
+        // Плавная поправка оставляет фильтру эхоподавления время на подстройку к изменённому входу.
+        spatial_gain.target = fminf(1.35f, fmaxf(.75f, spatial_gain.dot / spatial_gain.power));
+        spatial_gain.ramp = SPATIAL_GAIN_RAMP_BLOCKS;
+#ifdef PETBOX_AUDIO_DIAG
+        ESP_LOGI("interrupt", "Music spatial gain=%.3f blocks=%u observed=%u", (double)spatial_gain.target,
+            spatial_gain.accepted, spatial_gain.observed);
+#endif
+    }
+#ifdef PETBOX_AUDIO_DIAG
+    else if (spatial_gain.observed == SPATIAL_GAIN_WINDOW)
+        ESP_LOGI("interrupt", "Music spatial gain=1.000 timeout blocks=%u", spatial_gain.accepted);
+#endif
 }
 
 #ifdef PETBOX_AUDIO_DIAG
@@ -1515,7 +1702,7 @@ static void SpatialFirBlock(InterruptInput_t *input, const int16_t *first, const
     const int16_t *reference)
 {
     if (input->mode >= SPEECH_INTERRUPT_DIAG_WIDE_FIR) {
-        WideSpatialBlock(input, first, second);
+        WideSpatialBlock(input, first, second, reference, false);
         return;
     }
     if (!spatial_fit) {
@@ -1564,7 +1751,8 @@ static void SpatialFirBlock(InterruptInput_t *input, const int16_t *first, const
 
 bool SpeechInterrupt_Feed(const int16_t mic_first[SPEECH_INTERRUPT_SAMPLES],
     const int16_t mic_second[SPEECH_INTERRUPT_SAMPLES],
-    const int16_t reference[SPEECH_INTERRUPT_SAMPLES], unsigned sequence, SpeechInterruptProfile_t profile)
+    const int16_t reference[SPEECH_INTERRUPT_SAMPLES], unsigned sequence, SpeechInterruptProfile_t profile,
+    bool loud_reply, bool music_ducked, bool hosted_music)
 {
     if (!atomic_load(&ready))
         return false;
@@ -1580,6 +1768,9 @@ bool SpeechInterrupt_Feed(const int16_t mic_first[SPEECH_INTERRUPT_SAMPLES],
     input.generation = atomic_load(&generation);
     input.sequence = sequence;
     input.profile = profile;
+    input.loud_reply = loud_reply;
+    input.music_ducked = music_ducked;
+    input.hosted_music = hosted_music;
     memset(input.raw_clipped, 0, sizeof(input.raw_clipped));
 #ifdef PETBOX_AUDIO_DIAG
     input.mode = profile == SPEECH_INTERRUPT_PROFILE_SINGLE ? atomic_load(&diag_mode) : SPEECH_INTERRUPT_DIAG_FIRST;
@@ -1605,7 +1796,12 @@ bool SpeechInterrupt_Feed(const int16_t mic_first[SPEECH_INTERRUPT_SAMPLES],
             memcpy(input.mic_first, mic_first, sizeof(input.mic_first));
             FixedSpatialBlock(input.mic_wake, mic_first, mic_second, 8 * 2.6214f);
         } else if (SpeakerReference(profile)) {
-            WideSpatialBlock(&input, mic_first, mic_second);
+            WideSpatialBlock(&input, mic_first, mic_second, reference,
+                hosted_music && profile == SPEECH_INTERRUPT_PROFILE_ANALOG);
+#ifdef PETBOX_AUDIO_DIAG
+            if (profile == SPEECH_INTERRUPT_PROFILE_ANALOG)
+                AudioProbe_MusicTraceSpatial(sequence, input.mic_first);
+#endif
         }
 #ifdef PETBOX_AUDIO_DIAG
         else if (mic_second && input.mode == SPEECH_INTERRUPT_DIAG_AFE_DENOISE)
@@ -1667,7 +1863,7 @@ bool SpeechInterrupt_Triggered(void)
     return true;
 }
 
-bool SpeechInterrupt_ReadClean(int16_t clean[SPEECH_INTERRUPT_SAMPLES], bool *gap, unsigned *sequence, bool *voice)
+bool SpeechInterrupt_ReadClean(int16_t clean[SPEECH_INTERRUPT_SAMPLES], bool *gap, unsigned *sequence, bool *voice, bool *name_voice)
 {
     if (!clean_frames)
         return false;
@@ -1689,6 +1885,8 @@ bool SpeechInterrupt_ReadClean(int16_t clean[SPEECH_INTERRUPT_SAMPLES], bool *ga
             *sequence = block.sequence;
         if (voice)
             *voice = block.speech;
+        if (name_voice)
+            *name_voice = block.name_voice;
         memcpy(clean, block.samples, sizeof(block.samples));
         return true;
     }

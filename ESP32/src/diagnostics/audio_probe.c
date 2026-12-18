@@ -9,6 +9,7 @@
 #include "diagnostics/performance.h"
 #include "ui/ui.h"
 #include "audio/audio.h"
+#include "audio/acoustics.h"
 #include "audio/speech_interrupt.h"
 #include "audio/wake_word.h"
 #include "network/hosted_music.h"
@@ -25,6 +26,127 @@
 
 static atomic_bool paused;
 enum { TRACK_CHUNK_BYTES = 192 }; // Порция PCM меньше входного кольца USB
+
+enum {
+    TRACE_RAW = 1u << 31, TRACE_REF = 1u << 30, TRACE_CLEAN = 1u << 29,
+    TRACE_REPLY = 1u << 28, TRACE_CONFIRM = 1u << 27, TRACE_EPOCH = 1u << 26, TRACE_MUSIC = 1u << 25,
+    TRACE_SPATIAL = 1u << 24
+};
+typedef struct {
+    uint32_t sequence, flags; // Номер 10-мс блока, признаки и действительность дорожек
+    int16_t raw[CODEC_BLOCK_FRAMES]; // Среднее двух входных микрофонов, PCM16
+    int16_t reference[CODEC_BLOCK_FRAMES]; // Опора, фактически поданная в DSP, PCM16
+    int16_t clean[CODEC_BLOCK_FRAMES]; // Выход DSP, PCM16
+} ReplyTraceBlock_t;
+typedef struct {
+    ReplyTraceBlock_t base; // Совместимые дорожки сырого среднего, опоры и выхода DSP
+    int16_t first[CODEC_BLOCK_FRAMES]; // Первый микрофон до пространственного фильтра, PCM16
+    int16_t second[CODEC_BLOCK_FRAMES]; // Второй микрофон до пространственного фильтра, PCM16
+    int16_t spatial[CODEC_BLOCK_FRAMES]; // Сигнал после пространственного фильтра, PCM16
+} MusicMicTraceBlock_t;
+static portMUX_TYPE trace_lock = portMUX_INITIALIZER_UNLOCKED;
+static atomic_bool trace_active, trace_done, trace_music;
+static uint8_t *trace_blocks; // Буфер принадлежит USB-задаче, пока активен захват
+static unsigned trace_limit, trace_count, trace_first, trace_epoch, trace_stride;
+
+static ReplyTraceBlock_t *TraceBlock(unsigned index)
+{
+    return (ReplyTraceBlock_t *)(trace_blocks + index * trace_stride);
+}
+
+bool AudioProbe_ReplyTraceActive(void)
+{
+    return atomic_load_explicit(&trace_active, memory_order_relaxed);
+}
+
+bool AudioProbe_MusicTraceActive(void)
+{
+    return AudioProbe_ReplyTraceActive() && atomic_load_explicit(&trace_music, memory_order_relaxed);
+}
+
+void AudioProbe_ReplyTraceRaw(CodecRxStamp_t stamp, const int16_t *slots, bool reply, bool music, bool confirming)
+{
+    if (!stamp.valid || !stamp.seq || !AudioProbe_ReplyTraceActive())
+        return;
+    portENTER_CRITICAL(&trace_lock);
+    if (trace_blocks && !atomic_load_explicit(&trace_done, memory_order_relaxed)) {
+        bool music_trace = atomic_load_explicit(&trace_music, memory_order_relaxed);
+        bool selected = music_trace ? music : reply;
+        bool other = music_trace ? reply : music;
+        if (!trace_first && selected) {
+            trace_first = stamp.seq;
+            trace_epoch = stamp.epoch;
+        }
+        if (trace_first) {
+            unsigned index = stamp.seq - trace_first;
+            if (other || index >= trace_limit || index < trace_count) {
+                atomic_store_explicit(&trace_done, true, memory_order_release);
+                if (other || index < trace_count || stamp.epoch != trace_epoch)
+                    atomic_store_explicit(&trace_active, false, memory_order_release);
+            } else {
+                ReplyTraceBlock_t *block = TraceBlock(index);
+                block->sequence = stamp.seq;
+                block->flags = TRACE_RAW | (reply ? TRACE_REPLY : 0) | (confirming ? TRACE_CONFIRM : 0) |
+                    (music ? TRACE_MUSIC : 0) |
+                    (stamp.epoch != trace_epoch ? TRACE_EPOCH : 0);
+                trace_epoch = stamp.epoch;
+                for (unsigned sample = 0; sample < CODEC_BLOCK_FRAMES; ++sample) {
+                    int16_t first = slots[sample * MIC_FRAME_WORDS + MIC_FIRST_SLOT];
+                    int16_t second = slots[sample * MIC_FRAME_WORDS + MIC_SECOND_SLOT];
+                    block->raw[sample] = ((int32_t)first + second) / 2;
+                    if (trace_stride == sizeof(MusicMicTraceBlock_t)) {
+                        MusicMicTraceBlock_t *mics = (MusicMicTraceBlock_t *)block;
+                        mics->first[sample] = first;
+                        mics->second[sample] = second;
+                    }
+                }
+                trace_count = index + 1;
+                if (trace_count == trace_limit)
+                    atomic_store_explicit(&trace_done, true, memory_order_release);
+            }
+        }
+    }
+    portEXIT_CRITICAL(&trace_lock);
+}
+
+static void ReplyTraceTrack(unsigned sequence, const int16_t *samples, unsigned flags, bool clean)
+{
+    if (!sequence || !AudioProbe_ReplyTraceActive())
+        return;
+    portENTER_CRITICAL(&trace_lock);
+    unsigned index = sequence - trace_first;
+    if (trace_blocks && trace_first && index < trace_count && TraceBlock(index)->sequence == sequence) {
+        ReplyTraceBlock_t *block = TraceBlock(index);
+        memcpy(clean ? block->clean : block->reference, samples, sizeof(block->clean));
+        block->flags |= flags;
+    }
+    portEXIT_CRITICAL(&trace_lock);
+}
+
+void AudioProbe_ReplyTraceReference(unsigned sequence, const int16_t *reference)
+{
+    ReplyTraceTrack(sequence, reference, TRACE_REF, false);
+}
+
+void AudioProbe_ReplyTraceClean(unsigned sequence, const int16_t *clean, unsigned flags)
+{
+    ReplyTraceTrack(sequence, clean, flags | TRACE_CLEAN, true);
+}
+
+void AudioProbe_MusicTraceSpatial(unsigned sequence, const int16_t *samples)
+{
+    if (!sequence || !AudioProbe_MusicTraceActive())
+        return;
+    portENTER_CRITICAL(&trace_lock);
+    unsigned index = sequence - trace_first;
+    if (trace_blocks && trace_stride == sizeof(MusicMicTraceBlock_t) && trace_first &&
+        index < trace_count && TraceBlock(index)->sequence == sequence) {
+        MusicMicTraceBlock_t *block = (MusicMicTraceBlock_t *)TraceBlock(index);
+        memcpy(block->spatial, samples, sizeof(block->spatial));
+        block->base.flags |= TRACE_SPATIAL;
+    }
+    portEXIT_CRITICAL(&trace_lock);
+}
 
 bool AudioProbe_Paused(void)
 {
@@ -60,6 +182,69 @@ static bool SendRaw(const uint8_t *data, size_t count)
         count -= chunk;
     }
     return true;
+}
+
+/* USB-задача ожидает естественный ответ, после захвата забирает буфер и отправляет его владельцу стенда. */
+static void ReplyTrace(unsigned seconds, bool music, bool mics)
+{
+    unsigned limit = seconds * 100;
+    unsigned stride = mics ? sizeof(MusicMicTraceBlock_t) : sizeof(ReplyTraceBlock_t);
+    uint8_t *blocks = heap_caps_calloc(limit, stride, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!blocks) {
+        puts("PETERROR voice_trace_memory");
+        fflush(stdout);
+        return;
+    }
+    portENTER_CRITICAL(&trace_lock);
+    trace_blocks = blocks;
+    trace_limit = limit;
+    trace_stride = stride;
+    trace_count = trace_first = trace_epoch = 0;
+    atomic_store_explicit(&trace_music, music, memory_order_relaxed);
+    atomic_store_explicit(&trace_done, false, memory_order_relaxed);
+    atomic_store_explicit(&trace_active, true, memory_order_release);
+    portEXIT_CRITICAL(&trace_lock);
+    printf("PETTRACE armed blocks=%u record_bytes=%u\n", limit, stride);
+    fflush(stdout);
+    int64_t deadline = esp_timer_get_time() + (30 + seconds) * INT64_C(1000000);
+    unsigned previous = 0;
+    int64_t last_progress = 0;
+    while (!atomic_load_explicit(&trace_done, memory_order_acquire) && esp_timer_get_time() < deadline) {
+        portENTER_CRITICAL(&trace_lock);
+        unsigned count = trace_count;
+        portEXIT_CRITICAL(&trace_lock);
+        if (count != previous) {
+            previous = count;
+            last_progress = esp_timer_get_time();
+        } else if (last_progress && esp_timer_get_time() - last_progress >= 1000000)
+            break;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    // Поздние блоки DSP завершаются после последнего входного блока.
+    vTaskDelay(pdMS_TO_TICKS(300));
+    portENTER_CRITICAL(&trace_lock);
+    atomic_store_explicit(&trace_active, false, memory_order_release);
+    trace_blocks = NULL;
+    unsigned count = trace_count;
+    portEXIT_CRITICAL(&trace_lock);
+    if (!count) {
+        puts("PETERROR voice_trace_timeout");
+        fflush(stdout);
+        heap_caps_free(blocks);
+        return;
+    }
+    unsigned bytes = count * stride;
+    flockfile(stdout);
+    esp_log_level_t level = esp_log_level_get("*");
+    esp_log_level_set("*", ESP_LOG_NONE);
+    printf("PETTRACE data %u %u %u %08x\n", count, stride, bytes, RawChecksum(blocks, bytes));
+    fflush(stdout);
+    bool sent = SendRaw(blocks, bytes);
+    puts(sent ? "\nPETDONE" : "\nPETERROR usb_transfer");
+    fflush(stdout);
+    esp_log_level_set("*", level);
+    funlockfile(stdout);
+    heap_caps_free(blocks);
 }
 
 /* Подтверждение порции сохраняет запас во входном кольце USB при задержках задачи. */
@@ -107,7 +292,7 @@ static void PrintHealth(void)
         " timer=%u stopwatch=%u ringing=%u sleep=%u card=%u wake_resets=%u wake_overflows=%u"
         " message_status=%u message_attempt=%u message_count=%u message_current=%u history_voice=%u history_play_clicks=%u"
         " music_position=%u music_error=%u music_login=%u mood=%u brightness=%u track=%u reply=%u"
-        " music_duration=%u music_order=%u music_title_tag=%u\n",
+        " music_duration=%u music_order=%u music_shuffle=%u music_title_tag=%u\n",
         (long long)(esp_timer_get_time() / 1000), (long long)ui.sampled_ms,
         (unsigned)esp_reset_reason(), Display_ProbeGestureDone(),
         ui.page ? ui.page : "starting", ui.carousel ? ui.carousel : "starting",
@@ -121,22 +306,51 @@ static void PrintHealth(void)
         (unsigned)playback.music_elapsed_s, (unsigned)playback.music_track_error,
         (unsigned)HostedMusic_LoginCopy(NULL, 0, NULL, 0), ui.mood, Display_ProbeBrightness(),
         playback.track_number, (unsigned)playback.speech_reply, (unsigned)playback.music_duration_s,
-        (unsigned)playback.play_order, RawChecksum((const uint8_t *)playback.title,
+        (unsigned)playback.play_order, (unsigned)playback.music_shuffle, RawChecksum((const uint8_t *)playback.title,
             strnlen(playback.title, sizeof(playback.title))));
     fflush(stdout);
 }
 
 static void ProbeCommand(const char *line)
 {
+    static bool frame_span_active; // Серия замеров DMA исключает копирование полос для снимка
+    bool mics = !strncmp(line, "music-mics ", 11);
+    if (mics || !strncmp(line, "voice-trace ", 12) || !strncmp(line, "music-trace ", 12)) {
+        unsigned seconds;
+        char extra;
+        if (sscanf(line + (mics ? 11 : 12), "%u %c", &seconds, &extra) != 1 || seconds < 1 || seconds > 8) {
+            puts("PETERROR voice_trace_args");
+            fflush(stdout);
+        } else
+            ReplyTrace(seconds, line[0] == 'm', mics);
+        return;
+    }
+    if (!strcmp(line, "frame-shadow begin") || !strcmp(line, "frame-shadow end")) {
+        bool enable = !strcmp(line, "frame-shadow begin");
+        if ((!enable || !frame_span_active) && Display_ProbeShadow(enable))
+            puts(enable ? "PETSHADOW ready" : "PETSHADOW off");
+        else
+            puts("PETERROR frame_shadow");
+        fflush(stdout);
+        return;
+    }
     if (!strcmp(line, "frame-span begin")) {
+        if (!Display_ProbeShadow(false)) {
+            puts("PETERROR frame_shadow");
+            fflush(stdout);
+            return;
+        }
         Performance_ProbeBegin();
+        frame_span_active = true;
         puts("PETSPAN ready");
         fflush(stdout);
         return;
     }
     if (!strcmp(line, "frame-span end")) {
         PerformanceSpan_t span = Performance_ProbeEnd();
-        printf("PETSPAN frames=%u elapsed_us=%u max_gap_us=%u\n", span.frames, span.elapsed_us, span.max_gap_us);
+        frame_span_active = false;
+        printf("PETSPAN frames=%u elapsed_us=%u max_gap_us=%u motion_frames=%u motion_elapsed_us=%u motion_max_gap_us=%u\n",
+            span.frames, span.elapsed_us, span.max_gap_us, span.motion_frames, span.motion_elapsed_us, span.motion_max_gap_us);
         fflush(stdout);
         return;
     }

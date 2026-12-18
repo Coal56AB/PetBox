@@ -22,6 +22,14 @@ void SpeechSegment_StartBuffered(SpeechSegment_t *segment, unsigned blocks)
     };
 }
 
+bool SpeechSegment_Activity(SpeechSegment_t *segment, bool above_gate)
+{
+    const unsigned mask = (1u << SPEECH_ACTIVITY_WINDOW) - 1;
+    segment->activity_window = (uint16_t)(((segment->activity_window << 1) | above_gate) & mask);
+    return above_gate && (segment->state != SPEECH_ACTIVE ||
+        (unsigned)__builtin_popcount(segment->activity_window) >= SPEECH_ACTIVITY_VOTES);
+}
+
 SpeechSegmentState_t SpeechSegment_Push(SpeechSegment_t *segment, bool above_gate)
 {
     if (segment->state == SPEECH_READY || segment->state == SPEECH_NO_SPEECH)

@@ -380,6 +380,8 @@
         }
         if (choices[key])
             return choices[key][current];
+        if (key === 'sleep' && current === 0)
+            return 'Никогда';
         return current + (key === 'sleep' ? ' мин' : '%');
     }
 

@@ -406,6 +406,66 @@ class MusicPortalTest(unittest.TestCase):
             self.assertEqual(active["url"], "https://cdn.example/track.mp3")
             self.assertEqual(self.client.variant_requests, ["full"])
 
+    def test_device_seek_restores_persisted_track_and_playlist_after_restart(self):
+        state = self.path.with_suffix(".last-track")
+        relay = SimpleNamespace(origin="https://music.example", seek_yandex_stream=Mock())
+        track = {"url": "https://api.music.yandex.net/get-mp3?signature=test", "title": "Track", "artist": "Artist",
+                 "duration_s": 185, "cover_url": "https://avatars.yandex.net/get-music-content/42/200x200"}
+        endpoint = "/device/selection?provider=yandex"
+        with portal(self.provider, state, vk_relay=relay) as server:
+            self.connect(server)
+            with patch.object(self.provider, "stream", return_value=track):
+                selected = server.select("18:3", playlist=1)
+            old = self.request(server, endpoint, auth="device")[1]
+            self.assertEqual(old["playlist"], 1)
+        provider = self.make_provider()
+        with portal(provider, state, vk_relay=relay) as server, patch.object(provider, "stream", return_value=track) as stream:
+            self.assertIsNone(server.selection)
+            self.assertEqual(self.request(server, "/device/play", {"seek": 8}, auth="device")[0], 409)
+            self.assertEqual(self.request(server, "/device/play", {"provider": "yandex", "seek": 8})[0], 401)
+            status, _ = self.request(server, "/device/play", {"provider": "yandex", "seek": 8}, auth="device")
+            self.assertEqual(status, 202)
+            self.wait_for_selection(server, after=selected["revision"])
+            restored = self.request(server, endpoint, auth="device")[1]
+            self.assertEqual((restored["position_s"], restored["title"], restored["playlist"]), (8, old["title"], 1))
+            self.assertEqual(restored["cover_revision"], old["cover_revision"])
+            self.assertTrue(restored["preserve_state"])
+            self.assertTrue(restored["seekable"])
+            self.assertTrue(restored["url"].startswith(relay.origin + "/device/yandex-audio/"))
+            stream.assert_called_once_with("18:3")
+            self.assertEqual(server.last_tracks["yandex"]["playlist_id"], "42")
+
+    def test_device_seek_restores_vk_cursor_and_rejects_live_queue_reset(self):
+        state = self.path.with_suffix(".vk-last-track")
+        relay = SimpleNamespace(origin="https://music.example")
+        track = {"url": "https://audio.vkuseraudio.ru/track.mp3", "title": "Track", "artist": "VK", "duration_s": 120}
+        vk = SimpleNamespace(session=True, stream=Mock(return_value=track))
+        with portal(self.provider, vk=vk, vk_relay=relay, last_vk_path=state) as server:
+            old = server.select("-5_1", "vk")
+        vk.stream.reset_mock()
+        with portal(self.provider, vk=vk, vk_relay=relay, last_vk_path=state) as server:
+            status, _ = self.request(server, "/device/play", {"provider": "vk", "seek": 500}, auth="device")
+            self.assertEqual(status, 202)
+            sought = self.wait_for_selection(server, after=old["revision"])
+            self.assertEqual(sought["position_s"], 119)
+            self.assertTrue(sought["preserve_state"])
+            vk.stream.assert_called_once_with("-5_1")
+            server.selection["queue_reset"] = True
+            self.assertEqual(self.request(server, "/device/play", {"provider": "vk", "seek": 8}, auth="device")[0], 409)
+
+    def test_device_seek_rejects_persisted_queue_reset_after_restart(self):
+        state = self.path.with_suffix(".last-track")
+        relay = SimpleNamespace(origin="https://music.example")
+        with portal(self.provider, state, vk_relay=relay) as server:
+            self.connect(server)
+            server._prepare_queue_start("yandex", server.revision, None, "17:3", "Track")
+            self.assertIsNone(server.last_tracks["yandex"]["duration_s"])
+        provider = self.make_provider()
+        with portal(provider, state, vk_relay=relay) as server, patch.object(provider, "stream") as stream:
+            self.assertIsNone(server.selection)
+            self.assertEqual(self.request(server, "/device/play", {"provider": "yandex", "seek": 8}, auth="device")[0], 409)
+            stream.assert_not_called()
+
     def test_remembered_cover_migrates_metadata_without_stream(self):
         state = self.path.with_suffix(".last-track")
         state.write_text(json.dumps({"track_id": "17:3", "title": "Artist - Track", "revision": 17,

@@ -20,7 +20,7 @@ from https_server import BoundedHttpServer
 from music_assistant_login import MusicAssistantYandex
 from music_cover import cover_url, fetch_cover
 from music_resolve import match_artist_tracks, match_playlist, match_track, normalize
-from music_vk import TRACK_ID as VK_ID, VKMusic
+from music_vk import TRACK_ID as VK_ID, VKMusic, open_vk_mp3
 from music_vk_relay import VKRelay
 from music_vkapi import VKAPI
 from music_yandex import MusicError, YandexMusic, open_yandex_mp3, write_session, yandex_mp3_url
@@ -152,14 +152,21 @@ class MusicPortal(BoundedHttpServer):
                 warnings.warn("Последний трек не записан на диск", RuntimeWarning)
 
     def select(self, track_id, provider="yandex", *, preserve_state=False, expected_revision=None,
-               position_s=None, playlist=None, queue_total=None):
+               position_s=None, playlist=None, queue_total=None, restore_revision=None):
         with self.command_lock:
             with self.lock:
                 if expected_revision is not None and self.revision != expected_revision:
                     raise MusicError(409, "selection_changed")
-                if position_s is not None and (not self.selection or not self.selection.get("seekable") or
-                                               self.selection_provider != provider or self.selection_track_id != track_id):
-                    raise MusicError(409, "seek_unavailable")
+                remembered = self.last_tracks.get(provider) if restore_revision is not None else None
+                restoring = (self.selection is None and remembered is not None and
+                             remembered["track_id"] == track_id and remembered["revision"] == restore_revision and
+                             remembered["duration_s"] is not None)
+                if restore_revision is not None and not restoring:
+                    raise MusicError(409, "selection_changed")
+                if position_s is not None and not restoring:
+                    if (not self.selection or not self.selection.get("seekable") or self.selection.get("queue_reset") or
+                            self.selection_provider != provider or self.selection_track_id != track_id):
+                        raise MusicError(409, "seek_unavailable")
             track = (self._resolve_track(track_id, provider) if position_s is None
                      else self._seek_track(track_id, provider, position_s))
             if track.get("hls") and self.vk_relay is None:
@@ -195,7 +202,9 @@ class MusicPortal(BoundedHttpServer):
                 source = cover_url(track.get("cover_url"))
                 same_cover = position_s is not None and self.cover_source == source
                 self.cover_source = source
-                if not same_cover:
+                if restoring and source and remembered.get("cover_source") == source:
+                    self.cover_revision = remembered.get("cover_revision", remembered["revision"])
+                elif not same_cover:
                     self.cover_revision = self.revision if source else None
                 if self.cover_source:
                     self.selection["has_cover"] = True
@@ -206,7 +215,7 @@ class MusicPortal(BoundedHttpServer):
                 self.selection_playlist = playlist
                 relay_position = self.selection.get("position_s", 0) if provider == "vk" or yandex_relay else 0
                 self.relay_access = None
-                if track.get("hls") or relay_position or yandex_relay:
+                if track.get("hls") or relay_position or yandex_relay or (provider == "vk" and self.vk_relay):
                     self.relay_access = {"code": secrets.token_urlsafe(32), "client": None,
                                          "position_s": relay_position, "hls": bool(track.get("hls")),
                                          "yandex": yandex_relay}
@@ -434,14 +443,21 @@ class MusicPortal(BoundedHttpServer):
                 raise MusicError(409, "selection_pending")
             current = self.selection_track_id if self.selection_provider == provider else None
             remembered_playlist = None
+            restore_revision = None
             if index is None and current is not None:
                 playlist = self.selection_playlist
             last = self.last_tracks.get(provider)
             if current is None and step == 0 and last:
                 current = last["track_id"]
                 remembered_playlist = last["playlist_id"]
-            if seek is not None and (current is None or not self.selection or not self.selection.get("seekable")):
-                raise MusicError(409, "seek_unavailable")
+            if seek is not None:
+                if explicit and self.selection is None and last and last["duration_s"] is not None:
+                    current = last["track_id"]
+                    remembered_playlist = last["playlist_id"]
+                    restore_revision = last["revision"]
+                elif (current is None or not self.selection or not self.selection.get("seekable") or
+                      self.selection.get("queue_reset")):
+                    raise MusicError(409, "seek_unavailable")
             if explicit and step == 0 and current is None:
                 raise MusicError(409, "track_not_selected")
             track_id = None
@@ -459,7 +475,7 @@ class MusicPortal(BoundedHttpServer):
             revision = self.revision
         worker = threading.Thread(target=self._device_play,
                                   args=(command, provider, current, revision, index, step, seek, shuffle,
-                                        playlist, track_id, remembered_playlist, idle),
+                                        playlist, track_id, remembered_playlist, idle, restore_revision),
                                   daemon=True)
         try:
             worker.start()
@@ -478,7 +494,7 @@ class MusicPortal(BoundedHttpServer):
         return status
 
     def _device_play(self, command, provider, current, revision, index, step, seek, shuffle, playlist, track_id,
-                     remembered_playlist, idle):
+                     remembered_playlist, idle, restore_revision=None):
         status = {"state": "error", "error": "request_failed"}
         try:
             source = self.providers[provider]
@@ -493,7 +509,7 @@ class MusicPortal(BoundedHttpServer):
                                      if item_id == remembered_playlist), None)
             if track_id is None:
                 selection = self._apply_device_play(provider, current, revision, index, step, seek, shuffle,
-                                                    playlist, idle)
+                                                    playlist, idle, restore_revision)
             else:
                 selection = self.select(track_id, provider, expected_revision=revision, playlist=playlist)
             status = {"state": "ready", "revision": selection["revision"]}
@@ -551,9 +567,11 @@ class MusicPortal(BoundedHttpServer):
                                              "playlist_id": playlist_id, "duration_s": None, "cover_source": None})
             return {"revision": self.revision}
 
-    def _apply_device_play(self, provider, current, revision, index, step, seek, shuffle, playlist, idle):
+    def _apply_device_play(self, provider, current, revision, index, step, seek, shuffle, playlist, idle,
+                           restore_revision=None):
         if seek is not None:
-            return self.select(current, provider, expected_revision=revision, position_s=seek, playlist=playlist)
+            return self.select(current, provider, expected_revision=revision, position_s=seek, playlist=playlist,
+                               restore_revision=restore_revision)
         if step == 0:
             if current is None:
                 raise MusicError(409, "track_not_selected")
@@ -783,7 +801,7 @@ class MusicHandler(BaseHTTPRequestHandler):
             source, position_s, _ = self.server.relay_source(media[1], self.client_address[0], yandex=True)
             audio = (self.server.vk_relay.seek_yandex_stream(source, position_s) if position_s
                      else open_yandex_mp3(source))
-            return self._send_yandex_audio(audio)
+            return self._send_mp3_audio(audio, "yandex_stream_failed")
         device = route.path in ("/device/selection", "/device/cover", "/device/tracks", "/device/play",
                                 "/device/providers", "/device/playlists", "/device/login", "/device/disconnect",
                                 "/device/logincancel", "/device/logincode")
@@ -949,6 +967,8 @@ class MusicHandler(BaseHTTPRequestHandler):
             raise MusicError(404, "not_found")
 
     def _audio(self, source, position_s, hls):
+        if not hls and not position_s:
+            return self._send_mp3_audio(open_vk_mp3(source), "vk_track_unavailable")
         relay = self.server.vk_relay
         audio = relay.seek_stream(source, hls, position_s) if position_s else relay.stream(source)
         with audio as stream:
@@ -971,11 +991,11 @@ class MusicHandler(BaseHTTPRequestHandler):
             except (MusicError, OSError):
                 self.close_connection = True
 
-    def _send_yandex_audio(self, audio):
+    def _send_mp3_audio(self, audio, error_code):
         with audio as stream:
             block = stream.read(8192)
             if not (block.startswith(b"ID3") or len(block) > 1 and block[0] == 0xff and block[1] & 0xe0 == 0xe0):
-                raise MusicError(502, "yandex_stream_failed")
+                raise MusicError(502, error_code)
             self.send_response(200)
             self.send_header("Content-Type", "audio/mpeg")
             self.send_header("Connection", "close")

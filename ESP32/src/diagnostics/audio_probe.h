@@ -50,6 +50,12 @@ typedef struct {
 bool Audio_ProbeStart(ProbeMode_t mode, int16_t *raw, unsigned seconds, ProbeSpeechConfig_t config);
 bool Audio_ProbeResult(ProbeReport_t *report);
 void AudioProbe_DspBlock(unsigned sequence, const int16_t *clean, unsigned flags);
+bool AudioProbe_ReplyTraceActive(void);
+bool AudioProbe_MusicTraceActive(void);
+void AudioProbe_ReplyTraceRaw(CodecRxStamp_t stamp, const int16_t *slots, bool reply, bool music, bool confirming);
+void AudioProbe_ReplyTraceReference(unsigned sequence, const int16_t *reference);
+void AudioProbe_ReplyTraceClean(unsigned sequence, const int16_t *clean, unsigned flags);
+void AudioProbe_MusicTraceSpatial(unsigned sequence, const int16_t *samples);
 void AudioProbe_Init(void);
 bool AudioProbe_Paused(void);
 #else

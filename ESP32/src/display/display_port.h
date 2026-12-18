@@ -28,6 +28,8 @@ void Display_DiscardPush(void);
 /* Две непрозрачные страницы движутся вместе, индикатор остаётся на месте. */
 bool Display_PushBegin(lv_obj_t *outgoing, lv_obj_t *incoming, lv_obj_t *dots,
     unsigned duration_ms, bool left);
+/* Рисует закреплённые точки только в видимой части левой страницы шириной width, пиксели. */
+void Display_DrawPushDots(lv_draw_ctx_t *context, lv_obj_t *dots, int width);
 
 /* Задача графики заполняет полосу и рисует поверх неё живые элементы. */
 typedef void (*DisplayDirectFill_t)(int y, unsigned rows, lv_color_t *pixels);
@@ -47,6 +49,8 @@ unsigned Display_ProbeGesture(int x, int y, int end_x, int end_y, unsigned durat
 unsigned Display_ProbeGestureDone(void);
 /* Задача графики видит состояние синтетического контакта на стыке экранов. */
 bool Display_ProbeTouchDown(void);
+/* Графическая задача ведёт растр фактически переданных полос, пока включён запрос USB. */
+bool Display_ProbeShadow(bool enable);
 /* Запрашивает кадр 360 × 360 RGB565 у задачи графики. */
 bool Display_ProbeFrame(lv_color_t *pixels);
 /* Запрос кадра обрабатывается перед очередным обновлением LVGL. */

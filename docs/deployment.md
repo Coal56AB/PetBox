@@ -277,7 +277,7 @@ WantedBy=multi-user.target
 В существующем HTTPS `server` Nginx добавьте маршрут перед обработчиком `location /`. Upstream тоже HTTPS, сертификат проверяется по системному хранилищу доверия:
 
 ```nginx
-location ~ ^/(?:settings|theme\.js|api/settings|api/pair|api/device/settings|api/device/pair)$ {
+location ~ ^/(?:api/device/settings|api/device/pair)$ {
     proxy_pass https://127.0.0.1:9461;
     proxy_ssl_name petbox.example.net;
     proxy_ssl_server_name on;
@@ -287,7 +287,41 @@ location ~ ^/(?:settings|theme\.js|api/settings|api/pair|api/device/settings|api
 }
 ```
 
-После настройки выполните `systemctl daemon-reload`, `systemctl enable --now petbox-settings`, проверьте `nginx -t`, перезагрузите Nginx и откройте `https://petbox.example.net/settings`. При продлении сертификата повторите две команды `install` для PEM-файлов и перезапустите службу.
+После настройки выполните `systemctl daemon-reload`, `systemctl enable --now petbox-settings`, проверьте `nginx -t` и перезагрузите Nginx. При продлении сертификата повторите две команды `install` для PEM-файлов и перезапустите службу.
+
+### Единый веб-интерфейс
+
+[Server/Web](../Server/Web/README.md) использует ту же SQLite удалённых настроек. Устройство посещает штатные маршруты `/api/device/settings` и `/api/device/pair`. Браузер открывает `/` или `/settings`. Владелец регистрирует учётную запись и сканирует QR с экрана «Удалённый доступ», а администратор видит зарегистрированные устройства и их службы.
+
+Подготовьте `/etc/petbox/web.json`, `/etc/petbox/web.env`, `/etc/petbox/web-voice-profiles.json` и каталог `/var/lib/petbox-web` по инструкции веб-портала. Действующий адрес владельца — `https://194-87-1-82.sslip.io/`.
+
+```sh
+install -m 0644 /srv/petbox/app/Server/Web/petbox-web.service /etc/systemd/system/
+install -m 0644 /srv/petbox/app/Server/Web/petbox-web-voice.service /etc/systemd/system/
+install -m 0644 /srv/petbox/app/Server/Web/petbox-web-voice.timer /etc/systemd/system/
+runuser -u petbox-settings -- /srv/petbox/venv/bin/python \
+  /srv/petbox/app/Server/Web/main.py /etc/petbox/web.json --create-admin admin
+systemctl daemon-reload
+systemctl enable --now petbox-web.service petbox-web-voice.timer
+```
+
+В основном HTTPS `server` Nginx направьте следующие маршруты веб-приложению. Исключите `/` из прежнего музыкального маршрута и удалите прежние браузерные маршруты настройки `/api/settings` и `/api/pair`. Маршруты музыкальных устройств и голосовых шлюзов сохраните.
+
+```nginx
+location = / { proxy_pass http://127.0.0.1:9462; proxy_set_header Host $host; }
+location = /settings { proxy_pass http://127.0.0.1:9462; proxy_set_header Host $host; }
+location ^~ /web/ {
+    proxy_pass http://127.0.0.1:9462;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Origin $http_origin;
+}
+location = /api/pair { return 404; }
+location = /api/settings { return 404; }
+```
+
+При подключении своего домена настройте DNS, сертификат и основной HTTPS-хост Nginx, затем измените `origin` в конфигурациях веб-портала и удалённых настроек. Адрес удалённого сервиса у колонок должен соответствовать опубликованному адресу, чтобы новые QR открывали портал. Если старый HTTPS-адрес ещё используется устройствами, сохраняйте обработку их запросов до перенастройки.
 
 ### Два голоса Piper
 

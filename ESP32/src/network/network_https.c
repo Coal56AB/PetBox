@@ -237,11 +237,13 @@ static NetworkHttpsResult_t ReadBody(esp_http_client_handle_t client, char *body
     size_t capacity, size_t expected, size_t *received, int64_t deadline, const NetworkHttpsPayload_t *payload,
     bool pcm)
 {
+    int64_t idle_deadline = Now() + 5000; // Между предложениями Piper, мс
     while (!expected || *received < expected) {
         NetworkHttpsResult_t result = PrepareIo(client, deadline, payload, IO_TIMEOUT_MS);
         if (result != NETWORK_HTTPS_OK)
             return result;
-        size_t remaining = (expected ? expected : capacity - 1) - *received;
+        size_t limit = expected ? expected : pcm ? (size_t)payload->reply_limit_seconds * 32000 : capacity - 1;
+        size_t remaining = limit - *received;
         char extra;
         int length = remaining > READ_BYTES ? READ_BYTES : remaining ? (int)remaining : 1;
         char *destination = pcm ? body : remaining ? body + *received : &extra;
@@ -249,12 +251,15 @@ static NetworkHttpsResult_t ReadBody(esp_http_client_handle_t client, char *body
         result = CheckWindow(deadline, payload);
         if (result != NETWORK_HTTPS_OK)
             return result;
+        if (read == -ESP_ERR_HTTP_EAGAIN && pcm && !expected && Now() < idle_deadline)
+            continue;
         if (read == -ESP_ERR_HTTP_EAGAIN)
             return NETWORK_HTTPS_TIMEOUT;
         if (read < 0)
             return NETWORK_HTTPS_TRANSPORT_ERROR;
         if (!read)
             break;
+        idle_deadline = Now() + 5000;
         if ((size_t)read > remaining)
             return NETWORK_HTTPS_BODY_TOO_LARGE;
         if (pcm) {
@@ -363,7 +368,8 @@ static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, char *f
 
 /* Обмен получает собственный срок ответа после завершающего участка потока. */
 static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const NetworkHttpsPayload_t *payload,
-    char *body, size_t capacity, size_t *received, int *http_status, int64_t *deadline_at, bool *connect_timeout)
+    char *body, size_t capacity, size_t *received, int *http_status, int64_t *deadline_at, bool *connect_timeout,
+    bool *error_body_complete)
 {
     int64_t deadline = *deadline_at;
     NetworkHttpsResult_t result = CheckWindow(deadline, payload);
@@ -386,6 +392,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             char seconds[12]; // Предел длительности ответа, ASCII
             snprintf(seconds, sizeof(seconds), "%u", payload->reply_limit_seconds);
             header = esp_http_client_set_header(client, "X-PetBox-Reply-Limit", seconds);
+            if (header == ESP_OK)
+                header = esp_http_client_set_header(client, "X-PetBox-Reply-Stream", "pcm16");
         }
         if (header == ESP_OK && payload->voice && payload->voice->music_position)
             header = esp_http_client_set_header(client, "X-PetBox-Music-Position", payload->voice->music_position);
@@ -427,7 +435,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
     if (payload)
         request_size = payload->stream ? -1 : (int)(payload->prefix_size + payload->data_size + payload->suffix_size);
     // Установление TCP и TLS имеет отдельный предел от обмена с уже открытым сервером.
-    result = PrepareIo(client, deadline, payload, CONNECT_TIMEOUT_MS);
+    result = PrepareIo(client, deadline, payload, payload && payload->connect_timeout_ms ?
+        payload->connect_timeout_ms : CONNECT_TIMEOUT_MS);
     if (result != NETWORK_HTTPS_OK)
         return result;
 #ifdef PETBOX_AUDIO_DIAG
@@ -495,9 +504,13 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         length = esp_http_client_fetch_headers(client);
     } while (wait && length == -ESP_ERR_HTTP_EAGAIN);
 #ifdef PETBOX_AUDIO_DIAG
-    if (payload && payload->voice && payload->receive_pcm)
+    if (payload && payload->voice && (payload->receive_pcm || payload->voice->music_only))
         ESP_LOGI("voice_https", "connect_ms=%lld write_ms=%lld headers_ms=%lld",
             (long long)((connected_at - opened_at) / 1000), (long long)((uploaded_at - connected_at) / 1000),
+            (long long)((esp_timer_get_time() - uploaded_at) / 1000));
+    if (payload && payload->session && !payload->voice)
+        ESP_LOGI("voice_https", "Probe connect_ms=%lld headers_ms=%lld",
+            (long long)((connected_at - opened_at) / 1000),
             (long long)((esp_timer_get_time() - uploaded_at) / 1000));
     if (length < 0 && payload && payload->voice)
         ESP_LOGI("voice_https", "Headers unavailable code=%lld", (long long)length);
@@ -511,19 +524,31 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         return NETWORK_HTTPS_TIMEOUT;
     if (length < 0)
         return NETWORK_HTTPS_TRANSPORT_ERROR;
-    if (*http_status < 200 || *http_status >= 300)
+    if (*http_status < 200 || *http_status >= 300) {
+        // Короткое тело ошибки полностью освобождает буфер HTTP перед повторным использованием клиента.
+        if (payload && payload->session && length < READ_BYTES && !esp_http_client_is_chunked_response(client)) {
+            char error_body[READ_BYTES];
+            size_t error_received = 0;
+            *error_body_complete = ReadBody(client, error_body, sizeof(error_body), (size_t)length,
+                &error_received, deadline, payload, false) == NETWORK_HTTPS_OK;
+        }
         return NETWORK_HTTPS_HTTP_ERROR;
+    }
     if (payload && payload->receive_pcm && (payload->voice->response_pcm_type || payload->voice->response_reply[0])) {
+        bool chunked = esp_http_client_is_chunked_response(client);
         if (!payload->voice->response_pcm_type || strcmp(payload->voice->response_reply, "pcm16") ||
-            length <= 0 || length % 2 || esp_http_client_is_chunked_response(client))
+            (chunked ? !payload->reply_limit_seconds : length <= 0 || length % 2))
             return NETWORK_HTTPS_INVALID_ARGUMENT;
+        if (chunked)
+            length = 0;
         if ((uint64_t)length > SIZE_MAX)
             return NETWORK_HTTPS_BODY_TOO_LARGE;
         result = payload->receive_pcm(payload->context, NULL, 0, (size_t)length);
         if (result != NETWORK_HTTPS_OK)
             return result;
         // Заполненное кольцо тормозит чтение, поэтому срок включает время воспроизведения.
-        deadline = *deadline_at = Now() + POST_TIMEOUT_MS + length / VOICE_PCM_BYTES_PER_MS;
+        deadline = *deadline_at = Now() + POST_TIMEOUT_MS + (chunked ?
+            (int64_t)payload->reply_limit_seconds * 1000 : length / VOICE_PCM_BYTES_PER_MS);
         char chunk[READ_BYTES]; // Порция ответа до передачи владельцу, байты
         size_t pcm_received = 0;
         return ReadBody(client, chunk, sizeof(chunk), (size_t)length, &pcm_received, deadline, payload, true);
@@ -550,6 +575,15 @@ static bool ResetSessionHeaders(esp_http_client_handle_t client, VoiceHeaderRead
     return ready;
 }
 #endif
+
+void NetworkHttps_ClearSession(NetworkHttpsSession_t *session)
+{
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+    if (session->client)
+        esp_http_client_cleanup(session->client);
+#endif
+    memset(session, 0, sizeof(*session));
+}
 
 /* GET и POST используют одинаковые проверки TLS, чтение и освобождение клиента. */
 static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t method,
@@ -597,8 +631,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     const char *key = auth ? auth->password : NULL;
     if (session && session->client &&
         (strcmp(session->url, url) || session->ca_pem != ca_pem || session->key != key)) {
-        esp_http_client_cleanup(session->client);
-        session->client = NULL;
+        NetworkHttps_ClearSession(session);
     }
 #endif
     esp_http_client_config_t config = {
@@ -631,6 +664,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     bool connect_timeout;
     do {
         connect_timeout = false;
+        bool error_body_complete = false;
         esp_http_client_handle_t client = NULL; // Клиент выполняет текущий обмен в этой задаче
 #ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
         if (session && session->client) {
@@ -639,24 +673,38 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
             if (!ResetSessionHeaders(client, &reader)) {
                 esp_http_client_cleanup(client);
                 client = NULL;
+                session->fresh_at_s = 0;
+#ifdef PETBOX_AUDIO_DIAG
+                ESP_LOGI("voice_https", "Session headers reset failed");
+#endif
             }
         }
+        bool fresh = !client;
+        unsigned fresh_at_s = (unsigned)(esp_timer_get_time() / 1000000);
 #endif
         if (!client)
             client = esp_http_client_init(&config);
         if (!client)
             return Canceled(payload) ? NETWORK_HTTPS_CANCELED : NETWORK_HTTPS_TRANSPORT_ERROR;
-        result = Exchange(client, payload, body, capacity, received, http_status, &deadline, &connect_timeout);
+        result = Exchange(client, payload, body, capacity, received, http_status, &deadline, &connect_timeout,
+            &error_body_complete);
 #ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
-        if (session && result == NETWORK_HTTPS_OK && strlen(url) < sizeof(session->url)) {
+        if (session && (result == NETWORK_HTTPS_OK || error_body_complete) && strlen(url) < sizeof(session->url)) {
             esp_http_client_close(client);
             esp_http_client_set_user_data(client, NULL);
             session->client = client;
             session->ca_pem = ca_pem;
             session->key = key;
+            if (fresh)
+                session->fresh_at_s = fresh_at_s;
             strlcpy(session->url, url, sizeof(session->url));
+#ifdef PETBOX_AUDIO_DIAG
+            ESP_LOGI("voice_https", "Session retained full=%u http=%d", (unsigned)fresh, *http_status);
+#endif
             break;
         }
+        if (session)
+            session->fresh_at_s = 0;
 #endif
         esp_http_client_cleanup(client);
     } while (connect_timeout && --attempts);
