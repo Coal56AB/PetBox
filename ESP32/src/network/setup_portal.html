@@ -360,7 +360,7 @@
         <div id="device-settings">
             <div class="setting-grid">
                 <label>Яркость, %<input type="number" step="1" inputmode="numeric" name="brightness" disabled></label>
-                <label>Громкость, %<input type="number" step="1" inputmode="numeric" name="volume" disabled></label>
+                <label>Громкость (0–10)<input type="number" min="0" max="10" step="1" inputmode="numeric" name="volume" disabled></label>
                 <label>Чувствительность, %<input type="number" step="1" inputmode="numeric" name="sensitivity" disabled></label>
                 <label>Сон, мин<input type="number" step="1" inputmode="numeric" name="sleep" disabled></label>
                 <label>Звуки<select name="sounds" disabled><option value="0">Выкл.</option><option value="1">Вкл.</option></select></label>
@@ -422,7 +422,7 @@
                 <div class="alarm-fields">
                     <label>Будильник<select id="alarm-slot"><option value="0">1</option><option value="1">2</option><option value="2">3</option></select></label>
                     <label>Время<input id="alarm-time" type="time" step="60" required></label>
-                    <label>Громкость, %<input id="alarm-volume" type="number" min="0" max="100" step="1" inputmode="numeric" required></label>
+                    <label>Громкость (0–10)<input id="alarm-volume" type="number" min="0" max="10" step="1" inputmode="numeric" required></label>
                 </div>
                 <label class="alarm-enabled"><input id="alarm-enabled" type="checkbox">Включен</label>
                 <div class="alarm-days" id="alarm-days" role="group" aria-label="Дни недели">
@@ -799,15 +799,24 @@
         element('music-pause-icon').toggleAttribute('hidden', !running);
     }
 
+    function volumeLevel(raw) {
+        return raw ? Math.max(1, Math.round(raw / 10)) : 0;
+    }
+
+    function volumeValue(level, raw) {
+        return level === volumeLevel(raw) ? raw : level * 10;
+    }
+
     function showSettings() {
         for (const field of settingFields) {
             const setting = latest.settings?.[field.name];
             if (!setting) continue;
+            const volume = field.name === 'volume';
             if ('min' in field) {
-                field.min = setting.min;
-                field.max = setting.max;
+                field.min = volume ? 0 : setting.min;
+                field.max = volume ? 10 : setting.max;
             }
-            if (!settingsBusy && document.activeElement !== field) field.value = setting.value;
+            if (!settingsBusy && document.activeElement !== field) field.value = volume ? volumeLevel(setting.value) : setting.value;
         }
         if (!nameDrafted && !settingsBusy) petName.value = latest.petName || '';
     }
@@ -818,7 +827,8 @@
         if (!stored) return;
 
         const draft = alarmDrafts.get(slot);
-        const display = draft || {...stored, time: [stored.hour, stored.minute].map(value => String(value).padStart(2, '0')).join(':')};
+        const display = draft || {...stored, volume: volumeLevel(stored.volume),
+            time: [stored.hour, stored.minute].map(value => String(value).padStart(2, '0')).join(':')};
         alarmTime.value = display.time;
         alarmVolume.value = display.volume;
         alarmEnabled.checked = display.enabled;
@@ -1024,7 +1034,8 @@
         if (event.target === alarmSlot || settingsBusy || !latest.alarms?.[slot]) return;
 
         const days = alarmDays.reduce((mask, day) => day.checked ? mask | (1 << Number(day.value)) : mask, 0);
-        alarmDrafts.set(slot, {time: alarmTime.value, volume: alarmVolume.value, days, enabled: alarmEnabled.checked});
+        const rawVolume = alarmDrafts.get(slot)?.rawVolume ?? latest.alarms[slot].volume;
+        alarmDrafts.set(slot, {time: alarmTime.value, volume: alarmVolume.value, rawVolume, days, enabled: alarmEnabled.checked});
         element('alarm-once').hidden = days !== 0;
         note('alarm-note', '');
         controls();
@@ -1038,12 +1049,13 @@
 
         const time = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(draft.time);
         const volume = Number(draft.volume);
-        if (!time || !draft.volume || !Number.isInteger(volume) || volume < 0 || volume > 100) {
+        if (!time || !draft.volume || !Number.isInteger(volume) || volume < 0 || volume > 10) {
             note('alarm-note', 'Проверьте время и громкость', 'error');
             return;
         }
 
-        const config = {hour: Number(time[1]), minute: Number(time[2]), days: draft.days, volume, enabled: Number(draft.enabled)};
+        const config = {hour: Number(time[1]), minute: Number(time[2]), days: draft.days,
+            volume: volumeValue(volume, draft.rawVolume), enabled: Number(draft.enabled)};
         settingsBusy = true;
         controls();
         note('alarm-note', 'Сохранение');
@@ -1113,16 +1125,21 @@
         const field = event.target;
         const setting = latest.settings?.[field.name];
         if (field.disabled || !setting) return;
-        const value = Number(field.value);
-        if (!field.value || !Number.isInteger(value) || value < setting.min || value > setting.max) {
-            field.value = setting.value;
-            note('settings-note', `Допустимый диапазон ${setting.min}-${setting.max}`, 'error');
+        const volume = field.name === 'volume';
+        const level = Number(field.value);
+        const min = volume ? 0 : setting.min;
+        const max = volume ? 10 : setting.max;
+        if (!field.value || !Number.isInteger(level) || level < min || level > max) {
+            field.value = volume ? volumeLevel(setting.value) : setting.value;
+            note('settings-note', `Допустимый диапазон ${min}-${max}`, 'error');
             return;
         }
+        const value = volume ? volumeValue(level, setting.value) : level;
         if (value === setting.value) return;
         if (await saveSetting(field.name, value))
             latest.settings[field.name].value = value;
-        field.value = latest.settings?.[field.name]?.value ?? setting.value;
+        const stored = latest.settings?.[field.name]?.value ?? setting.value;
+        field.value = volume ? volumeLevel(stored) : stored;
     });
 
     element('reveal').addEventListener('click', event => {

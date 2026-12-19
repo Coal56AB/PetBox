@@ -15,7 +15,7 @@ void WakeWord_SelectPersonal(bool enabled, bool music);
 void WakeWord_SetThreshold(unsigned percent);
 bool WakeWord_Feed(const int16_t *samples, size_t count);
 /* Внешнюю речь на аналоговой опоре отмечает владелец AEC блоками по 10 мс. */
-bool WakeWord_FeedAnalog(const int16_t *samples, size_t count, bool near_voice, bool retry_candidate, bool ducked);
+bool WakeWord_FeedAnalog(const int16_t *samples, size_t count, bool near_voice, bool retry_candidate);
 #ifdef PETBOX_AUDIO_DIAG
 void WakeWord_DiagCounters(unsigned *resets, unsigned *overflows);
 #endif

@@ -61,16 +61,12 @@ enum { REPLAY_UNITY = 256, REPLAY_LIMIT = 8, REPLAY_TARGET = 15000 };
 enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3, CUE_FRAMES = RATE / 10 };
 enum { WAKE_CUE_FRAMES = RATE * 30 / 100, END_CUE_FRAMES = RATE * 26 / 100, WAKE_CUE_TAIL_US = 60000 };
 enum { MUSIC_DIALOGUE_GAIN_PERCENT = 18, MUSIC_DIALOGUE_WAIT_US = 10000000 };
-enum {
-    MUSIC_ANALOG_VOLUME_MIN = 50, MUSIC_CANDIDATE_NEAR_BLOCKS = 3,
-    MUSIC_CANDIDATE_NEAR_US = 150000, MUSIC_CANDIDATE_CHECK_US = 200000,
-    MUSIC_CANDIDATE_DUCK_US = 1800000, MUSIC_CANDIDATE_RETRY_US = 1000000,
-    MUSIC_CANDIDATE_GAIN_ONE = 25600, MUSIC_CANDIDATE_GAIN_LOW = MUSIC_DIALOGUE_GAIN_PERCENT * 256,
-    MUSIC_CANDIDATE_FADE_DOWN_BLOCKS = 2, MUSIC_CANDIDATE_FADE_UP_BLOCKS = 8
-};
+enum { MUSIC_ANALOG_VOLUME_MIN = 50 };
 enum { REPLY_BARGE_TAIL_US = 40000, REPLY_BARGE_CHECK_US = 190000,
     REPLY_BARGE_RETRY_US = 650000, REPLY_BARGE_NEAR_RETRY_US = 250000,
-    REPLY_BARGE_VOTES = 5, REPLY_BARGE_FAST_VOTES = 2 };
+    REPLY_BARGE_VOTES = 5, REPLY_BARGE_FAST_VOTES = 2,
+    REPLY_BARGE_WEAK_SILENCE = 5, REPLY_BARGE_LOW_VOTE_SILENCE = 7,
+    REPLY_BARGE_WEAK_RETRY_US = 1500000 };
 enum { REPLY_BARGE_BLOCKS = SPEECH_INTERRUPT_REPLY_HISTORY + REPLY_BARGE_CHECK_US / 10000 }; // Блоки предыстории и паузы
 enum { REPLY_BARGE_BRIDGE_BLOCKS = 5 }; // Блоки сырого входа для стыка с асинхронным AEC
 enum { REPLY_BARGE_STRONG_PCM = 120, REPLY_BARGE_NEAR_PCM = 80 }; // Средний модуль внешней речи PCM16
@@ -97,6 +93,7 @@ typedef struct {
     int action_number; // Число для голосового подтверждения либо -1
     AudioActionValue_t action_units; // Единицы параметра голосового подтверждения
     unsigned action_volume; // Громкость до выключения звука либо обычная при нуле
+    bool action_confirmed; // Голосовое подтверждение уже прозвучало из ответа шлюза
     union {
         char message_audio[MESSAGE_ID_BYTES]; // ID вложения по позиции байта
         char music_ticket[MUSIC_TICKET_BYTES]; // Разрешение поиска по позиции байта
@@ -242,12 +239,9 @@ static bool dialogue_purr_requested;    // Жест ждет блока вход
 static bool dialogue_purr_output;       // DMA еще выводит мурчание
 static unsigned wake_cue_left; // Отсчёты оставшейся ноты активации
 static int64_t music_speech_until; // Момент возврата громкости при отсутствии команды, мкс
-static int64_t music_candidate_at, music_candidate_near_at; // Начало кандидата и последняя серия внешней речи, мкс
-static int64_t music_candidate_duck_until, music_candidate_retry_at; // Предел приглушения и следующая попытка, мкс
-static unsigned music_candidate_near_run; // Последовательные блоки внешней речи по 10 мс
-static int music_candidate_gain = MUSIC_CANDIDATE_GAIN_ONE; // Громкость кандидата в процентах Q8
 static bool music_speech_captured; // Принятая поверх музыки фраза ожидает ответ шлюза
 static int64_t reply_barge_check_at, reply_barge_retry_at; // Начало проверки и следующая попытка, мкс
+static int64_t reply_barge_weak_retry_at; // Повтор слабого кандидата после тишины, мкс
 static uint16_t reply_barge_near; // Речевые признаки AEC в последних 16 блоках текущей попытки
 static atomic_bool reply_barged; // Голосовой ответ прерван внешней фразой
 static int cue_volume;
@@ -288,6 +282,7 @@ static uint64_t message_notice_sequence; // Первая запись текущ
 static int64_t message_scan_at; // Следующий опрос карты, мкс
 static void *speech_reply_buffer; // Буфер HTTPS WAV, который читает текущий поток
 static SpeechGatewayPcm_t *speech_reply_pcm; // Право чтения кольца HTTPS PCM
+static uint32_t speech_reply_request, speech_reply_draining; // Текущий ответ и его последний блок в DMA
 static MusicSource_t music; // Источник текущего потока плеера
 static MusicPause_t paused_music;
 static RadioPlayback_t station; // Единственное сетевое воспроизведение, включая паузу
@@ -296,6 +291,8 @@ static unsigned replay_peak;
 static uint32_t record_overruns;
 #ifdef PETBOX_AUDIO_DIAG
 static unsigned file_read_us, file_write_us;
+static unsigned reply_underrun_blocks, reply_pause_blocks; // Пустые блоки сети и проверки перебивания по 10 мс
+static unsigned action_trace_sequence; // Номер принятого блока во время диагностики готового клипа
 static atomic_uint probe_state;
 static ProbeMode_t probe_mode;
 static int16_t *probe_raw;
@@ -549,7 +546,8 @@ static void ArchiveNewest(void)
 
 static bool AudioIdle(void)
 {
-    return state.mode == AUDIO_QUIET && !atomic_load_explicit(&ring_volume, memory_order_relaxed);
+    return state.mode == AUDIO_QUIET && !speech_reply_draining &&
+        !atomic_load_explicit(&ring_volume, memory_order_relaxed);
 }
 
 static void ArchiveMove(bool newer)
@@ -630,19 +628,24 @@ static void ReleaseMusicSource(MusicSource_t *source)
 /* Закрывает поток и публикует только целый файл с верным заголовком */
 static void StopOutput(bool keep_dialogue)
 {
+    if (speech_reply_request) {
+        state.speech_reply_failed = speech_reply_request;
+        speech_reply_request = 0;
+    }
 #ifdef PETBOX_AUDIO_DIAG
     probe_reply_playing = false;
     probe_reply_check_at = 0;
+    if (speech_reply_pcm)
+        ESP_LOGI("voice_output", "Reply PCM frames=%u underrun=%u barge_pause=%u",
+            (unsigned)position, reply_underrun_blocks, reply_pause_blocks);
+    reply_underrun_blocks = reply_pause_blocks = 0;
 #endif
-    reply_barge_check_at = reply_barge_retry_at = 0;
+    reply_barge_check_at = reply_barge_retry_at = reply_barge_weak_retry_at = 0;
     reply_barge_near = 0;
     // Один блок ещё может находиться в очереди вывода.
     if (speech_reply_pcm && !state.error && (total ? position < total : !SpeechGateway_PcmEnded(speech_reply_pcm)))
         SpeechGateway_ReplyInterrupted(position > BLOCK ? position - BLOCK : 0);
     music_beat = (MusicBeat_t){0};
-    music_candidate_at = music_candidate_near_at = music_candidate_duck_until = music_candidate_retry_at = 0;
-    music_candidate_near_run = 0;
-    music_candidate_gain = MUSIC_CANDIDATE_GAIN_ONE;
 #ifdef MUSIC_VOICE_ENABLED
     memset(&music_gain, 0, sizeof(music_gain));
 #endif
@@ -738,6 +741,10 @@ static void StopOutput(bool keep_dialogue)
 
 static void Stop(void)
 {
+    if (speech_reply_draining) {
+        state.speech_reply_failed = speech_reply_draining;
+        speech_reply_draining = 0;
+    }
     StopOutput(false);
 }
 
@@ -1245,7 +1252,7 @@ static void CancelSpeech(void)
     atomic_store_explicit(&reply_barged, false, memory_order_release);
     if (state.speech_sent && !state.speech_reply)
         SpeechGateway_Cancel(state.speech_request);
-    if (state.mode == AUDIO_SPEECH || state.speech_playing || state.speech_reply)
+    if (state.mode == AUDIO_SPEECH || state.speech_playing || state.speech_reply || speech_reply_draining)
         Stop();
     if (music_speech_until) {
         music_speech_until = 0;
@@ -1382,6 +1389,7 @@ static void PlayGatewayReply(void)
             stream = reply.stream;
             speech_reply_buffer = reply.allocation;
             speech_reply_pcm = reply.pcm;
+            speech_reply_request = reply.request;
             total = reply.samples;
             sound = SOUND_NONE;
             cue_left = 0;
@@ -1390,6 +1398,11 @@ static void PlayGatewayReply(void)
             state.mode = AUDIO_EFFECT;
             return;
         }
+        if ((!volume || atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED) &&
+            !atomic_load_explicit(&speech_cancel, memory_order_relaxed))
+            state.speech_reply_completed = reply.request;
+        else
+            state.speech_reply_failed = reply.request;
     }
     if (reply.stream)
         fclose(reply.stream);
@@ -1626,8 +1639,6 @@ static void StartSelectedMusic(void)
 static void CancelMusicVoice(void)
 {
     memset(&music_gain, 0, sizeof(music_gain));
-    music_candidate_at = music_candidate_near_at = music_candidate_duck_until = 0;
-    music_candidate_near_run = 0;
     if (state.music_command_request)
         SpeechGateway_Cancel(state.music_command_request);
     state.music_command_request = 0;
@@ -2026,6 +2037,10 @@ static unsigned ShuffleMusic(void)
 /* Штатный конец композиции применяет выбранный порядок воспроизведения. */
 static void FinishPlayback(bool error)
 {
+    if (!error && speech_reply_request) {
+        speech_reply_draining = speech_reply_request;
+        speech_reply_request = 0;
+    }
     if (state.message_status == AUDIO_MESSAGE_PLAYING) {
         if (!error) {
             MessageArchiveResult_t result = MessageArchive_MarkHeard(message_directory, playing_message_id);
@@ -2420,7 +2435,8 @@ static void Dispatch(Request_t request)
         request.command == AUDIO_MUSIC_FIND || request.command == AUDIO_TRACK_PLAY;
     if (request.command == AUDIO_VOICE_MUSIC_PLAY) {
         if (state.mode == AUDIO_MUSIC) {
-            SpeakAction(ACTION_VOICE_DONE);
+            if (!request.action_confirmed)
+                SpeakAction(ACTION_VOICE_DONE);
             return;
         }
         request.command = AUDIO_MUSIC_PLAY;
@@ -2441,8 +2457,9 @@ static void Dispatch(Request_t request)
         music_start = request;
         MusicOrigin_t origin = request.command == AUDIO_MUSIC_START_SOURCE || request.command == AUDIO_MUSIC_FIND ?
             (MusicOrigin_t)request.value : state.music_origin;
-        SpeakAction(origin == MUSIC_ORIGIN_YANDEX ? ACTION_VOICE_MUSIC_YANDEX :
-            origin == MUSIC_ORIGIN_VK ? ACTION_VOICE_MUSIC_VK : ACTION_VOICE_MUSIC_GENERIC);
+        if (!request.action_confirmed)
+            SpeakAction(origin == MUSIC_ORIGIN_YANDEX ? ACTION_VOICE_MUSIC_YANDEX :
+                origin == MUSIC_ORIGIN_VK ? ACTION_VOICE_MUSIC_VK : ACTION_VOICE_MUSIC_GENERIC);
         music_start_pending = true;
         return;
     }
@@ -2494,38 +2511,13 @@ static bool WriteSignal(unsigned frame, unsigned level)
     return Codec_Write(&codec, output);
 }
 
-/* За соседние блоки коэффициент плавно движется к выбранной громкости. */
-static int MusicCandidateFade(int gain, bool duck)
-{
-    int range = MUSIC_CANDIDATE_GAIN_ONE - MUSIC_CANDIDATE_GAIN_LOW;
-    if (duck) {
-        int next = gain - range / MUSIC_CANDIDATE_FADE_DOWN_BLOCKS;
-        return next < MUSIC_CANDIDATE_GAIN_LOW ? MUSIC_CANDIDATE_GAIN_LOW : next;
-    }
-    int next = gain + range / MUSIC_CANDIDATE_FADE_UP_BLOCKS;
-    return next > MUSIC_CANDIDATE_GAIN_ONE ? MUSIC_CANDIDATE_GAIN_ONE : next;
-}
-
 /* Короткий сигнал подмешивается в текущий вывод и не меняет позицию источника */
 static bool WritePlayback(const int16_t *samples, bool track_output)
 {
     bool duck = state.mode == AUDIO_MUSIC && cue_left && cue_sound == SOUND_DIALOGUE_END;
     int playback_volume = duck ? volume * MUSIC_DIALOGUE_GAIN_PERCENT / 100 : volume;
-    bool candidate = state.mode == AUDIO_MUSIC && music.radio && state.music_origin != MUSIC_ORIGIN_LOCAL &&
-        volume >= MUSIC_ANALOG_VOLUME_MIN && !music_speech_until && Now() < music_candidate_duck_until;
-    int start_gain = music_candidate_gain;
-    int end_gain = MusicCandidateFade(start_gain, candidate);
     for (unsigned index = 0; index < BLOCK; ++index) {
-        int32_t sample = 0;
-        if (samples) {
-            if (start_gain == MUSIC_CANDIDATE_GAIN_ONE && end_gain == MUSIC_CANDIDATE_GAIN_ONE)
-                sample = (int32_t)samples[index] * playback_volume / 100;
-            else {
-                int gain = start_gain + (end_gain - start_gain) * (int)(index + 1) / BLOCK;
-                int scaled_volume = playback_volume * gain / 100;
-                sample = (int32_t)samples[index] * scaled_volume / MUSIC_CANDIDATE_GAIN_ONE;
-            }
-        }
+        int32_t sample = samples ? (int32_t)samples[index] * playback_volume / 100 : 0;
         if (cue_left) {
             if (cue_sound == SOUND_WHEEL_TICK) {
                 unsigned envelope = index < 6 ? index * 10 : index < 66 ? 66 - index : 0;
@@ -2551,7 +2543,6 @@ static bool WritePlayback(const int16_t *samples, bool track_output)
         cue_left -= BLOCK;
     if (wake_cue_left)
         wake_cue_left -= BLOCK;
-    music_candidate_gain = end_gain;
     return track_output ? Codec_WriteMarked(&codec, output) : Codec_Write(&codec, output);
 }
 
@@ -2560,12 +2551,22 @@ static void WriteActionVoice(void)
 {
     PetVoice_t next = action_voice;
     unsigned frames = PetVoice_Read(&next, mono, BLOCK);
-    unsigned level = action_previous_volume ? action_previous_volume : volume; // Громкость подтверждения
+    int level = action_previous_volume ? (int)action_previous_volume : volume; // Громкость подтверждения, %
+    // Встроенные клипы громче сетевой речи; запас 8 дБ устраняет насыщение входа на максимуме.
+    level = level * 40 / 100;
     for (unsigned index = 0; index < BLOCK; ++index) {
         int32_t sample = index < frames ? (int32_t)mono[index] * level / 100 : 0;
         output[2 * index] = sample * 65536;
         output[2 * index + 1] = output[2 * index];
+#ifdef PETBOX_AUDIO_DIAG
+        if (action_trace_sequence)
+            mono[index] = (int16_t)(output[2 * index] / 65536);
+#endif
     }
+#ifdef PETBOX_AUDIO_DIAG
+    if (action_trace_sequence)
+        AudioProbe_ReplyTraceClean(action_trace_sequence, mono, 0);
+#endif
     state.error = !Codec_WriteMarked(&codec, output);
 #ifdef PETBOX_AUDIO_DIAG
     if (!state.error && !action_voice.position && frames)
@@ -2982,21 +2983,10 @@ static bool MusicWakeClean(bool listen, bool analog_reference)
     music_wake_listening = listen;
     bool wake = listen && WakeWord_Feed(NULL, 0);
     for (unsigned count = 0; !wake && count < 4; ++count) {
-        bool gap, near_voice, name_voice;
+        bool gap, name_voice;
         unsigned sequence;
-        if (!SpeechInterrupt_ReadClean(mono, &gap, &sequence, &near_voice, &name_voice))
+        if (!SpeechInterrupt_ReadClean(mono, &gap, &sequence, NULL, &name_voice))
             break;
-        // Три соседних блока внешней речи отличают кандидат от разнесённых всплесков самой песни.
-        if (!listen || gap || !near_voice || !analog_reference || volume < MUSIC_ANALOG_VOLUME_MIN) {
-            music_candidate_near_run = 0;
-            if (gap || !listen)
-                music_candidate_near_at = 0;
-        } else {
-            if (music_candidate_near_run < MUSIC_CANDIDATE_NEAR_BLOCKS)
-                ++music_candidate_near_run;
-            if (music_candidate_near_run >= MUSIC_CANDIDATE_NEAR_BLOCKS)
-                music_candidate_near_at = Now();
-        }
         // Озвучка интерфейса не оставляет отложенных блоков для следующего окна модели.
         if (!listen)
             continue;
@@ -3006,9 +2996,7 @@ static bool MusicWakeClean(bool listen, bool analog_reference)
             music_gain.near_at = Now();
         bool retry_candidate = volume >= MUSIC_ANALOG_VOLUME_MIN && music.radio &&
             (state.music_origin == MUSIC_ORIGIN_YANDEX || state.music_origin == MUSIC_ORIGIN_VK);
-        bool ducked = retry_candidate && Now() < music_candidate_duck_until &&
-            music_candidate_gain == MUSIC_CANDIDATE_GAIN_LOW;
-        wake = analog_reference ? WakeWord_FeedAnalog(mono, BLOCK, name_voice, retry_candidate, ducked) :
+        wake = analog_reference ? WakeWord_FeedAnalog(mono, BLOCK, name_voice, retry_candidate) :
             WakeWord_Feed(mono, BLOCK);
 #ifdef PETBOX_AUDIO_DIAG
         if (!wake)
@@ -3024,6 +3012,8 @@ static void RetryReplyBarge(int64_t now)
     // У устойчивого внешнего сигнала повторная пауза успевает к началу следующих слогов.
     reply_barge_retry_at = now + (__builtin_popcount(reply_barge_near) >= REPLY_BARGE_RETRY_NEAR_VOTES ?
         REPLY_BARGE_NEAR_RETRY_US : REPLY_BARGE_RETRY_US);
+    if (__builtin_popcount(reply_barge_near) < REPLY_BARGE_RETRY_NEAR_VOTES)
+        reply_barge_weak_retry_at = now + REPLY_BARGE_WEAK_RETRY_US;
     reply_barge_near = 0;
     SpeechInterrupt_Rearm();
 }
@@ -3032,7 +3022,7 @@ static void RetryReplyBarge(int64_t now)
 static void PollReplyBarge(bool speaker_quiet, unsigned sequence)
 {
     static int16_t (*history)[BLOCK]; // Очищенные блоки перед началом проверочной паузы
-    static unsigned used, votes; // Заполненные блоки и подтверждения речи
+    static unsigned used, votes, silence; // Заполненные блоки, подтверждения речи и блоки тишины
     static unsigned last_clean; // Номер последнего блока AEC перед переходом на сырой вход
     static bool speaker_muted; // Опора уже показала тишину после затухания ответа
     static unsigned bridge_sequences[REPLY_BARGE_BRIDGE_BLOCKS]; // Номер блока по позиции в кольце сырого входа
@@ -3050,7 +3040,8 @@ static void PollReplyBarge(bool speaker_quiet, unsigned sequence)
     if (!reply_barge_check_at) {
         if (!SpeechInterrupt_Triggered())
             return;
-        if (now < reply_barge_retry_at) {
+        if (now < reply_barge_retry_at || (now < reply_barge_weak_retry_at &&
+            __builtin_popcount(reply_barge_near) < REPLY_BARGE_RETRY_NEAR_VOTES)) {
             reply_barge_near = 0;
             SpeechInterrupt_Rearm();
             return;
@@ -3063,7 +3054,7 @@ static void PollReplyBarge(bool speaker_quiet, unsigned sequence)
             SpeechInterrupt_Rearm();
             return;
         }
-        used = votes = last_clean = 0;
+        used = votes = silence = last_clean = 0;
         speaker_muted = false;
         memset(bridge_sequences, 0, sizeof(bridge_sequences));
         while (used < SPEECH_INTERRUPT_REPLY_HISTORY && SpeechInterrupt_Read(history[used], NULL, &last_clean))
@@ -3104,6 +3095,7 @@ static void PollReplyBarge(bool speaker_quiet, unsigned sequence)
         block.mean >= 16 && block.edge >= 5;
     if (near_voice)
         ++votes;
+    silence = near_voice ? 0 : silence + 1;
     if (used < REPLY_BARGE_BLOCKS) {
         // Пока AEC догоняет текущий вход, сырое кольцо сохраняет промежуточные слоги.
         unsigned distance = sequence - last_clean;
@@ -3131,6 +3123,9 @@ static void PollReplyBarge(bool speaker_quiet, unsigned sequence)
     // Предыстория ускоряет подтверждение, когда в паузе микрофоны ещё слышат речь.
     bool fast = votes >= REPLY_BARGE_FAST_VOTES && near_voice &&
         (block.mean >= REPLY_BARGE_STRONG_PCM || __builtin_popcount(reply_barge_near) >= REPLY_BARGE_NEAR_VOTES);
+    unsigned silence_limit = reply_barge_near ? REPLY_BARGE_LOW_VOTE_SILENCE : REPLY_BARGE_WEAK_SILENCE;
+    bool weak_silent = !votes && silence >= silence_limit &&
+        __builtin_popcount(reply_barge_near) < REPLY_BARGE_RETRY_NEAR_VOTES;
     if (fast || votes >= REPLY_BARGE_VOTES) {
 #ifdef PETBOX_AUDIO_DIAG
         ESP_LOGI("interrupt", "Reply confirmed: quiet=%u near=%u mean=%.1f", votes,
@@ -3148,7 +3143,7 @@ static void PollReplyBarge(bool speaker_quiet, unsigned sequence)
         state.speech_ms = used * BLOCK / (RATE / 1000);
         speech_after_us = Now();
         atomic_store_explicit(&reply_barged, true, memory_order_release);
-    } else if (elapsed >= REPLY_BARGE_CHECK_US) {
+    } else if (elapsed >= REPLY_BARGE_CHECK_US || weak_silent) {
 #ifdef PETBOX_AUDIO_DIAG
         ESP_LOGI("interrupt", "Reply rejected: quiet=%u near=%u mean=%.1f", votes,
             (unsigned)__builtin_popcount(reply_barge_near), (double)block.mean);
@@ -3209,8 +3204,7 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
         music_gain.clips = 0;
         music_gain.near_at = 0;
         music_gain.pending = music_gain.reduced = false;
-    } else if (!music_gain.reduced && stamp.valid && !state.music_buffering &&
-        music_candidate_gain == MUSIC_CANDIDATE_GAIN_ONE && Now() >= music_candidate_duck_until) {
+    } else if (!music_gain.reduced && stamp.valid && !state.music_buffering) {
         ObserveMusicGain();
         // Активная реплика и готовый сигнал DSP имеют приоритет перед сменой усиления.
         if (music_gain.pending && !music_phrase && Now() - music_gain.near_at >= MUSIC_GAIN_NEAR_US) {
@@ -3227,8 +3221,6 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
         if (music_listener) {
             heap_caps_free(music_phrase);
             music_phrase = NULL;
-            music_candidate_at = music_candidate_near_at = music_candidate_duck_until = 0;
-            music_candidate_near_run = 0;
             music_aligned = false;
             music_wake_listening = false;
             WakeWord_Reset();
@@ -3289,9 +3281,7 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
             dsp_sequence = stamp.seq;
 #endif
         aligned = SpeechInterrupt_Feed(microphone, second, reference, dsp_sequence, profile,
-            reply && volume >= REPLY_CLIP_VOLUME_MIN, !reply && music.radio && state.mode == AUDIO_MUSIC &&
-            state.music_origin != MUSIC_ORIGIN_LOCAL && volume >= MUSIC_ANALOG_VOLUME_MIN &&
-            Now() < music_candidate_duck_until, gain_adaptive);
+            reply && volume >= REPLY_CLIP_VOLUME_MIN, false, gain_adaptive);
     }
     if (!aligned) {
 #ifdef PETBOX_AUDIO_DIAG
@@ -3303,8 +3293,6 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
             WakeWord_Reset();
             heap_caps_free(music_phrase);
             music_phrase = NULL;
-            music_candidate_at = music_candidate_near_at = music_candidate_duck_until = 0;
-            music_candidate_near_run = 0;
         }
         music_aligned = false;
         if (reply && reply_barge_check_at)
@@ -3355,10 +3343,6 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
             WakeWord_Reset();
         if (!music_phrase)
             SpeechInterrupt_Reset();
-        else if (profile == SPEECH_INTERRUPT_PROFILE_ANALOG && music.radio &&
-            state.music_origin != MUSIC_ORIGIN_LOCAL && volume >= MUSIC_ANALOG_VOLUME_MIN &&
-            Now() >= music_candidate_retry_at)
-            music_candidate_at = Now();
     }
     bool has_speech;
     bool complete = false;
@@ -3375,20 +3359,6 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
 
     // В начале AEC отдаёт предысторию одним пакетом. WakeNet догоняет её без перегрузки очереди.
     bool wake = continuous_wake ? MusicWakeClean(wake_ready, analog_reference) : wake_ready && WakeWord_Feed(NULL, 0);
-    // Приглушение не является подтверждением команды. Очищенная предыстория и прежний путь распознавания сохранены.
-    if (music_candidate_at) {
-        int64_t now = Now();
-        if (!music_phrase || now - music_candidate_at > MUSIC_CANDIDATE_CHECK_US)
-            music_candidate_at = 0;
-        else if (music_candidate_near_at && now - music_candidate_near_at <= MUSIC_CANDIDATE_NEAR_US) {
-            music_candidate_duck_until = now + MUSIC_CANDIDATE_DUCK_US;
-            music_candidate_retry_at = music_candidate_duck_until + MUSIC_CANDIDATE_RETRY_US;
-            music_candidate_at = 0;
-#ifdef PETBOX_AUDIO_DIAG
-            ESP_LOGI("interrupt", "Music candidate duck: at_ms=%u", (unsigned)(now / 1000));
-#endif
-        }
-    }
     if (wake_ready && !continuous_wake && music_phrase) {
         unsigned end = music_wake_blocks + 2;
         if (end > music_phrase_blocks)
@@ -3406,7 +3376,6 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
     if (wake) {
         heap_caps_free(music_phrase);
         music_phrase = NULL;
-        music_candidate_at = 0;
         if (analog_reference)
             SpeechInterrupt_Rearm();
         else
@@ -3419,7 +3388,6 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
 #endif
         atomic_store_explicit(&wake_detected, true, memory_order_release);
     } else if (complete) {
-        music_candidate_at = music_candidate_duck_until = 0;
         if (++music_voice_serial > INT32_MAX)
             music_voice_serial = UINT32_C(0x40000000);
         unsigned frames = (music_phrase_blocks - music_phrase_tail / 2) * BLOCK;
@@ -3486,6 +3454,10 @@ static void PlayBlock(void)
     } else if (speech_reply_pcm) {
         count = SpeechGateway_ReadPcm(speech_reply_pcm, mono, BLOCK, &ended, &failed);
         position += count;
+#ifdef PETBOX_AUDIO_DIAG
+        if (!count && !ended && !failed)
+            ++reply_underrun_blocks;
+#endif
     } else if (music.radio) {
         count = RadioPlayback_Read(&station, mono, BLOCK, Now(), &ended, &failed);
         position += count;
@@ -3539,7 +3511,7 @@ static void PlayBlock(void)
     memset(mono + count, 0, (BLOCK - count) * sizeof(*mono));
     AcousticBlock_t measured = Acoustics_Measure(mono, BLOCK);
     Analyze(measured, false);
-    bool output_failed = !WritePlayback(mono, track_fade);
+    bool output_failed = !WritePlayback(mono, track_fade || (speech_reply_request && count));
 #ifdef PETBOX_AUDIO_DIAG
     if (speech_reply_pcm && count && position == count && !output_failed)
         ESP_LOGI("voice_latency", "first_i2s_ms=%u", (unsigned)(Now() / 1000));
@@ -3847,9 +3819,9 @@ static void PublishMusicCatalog(void)
 /* Номер композиции публикуется вместе с ее названием и состоянием */
 static void PublishAudio(void)
 {
-    state.speech_action_pending = ActionVoiceBusy() || music_start_pending || voice_music_starting;
+    state.speech_action_pending = ActionVoiceBusy() || music_start_pending || voice_music_starting || speech_reply_draining;
     state.giggle_sustained = volume && ((voice.pcm && voice.loop && !voice.ending && sound == SOUND_GIGGLE) ||
-        (!dialogue_purr_output && Codec_OutputPending(&codec)));
+        (!dialogue_purr_output && !speech_reply_request && !speech_reply_draining && Codec_OutputPending(&codec)));
     const MusicSource_t *source = state.music_paused ? &paused_music.source : &music;
     bool service = state.music_origin != MUSIC_ORIGIN_LOCAL;
     state.music_seekable = service ?
@@ -4331,6 +4303,10 @@ static void AudioTask(void *context)
                 DialogueEndCue();
         }
         ReturnSpeech();
+        if (speech_reply_draining && !Codec_OutputPending(&codec)) {
+            state.speech_reply_completed = speech_reply_draining;
+            speech_reply_draining = 0;
+        }
 #ifdef MUSIC_VOICE_ENABLED
         if (music_listener && state.mode != AUDIO_MUSIC && !state.speech_reply
 #ifdef PETBOX_AUDIO_DIAG
@@ -4424,11 +4400,25 @@ static void AudioTask(void *context)
             !atomic_load_explicit(&speech_cancel, memory_order_relaxed);
 #ifdef PETBOX_AUDIO_DIAG
         if (AudioProbe_ReplyTraceActive()) {
+            bool action_listening = ActionVoiceBusy();
             bool hosted_music = state.mode == AUDIO_MUSIC && music.radio && state.music_origin != MUSIC_ORIGIN_LOCAL &&
-                !music_speech_until && !reply_listening;
-            AudioProbe_ReplyTraceRaw(stamp, input, reply_listening, hosted_music,
-                reply_barge_check_at != 0 || (hosted_music && Now() < music_candidate_duck_until));
-        }
+                !music_speech_until && !reply_listening && !action_listening;
+            if (action_listening) {
+                // При готовом клипе AEC отключён. Отдельная нумерация относится к принятым блокам стенда.
+                CodecRxStamp_t action_stamp = { .seq = ++action_trace_sequence, .valid = true };
+                AudioProbe_ReplyTraceRaw(action_stamp, input, true, false, false);
+                int16_t reference[BLOCK]; // Отсчёты отвода динамика, PCM16
+                for (unsigned index = 0; index < BLOCK; ++index) {
+                    int32_t sample = MUSIC_ANALOG_REF_GAIN * input[index * MIC_FRAME_WORDS + MUSIC_ANALOG_REF_SLOT];
+                    reference[index] = sample > INT16_MAX ? INT16_MAX : sample < INT16_MIN ? INT16_MIN : (int16_t)sample;
+                }
+                AudioProbe_ReplyTraceReference(action_stamp.seq, reference);
+            } else {
+                action_trace_sequence = 0;
+                AudioProbe_ReplyTraceRaw(stamp, input, reply_listening, hosted_music, reply_barge_check_at != 0);
+            }
+        } else
+            action_trace_sequence = 0;
 #endif
         SpeechInterruptProfile_t music_speech_profile = MusicSpeechProfile(reply_listening);
         sensitive_wake = sensitive_wake || SpeechInterrupt_ContinuousWake(music_speech_profile);
@@ -4591,9 +4581,13 @@ static void AudioTask(void *context)
 #ifdef PETBOX_AUDIO_DIAG
             pause_reply = pause_reply || probe_reply_check_at;
 #endif
-            if (pause_reply)
+            if (pause_reply) {
+#ifdef PETBOX_AUDIO_DIAG
+                if (speech_reply_pcm)
+                    ++reply_pause_blocks;
+#endif
                 state.error = !WritePlayback(NULL, false);
-            else
+            } else
                 PlayBlock();
         }
         /* Будильник сохраняет позицию плеера и не прерывает запись */
@@ -4669,6 +4663,13 @@ bool Audio_Command(AudioCommand_t command, int value)
         return true;
     }
     Request_t request = { .command = command, .value = value, .queued_us = Now(), .action_number = -1 };
+    return requests && xQueueSend(requests, &request, 0) == pdTRUE;
+}
+
+bool Audio_CommandConfirmed(AudioCommand_t command, int value)
+{
+    Request_t request = { .command = command, .value = value, .queued_us = Now(),
+        .action_number = -1, .action_confirmed = true };
     return requests && xQueueSend(requests, &request, 0) == pdTRUE;
 }
 
@@ -4890,19 +4891,40 @@ bool Audio_MusicCatalog(AudioMusicCatalog_t *catalog)
     return ready;
 }
 
-bool Audio_PlayFoundTrack(MusicOrigin_t origin, const char *ticket)
+static bool PlayFoundTrack(MusicOrigin_t origin, const char *ticket, bool confirmed)
 {
     if (origin != MUSIC_ORIGIN_YANDEX && origin != MUSIC_ORIGIN_VK)
         return false;
-    Request_t request = { .command = AUDIO_MUSIC_FIND, .value = origin };
+    Request_t request = { .command = AUDIO_MUSIC_FIND, .value = origin, .action_confirmed = confirmed };
     strlcpy(request.music_ticket, ticket, sizeof(request.music_ticket));
     return requests && xQueueSend(requests, &request, 0) == pdTRUE;
 }
 
+bool Audio_PlayFoundTrack(MusicOrigin_t origin, const char *ticket)
+{
+    return PlayFoundTrack(origin, ticket, false);
+}
+
+bool Audio_PlayFoundTrackConfirmed(MusicOrigin_t origin, const char *ticket)
+{
+    return PlayFoundTrack(origin, ticket, true);
+}
+
+static bool PlayTrack(uint32_t generation, unsigned index, bool confirmed)
+{
+    Request_t request = { .command = AUDIO_TRACK_PLAY, .value = index, .track_generation = generation,
+        .action_confirmed = confirmed };
+    return requests && generation && index < AUDIO_TRACK_LIMIT && xQueueSend(requests, &request, 0) == pdTRUE;
+}
+
 bool Audio_PlayTrack(uint32_t generation, unsigned index)
 {
-    Request_t request = { .command = AUDIO_TRACK_PLAY, .value = index, .track_generation = generation };
-    return requests && generation && index < AUDIO_TRACK_LIMIT && xQueueSend(requests, &request, 0) == pdTRUE;
+    return PlayTrack(generation, index, false);
+}
+
+bool Audio_PlayTrackConfirmed(uint32_t generation, unsigned index)
+{
+    return PlayTrack(generation, index, true);
 }
 
 bool Audio_PlayHostedTrack(MusicOrigin_t origin, unsigned index, unsigned playlist)

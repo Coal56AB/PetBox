@@ -21,8 +21,11 @@ typedef struct {
     SpeechMessageKind_t speech_kind; // Выбор перед отправкой
     SpeechMessageKind_t speech_reply_kind; // Тип принятого ответа
     bool speech_pending;       // Ответ еще может исполнить команду
+    uint32_t speech_action_request; // Номер команды, ожидающей конца озвучки
+    char speech_action[SPEECH_GATEWAY_TEXT_BYTES]; // Команда после голосового подтверждения, UTF-8 по позиции байта
     bool speech_auto_send;     // Слово активации разрешило отправку одного вопроса
     bool speech_retry_used; // Диалог уже предлагал повтор нераспознанной реплики
+    bool speech_end_requested; // Явная голосовая команда завершения разговора
     VoiceView_t voice_view;    // Экран, запрошенный голосовой командой
     bool music_dialogue_requested; // Короткое нажатие во время музыки
     uint32_t voice_schedule_write; // Запись расписания, ожидающая результата NVS
@@ -128,6 +131,7 @@ void App_ToggleSpeech(App_t *app);
 bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button, bool wake_over_music);
 void App_ContinueAfterBarge(App_t *app);
 void App_FinishWakeSpeech(App_t *app, bool cue);
+void App_EndSpeech(App_t *app, bool cue);
 void App_SendSpeech(App_t *app);
 MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry);
 bool App_MessagePlay(App_t *app, bool repeat);

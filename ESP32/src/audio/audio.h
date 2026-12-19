@@ -88,6 +88,8 @@ typedef struct {
     unsigned speech_output_level; // Пик отправленного речевого PCM с громкостью, 0-100
     bool speech_gateway;       // На карте задан адрес голосового шлюза
     uint32_t speech_request;    // Последняя обработанная команда отправки
+    uint32_t speech_reply_completed; // Номер последнего штатно доигранного ответа шлюза
+    uint32_t speech_reply_failed; // Номер последнего отменённого или недоступного ответа шлюза
     uint32_t speech_stream_request; // Номер захвата, отправляемого параллельно записи
     bool speech_sent;          // Буфер последней отправки принят работником
     unsigned archive_number;  // Выбранный номер файла, 0 для записи в RAM
@@ -142,6 +144,7 @@ typedef enum {
 } AudioActionVoice_t;
 
 bool Audio_Command(AudioCommand_t command, int value);
+bool Audio_CommandConfirmed(AudioCommand_t command, int value);
 typedef enum { ACTION_VALUE_NONE, ACTION_VALUE_MINUTES, ACTION_VALUE_SECONDS, ACTION_VALUE_CLOCK } AudioActionValue_t;
 /* Передает реплику действия, параметр и громкость до выключения звука (0 означает обычную). */
 bool Audio_ActionVoice(AudioActionVoice_t phrase, int number, AudioActionValue_t units, unsigned previous_volume);
@@ -199,5 +202,7 @@ bool Audio_TrackPage(AudioTrackPage_t *page);
 bool Audio_MusicCatalog(AudioMusicCatalog_t *catalog);
 /* Ставит команду запуска трека только для указанного поколения списка. */
 bool Audio_PlayTrack(uint32_t generation, unsigned index);
+bool Audio_PlayTrackConfirmed(uint32_t generation, unsigned index);
 bool Audio_PlayHostedTrack(MusicOrigin_t origin, unsigned index, unsigned playlist);
 bool Audio_PlayFoundTrack(MusicOrigin_t origin, const char *ticket);
+bool Audio_PlayFoundTrackConfirmed(MusicOrigin_t origin, const char *ticket);

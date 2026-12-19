@@ -8,7 +8,7 @@
 
 enum {
     SPEECH_GATEWAY_URL_BYTES = 256,
-    SPEECH_GATEWAY_TEXT_BYTES = 97,
+    SPEECH_GATEWAY_TEXT_BYTES = 104,
     SPEECH_GATEWAY_CA_BYTES = 8192, // Максимальный размер доверенного PEM на карте, байты
     SPEECH_GATEWAY_RESPONSE_WAIT_MS = 12000, // Срок ожидания заголовков после отправки WAV, мс
     SPEECH_GATEWAY_REPLY_MAX_SAMPLES = 16000 * 20, // Отсчеты WAV за 20 секунд

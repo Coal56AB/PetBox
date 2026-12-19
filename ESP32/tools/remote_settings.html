@@ -64,11 +64,11 @@
         <dl id="values"></dl>
         <form id="form">
             <label>Параметр <select id="setting"></select></label>
-            <label id="value-label">Значение <input id="value" type="number" step="1" required></label>
+            <label id="value-label"><span id="value-caption">Значение</span> <input id="value" type="number" step="1" required></label>
             <fieldset id="alarm-editor" hidden disabled>
                 <div class="alarm-fields">
                     <label>Время <input id="alarm-time" type="time" step="60" required></label>
-                    <label>Громкость, % <input id="alarm-volume" type="number" min="0" max="100" step="1" inputmode="numeric" required></label>
+                    <label>Громкость (0–10) <input id="alarm-volume" type="number" min="0" max="10" step="1" inputmode="numeric" required></label>
                 </div>
                 <label class="alarm-enabled"><input id="alarm-enabled" type="checkbox"> Включён</label>
                 <div id="alarm-days" role="group" aria-label="Дни недели"></div>
@@ -104,6 +104,7 @@
     const form = document.getElementById('form');
     const rows = document.getElementById('values');
     const valueLabel = document.getElementById('value-label');
+    const valueCaption = document.getElementById('value-caption');
     const submit = document.getElementById('submit');
     const notice = document.getElementById('notice');
     const settings = document.getElementById('settings');
@@ -362,6 +363,14 @@
         return dayInputs.reduce((mask, input, index) => input.checked ? mask | (1 << days[index][2]) : mask, 0);
     }
 
+    function volumeLevel(raw) {
+        return raw ? Math.max(1, Math.round(raw / 10)) : 0;
+    }
+
+    function volumeValue(level, raw) {
+        return level === volumeLevel(raw) ? raw : level * 10;
+    }
+
     alarmEditor.addEventListener('input', () => {
         dirty = true;
         alarmOnce.hidden = alarmDayMask() !== 0;
@@ -380,6 +389,8 @@
         }
         if (choices[key])
             return choices[key][current];
+        if (key === 'volume')
+            return volumeLevel(current) + ' из 10';
         if (key === 'sleep' && current === 0)
             return 'Никогда';
         return current + (key === 'sleep' ? ' мин' : '%');
@@ -387,6 +398,7 @@
 
     function showEditor() {
         const key = setting.value;
+        valueCaption.textContent = key === 'volume' ? 'Уровень (0–10)' : 'Значение';
         const alarm = alarmKeys.includes(key);
         const weather = key === weatherKey;
         alarmEditor.hidden = alarmEditor.disabled = !alarm;
@@ -399,7 +411,8 @@
         if (alarm) {
             const current = state.values[key];
             alarmTime.value = formatTime(current);
-            alarmVolume.value = current.volume;
+            alarmVolume.value = volumeLevel(current.volume);
+            alarmVolume.dataset.rawVolume = current.volume;
             alarmEnabled.checked = Boolean(current.enabled);
             dayInputs.forEach((input, index) => { input.checked = Boolean(current.days & (1 << days[index][2])); });
             alarmOnce.hidden = Boolean(current.days);
@@ -420,10 +433,17 @@
         } else {
             next.type = 'number';
             next.step = 1;
-            if (state?.limits)
+            if (key === 'volume') {
+                next.min = 0;
+                next.max = 10;
+                next.inputMode = 'numeric';
+            } else if (state?.limits)
                 [next.min, next.max] = state.limits[key];
         }
-        next.value = state?.values?.[key] ?? '';
+        const current = state?.values?.[key];
+        next.value = key === 'volume' && current !== undefined ? volumeLevel(current) : current ?? '';
+        if (key === 'volume' && current !== undefined)
+            next.dataset.rawVolume = current;
         next.addEventListener('input', () => { dirty = true; });
         valueLabel.replaceChild(next, value);
         value = next;
@@ -550,8 +570,11 @@
             return selectedPlace;
         if (alarmKeys.includes(key)) {
             const [hour, minute] = alarmTime.value.split(':').map(Number);
-            return {hour, minute, days: alarmDayMask(), volume: alarmVolume.valueAsNumber, enabled: Number(alarmEnabled.checked)};
+            return {hour, minute, days: alarmDayMask(),
+                volume: volumeValue(alarmVolume.valueAsNumber, Number(alarmVolume.dataset.rawVolume)), enabled: Number(alarmEnabled.checked)};
         }
+        if (key === 'volume')
+            return volumeValue(value.valueAsNumber, Number(value.dataset.rawVolume));
         return key === 'pet_name' ? value.value : Number(value.value);
     }
 

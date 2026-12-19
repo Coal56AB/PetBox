@@ -527,6 +527,8 @@ static void ClearSpeech(App_t *app, bool end_conversation, bool cue)
     if (app->speech_pending && !app->audio.speech_reply)
         SpeechGateway_Cancel(app->speech_serial);
     app->speech_pending = false;
+    app->speech_action_request = 0;
+    app->speech_end_requested = false;
     app->speech_retry_used = false;
     app->voice_schedule_write = 0;
     app->speech_auto_send = false;
@@ -551,6 +553,12 @@ void App_FinishWakeSpeech(App_t *app, bool cue)
     ClearSpeech(app, false, cue);
 }
 
+/* Голосовое прощание закрывает сеанс и отменяет продолжение прерванного ответа. */
+void App_EndSpeech(App_t *app, bool cue)
+{
+    ClearSpeech(app, true, cue);
+}
+
 void App_LeaveSpeech(App_t *app, bool cue)
 {
     ClearSpeech(app, !app->audio.speech_reply && !SpeechGateway_HasInterruptedReply(), cue);
@@ -561,7 +569,7 @@ void App_LeaveSpeech(App_t *app, bool cue)
 void App_ToggleSpeech(App_t *app)
 {
     SpeechStatus_t status = App_SpeechStatus(app);
-    if (app->audio.speech_reply || status == SPEECH_STATUS_SENDING ||
+    if (app->audio.speech_reply || app->speech_action_request || status == SPEECH_STATUS_SENDING ||
         status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE)
         App_CancelSpeech(app);
     else {
@@ -582,7 +590,7 @@ bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button, boo
     const char *reason = music_button ? "button" : wake_over_music ? "music_wake" :
         first_question ? "quiet_wake" : "followup";
     if (!app->audio.speech_gateway || !ready ||
-        app->audio.speech_status == SPEECH_STATUS_READY || app->speech_pending ||
+        app->audio.speech_status == SPEECH_STATUS_READY || app->speech_pending || app->speech_action_request || app->speech_end_requested ||
         app->message_composing || app->alarms.ringing || (!music_button && !sounds) ||
         !Audio_WakeSpeech(first_question && sounds, request, music, reason))
         return false;
@@ -602,6 +610,7 @@ bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button, boo
 /* Аудиозадача уже сохраняет начало реплики, токен разговора остаётся у шлюза. */
 void App_ContinueAfterBarge(App_t *app)
 {
+    app->speech_action_request = 0;
     app->speech_kind = SPEECH_MESSAGE_AUTO;
     app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
     app->speech_answer[0] = 0;
@@ -613,6 +622,8 @@ void App_ContinueAfterBarge(App_t *app)
 
 bool App_CanSendSpeech(const App_t *app)
 {
+    if (app->speech_action_request)
+        return false;
     SpeechStatus_t status = App_SpeechStatus(app);
     if (app->message_composing)
         return app->audio.card && app->audio.speech_status == SPEECH_STATUS_READY && !app->audio.speech_playing;
@@ -714,7 +725,7 @@ bool App_MessageCanCompose(const App_t *app, bool reply)
 
 bool App_MessageCompose(App_t *app, bool reply)
 {
-    if (!App_MessageCanCompose(app, reply) || app->speech_pending || Messages_Current(&app->messages) ||
+    if (!App_MessageCanCompose(app, reply) || app->speech_pending || app->speech_action_request || Messages_Current(&app->messages) ||
         app->audio.mode != AUDIO_QUIET || app->audio.speech_reply || app->audio.speech_playing ||
         !Audio_Command(AUDIO_MESSAGE_RECORD, 0))
         return false;
@@ -855,16 +866,20 @@ static SpeechStatus_t VoiceRecorder(App_t *app, VoiceCommand_t command)
 }
 
 /* Подтвержденный текст выбирает действие через обычные прикладные команды. */
-static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command, int value)
+static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command, int value, bool confirmed)
 {
     switch (command) {
     case VOICE_COMMAND_OPEN:
         app->voice_view = value;
         return SPEECH_STATUS_APPLIED;
     case VOICE_COMMAND_VOLUME_UP:
-    case VOICE_COMMAND_VOLUME_DOWN:
-        App_Adjust(app, SET_VOLUME, command == VOICE_COMMAND_VOLUME_UP ? 5 : -5);
+    case VOICE_COMMAND_VOLUME_DOWN: {
+        int current = Setting_Value(&app->settings, SET_VOLUME);
+        int level = (int)Setting_VolumeLevel(current) + (command == VOICE_COMMAND_VOLUME_UP ? 1 : -1);
+        if (level >= 0 && level <= VOLUME_LEVEL_MAX)
+            App_Adjust(app, SET_VOLUME, level * VOLUME_LEVEL_STEP - current);
         return SPEECH_STATUS_APPLIED;
+    }
     case VOICE_COMMAND_VOLUME_SET:
         App_Adjust(app, SET_VOLUME, (int)value - Setting_Value(&app->settings, SET_VOLUME));
         return SPEECH_STATUS_APPLIED;
@@ -893,7 +908,9 @@ static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command, int 
         if (!app->audio.ready || (play && (app->alarms.ringing || app->audio.mode == AUDIO_RECORD ||
             app->audio.mode == AUDIO_REPLAY || app->audio.mode == AUDIO_SPEECH)))
             return SPEECH_STATUS_BUSY;
-        return Audio_Command(play ? AUDIO_VOICE_MUSIC_PLAY : AUDIO_MUSIC_PAUSE, 0) ?
+        AudioCommand_t operation = play ? AUDIO_VOICE_MUSIC_PLAY : AUDIO_MUSIC_PAUSE;
+        bool queued = confirmed ? Audio_CommandConfirmed(operation, 0) : Audio_Command(operation, 0);
+        return queued ?
             SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
     }
     case VOICE_COMMAND_TIMER_START:
@@ -964,7 +981,7 @@ static SpeechStatus_t ApplyVoiceCommand(App_t *app, VoiceCommand_t command, int 
 }
 
 /* Операции каталога сохраняют приоритет записи и будильника. */
-static SpeechStatus_t ApplyVoiceMusic(App_t *app, VoiceMusicAction_t action)
+static SpeechStatus_t ApplyVoiceMusic(App_t *app, VoiceMusicAction_t action, bool confirmed)
 {
     if (!app->audio.ready)
         return SPEECH_STATUS_BUSY;
@@ -980,7 +997,11 @@ static SpeechStatus_t ApplyVoiceMusic(App_t *app, VoiceMusicAction_t action)
         if (origin != MUSIC_ORIGIN_LOCAL && (!app->audio.music_service_configured ||
             (HostedMusic_Account(origin, &connected) && !connected)))
             return SPEECH_STATUS_BUSY;
-        bool queued = found ? Audio_PlayFoundTrack(origin, action.ticket) : Audio_Command(AUDIO_MUSIC_START_SOURCE, origin);
+        bool queued;
+        if (confirmed)
+            queued = found ? Audio_PlayFoundTrackConfirmed(origin, action.ticket) : Audio_CommandConfirmed(AUDIO_MUSIC_START_SOURCE, origin);
+        else
+            queued = found ? Audio_PlayFoundTrack(origin, action.ticket) : Audio_Command(AUDIO_MUSIC_START_SOURCE, origin);
         if (!queued)
             return SPEECH_STATUS_BUSY;
         App_RememberMusicOrigin(app, origin);
@@ -989,7 +1010,9 @@ static SpeechStatus_t ApplyVoiceMusic(App_t *app, VoiceMusicAction_t action)
     if (app->audio.music_origin != MUSIC_ORIGIN_LOCAL || action.generation != app->audio.track_generation ||
         action.index >= app->audio.track_total)
         return SPEECH_STATUS_BUSY;
-    return Audio_PlayTrack(action.generation, action.index) ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
+    bool queued = confirmed ? Audio_PlayTrackConfirmed(action.generation, action.index) :
+        Audio_PlayTrack(action.generation, action.index);
+    return queued ? SPEECH_STATUS_APPLIED : SPEECH_STATUS_BUSY;
 }
 
 /* Короткая реплика относится к принятому действию. Запуск музыки подтверждает сам плеер. */
@@ -1024,9 +1047,7 @@ static void SpeakVoiceAction(App_t *app, VoiceCommand_t command, VoiceMusicActio
             break;
         case VOICE_COMMAND_VOLUME_SET:
             phrase = ACTION_VOICE_VOLUME_VALUE;
-            number = value ? (value + 5) / 10 : 0;
-            if (value && !number)
-                number = 1;
+            number = Setting_VolumeLevel(value);
             if (!value)
                 confirmation_volume = previous_volume;
             break;
@@ -1071,7 +1092,7 @@ static void SpeakVoiceAction(App_t *app, VoiceCommand_t command, VoiceMusicActio
 }
 
 /* Каталог сверяется перед первым действием. После отказа следующие действия не выполняются. */
-static SpeechStatus_t ApplyVoicePlan(App_t *app, const char *text, bool music_only)
+static SpeechStatus_t ApplyVoicePlan(App_t *app, const char *text, bool music_only, bool confirmed)
 {
     VoicePlan_t plan;
     if (!VoiceCommand_Plan(text, music_only, &plan)) {
@@ -1090,13 +1111,60 @@ static SpeechStatus_t ApplyVoicePlan(App_t *app, const char *text, bool music_on
     for (unsigned index = 0; index < plan.count; ++index) {
         VoicePlanStep_t step = plan.steps[index];
         unsigned previous_volume = PetSounds(app) ? Setting_Value(&app->settings, SET_VOLUME) : 0;
-        SpeechStatus_t result = step.music.kind != VOICE_MUSIC_NONE ? ApplyVoiceMusic(app, step.music) :
-            ApplyVoiceCommand(app, step.command, step.value);
-        SpeakVoiceAction(app, step.command, step.music, step.value, result, previous_volume);
+        SpeechStatus_t result = step.music.kind != VOICE_MUSIC_NONE ? ApplyVoiceMusic(app, step.music, confirmed) :
+            ApplyVoiceCommand(app, step.command, step.value, confirmed);
+        if (!confirmed || result == SPEECH_STATUS_ERROR || result == SPEECH_STATUS_UNKNOWN || result == SPEECH_STATUS_BUSY)
+            SpeakVoiceAction(app, step.command, step.music, step.value, result, previous_volume);
         if (result != SPEECH_STATUS_APPLIED)
             return result;
     }
     return SPEECH_STATUS_APPLIED;
+}
+
+/* Разбор одинаков для отдельной команды и команды после озвучки. */
+static SpeechStatus_t ApplyVoiceText(App_t *app, const char *text, bool confirmed)
+{
+    if (!strncmp(text, "PLAN ", sizeof("PLAN ") - 1))
+        return ApplyVoicePlan(app, text, false, confirmed);
+    VoiceMusicAction_t action = VoiceCommand_Music(text);
+    VoiceCommand_t command = action.kind == VOICE_MUSIC_NONE ? VoiceCommand_Parse(text) : VOICE_COMMAND_NONE;
+    unsigned previous_volume = PetSounds(app) ? Setting_Value(&app->settings, SET_VOLUME) : 0;
+    SpeechStatus_t result = action.kind != VOICE_MUSIC_NONE ? ApplyVoiceMusic(app, action, confirmed) :
+        ApplyVoiceCommand(app, command, 0, confirmed);
+    if (!confirmed || result == SPEECH_STATUS_ERROR || result == SPEECH_STATUS_UNKNOWN || result == SPEECH_STATUS_BUSY)
+        SpeakVoiceAction(app, command, action, 0, result, previous_volume);
+    return result;
+}
+
+/* Озвученная команда исполняется один раз после выхода последнего PCM в динамик. */
+static void CompleteVoiceAction(App_t *app)
+{
+    uint32_t request = app->speech_action_request;
+    if (!request)
+        return;
+    if (request != app->speech_serial || app->audio.speech_reply_failed == request) {
+        app->speech_action_request = 0;
+        if (app->audio.mode != AUDIO_SPEECH) {
+            app->speech_report = SPEECH_STATUS_ERROR;
+            Audio_Command(AUDIO_ACTION_VOICE, ACTION_VOICE_UNAVAILABLE);
+        }
+        return;
+    }
+    if (app->audio.speech_reply_completed != request)
+        return;
+    app->speech_action_request = 0;
+    if (!strcmp(app->speech_action, "DIALOGUE END")) {
+        app->speech_end_requested = true;
+        return;
+    }
+    app->speech_report = ApplyVoiceText(app, app->speech_action, true);
+    if (app->voice_schedule_write && app->speech_report == SPEECH_STATUS_APPLIED &&
+        !app->message_composing && app->voice_view == VOICE_VIEW_NONE)
+        app->speech_report = SPEECH_STATUS_SENDING;
+    else
+        app->voice_schedule_write = 0;
+    if (app->message_composing)
+        app->speech_report = SPEECH_STATUS_IDLE;
 }
 
 static void UpdateSpeech(App_t *app)
@@ -1115,13 +1183,13 @@ static void UpdateSpeech(App_t *app)
         response.request == app->audio.music_command_request) {
         VoiceMusicAction_t action = VoiceCommand_Music(response.text);
         if (!strncmp(response.text, "HEARD:", sizeof("HEARD:") - 1)) {
-            if (app->audio.mode == AUDIO_MUSIC && !app->speech_auto_send && !app->speech_pending &&
+            if (app->audio.mode == AUDIO_MUSIC && !app->speech_auto_send && !app->speech_pending && !app->speech_action_request &&
                 NameWake_MatchesText(app->settings.pet_name, response.text + sizeof("HEARD:") - 1))
                 Audio_ConfirmMusicWake();
         } else if (!strncmp(response.text, "PLAN ", sizeof("PLAN ") - 1))
-            ApplyVoicePlan(app, response.text, true);
+            ApplyVoicePlan(app, response.text, true, false);
         else if (action.kind != VOICE_MUSIC_NONE)
-            SpeakVoiceAction(app, VOICE_COMMAND_NONE, action, 0, ApplyVoiceMusic(app, action), 0);
+            SpeakVoiceAction(app, VOICE_COMMAND_NONE, action, 0, ApplyVoiceMusic(app, action, false), 0);
         else {
             VoiceCommand_t command = VoiceCommand_Parse(response.text);
             switch (command) {
@@ -1130,7 +1198,7 @@ static void UpdateSpeech(App_t *app)
             case VOICE_COMMAND_VOLUME_UP: case VOICE_COMMAND_VOLUME_DOWN:
                 {
                     unsigned previous_volume = PetSounds(app) ? Setting_Value(&app->settings, SET_VOLUME) : 0;
-                    SpeechStatus_t result = ApplyVoiceCommand(app, command, 0);
+                    SpeechStatus_t result = ApplyVoiceCommand(app, command, 0, false);
                     SpeakVoiceAction(app, command, action, 0, result, previous_volume);
                 }
                 break;
@@ -1166,6 +1234,10 @@ static void UpdateSpeech(App_t *app)
                 break;
             }
         }
+        else if (!response.audio && !app->message_composing && !strcmp(response.text, "DIALOGUE END")) {
+            app->speech_end_requested = true;
+            return;
+        }
         else if (!strcmp(response.text, "NO_COMMAND")) {
             app->speech_retry_used = false;
             app->speech_answer[0] = 0;
@@ -1175,6 +1247,10 @@ static void UpdateSpeech(App_t *app)
             app->speech_retry_used = false;
             app->speech_answer[0] = 0;
             app->speech_report = SPEECH_STATUS_ANSWER;
+            if (!app->message_composing && !strncmp(response.text, "ACTION ", sizeof("ACTION ") - 1)) {
+                strlcpy(app->speech_action, response.text + sizeof("ACTION ") - 1, sizeof(app->speech_action));
+                app->speech_action_request = response.request;
+            }
         }
         else {
             app->speech_retry_used = false;
@@ -1183,17 +1259,8 @@ static void UpdateSpeech(App_t *app)
                 strlcpy(app->speech_answer, answer, sizeof(app->speech_answer));
                 app->speech_report = SPEECH_STATUS_ANSWER;
             }
-            else if (!strncmp(response.text, "PLAN ", sizeof("PLAN ") - 1))
-                app->speech_report = ApplyVoicePlan(app, response.text, false);
-            else {
-                VoiceMusicAction_t action = VoiceCommand_Music(response.text);
-                VoiceCommand_t command = action.kind == VOICE_MUSIC_NONE ?
-                    VoiceCommand_Parse(response.text) : VOICE_COMMAND_NONE;
-                unsigned previous_volume = PetSounds(app) ? Setting_Value(&app->settings, SET_VOLUME) : 0;
-                app->speech_report = action.kind != VOICE_MUSIC_NONE ? ApplyVoiceMusic(app, action) :
-                    ApplyVoiceCommand(app, command, 0);
-                SpeakVoiceAction(app, command, action, 0, app->speech_report, previous_volume);
-            }
+            else
+                app->speech_report = ApplyVoiceText(app, response.text, false);
         }
         if (app->voice_schedule_write && app->speech_report == SPEECH_STATUS_APPLIED &&
             !app->message_composing && app->voice_view == VOICE_VIEW_NONE) {
@@ -1212,12 +1279,14 @@ static void UpdateSpeech(App_t *app)
             Audio_Command(AUDIO_SPEECH_REPLY, reply);
         }
     }
-    if (app->speech_pending && app->audio.speech_request == app->speech_serial && !app->audio.speech_sent) {
+    if (app->speech_pending && app->audio.speech_request == app->speech_serial && !app->audio.speech_sent &&
+        app->audio.speech_reply_completed != app->speech_serial && app->audio.speech_reply_failed != app->speech_serial) {
         app->speech_pending = false;
         app->speech_report = SPEECH_STATUS_GATEWAY_ERROR;
         if (PetSounds(app))
             Audio_Command(AUDIO_SPEECH_REPLY, app->speech_report);
     }
+    CompleteVoiceAction(app);
 }
 
 void App_DeleteRecording(App_t *app, unsigned number)
@@ -1423,7 +1492,7 @@ void App_Update(App_t *app, bool face_visible)
         battery_low = false;
     static const unsigned activity[TEMPERAMENT_COUNT] = {70, 100, 160}; // Темп по характеру, проценты
     Pet_SetActivity(&app->pet, activity[app->settings.temperament], now);
-    bool occupied = app->speech_auto_send || app->speech_pending || app->audio.speech_playing ||
+    bool occupied = app->speech_auto_send || app->speech_pending || app->speech_action_request || app->audio.speech_playing ||
         app->audio.speech_reply || app->audio.speech_action_pending ||
         app->audio.mode == AUDIO_SPEECH || app->audio.mode == AUDIO_RECORD ||
         app->audio.mode == AUDIO_REPLAY || app->audio.mode == AUDIO_MUSIC || app->alarms.ringing;

@@ -85,6 +85,8 @@ bool Settings_NightAt(const Settings_t *settings, int hour, int minute);
 bool Settings_PetNameValid(const char *name);
 /* Возвращает значение по номеру настройки независимо от поля хранения */
 unsigned Setting_Value(const Settings_t *settings, Setting_t setting);
+enum { VOLUME_LEVEL_MAX = 10, VOLUME_LEVEL_STEP = 10 }; // Уровней и процентов на один уровень
+unsigned Setting_VolumeLevel(unsigned percent);
 /* Возвращает знаковое смещение UTC в четвертях часа */
 int Setting_ClockZone(const Settings_t *settings);
 /* Возвращает разрешение сетевой синхронизации часов */

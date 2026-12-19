@@ -149,9 +149,9 @@ static void SetTime(AlarmDigits_t *digits, int x, int y, const AlarmConfig_t *al
 
 static void SetVolume(void)
 {
-    char value[6]; // Процент громкости со знаком процента
-    snprintf(value, sizeof(value), "%u%%", (unsigned)draft.volume);
-    SetDigits(&volume_value, 259, 249, value, 4, level_digits);
+    char value[4]; // Уровень громкости от 0 до 10
+    snprintf(value, sizeof(value), "%u", Setting_VolumeLevel(draft.volume));
+    SetDigits(&volume_value, 259, 249, value, 2, level_digits);
 }
 
 /* Для произвольной маски компактные сокращения идут с понедельника. */
@@ -298,7 +298,7 @@ static void WheelChanged(lv_event_t *event)
 
 static void VolumeChanged(lv_event_t *event)
 {
-    draft.volume = lv_slider_get_value(lv_event_get_target(event));
+    draft.volume = lv_slider_get_value(lv_event_get_target(event)) * VOLUME_LEVEL_STEP;
     SetVolume();
     volume_preview = draft.volume != 0;
     Audio_AlarmPreview(draft.volume);
@@ -341,7 +341,7 @@ static void ShowEditor(void)
     Show(delete_button, !adding);
     lv_roller_set_selected(wheels[0], draft.hour, LV_ANIM_OFF);
     lv_roller_set_selected(wheels[1], draft.minute, LV_ANIM_OFF);
-    lv_slider_set_value(volume_slider, draft.volume, LV_ANIM_OFF);
+    lv_slider_set_value(volume_slider, Setting_VolumeLevel(draft.volume), LV_ANIM_OFF);
     SetVolume();
     for (unsigned day = 0; day < ALARM_DAYS; ++day)
         CheckDay(day);
@@ -532,10 +532,11 @@ static void BuildEditor(lv_obj_t *screen)
         MediaStyle(caption, MEDIA_ON_ACCENT, LV_STYLE_IMG_RECOLOR, LV_STATE_CHECKED);
     }
     Mask(schedule_editor, 126, 249, &alarm_level, MEDIA_MUTED);
-    InitDigits(&volume_value, schedule_editor, 4);
+    InitDigits(&volume_value, schedule_editor, 2);
     volume_slider = lv_slider_create(schedule_editor);
     /* Шкала использует нижнюю хорду с запасом для ручки. */
     lv_obj_set_size(volume_slider, 250, 8);
+    lv_slider_set_range(volume_slider, 0, VOLUME_LEVEL_MAX);
     lv_obj_set_pos(volume_slider, 55, EDIT_VOLUME_Y);
     MediaStyle(volume_slider, MEDIA_TRACK, LV_STYLE_BG_COLOR, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(volume_slider, LV_OPA_COVER, LV_PART_MAIN);

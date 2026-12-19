@@ -420,22 +420,11 @@ static void DateWheelChanged(lv_event_t *event)
 static void RefreshUtilityPrefs(void);
 static void Visible(lv_obj_t *object, bool visible);
 
-enum {
-    VOLUME_LEVEL_MAX = 10, // Последнее положение регулятора
-    VOLUME_LEVEL_STEP = 10, // Процентов на одно положение
-};
-
-/* Нулевой уровень соответствует выключенному звуку. */
-static unsigned VolumeLevel(unsigned percent)
-{
-    return percent ? LV_MAX(1, (percent + VOLUME_LEVEL_STEP / 2) / VOLUME_LEVEL_STEP) : 0;
-}
-
 /* Кнопка меняет положение общей шкалы на один шаг. */
 static void AdjustVolumeLevel(int step)
 {
     int current = Setting_Value(&app->settings, SET_VOLUME);
-    int level = (int)VolumeLevel(current);
+    int level = (int)Setting_VolumeLevel(current);
     int next = LV_CLAMP(0, level + step, VOLUME_LEVEL_MAX);
     if (level != next)
         App_Adjust(app, SET_VOLUME, next * VOLUME_LEVEL_STEP - current);
@@ -2627,7 +2616,7 @@ static void RefreshLevel(lv_obj_t *slider, Label_t *value, Setting_t field)
     bool pressed = lv_obj_has_state(slider, LV_STATE_PRESSED);
     unsigned current = Setting_Value(&app->settings, field);
     if (field == SET_VOLUME)
-        current = VolumeLevel(current);
+        current = Setting_VolumeLevel(current);
     if (pressed)
         current = lv_slider_get_value(slider);
     else
@@ -3412,7 +3401,7 @@ static void RefreshMusicPrefs(void)
     Ui_Text(&music_source_status, "%s", audio->music_origin == MUSIC_ORIGIN_LOCAL ? "" :
         !audio->music_service_configured || (known && !connected) ? "Аккаунт не подключен" : "");
     unsigned volume = Setting_Value(&app->settings, SET_VOLUME);
-    Ui_Text(&prefs_value, "Звук %u", VolumeLevel(volume));
+    Ui_Text(&prefs_value, "Звук %u", Setting_VolumeLevel(volume));
 }
 
 /* Образцы и переключатели показывают текущее значение параметра. */
@@ -4634,7 +4623,7 @@ static void Refresh(Page_t id, int64_t now)
         else if (setting_field == SET_TEMPERAMENT)
             Ui_Text(&view->detail, "%s", temperament[app->settings.temperament]);
         else if (setting_field == SET_VOLUME)
-            Ui_Text(&view->detail, "%u", VolumeLevel(Setting_Value(&app->settings, SET_VOLUME)));
+            Ui_Text(&view->detail, "%u", Setting_VolumeLevel(Setting_Value(&app->settings, SET_VOLUME)));
         else
             Ui_Text(&view->detail, "%u %s", Setting_Value(&app->settings, setting_field), setting_field == SET_SLEEP ? "мин" : "%");
         if (setting_field == SET_SENSE && app->settings.values[SET_SENSE] && gate) {
@@ -4986,7 +4975,7 @@ void Ui_Update(void)
     bool button_dialogue = app->music_dialogue_requested;
     app->music_dialogue_requested = false;
     if (Audio_TakeReplyBarge() && page == SPEECH_PAGE && target == SPEECH_PAGE &&
-        !app->message_composing && !ringing && !app->finished) {
+        !app->message_composing && !app->speech_end_requested && !ringing && !app->finished) {
         App_ContinueAfterBarge(app);
         wake_speech = true;
         wake_next_ms = 0;
@@ -5034,11 +5023,18 @@ void Ui_Update(void)
         wake_next_ms = 0;
         wake_reconnect_until_ms = 0;
     }
+    // Прощание возвращает исходный экран и закрывает сеанс до следующего захвата.
+    if (app->speech_end_requested) {
+        if (target == SPEECH_PAGE)
+            target = speech_return;
+        if (page != SPEECH_PAGE)
+            App_EndSpeech(app, false);
+    }
     if (!screen_loading && wake_speech && page == SPEECH_PAGE && target == SPEECH_PAGE) {
         SpeechStatus_t status = App_SpeechStatus(app);
         bool music_pending = status == SPEECH_STATUS_APPLIED && HostedMusic_Status() == HOSTED_MUSIC_PENDING;
         bool busy = app->speech_auto_send || status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE ||
-            app->speech_pending || app->audio.speech_reply || app->audio.speech_playing ||
+            app->speech_pending || app->speech_action_request || app->audio.speech_reply || app->audio.speech_playing ||
             app->audio.speech_action_pending || music_pending;
         // Пока сеть восстанавливается, токен диалога остается у шлюза.
         bool followup = app->audio.mode == AUDIO_QUIET && (status == SPEECH_STATUS_ANSWER ||
@@ -5177,7 +5173,9 @@ void Ui_Update(void)
             wake_reconnect_until_ms = 0;
             SpeechScreen_Visible(false);
             Face_Speech(false, false, false, 0);
-            if (wake_finished)
+            if (app->speech_end_requested)
+                App_EndSpeech(app, cue);
+            else if (wake_finished)
                 App_FinishWakeSpeech(app, cue);
             else
                 App_LeaveSpeech(app, cue);

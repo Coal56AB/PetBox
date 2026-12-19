@@ -388,6 +388,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         }
         if (header == ESP_OK && payload->receive_pcm)
             header = esp_http_client_set_header(client, voice_reply_header, "pcm16");
+        if (header == ESP_OK && payload->receive_pcm && payload->voice && !payload->voice->music_only)
+            header = esp_http_client_set_header(client, "X-PetBox-Action-Reply", "pcm16");
         if (header == ESP_OK && payload->reply_limit_seconds) {
             char seconds[12]; // Предел длительности ответа, ASCII
             snprintf(seconds, sizeof(seconds), "%u", payload->reply_limit_seconds);

@@ -1086,6 +1086,55 @@ class VoiceGatewayTest(unittest.TestCase):
         _, history, _ = self.request("подожди автобус у дома", token)
         self.assertIsNotNone(history)
 
+    def test_explicit_dialogue_end_bypasses_model(self):
+        token, _, _ = self.request("расскажи историю", "new")
+        for phrase in ("всё, пока", "До свидания!", "завершай диалог", "заверши разговор",
+                       "можешь закончить диалог", "заканчивай диалог", "пока"):
+            with self.subTest(phrase=phrase):
+                _, history, reply = self.request(phrase, token)
+                self.assertIsNone(history)
+                self.assertEqual(reply[0], b"DIALOGUE END")
+        for phrase in ("пока играет музыка", "как завершить диалог?", "не завершай диалог",
+                       "скажи до свидания", "что означает «пока»"):
+            with self.subTest(phrase=phrase):
+                self.assertFalse(gateway.dialogue_end(phrase))
+        self.handler.headers[gateway.VOICE_MODE_HEADER] = "music"
+        _, _, reply = self.request("всё, пока", token)
+        self.assertNotEqual(reply[0], b"DIALOGUE END")
+
+    def test_action_pcm_reply_and_legacy_fallback(self):
+        piper = Mock()
+        piper.synthesize.return_value = self.wav
+        self.handler.server.piper = piper
+        self.handler.headers[gateway.REPLY_HEADER] = "pcm16"
+        with patch.object(gateway, "generate_answer", return_value="До скорой встречи!") as model:
+            self.handler.reply_action("DIALOGUE END", "message")
+            model.assert_not_called()
+            piper.synthesize.assert_not_called()
+            self.assertEqual(self.handler.reply.call_args.args[0], b"DIALOGUE END")
+            self.handler.headers["X-PetBox-Action-Reply"] = "pcm16"
+            self.handler.reply_action("DIALOGUE END", "message")
+            model.assert_called_once()
+            piper.synthesize.assert_called_once_with("До скорой встречи!", "female")
+            self.assertEqual(self.handler.reply.call_args.args,
+                (b"\x01\x00" * 160, gateway.REPLY_PCM_MEDIA, "message", b"ACTION DIALOGUE END"))
+            self.handler.reply_action("PLAN VOLUME SET 70", "message")
+            self.assertEqual(self.handler.reply.call_args.args[3], b"ACTION PLAN VOLUME SET 70")
+            piper.synthesize.side_effect = ValueError("bad audio")
+            self.handler.reply_action("DIALOGUE END", "message")
+            self.assertEqual(self.handler.reply.call_args.args[0], b"DIALOGUE END")
+
+    def test_action_pcm_model_failure_uses_short_fallback(self):
+        piper = Mock()
+        piper.synthesize.return_value = self.wav
+        self.handler.server.piper = piper
+        self.handler.headers[gateway.REPLY_HEADER] = "pcm16"
+        self.handler.headers["X-PetBox-Action-Reply"] = "pcm16"
+        with patch.object(gateway, "generate_answer", side_effect=gateway.RequestError(503, "llm_unavailable")):
+            self.handler.reply_action("PLAN MUSIC PLAY", "message")
+        self.assertIn(piper.synthesize.call_args.args[0], ("Хорошо, выполняю.", "Сейчас сделаю.", "Договорились, выполняю."))
+        self.assertEqual(self.handler.reply.call_args.args[3], b"ACTION PLAN MUSIC PLAY")
+
     def setup_music_planner(self):
         context = "23;0;0;0;0;3;1\nУтренний мотив\0".encode()
         self.handler.headers[gateway.CONTEXT_HEADER] = str(len(context))

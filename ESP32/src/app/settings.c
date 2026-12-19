@@ -59,6 +59,13 @@ void Settings_SetPalette(Settings_t *settings, const uint32_t colors[PET_COLOR_C
     settings->brows = colors[COLOR_BROWS];
 }
 
+/* Нулевой уровень соответствует выключенному звуку, старые значения округляются. */
+unsigned Setting_VolumeLevel(unsigned percent)
+{
+    unsigned level = (percent + VOLUME_LEVEL_STEP / 2) / VOLUME_LEVEL_STEP;
+    return percent && !level ? 1 : level;
+}
+
 unsigned Setting_Value(const Settings_t *settings, Setting_t setting)
 {
     if (setting == SET_DND)
