@@ -30,6 +30,8 @@ typedef struct {
     bool preserve_state; // Команда с колонки сохраняет состояние пуска или паузы
     bool queue_reset; // Первый трек завершённого списка, звук выключен
     bool remembered; // Метаданные сохранённого выбора без команды запуска
+    bool prepared; // Подготовленный при старте адрес того же трека без команды пуска
+    unsigned prepared_ttl_s; // Оставшийся срок подготовленного адреса при получении, с
     bool failed; // Ошибка подготовки выбранного трека
     unsigned queue_total; // Число треков в списке либо ноль
     bool seekable; // Сервер поддерживает выбор позиции для этой композиции
@@ -53,7 +55,7 @@ bool HostedMusic_Step(int step);
 bool HostedMusic_Advance(const HostedMusicSelection_t *current);
 bool HostedMusic_Seek(uint32_t seconds);
 bool HostedMusic_Shuffle(void);
-/* Результат соответствует запросу, данные действуют только при HOSTED_TRACKS_READY. */
+/* Результат соответствует запросу. До завершения обновления доступна пригодная страница того же каталога. */
 HostedTracksStatus_t HostedMusic_CopyTracks(AudioTrackPage_t *page, unsigned *selected, unsigned first,
     unsigned playlist, uint32_t request_id);
 /* Смена источника сбрасывает статус старых команд. */
@@ -61,6 +63,8 @@ void HostedMusic_SetOrigin(MusicOrigin_t origin);
 HostedMusicStatus_t HostedMusic_Status(void);
 /* Сетевая задача публикует маску подключенных аккаунтов, если сервер ее сообщил. */
 bool HostedMusic_Configured(void);
+/* Получен первый снимок выбора и доступности музыкальных аккаунтов. */
+bool HostedMusic_StartupReady(void);
 bool HostedMusic_Account(MusicOrigin_t origin, bool *connected);
 /* Запускает вход из графического потока без ожидания сетевого ответа. */
 bool HostedMusic_LoginStart(MusicOrigin_t origin);

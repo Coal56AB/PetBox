@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include "esp_crt_bundle.h"
@@ -29,6 +30,7 @@ static const char voice_local_header[] = "X-PetBox-Local-Info"; // Время RT
 static const char voice_state_header[] = "X-PetBox-Voice-State"; // Снимок голосового контекста
 static const char voice_stream_header[] = "X-PetBox-Voice-Stream"; // Поддержка потока PCM
 static const char voice_reply_header[] = "X-PetBox-Reply"; // Согласование формата голосового ответа
+static const char voice_tls_header[] = "X-PetBox-Voice-TLS-Renew"; // Срок фонового обновления билета, сек
 
 typedef struct {
     NetworkHttpsVoiceHeaders_t *voice; // Владелец буфера ответа остается в стеке запроса
@@ -41,6 +43,8 @@ typedef struct {
     bool media_seen;  // Тип содержимого уже встретился до тела
     bool encoding_seen; // Дополнительное кодирование содержимого
     bool closed;      // Началось чтение тела, хвостовые поля не учитываются
+    char tls_renew[5]; // Необязательный срок, четыре цифры и завершающий нуль
+    bool tls_seen;    // Срок обновления уже встретился до тела
 } VoiceHeaderReader_t;
 
 /* Неоднозначный или слишком длинный заголовок оставляет значение пустым. */
@@ -64,13 +68,17 @@ static void StoreVoiceHeader(char *response, size_t capacity, bool *seen, const 
 static esp_err_t ReadVoiceHeader(esp_http_client_event_t *event)
 {
     VoiceHeaderReader_t *reader = event->user_data;
-    if (!reader || !reader->voice)
+    if (!reader)
         return ESP_OK;
     if (event->event_id == HTTP_EVENT_ON_DATA) {
         reader->closed = true;
         return ESP_OK;
     }
     if (event->event_id != HTTP_EVENT_ON_HEADER || reader->closed)
+        return ESP_OK;
+    if (!strcasecmp(event->header_key, voice_tls_header))
+        StoreVoiceHeader(reader->tls_renew, sizeof(reader->tls_renew), &reader->tls_seen, event->header_value);
+    if (!reader->voice)
         return ESP_OK;
     if (!strcasecmp(event->header_key, voice_type_header))
         StoreVoiceHeader(reader->voice->response_type, sizeof(reader->voice->response_type),
@@ -155,6 +163,8 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
             return false;
     }
     if (payload->voice) {
+        if (payload->voice->music_reply_wav && !payload->voice->music_only)
+            return false;
         const char *request = payload->voice->request;
         if (!request || !request[0])
             return false;
@@ -385,6 +395,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             header = esp_http_client_set_header(client, voice_mode_header, "music");
             if (header == ESP_OK)
                 header = esp_http_client_set_header(client, "X-PetBox-Voice-Wake", "transcript");
+            if (header == ESP_OK && payload->voice->music_reply_wav)
+                header = esp_http_client_set_header(client, "X-PetBox-Action-Reply", "wav");
         }
         if (header == ESP_OK && payload->receive_pcm)
             header = esp_http_client_set_header(client, voice_reply_header, "pcm16");
@@ -590,7 +602,7 @@ void NetworkHttps_ClearSession(NetworkHttpsSession_t *session)
 /* GET и POST используют одинаковые проверки TLS, чтение и освобождение клиента. */
 static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t method,
     const NetworkHttpsPayload_t *payload, const NetworkHttpsAuth_t *auth,
-    char *body, size_t capacity, size_t *received, int *http_status)
+    char *body, size_t capacity, size_t *received, int *http_status, unsigned timeout_ms)
 {
     VoiceHeaderReader_t reader = { .voice = payload ? payload->voice : NULL };
     if (reader.voice) {
@@ -624,7 +636,8 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     if (!NetworkClock_Now(&utc, &serial))
         return NETWORK_HTTPS_CLOCK_UNAVAILABLE;
 
-    int64_t deadline = Now() + (payload && payload->stream ? STREAM_TIMEOUT_MS : payload ? POST_TIMEOUT_MS : GET_TIMEOUT_MS);
+    int64_t deadline = Now() + (timeout_ms ? timeout_ms :
+        payload && payload->stream ? STREAM_TIMEOUT_MS : payload ? POST_TIMEOUT_MS : GET_TIMEOUT_MS);
     const char *ca_pem = payload ? payload->ca_pem : NULL;
     if (auth && auth->ca_pem)
         ca_pem = auth->ca_pem;
@@ -653,12 +666,12 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
 #ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
         .save_client_session = session != NULL,
         .buffer_size_tx = session || (payload && payload->receive_pcm) ? VOICE_HEADER_BYTES : 0,
-        .event_handler = session || (reader.voice && !reader.voice->music_only) ? ReadVoiceHeader : NULL,
+        .event_handler = session || reader.voice ? ReadVoiceHeader : NULL,
         .user_data = &reader,
 #else
         .buffer_size_tx = payload && payload->receive_pcm ? VOICE_HEADER_BYTES : 0,
-        .event_handler = reader.voice && !reader.voice->music_only ? ReadVoiceHeader : NULL,
-        .user_data = reader.voice && !reader.voice->music_only ? &reader : NULL
+        .event_handler = reader.voice ? ReadVoiceHeader : NULL,
+        .user_data = reader.voice ? &reader : NULL
 #endif
     };
     unsigned attempts = payload && payload->retry_connect ? 2 : 1;
@@ -699,9 +712,14 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
             session->key = key;
             if (fresh)
                 session->fresh_at_s = fresh_at_s;
+            // Сторонний шлюз без этого заголовка сохраняет обычный срок обновления.
+            unsigned renew = strspn(reader.tls_renew, "0123456789") == strlen(reader.tls_renew) ?
+                (unsigned)strtoul(reader.tls_renew, NULL, 10) : 0;
+            session->renew_after_s = renew >= 60 && renew <= 3600 ? renew : 0;
             strlcpy(session->url, url, sizeof(session->url));
 #ifdef PETBOX_AUDIO_DIAG
-            ESP_LOGI("voice_https", "Session retained full=%u http=%d", (unsigned)fresh, *http_status);
+            ESP_LOGI("voice_https", "Session retained full=%u http=%d renew_s=%u", (unsigned)fresh,
+                *http_status, session->renew_after_s);
 #endif
             break;
         }
@@ -731,13 +749,13 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
 NetworkHttpsResult_t NetworkHttps_Get(const char *url, char *body, size_t capacity,
     size_t *received, int *http_status)
 {
-    return Request(url, HTTP_METHOD_GET, NULL, NULL, body, capacity, received, http_status);
+    return Request(url, HTTP_METHOD_GET, NULL, NULL, body, capacity, received, http_status, 0);
 }
 
 NetworkHttpsResult_t NetworkHttps_Post(const char *url, const NetworkHttpsPayload_t *payload,
     char *response, size_t capacity, size_t *received, int *http_status)
 {
-    return Request(url, HTTP_METHOD_POST, payload, NULL, response, capacity, received, http_status);
+    return Request(url, HTTP_METHOD_POST, payload, NULL, response, capacity, received, http_status, 0);
 }
 
 NetworkHttpsResult_t NetworkHttps_GetAuth(const char *url, const NetworkHttpsAuth_t *auth,
@@ -745,7 +763,23 @@ NetworkHttpsResult_t NetworkHttps_GetAuth(const char *url, const NetworkHttpsAut
 {
     if (!auth)
         return NETWORK_HTTPS_INVALID_ARGUMENT;
-    return Request(url, HTTP_METHOD_GET, NULL, auth, response, capacity, received, http_status);
+    return Request(url, HTTP_METHOD_GET, NULL, auth, response, capacity, received, http_status, 0);
+}
+
+NetworkHttpsResult_t NetworkHttps_GetAuthCancelable(const char *url, const NetworkHttpsAuth_t *auth,
+    char *response, size_t capacity, size_t *received, int *http_status,
+    unsigned timeout_ms, bool (*canceled)(void *context), void *context)
+{
+    if (!auth || !timeout_ms || !canceled)
+        return NETWORK_HTTPS_INVALID_ARGUMENT;
+    const NetworkHttpsPayload_t options = {
+        .content_type = "application/json",
+        .canceled = canceled,
+        .context = context,
+        .connect_timeout_ms = timeout_ms < 1200 ? timeout_ms : 1200,
+        .response_wait_ms = timeout_ms,
+    };
+    return Request(url, HTTP_METHOD_GET, &options, auth, response, capacity, received, http_status, timeout_ms);
 }
 
 NetworkHttpsResult_t NetworkHttps_SendAuth(const char *url, bool put, const NetworkHttpsAuth_t *auth,
@@ -754,5 +788,5 @@ NetworkHttpsResult_t NetworkHttps_SendAuth(const char *url, bool put, const Netw
     if (!auth)
         return NETWORK_HTTPS_INVALID_ARGUMENT;
     return Request(url, put ? HTTP_METHOD_PUT : HTTP_METHOD_POST, payload, auth,
-        response, capacity, received, http_status);
+        response, capacity, received, http_status, 0);
 }

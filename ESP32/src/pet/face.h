@@ -7,6 +7,12 @@
 /* Геометрия лица задает анимацию, палитру и попадание в видимый глаз */
 void Face_Build(lv_obj_t *root, App_t *device);
 void Face_Draw(void);
+/* Управляет режимом запуска и навигационными подсказками после завершения. */
+void Face_Startup(bool active);
+/* Отрисовывает лицо запуска. Время от начала запуска и реакции, мс. Угол головы дуги, градусы. */
+void Face_StartupFrame(uint32_t elapsed_ms, uint32_t wake_ms, bool waking, unsigned ring_head_deg);
+/* Доля вдоха, 0..1000. */
+unsigned Face_StartupBreath(uint32_t elapsed_ms);
 void Face_Palette(void);
 void Face_VisibleColors(const uint32_t palette[PET_COLOR_COUNT], lv_color_t colors[PET_COLOR_COUNT]);
 lv_color_t Face_PupilColor(lv_color_t eye);

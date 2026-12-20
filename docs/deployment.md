@@ -191,6 +191,7 @@ server {
     server_name petbox.example.net;
     ssl_certificate /etc/letsencrypt/live/petbox.example.net/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/petbox.example.net/privkey.pem;
+    ssl_session_timeout 30m;
 
     client_max_body_size 6m;
     proxy_http_version 1.1;
@@ -199,6 +200,8 @@ server {
     proxy_ssl_server_name on;
 
     location = /speech {
+        proxy_hide_header X-PetBox-Voice-TLS-Renew;
+        add_header X-PetBox-Voice-TLS-Renew 1440 always;
         proxy_pass https://127.0.0.1:8443;
         proxy_ssl_name petbox-voice.internal;
         proxy_ssl_trusted_certificate /etc/petbox/voice-ca.pem;
@@ -217,6 +220,8 @@ server {
     location / { return 404; }
 }
 ```
+
+Срок билета TLS составляет 30 минут. Голосовой маршрут сообщает срок фонового обновления 24 минуты от полного обмена. При отсутствии заголовка прошивка обновляет билет через 240 секунд. Для каждого дополнительного голосового профиля за Nginx задаются такие же параметры.
 
 Если опубликована AAAA, добавьте к серверам соответственно `listen [::]:80;` и `listen [::]:443 ssl;`. Активируйте файл ссылкой в `/etc/nginx/sites-enabled/` и проверьте `nginx -t`.
 

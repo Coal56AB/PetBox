@@ -22,6 +22,7 @@ typedef enum {
 
 typedef struct {
     NetworkPhase_t phase; // Состояние радиосвязи
+    bool initialized;    // Прочитана сохранённая конфигурация сети
     bool configured;     // Настройка подтвердилась получением адреса
     bool enabled;        // Подтвержденная сеть разрешена после перезапуска
     bool setup_active;     // Страница настройки доступна

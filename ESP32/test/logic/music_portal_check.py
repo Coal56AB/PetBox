@@ -406,6 +406,131 @@ class MusicPortalTest(unittest.TestCase):
             self.assertEqual(active["url"], "https://cdn.example/track.mp3")
             self.assertEqual(self.client.variant_requests, ["full"])
 
+    def test_startup_warm_uses_current_track_once_without_selecting(self):
+        state = self.path.with_suffix(".last-track")
+        endpoint = "/device/tracks?first=1&provider=yandex&warm=1"
+        self.client.preview = False
+        with portal(self.provider, state) as server:
+            self.connect(server)
+            self.assertEqual(self.request(server, endpoint, auth=None)[0], 401)
+            initial = self.path.read_bytes()
+            status, page = self.request(server, endpoint, auth="device")
+            self.assertEqual((status, page["warm_ready"]), (200, True))
+            self.assertEqual(self.client.variant_requests, ["full"])
+            self.assertEqual(server.revision, 0)
+            self.assertIsNone(server.selection)
+            self.assertFalse(state.exists())
+            self.assertEqual(self.path.read_bytes(), initial)
+            status, page = self.request(server, endpoint, auth="device")
+            self.assertEqual((status, page["warm_ready"]), (200, True))
+            self.assertEqual(self.client.variant_requests, ["full"])
+            self.assertEqual(self.request(server, "/api/yandex/play", {"id": "17:3"})[0], 200)
+            self.assertEqual(self.client.variant_requests, ["full"])
+            self.assertEqual(self.request(server, "/api/yandex/play", {"id": "18:3"})[0], 200)
+            self.assertEqual(self.client.variant_requests, ["full", "full"])
+            server.expires = 0
+            saved = dict(server.last_tracks["yandex"])
+            status, page = self.request(server, endpoint, auth="device")
+            self.assertEqual((status, page["warm_ready"], page["prepared_ready"]), (200, False, True))
+            self.assertIsNone(self.provider.warmed_stream)
+            revision = server.revision
+            self.assertGreater(revision, saved["revision"])
+            self.assertEqual(server.last_tracks["yandex"], dict(saved, revision=revision))
+            selection = self.request(server, "/device/selection?provider=yandex", auth="device")[1]
+            self.assertTrue(selection["prepared"])
+            self.assertTrue(selection["preserve_state"])
+            self.assertEqual(selection["url"], "https://cdn.example/track.mp3")
+            self.assertEqual(self.client.variant_requests, ["full", "full", "full"])
+            status, page = self.request(server, endpoint, auth="device")
+            self.assertEqual((status, page["prepared_ready"], server.revision), (200, True, revision))
+            self.assertEqual(self.client.variant_requests, ["full", "full", "full"])
+            self.provider.disconnect()
+            self.assertIsNone(self.provider.warmed_stream)
+
+    def test_startup_warm_failure_and_expiry_do_not_block_catalog(self):
+        endpoint = "/device/tracks?first=1&provider=yandex&warm=1"
+        self.client.preview = True
+        with portal(self.provider) as server:
+            self.connect(server)
+            status, page = self.request(server, endpoint, auth="device")
+            self.assertEqual((status, page["warm_ready"]), (200, False))
+            self.assertIsNone(self.provider.warmed_stream)
+            self.assertEqual(self.client.variant_requests, [])
+            self.client.preview = False
+            status, page = self.request(server, endpoint, auth="device")
+            self.assertEqual((status, page["warm_ready"]), (200, True))
+            warmed = self.provider.warmed_stream
+            self.provider.warmed_stream = (warmed[0], time.monotonic() - 1, warmed[2])
+            self.provider.stream("17:3")
+            self.assertEqual(self.client.variant_requests, ["full", "full"])
+            self.provider.warm_stream("17:3")
+            self.provider.stream("18:3")
+            self.assertIsNone(self.provider.warmed_stream)
+            self.assertEqual(self.client.variant_requests, ["full"] * 4)
+            self.assertEqual(self.request(server, endpoint.replace("1&", "2&", 1), auth="device")[0], 400)
+
+    def test_startup_prepared_preserves_saved_playlist_and_relay(self):
+        state = self.path.with_suffix(".last-track")
+        relay = SimpleNamespace(origin="https://music.example")
+        track = {"url": "https://api.music.yandex.net/get-mp3?signature=test", "title": "Track", "artist": "Artist",
+                 "duration_s": 185, "yandex_mp3_relay": True}
+        endpoint = "/device/selection?provider=yandex"
+        warm = "/device/tracks?first=1&provider=yandex&warm=1"
+        with portal(self.provider, state, vk_relay=relay) as server:
+            self.connect(server)
+            with patch.object(self.provider, "stream", return_value=track):
+                previous = server.select("18:3", playlist=1)
+        provider = self.make_provider()
+        with portal(provider, state, vk_relay=relay) as server:
+            with patch.object(provider, "_resolve_stream", return_value=track):
+                status, page = self.request(server, warm, auth="device")
+            self.assertEqual((status, page["prepared_ready"]), (200, True))
+            selection = self.request(server, endpoint + f"&after={previous['revision']}", auth="device")[1]
+            self.assertTrue(selection["prepared"])
+            self.assertTrue(selection["preserve_state"])
+            self.assertTrue(selection["seekable"])
+            self.assertEqual(selection["playlist"], 1)
+            self.assertEqual(server.last_tracks["yandex"]["playlist_id"], "42")
+            self.assertEqual(server.selection_track_id, "18:3")
+            self.assertTrue(selection["url"].startswith(relay.origin + "/device/yandex-audio/"))
+            self.assertEqual(server.relay_source(selection["url"].rsplit("/", 1)[1], "127.0.0.1", yandex=True),
+                             (track["url"], 0, False))
+            self.assertLessEqual(server.expires - time.monotonic(), 60)
+            self.assertIn(selection["prepared_ttl_s"], range(1, 61))
+            with server.lock:
+                server.expires = time.monotonic() + 5.5
+            shortened = self.request(server, endpoint, auth="device")[1]
+            self.assertIn(shortened["prepared_ttl_s"], range(1, 6))
+            with server.lock:
+                server.expires = time.monotonic() - 1
+            expired = self.request(server, endpoint, auth="device")[1]
+            self.assertTrue(expired["remembered"])
+            self.assertNotIn("prepared_ttl_s", expired)
+            self.assertNotIn("url", expired)
+
+    def test_startup_prepared_never_overwrites_pending_play(self):
+        warm = "/device/tracks?first=1&provider=yandex&warm=1"
+        self.client.preview = False
+        with portal(self.provider) as server:
+            self.connect(server)
+            previous = server.select("17:3")
+            take = self.provider.take_warmed_stream
+            command = None
+
+            def concurrent_play(track_id):
+                nonlocal command
+                result = take(track_id)
+                command = server.device_play(index=2, provider="yandex")
+                return result
+
+            with patch.object(self.provider, "take_warmed_stream", side_effect=concurrent_play):
+                status, page = self.request(server, warm, auth="device")
+            self.assertEqual((status, page["prepared_ready"]), (200, False))
+            selection = self.wait_for_selection(server, after=previous["revision"])
+            self.assertEqual(server.selection_track_id, "18:3")
+            self.assertNotIn("prepared", selection)
+            self.assertEqual(server.device_play_status(command)["state"], "ready")
+
     def test_device_seek_restores_persisted_track_and_playlist_after_restart(self):
         state = self.path.with_suffix(".last-track")
         relay = SimpleNamespace(origin="https://music.example", seek_yandex_stream=Mock())

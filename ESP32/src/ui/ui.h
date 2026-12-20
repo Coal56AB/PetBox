@@ -40,6 +40,7 @@ typedef struct {
     bool stopwatch;         // Секундомер отсчитывает время
     bool ringing;           // Будильник подает сигнал
     unsigned mood;          // Состояние питомца по PetMood_t
+    unsigned volume;        // Сохранённая громкость, 0–100
     bool sleep;             // Видны часы сна
     bool card;              // Приложение видит microSD
 } UiProbeStatus_t;

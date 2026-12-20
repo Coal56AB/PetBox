@@ -4,6 +4,7 @@
 #include "diagnostics/performance.h"
 
 #include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 #include "driver/ledc.h"
 #include "driver/spi_master.h"
@@ -20,6 +21,24 @@
 
 /* Широкие полосы LVGL сокращают число обходов объектов. Буфер SPI остается во внутренней SRAM. */
 enum { WIDTH = 360, DRAW_ROWS = 36, DMA_ROWS = 12 };
+#ifdef PETBOX_AUDIO_DIAG
+static atomic_bool probe_continue_frame = true; // Стенд проверяет продолжение записи GRAM
+
+void Display_ProbeContinueFrame(bool enabled)
+{
+    atomic_store(&probe_continue_frame, enabled);
+}
+#endif
+
+/* Диагностическая сборка позволяет сравнить способ передачи цельного окна. */
+static bool ContinueFrame(void)
+{
+#ifdef PETBOX_AUDIO_DIAG
+    return atomic_load(&probe_continue_frame);
+#else
+    return true;
+#endif
+}
 enum { DIRECT_FRAME_PRIORITY = 5 }; // Приоритет сборки кадра над обработкой имени
 enum { DMA_IDLE, DMA_PART, DMA_LAST };
 static esp_lcd_panel_handle_t panel;
@@ -275,16 +294,20 @@ static void WaitFlush(lv_disp_drv_t *driver)
     Performance_Wait(false);
 }
 
-/* Прямой кадр сохраняет полноширинное окно столбцов после первой полосы. */
-static bool QueueStripe(const lv_area_t *area, size_t count, unsigned state, bool last_frame, bool set_columns)
+/* Первая полоса задаёт окно области, следующие могут продолжить запись GRAM. */
+static bool QueueStripe(const lv_area_t *area, size_t count, unsigned state, bool last_frame, bool set_columns, int window_end_y)
 {
     uint8_t columns[] = { area->x1 >> 8, area->x1, area->x2 >> 8, area->x2 };
-    uint8_t rows[] = { area->y1 >> 8, area->y1, area->y2 >> 8, area->y2 };
+    int end_row = window_end_y >= 0 ? window_end_y : area->y2;
+    uint8_t rows[] = { area->y1 >> 8, area->y1, end_row >> 8, end_row };
+    // После первого окна WRMEMC продолжает запись в следующую строку GRAM.
+    bool continuation = window_end_y >= 0 && !set_columns;
     Performance_Flush(last_frame);
     atomic_store(&dma_state, state);
     if ((set_columns && esp_lcd_panel_io_tx_param(pixel_io, 0x02002a00, columns, sizeof(columns)) != ESP_OK) ||
-        esp_lcd_panel_io_tx_param(pixel_io, 0x02002b00, rows, sizeof(rows)) != ESP_OK ||
-        esp_lcd_panel_io_tx_color(pixel_io, 0x32002c00, dma_pixels, count * sizeof(*dma_pixels)) != ESP_OK) {
+        (!continuation && esp_lcd_panel_io_tx_param(pixel_io, 0x02002b00, rows, sizeof(rows)) != ESP_OK) ||
+        esp_lcd_panel_io_tx_color(pixel_io, continuation ? 0x32003c00 : 0x32002c00,
+            dma_pixels, count * sizeof(*dma_pixels)) != ESP_OK) {
         atomic_store(&dma_state, DMA_IDLE);
         Performance_Failed();
 #ifdef PETBOX_AUDIO_DIAG
@@ -354,6 +377,7 @@ bool Display_DirectFrame(DisplayDirectFill_t fill, DisplayDirectOverlay_t overla
 #endif
     lv_color_t *pixels = draw_buffer.buf1;
     bool ok = true;
+    bool continuous = ContinueFrame();
     Performance_Start(&display);
     for (unsigned y = 0; y < WIDTH && ok; y += DMA_ROWS) {
         unsigned rows = LV_MIN(DMA_ROWS, WIDTH - y);
@@ -373,7 +397,7 @@ bool Display_DirectFrame(DisplayDirectFill_t fill, DisplayDirectOverlay_t overla
         while (atomic_load(&dma_state) != DMA_IDLE)
             WaitFlush(&display);
         memcpy(dma_pixels, pixels, rows * WIDTH * sizeof(*pixels));
-        ok = QueueStripe(&stripe, rows * WIDTH, DMA_PART, y + rows == WIDTH, y == 0);
+        ok = QueueStripe(&stripe, rows * WIDTH, DMA_PART, y + rows == WIDTH, y == 0, continuous ? WIDTH - 1 : -1);
     }
     context->buf = saved_buf;
     context->buf_area = saved_area;
@@ -571,6 +595,7 @@ static bool DrawPushFrame(unsigned width)
     lv_disp_t *saved_display = _lv_refr_get_disp_refreshing();
     _lv_refr_set_disp_refreshing(lv_disp_get_default());
     bool ok = true;
+    bool continuous = ContinueFrame();
 #ifdef PETBOX_AUDIO_DIAG
     lv_color_t *capture = atomic_load(&probe_frame);
 #endif
@@ -597,7 +622,7 @@ static bool DrawPushFrame(unsigned width)
         if (capture)
             memcpy(capture + y * WIDTH, dma_pixels, rows * WIDTH * sizeof(*capture));
 #endif
-        ok = QueueStripe(&stripe, rows * WIDTH, DMA_PART, y + rows == WIDTH, true);
+        ok = QueueStripe(&stripe, rows * WIDTH, DMA_PART, y + rows == WIDTH, !continuous || y == 0, continuous ? WIDTH - 1 : -1);
     }
     context->buf = saved_buf;
     context->buf_area = saved_area;
@@ -672,6 +697,7 @@ static bool DrawReverseFrame(unsigned from, unsigned to)
     lv_disp_t *saved_display = _lv_refr_get_disp_refreshing();
     _lv_refr_set_disp_refreshing(lv_disp_get_default());
     bool ok = true;
+    bool continuous = ContinueFrame();
     for (unsigned y = 0; y < WIDTH && ok;) {
         unsigned rows = LV_MIN(WIDTH - y, WIDTH * DRAW_ROWS / reveal);
         lv_area_t area = {from, y, to - 1, y + rows - 1};
@@ -695,7 +721,8 @@ static bool DrawReverseFrame(unsigned from, unsigned to)
                 memcpy(dest + reveal, slide_pixels + (y + start + row) * WIDTH, (WIDTH - to) * sizeof(*dest));
             }
             lv_area_t stripe = {from, y + start, WIDTH - 1, y + start + count - 1};
-            if (!QueueStripe(&stripe, count * width, DMA_PART, stripe.y2 == WIDTH - 1, true)) {
+            if (!QueueStripe(&stripe, count * width, DMA_PART, stripe.y2 == WIDTH - 1,
+                !continuous || stripe.y1 == 0, continuous ? WIDTH - 1 : -1)) {
                 ok = false;
                 break;
             }
@@ -763,6 +790,7 @@ bool Display_SlideStep(bool cancel)
         unsigned capacity = WIDTH * DMA_ROWS / width;
         Performance_Start(&display);
         // Буфер содержит целые строки видимой части. Левая подложка уже в памяти дисплея.
+        bool continuous = ContinueFrame();
         for (unsigned y = 0; y < WIDTH; y += capacity) {
             unsigned rows = LV_MIN(capacity, WIDTH - y);
             while (atomic_load(&dma_state) != DMA_IDLE)
@@ -770,7 +798,7 @@ bool Display_SlideStep(bool cancel)
             for (unsigned row = 0; row < rows; ++row)
                 memcpy(dma_pixels + row * width, slide_pixels + (y + row) * WIDTH, width * sizeof(*dma_pixels));
             lv_area_t stripe = {WIDTH - width, y, WIDTH - 1, y + rows - 1};
-            if (!QueueStripe(&stripe, width * rows, DMA_PART, y + rows == WIDTH, true))
+            if (!QueueStripe(&stripe, width * rows, DMA_PART, y + rows == WIDTH, !continuous || y == 0, continuous ? WIDTH - 1 : -1))
                 goto finish;
         }
         return true;
@@ -824,6 +852,7 @@ static void Flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixe
     }
 #endif
     lv_area_t stripe = *area;
+    bool continuous = ContinueFrame();
     for (int first = area->y1; first <= area->y2; first = stripe.y2 + 1) {
         stripe.y1 = first;
         stripe.y2 = LV_MIN(first + WIDTH * DMA_ROWS / width - 1, area->y2);
@@ -832,7 +861,8 @@ static void Flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixe
         while (atomic_load(&dma_state) != DMA_IDLE)
             WaitFlush(driver);
         memcpy(dma_pixels, pixels, count * sizeof(*pixels));
-        if (!QueueStripe(&stripe, count, last ? DMA_LAST : DMA_PART, last && lv_disp_flush_is_last(driver), true)) {
+        if (!QueueStripe(&stripe, count, last ? DMA_LAST : DMA_PART, last && lv_disp_flush_is_last(driver),
+            !continuous || first == area->y1, continuous ? area->y2 : -1)) {
             Display_ForgetSlide();
             lv_disp_flush_ready(driver);
             return;
@@ -879,6 +909,58 @@ static void ReadTouch(lv_indev_drv_t *driver, lv_indev_data_t *data)
 #endif
 }
 
+#if defined(PETBOX_AUDIO_DIAG) && defined(PETBOX_SILENT_DIAG)
+/* Стенд сравнивает содержимое GRAM после обычной записи и WRMEMC до включения подсветки. */
+static bool ProbeGramPattern(esp_lcd_panel_io_handle_t io, uint16_t top, uint16_t bottom,
+                             bool continuous, uint8_t *readback, size_t bytes)
+{
+    uint8_t columns[] = {0, 100, 0, 103};
+    uint8_t rows[] = {0, 100, 0, continuous ? 103 : 101};
+    uint16_t *pixels = (uint16_t *)dma_pixels;
+    for (unsigned index = 0; index < 8; ++index) {
+        pixels[index] = top;
+        pixels[index + 8] = bottom;
+    }
+    if (esp_lcd_panel_io_tx_param(io, 0x02002a00, columns, sizeof(columns)) != ESP_OK ||
+        esp_lcd_panel_io_tx_param(io, 0x02002b00, rows, sizeof(rows)) != ESP_OK ||
+        esp_lcd_panel_io_tx_color(io, 0x32002c00, pixels, 16) != ESP_OK)
+        return false;
+    if (!continuous) {
+        rows[1] = 102;
+        rows[3] = 103;
+        if (esp_lcd_panel_io_tx_param(io, 0x02002b00, rows, sizeof(rows)) != ESP_OK)
+            return false;
+    }
+    if (esp_lcd_panel_io_tx_color(io, continuous ? 0x32003c00 : 0x32002c00, pixels + 8, 16) != ESP_OK)
+        return false;
+    rows[1] = 100;
+    rows[3] = 103;
+    return esp_lcd_panel_io_tx_param(io, 0x02002b00, rows, sizeof(rows)) == ESP_OK &&
+        esp_lcd_panel_io_rx_param(io, 0x0b002e00, readback, bytes) == ESP_OK;
+}
+
+static void ProbeGramContinue(esp_lcd_panel_io_handle_t io)
+{
+    uint8_t ordinary_a[52] = {0}, ordinary_b[52] = {0}, continued_a[52] = {0}, continued_b[52] = {0};
+    bool read = ProbeGramPattern(io, 0x00f8, 0xe007, false, ordinary_a, sizeof(ordinary_a)) &&
+        ProbeGramPattern(io, 0x1f00, 0xffff, false, ordinary_b, sizeof(ordinary_b)) &&
+        ProbeGramPattern(io, 0x00f8, 0xe007, true, continued_a, sizeof(continued_a)) &&
+        ProbeGramPattern(io, 0x1f00, 0xffff, true, continued_b, sizeof(continued_b));
+    // Первый байт RAMRD неопределён, следующие 32 байта соответствуют 16 пикселям RGB565.
+    const uint8_t expected_a[] = {0xf8, 0x00, 0x07, 0xe0};
+    const uint8_t expected_b[] = {0x00, 0x1f, 0xff, 0xff};
+    bool expected = true;
+    for (unsigned index = 0; index < 32; ++index) {
+        unsigned color = (index / 16) * 2 + index % 2;
+        expected &= ordinary_a[index + 1] == expected_a[color] && ordinary_b[index + 1] == expected_b[color];
+    }
+    bool same = !memcmp(ordinary_a + 1, continued_a + 1, 32) &&
+        !memcmp(ordinary_b + 1, continued_b + 1, 32);
+    printf("PETGRAM read=%u expected=%u same=%u\n", read, expected, same);
+    atomic_store(&probe_continue_frame, read && expected && same);
+}
+#endif
+
 /* Настраивает частоту чтения ID отдельно от частоты передачи изображения */
 static esp_err_t InitPanel(void)
 {
@@ -904,11 +986,20 @@ static esp_err_t InitPanel(void)
         vendor.init_cmds_size = sizeof(vendor_specific_init_new) / sizeof(vendor_specific_init_new[0]);
     }
 
+    esp_lcd_panel_dev_config_t config = { .reset_gpio_num = -1, .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
+        .bits_per_pixel = 16, .vendor_config = &vendor };
+#if defined(PETBOX_AUDIO_DIAG) && defined(PETBOX_SILENT_DIAG)
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi(SPI2_HOST, &link, &io), "lcd", "GRAM");
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_st77916(io, &config, &panel), "lcd", "GRAM");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(panel), "lcd", "GRAM");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_init(panel), "lcd", "GRAM");
+    ProbeGramContinue(io);
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_del(panel), "lcd", "GRAM");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_del(io), "lcd", "GRAM");
+#endif
     link.pclk_hz = 80000000;
     link.on_color_trans_done = TransferDone;
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi(SPI2_HOST, &link, &io), "lcd", "QSPI");
-    esp_lcd_panel_dev_config_t config = { .reset_gpio_num = -1, .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
-        .bits_per_pixel = 16, .vendor_config = &vendor };
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_st77916(io, &config, &panel), "lcd", "ST77916");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(panel), "lcd", "RST");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_init(panel), "lcd", "ST77916");

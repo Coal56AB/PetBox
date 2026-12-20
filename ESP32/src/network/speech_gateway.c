@@ -19,6 +19,7 @@
 #include "network.h"
 #include "network_https.h"
 #include "app/settings_browser.h"
+#include "app/voice_command.h"
 #include "network_clock.h"
 #include "sensors/services.h"
 #include "weather_service.h"
@@ -69,14 +70,17 @@ static atomic_bool stream_finished;         // Писатель больше н�
 static atomic_bool voice_pet_male;           // Пол из настроек питомца
 static atomic_uint probe_state;             // Состояние фоновой пробы между аудио и сетью
 static atomic_uint probe_after_s;           // Время следующего обновления билета TLS, секунды работы
+static atomic_bool probe_ready;              // Первый успешный ответ голосового шлюза
 enum { STREAM_RING_BYTES = 192000, STREAM_CHUNK_BYTES = 2048 }; // Байты PCM16
 enum {
     PROBE_WINDOW_US = 2200000, // Открытие HTTPS и короткий ответ фоновой пробы, мкс
     PROBE_COLD_WINDOW_US = 3600000, // Первое подключение без билета TLS, мкс
+    PROBE_STARTUP_WINDOW_US = 5500000, // Полный обмен при запуске одновременно с подготовкой других служб, мкс
     PROBE_WAIT_MS = 500,       // Ожидание заголовков, мс
     PROBE_CONNECT_MS = 1200,   // Фоновая проба уступает реальному запросу, мс
     PROBE_COLD_CONNECT_MS = 2800, // Первое открытие сохраняет билет после полного обмена TLS, мс
-    PROBE_RENEW_S = 240,       // Обновление билета в пределах срока TLS, с
+    PROBE_STARTUP_CONNECT_MS = 4200, // Время первого соединения до окончания загрузки, мс
+    PROBE_RENEW_S = 240,       // Обновление билета шлюза без согласованного срока TLS, с
     PROBE_RETRY_S = 30,        // Интервал после сетевого сбоя, с
     PROBE_ATTEMPTS = 3         // Число быстрых проб после запуска
 };
@@ -251,14 +255,14 @@ static void DecodeAnswer(char text[SPEECH_GATEWAY_TEXT_BYTES], const char *encod
 /* Аудиозадача получает готовый поток вместе с буфером WAV. */
 static NetworkHttpsResult_t QueueReply(SpeechJob_t *job, char *body, size_t received)
 {
-    SpeechGatewayReply_t reply = { .request = job->request, .allocation = body };
+    SpeechGatewayReply_t reply = { .request = job->request, .allocation = body, .music_only = job->music_only };
     reply.stream = fmemopen(body, received, "rb");
     if (!reply.stream)
         return NETWORK_HTTPS_TRANSPORT_ERROR;
 
     NetworkHttpsResult_t result = NETWORK_HTTPS_INVALID_ARGUMENT;
     if (Wav_Open(reply.stream, &reply.samples)) {
-        if (reply.samples > SPEECH_GATEWAY_REPLY_MAX_SAMPLES)
+        if (reply.samples > (job->music_only ? SPEECH_GATEWAY_MUSIC_REPLY_MAX_SAMPLES : SPEECH_GATEWAY_REPLY_MAX_SAMPLES))
             result = NETWORK_HTTPS_BODY_TOO_LARGE;
         else if (Canceled(job))
             result = NETWORK_HTTPS_CANCELED;
@@ -457,20 +461,26 @@ static bool ProbeCanceled(void *context)
 static bool ProbeStream(const SpeechJob_t *job, NetworkHttpsSession_t *session)
 {
     bool cold = !session->client;
-    int64_t deadline = esp_timer_get_time() + (cold ? PROBE_COLD_WINDOW_US : PROBE_WINDOW_US);
+    bool startup = !atomic_load_explicit(&probe_ready, memory_order_acquire);
+    int64_t deadline = esp_timer_get_time() + (startup ? PROBE_STARTUP_WINDOW_US :
+        cold ? PROBE_COLD_WINDOW_US : PROBE_WINDOW_US);
     const NetworkHttpsPayload_t payload = {
         .content_type = "application/vnd.petbox.voice-probe",
         .canceled = ProbeCanceled,
         .context = &deadline,
         .response_wait_ms = PROBE_WAIT_MS,
-        .connect_timeout_ms = cold ? PROBE_COLD_CONNECT_MS : PROBE_CONNECT_MS,
+        .connect_timeout_ms = startup ? PROBE_STARTUP_CONNECT_MS : cold ? PROBE_COLD_CONNECT_MS : PROBE_CONNECT_MS,
         .ca_pem = job->ca_pem,
         .session = session,
     };
     char body[sizeof("pcm16")]; // ASCII-ответ и завершающий нуль
     size_t received;
     int status;
+    if (startup)
+        Network_SpeechActive(true);
     NetworkHttpsResult_t result = PostSpeech(job, &payload, body, sizeof(body), &received, &status);
+    if (startup)
+        Network_SpeechActive(false);
 #ifdef PETBOX_AUDIO_DIAG
     ESP_LOGI("speech_net", "Probe result=%d http=%d bytes=%u full=%u retained=%u", result, status,
         (unsigned)received, (unsigned)cold, (unsigned)(session->client != NULL));
@@ -478,6 +488,9 @@ static bool ProbeStream(const SpeechJob_t *job, NetworkHttpsSession_t *session)
     if (result == NETWORK_HTTPS_OK && status == 200 && received == sizeof("pcm16") - 1 &&
         !memcmp(body, "pcm16", received))
         atomic_store_explicit(&stream_supported, true, memory_order_release);
+    if (result == NETWORK_HTTPS_OK && status == 200 &&
+        !atomic_exchange_explicit(&probe_ready, true, memory_order_acq_rel))
+        ESP_LOGI("speech_net", "Startup gateway ready at %u ms", (unsigned)(esp_timer_get_time() / 1000));
     // Устойчивый HTTP-ответ завершает проверку, временный сбой допускает повтор.
     return result == NETWORK_HTTPS_OK ||
         (result == NETWORK_HTTPS_HTTP_ERROR && status >= 400 && status < 500 && status != 408 && status != 429);
@@ -488,6 +501,12 @@ static void SetProbeDeadline(unsigned after_s)
 {
     atomic_store_explicit(&probe_after_s, after_s, memory_order_release);
     atomic_store_explicit(&probe_state, PROBE_DONE, memory_order_release);
+}
+
+/* Срок считают от полного обмена; без согласования действует прежний интервал. */
+static unsigned SessionRenewAt(const NetworkHttpsSession_t *session)
+{
+    return session->fresh_at_s + (session->renew_after_s ? session->renew_after_s : PROBE_RENEW_S);
 }
 
 /* Сетевой поток собирает WAV и необязательный снимок плеера. */
@@ -514,12 +533,12 @@ static void SpeechTask(void *context)
                 continue;
             }
             unsigned now = (unsigned)(esp_timer_get_time() / 1000000);
-            if (session.client && now - session.fresh_at_s >= PROBE_RENEW_S)
+            if (session.client && now >= SessionRenewAt(&session))
                 NetworkHttps_ClearSession(&session);
             bool done = ProbeStream(&job, &session);
             if (session.client) {
                 probe_attempts = 0;
-                SetProbeDeadline(session.fresh_at_s + PROBE_RENEW_S);
+                SetProbeDeadline(SessionRenewAt(&session));
             } else if (done || ++probe_attempts >= PROBE_ATTEMPTS) {
                 probe_attempts = 0;
                 SetProbeDeadline((unsigned)(esp_timer_get_time() / 1000000) + PROBE_RETRY_S);
@@ -616,9 +635,18 @@ static void SpeechTask(void *context)
             .kind = job.kind == SPEECH_MESSAGE_AUTO ? SPEECH_MESSAGE_MESSAGE : job.kind,
             .music_only = job.music_only,
         };
-        char music_body[SPEECH_GATEWAY_TEXT_BYTES]; // Команда или короткая расшифровка в байтах UTF-8
-        size_t body_capacity = job.music_only ? sizeof(music_body) : SPEECH_GATEWAY_REPLY_MAX_BYTES + 1;
-        char *body = job.music_only ? music_body : heap_caps_malloc(body_capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        char music_body[SPEECH_GATEWAY_TEXT_BYTES]; // Резерв короткого текстового ответа в байтах UTF-8
+        size_t body_capacity = (job.music_only ? SPEECH_GATEWAY_MUSIC_REPLY_MAX_BYTES : SPEECH_GATEWAY_REPLY_MAX_BYTES) + 1;
+        char *body = heap_caps_malloc(body_capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (job.music_only) {
+            if (body) {
+                voice.music_reply_wav = true;
+                voice.gender = atomic_load(&voice_pet_male) ? "male" : "female";
+            } else {
+                body = music_body;
+                body_capacity = sizeof(music_body);
+            }
+        }
         int status = 0;
         size_t received = 0;
         if (!body)
@@ -657,7 +685,7 @@ static void SpeechTask(void *context)
 #endif
         if (session.client) {
             probe_attempts = 0;
-            SetProbeDeadline(session.fresh_at_s + PROBE_RENEW_S);
+            SetProbeDeadline(SessionRenewAt(&session));
         } else {
             atomic_store_explicit(&probe_state, PROBE_IDLE, memory_order_release);
         }
@@ -686,19 +714,24 @@ static void SpeechTask(void *context)
         if (result.result == NETWORK_HTTPS_OK) {
             if (Canceled(&job))
                 result.result = NETWORK_HTTPS_CANCELED;
-            else if (job.music_only && (status != 200 || !received || (received >= 4 && !memcmp(body, "RIFF", 4))))
+            else if (job.music_only && (status != 200 || !received))
                 result.result = NETWORK_HTTPS_INVALID_ARGUMENT;
             else if (pcm_reply) {
                 result.audio = true;
                 DecodeAnswer(result.text, voice.response_answer);
             }
             else if (received >= 4 && !memcmp(body, "RIFF", 4)) {
-                result.result = QueueReply(&job, body, received);
+                DecodeAnswer(result.text, voice.response_answer);
+                VoicePlan_t plan;
+                if (job.music_only && (!voice.music_reply_wav ||
+                    strncmp(result.text, "ACTION ", sizeof("ACTION ") - 1) ||
+                    !VoiceCommand_MusicPlan(result.text + sizeof("ACTION ") - 1, &plan)))
+                    result.result = NETWORK_HTTPS_INVALID_ARGUMENT;
+                else
+                    result.result = QueueReply(&job, body, received);
                 result.audio = result.result == NETWORK_HTTPS_OK;
-                if (result.audio) {
-                    DecodeAnswer(result.text, voice.response_answer);
+                if (result.audio)
                     body = NULL;
-                }
             }
             else if (received >= sizeof(result.text))
                 result.result = NETWORK_HTTPS_BODY_TOO_LARGE;
@@ -707,7 +740,7 @@ static void SpeechTask(void *context)
             else
                 memcpy(result.text, body, received + 1);
         }
-        if (!job.music_only)
+        if (body != music_body)
             heap_caps_free(body);
 
         if (!job.music_only && result.result == NETWORK_HTTPS_OK) {
@@ -783,6 +816,11 @@ bool SpeechGateway_Probe(const char *url, const char *ca_pem, const char *key)
     if (xQueueSend(jobs, &job, 0) != pdTRUE)
         atomic_store_explicit(&probe_state, PROBE_IDLE, memory_order_release);
     return false;
+}
+
+bool SpeechGateway_ProbeReady(void)
+{
+    return atomic_load_explicit(&probe_ready, memory_order_acquire);
 }
 
 static bool Submit(const char *url, const char *ca_pem, const char *key, uint32_t request, int16_t *allocation,

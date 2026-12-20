@@ -84,6 +84,8 @@ typedef struct {
 
 /* Проверяет весь план до первого действия. */
 bool VoiceCommand_Plan(const char *text, bool music_only, VoicePlan_t *plan);
+/* Проверяет фоновый план и совместимые одиночные команды плеера. */
+bool VoiceCommand_MusicPlan(const char *text, VoicePlan_t *plan);
 
 /* Возвращает начало видимого ответа после точного ASCII-префикса ANSWER и пробела. */
 const char *VoiceCommand_Answer(const char *text);

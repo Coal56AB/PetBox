@@ -23,6 +23,8 @@ typedef struct {
     bool speech_pending;       // Ответ еще может исполнить команду
     uint32_t speech_action_request; // Номер команды, ожидающей конца озвучки
     char speech_action[SPEECH_GATEWAY_TEXT_BYTES]; // Команда после голосового подтверждения, UTF-8 по позиции байта
+    uint32_t music_action_request; // Номер фоновой команды, ожидающей конца подтверждения
+    char music_action[SPEECH_GATEWAY_TEXT_BYTES]; // Текст фоновой команды после озвучки
     bool speech_auto_send;     // Слово активации разрешило отправку одного вопроса
     bool speech_retry_used; // Диалог уже предлагал повтор нераспознанной реплики
     bool speech_end_requested; // Явная голосовая команда завершения разговора
@@ -60,6 +62,15 @@ typedef struct {
     bool running;              // Таймер отсчитывает время
     bool finished;             // Таймер достиг нуля
 } App_t;
+
+typedef enum { APP_STARTUP_LOCAL, APP_STARTUP_NETWORK, APP_STARTUP_SERVICES, APP_STARTUP_READY } AppStartupPhase_t;
+
+/* Проверка запуска использует только опубликованные состояния владельцев ресурсов. */
+AppStartupPhase_t App_StartupPhase(const App_t *app, bool first_setup);
+/* Любопытство при первом появлении из-за нижнего края. */
+bool App_StartupCuriosity(const App_t *app);
+/* Лицо радуется после подготовки устройства. */
+void App_StartupPresented(App_t *app, bool greet);
 
 /* Возвращает монотонное время, мс */
 int64_t App_Now(void);

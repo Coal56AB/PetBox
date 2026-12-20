@@ -382,6 +382,56 @@ class SpeechStreamTest(unittest.TestCase):
         self.assertRegex(response.getheader("X-PetBox-Conversation"), r"^[0-9a-f]{32}$")
         self.assertEqual(payload, pcm)
 
+    def test_background_action_wav_wire_and_silent_rejection(self):
+        pcm = b"\x01\x00" * 160
+        wav = gateway.pcm_wav(pcm)
+        self.server.llama_endpoint = None
+        self.server.llama_model = "test"
+        self.server.piper = Mock()
+        for phrase, capability, synth_error, expected, spoken in (
+                ("следующая", "wav", False, "следующий трек", True),
+                ("поставь на паузу", "wav", False, "пауза музыки", True),
+                ("можешь поставить на паузу", "wav", False, "пауза музыки", True),
+                ("не ставь на паузу", "wav", False, "NO_COMMAND", False),
+                ("поставь таймер на паузу", "wav", False, "NO_COMMAND", False),
+                ("громкость семь", "wav", False, "PLAN VOLUME SET 70", True),
+                ("следующая", None, False, "следующий трек", False),
+                ("следующая", "pcm16", False, "следующий трек", False),
+                ("следующая", "wav", True, "следующий трек", False),
+                ("погода", "wav", False, "NO_COMMAND", False),
+                ("петбокс", "wav", False, "HEARD:петбокс", False),
+                ("не включай следующую", "wav", False, "NO_COMMAND", False)):
+            with self.subTest(phrase=phrase, capability=capability, synth_error=synth_error):
+                self.server.piper.synthesize.reset_mock()
+                self.server.piper.synthesize.return_value = wav
+                self.server.piper.synthesize.side_effect = ValueError("bad audio") if synth_error else None
+                headers = {"Content-Type": "audio/wav", gateway.VOICE_MODE_HEADER: "music"}
+                if capability is not None:
+                    headers["X-PetBox-Action-Reply"] = capability
+                if phrase == "петбокс":
+                    headers[gateway.VOICE_WAKE_HEADER] = "transcript"
+                link = http.client.HTTPConnection(*self.server.server_address, timeout=4)
+                try:
+                    with patch.object(gateway, "recognize", return_value=phrase),                             patch.object(gateway, "generate_answer", return_value="Сейчас сделаю!") as model:
+                        link.request("POST", "/speech", wav, headers)
+                        response = link.getresponse()
+                        payload = response.read()
+                    self.assertEqual(response.status, 200)
+                    self.assertIsNone(response.getheader(gateway.CONVERSATION_HEADER))
+                    if spoken:
+                        self.assertEqual(response.getheader("Content-Type"), "audio/wav")
+                        self.assertEqual(payload, wav)
+                        self.assertEqual(base64.b64decode(response.getheader("X-PetBox-Answer")),
+                                         ("ACTION " + expected).encode())
+                    else:
+                        self.assertEqual(response.getheader("Content-Type"), "text/plain; charset=utf-8")
+                        self.assertEqual(payload, expected.encode())
+                        self.assertIsNone(response.getheader("X-PetBox-Answer"))
+                    self.assertEqual(self.server.piper.synthesize.called, spoken or synth_error)
+                    self.assertEqual(model.called, spoken or synth_error)
+                finally:
+                    link.close()
+
     def test_long_pcm_reply_requires_both_exact_headers_and_stays_bounded(self):
         pcm = b"\x00\x80" * (60 * 16000)
         wav = gateway.pcm_wav(pcm)

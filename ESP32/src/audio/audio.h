@@ -26,7 +26,8 @@ typedef enum { AUDIO_STOP, AUDIO_MUSIC_TOGGLE, AUDIO_MUSIC_STOP, AUDIO_NEXT, AUD
     AUDIO_PERSONAL_TOGGLE, AUDIO_PERSONAL_STOP, AUDIO_MESSAGE_PLAY, AUDIO_MESSAGE_STOP, AUDIO_MESSAGE_DRAFT,
     AUDIO_MESSAGE_EVENT, AUDIO_DIALOGUE_PURR, AUDIO_TRACK_PLAY, AUDIO_HOSTED_TRACK_PLAY, AUDIO_MUSIC_ORDER_SET, AUDIO_MUSIC_SOURCE,
     AUDIO_MUSIC_SHUFFLE_TOGGLE, AUDIO_MUSIC_REPEAT_NEXT, AUDIO_MUSIC_START_SOURCE, AUDIO_MUSIC_FIND,
-    AUDIO_MUSIC_PLAY, AUDIO_MUSIC_PAUSE, AUDIO_SPEECH_FINISH, AUDIO_MESSAGE_RECORD, AUDIO_VOICE_MUSIC_PLAY } AudioCommand_t;
+    AUDIO_MUSIC_PLAY, AUDIO_MUSIC_PAUSE, AUDIO_SPEECH_FINISH, AUDIO_MESSAGE_RECORD, AUDIO_VOICE_MUSIC_PLAY,
+    AUDIO_STARTUP_CHIME } AudioCommand_t;
 
 typedef enum {
     AUDIO_MESSAGE_IDLE, AUDIO_MESSAGE_PLAYING, AUDIO_MESSAGE_FINISHED, AUDIO_MESSAGE_INTERRUPTED, AUDIO_MESSAGE_ERROR
@@ -85,6 +86,8 @@ typedef struct {
     bool speech_reply;         // Звучит готовый ответ питомца
     bool speech_action_pending; // Звучит подтверждение или плеер ждёт начало трека
     uint32_t music_command_request; // Текущий номер фоновой команды плеера
+    uint32_t music_reply_completed; // Номер фонового подтверждения после выхода звука
+    uint32_t music_reply_failed; // Номер прерванного или недоступного подтверждения
     unsigned speech_output_level; // Пик отправленного речевого PCM с громкостью, 0-100
     bool speech_gateway;       // На карте задан адрес голосового шлюза
     uint32_t speech_request;    // Последняя обработанная команда отправки
@@ -105,6 +108,7 @@ typedef struct {
     bool ready;               // Кодеки открыты
     bool card;                // Файловая система SD доступна
     bool card_checked;        // Проверка microSD завершена
+    bool startup_ready;       // Инициализированы локальные источники и голосовая модель
     bool saved;               // Последняя запись доступна
     int64_t music_beat_ms; // Расчетный выход удара на динамик, мс
     unsigned music_period_ms; // Период зафиксированного ритма, мс, ноль без темпа
@@ -185,6 +189,8 @@ bool Audio_TakeMessageDeletion(AudioMessageDeletion_t *deletion);
 void Audio_PetState(Sound_t held, bool enabled, bool sleeping);
 /* Разрешает фоновые вокализации на обычном лице. */
 void Audio_PetFace(bool visible);
+/* Во время заставки доступны только явные стартовые реакции, распознавание ждёт обычного экрана. */
+void Audio_StartupActive(bool active);
 /* Передает уровень непрерывного уведомления будильника, 0-100 процентов */
 void Audio_Alarm(unsigned volume);
 void Audio_AlarmPreview(unsigned volume);

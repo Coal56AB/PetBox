@@ -71,7 +71,9 @@ static void UiTask(void *unused)
     bool screen = Display_Init(TouchSample) == ESP_OK;
     if (screen) {
         if (Ui_Init(&app)) {
-            Display_Brightness(app.settings.values[SET_LIGHT]);
+            // Первый кадр завершает отрисовку при выключенной подсветке.
+            lv_refr_now(NULL);
+            Display_Brightness(Ui_BacklightLevel());
             ESP_LOGI("ui", "PetBox display ready");
         }
         else {

@@ -43,6 +43,8 @@ bool Display_DirectPending(void);
 void Display_DirectEnd(void);
 
 #ifdef PETBOX_AUDIO_DIAG
+/* Стенд выбирает продолжение записи GRAM при отрисовке прямого кадра. */
+void Display_ProbeContinueFrame(bool enabled);
 /* Ставит один контакт в очередь драйвера LVGL. Ноль означает отказ. */
 unsigned Display_ProbeGesture(int x, int y, int end_x, int end_y, unsigned duration_ms);
 /* Номер последнего контакта, полностью переданного обработчикам ввода. */

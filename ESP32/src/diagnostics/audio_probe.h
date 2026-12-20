@@ -7,6 +7,9 @@
 
 typedef enum {
     PROBE_STATS, PROBE_RAW, PROBE_TONE, PROBE_LOOP, PROBE_MUSIC, PROBE_WAKE, PROBE_WAKE_PCM_INPUT, PROBE_REPLY
+#ifdef PETBOX_SILENT_DIAG
+    , PROBE_GATEWAY_INPUT, PROBE_GATEWAY_STREAM_INPUT, PROBE_MUSIC_COMMAND_INPUT
+#endif
 } ProbeMode_t;
 
 enum { PROBE_SPEECH_CHANNELS = 7 }; // Микрофоны, опора, AEC, WakeNet, запрос, флаги
@@ -26,6 +29,9 @@ typedef struct {
     unsigned analog_reference; // Признак штатного аналогового отвода динамика
     const int16_t *track_pcm; // Загруженный моно PCM16, 16 кГц, или NULL
     unsigned track_frames; // Число отсчётов загруженного PCM
+#ifdef PETBOX_SILENT_DIAG
+    bool force_hosted_recovery; // Обрыв действующего сетевого трека после отправки цифровой команды
+#endif
 } ProbeSpeechConfig_t;
 
 typedef struct {

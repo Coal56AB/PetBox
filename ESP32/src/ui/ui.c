@@ -13,6 +13,7 @@
 #include "clock_face.h"
 #include "utility_art.h"
 #include "welcome_screen.h"
+#include "startup_ring.h"
 #include "app/alarm_screen.h"
 #include "app/settings_backup_screen.h"
 #include "audio/recordings_screen.h"
@@ -34,6 +35,7 @@
 #include <string.h>
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "lvgl.h"
 #include "src/draw/sw/lv_draw_sw.h"
 #include "src/draw/sw/lv_draw_sw_blend.h"
@@ -84,6 +86,31 @@ static lv_obj_t *sound_ring;
 static SoundBearing_t ring_projection = BEARING_UNKNOWN;
 
 static int64_t startup_profile_until_ms;
+static lv_obj_t *startup_panel; // Кольцо подготовки по краю круглого экрана
+static int64_t startup_at_ms, startup_frame_ms, startup_wake_ms; // Начало ожидания, кадр и пробуждение, мс
+static AppStartupPhase_t startup_phase;
+static bool startup_skip; // Касание начинает пробуждение, не ждёт сеть
+static bool startup_curiosity; // Однократная звуковая реакция при выглядывании
+enum { STARTUP_REVEAL_MS = 6000, STARTUP_LIGHT_MS = 650, STARTUP_WAKE_MS = 2000,
+    STARTUP_NETWORK_MAX_MS = 17000, STARTUP_MAX_MS = 30000, STARTUP_FRAME_MS = 16, STARTUP_PROFILE_TAIL_MS = 4000,
+    STARTUP_RING_REVEAL_MS = 1400, STARTUP_RING_SPAN = 100,
+    STARTUP_RING_TURN_MS = 1800, STARTUP_RING_FILL_MS = 450, STARTUP_RING_HOLD_MS = 120,
+    STARTUP_RING_FADE_MS = 400, STARTUP_FRACTION = 1000 };
+static StartupRing_t startup_ring_wake; // Кадр начала замыкания
+
+/* Плавные границы перехода имеют нулевую скорость. */
+static unsigned StartupSmooth(unsigned elapsed, unsigned duration)
+{
+    unsigned t = LV_MIN(elapsed, duration) * STARTUP_FRACTION / duration;
+    return t * t * (3 * STARTUP_FRACTION - 2 * t) / (STARTUP_FRACTION * STARTUP_FRACTION);
+}
+
+/* Быстрое раскрытие замедляется к завершению. */
+static unsigned StartupEaseOut(unsigned elapsed, unsigned duration)
+{
+    unsigned t = STARTUP_FRACTION - LV_MIN(elapsed, duration) * STARTUP_FRACTION / duration;
+    return STARTUP_FRACTION - t * t * t / (STARTUP_FRACTION * STARTUP_FRACTION);
+}
 static bool welcome_active; // Пользователь выполняет шаги знакомства
 static bool welcome_restart; // Новые подключения применяются после перезапуска
 static bool welcome_close_setup; // Сетевой задаче еще нужна команда закрытия
@@ -227,7 +254,7 @@ enum { WAKE_DEFER_MS = 900 }; // Запас на окончание перехо
 
 bool Ui_FaceVisible(void)
 {
-    return page == FACE && target == FACE && !screen_loading;
+    return page == FACE && target == FACE && !screen_loading && !startup_panel;
 }
 
 bool Ui_SleepClockDimming(void)
@@ -289,7 +316,8 @@ static lv_obj_t *player_seek_cue; // Сторона и накопленный ш
 static lv_obj_t *player_seek_previous_cue; // Предыдущее число на время перехода
 static struct {
     int seconds; // Суммарная перемотка, с
-    int64_t until_ms; // Срок завершения серии или ожидания первого снимка, мс
+    int64_t until_ms; // Срок завершения серии касаний, мс
+    int64_t apply_until_ms; // Срок ожидания снимка отправленной перемотки, мс
     unsigned position_s; // Позиция отправленной перемотки, с
     bool applying; // Шкала показывает позицию до подтверждения аудиозадачей
     MusicOrigin_t origin; // Источник трека на первом касании серии
@@ -2268,6 +2296,23 @@ static void CarouselRasterPoll(int64_t now)
     }
     if (!CarouselCache_Initialized())
         return;
+    // Полученная обложка обновляет снимок плеера до следующего касания.
+    uint64_t cover = app->audio.music_cover_revision;
+    const CarouselRasterSnapshot_t *player = &carousel_raster.snapshots[CarouselRasterPageIndex(PLAYER)];
+    if (pages[PLAYER].root && cover && player->valid && player->cover == cover &&
+        player->loaded_cover != cover && now >= carousel_raster.cover_check_at &&
+        CarouselRasterAllowed(now) && CarouselRasterPageAllowed(PLAYER, now)) {
+        carousel_raster.cover_check_at = now + 500;
+        RefreshPlayerCover(cover);
+        if (player_cover_revision == cover) {
+            carousel_raster.retry_at = now + 5000;
+            if (!CarouselRasterRefreshPage(PLAYER, now)) {
+                carousel_raster.preparing = false;
+                carousel_raster.retry_at = now + 1000;
+            }
+            return;
+        }
+    }
     // В свободном цикле готовится максимум одна маска. Изменённый текст до её готовности рисует LVGL.
     static int64_t next_text_check;
     if (now >= next_text_check && !sleep_clock_visible && (page == FACE || IsUtility(page))) {
@@ -2277,21 +2322,6 @@ static void CarouselRasterPoll(int64_t now)
         for (unsigned index = 0; index < CAROUSEL_CACHE_LABEL_COUNT; ++index)
             if (CarouselCache_PrepareLabel(index, objects[index]))
                 return;
-    }
-    // Поздняя сетевая обложка обновляет уже снятый скрытый плеер между жестами.
-    uint64_t cover = app->audio.music_cover_revision;
-    const CarouselRasterSnapshot_t *player = &carousel_raster.snapshots[CarouselRasterPageIndex(PLAYER)];
-    if (page != PLAYER && pages[PLAYER].root && cover && cover != player_cover_revision &&
-        player->valid && player->cover == cover && now >= carousel_raster.cover_check_at) {
-        carousel_raster.cover_check_at = now + 500;
-        if (CarouselRasterAllowed(now) && CarouselRasterPageAllowed(PLAYER, now)) {
-            RefreshPlayerCover(cover);
-            if (player_cover_revision == cover) {
-                // Выделение буфера для снимка приходится уже на следующий проход.
-                carousel_raster.retry_at = now;
-                return;
-            }
-        }
     }
     if (now < carousel_raster.retry_at || !CarouselRasterAllowed(now))
         return;
@@ -2504,7 +2534,12 @@ static void FinishLightDrag(void)
 
 unsigned Ui_BacklightLevel(void)
 {
-    return light_drag ? (unsigned)lv_slider_get_value(light_slider) : Setting_Value(&app->settings, SET_LIGHT);
+    unsigned level = light_drag ? (unsigned)lv_slider_get_value(light_slider) : Setting_Value(&app->settings, SET_LIGHT);
+    if (startup_panel && level) {
+        unsigned elapsed = (unsigned)LV_MAX(0, App_Now() - startup_at_ms);
+        level = LV_MAX(1, level * StartupSmooth(elapsed, STARTUP_LIGHT_MS) / STARTUP_FRACTION);
+    }
+    return level;
 }
 
 static void LightSliderChange(lv_event_t *event)
@@ -3305,7 +3340,9 @@ static void SetPlayerCover(void)
 /* Новая композиция сразу скрывает прежнюю обложку до получения своей. */
 static void RefreshPlayerCover(uint64_t revision)
 {
-    if (revision && revision != player_cover_revision) {
+    // Поздняя обложка появляется после текущего движения, сохраняя согласованность снимка и фона.
+    bool moving = carousel_drag.active || target != page || screen_loading || display_slide;
+    if (revision && revision != player_cover_revision && !moving) {
         if (!player_cover_image.data) {
             player_cover_image.data = heap_caps_malloc(HOSTED_MUSIC_COVER_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             player_cover_image.data_size = HOSTED_MUSIC_COVER_BYTES;
@@ -3321,6 +3358,7 @@ static void RefreshPlayerCover(uint64_t revision)
 #endif
             player_cover_revision = revision;
             SetPlayerCover();
+            carousel_raster.retry_at = App_Now();
         }
     }
     bool show_cover = revision && revision == player_cover_revision;
@@ -3611,6 +3649,101 @@ static void BuildPalette(View_t *view)
     lv_obj_set_height(lv_obj_get_parent(Button(view, 180, 312, 160, "Сброс цветов", PALETTE_RESET)), 36);
 }
 
+static StartupRing_t StartupRingPose(unsigned elapsed, unsigned wake, bool waking)
+{
+    if (!waking) {
+        // Пока питомец выглядывает через край, кольцо ещё скрыто.
+        unsigned ring_elapsed = elapsed > STARTUP_REVEAL_MS ? elapsed - STARTUP_REVEAL_MS : 0;
+        unsigned reveal = StartupEaseOut(ring_elapsed, STARTUP_RING_REVEAL_MS);
+        unsigned breath = Face_StartupBreath(elapsed);
+        unsigned opacity = LV_OPA_40 + (LV_OPA_COVER - LV_OPA_40) * breath / STARTUP_FRACTION;
+        return (StartupRing_t){ .angle = (270 + ring_elapsed % STARTUP_RING_TURN_MS * 360 / STARTUP_RING_TURN_MS) % 360,
+            .span = STARTUP_RING_SPAN * reveal / STARTUP_FRACTION,
+            .opacity = opacity * reveal / STARTUP_FRACTION };
+    }
+    if (wake < STARTUP_RING_FILL_MS) {
+        unsigned progress = StartupEaseOut(wake, STARTUP_RING_FILL_MS);
+        unsigned t = wake * STARTUP_FRACTION / STARTUP_RING_FILL_MS;
+        unsigned travel = STARTUP_RING_FILL_MS * 360 / STARTUP_RING_TURN_MS *
+            (2 * t - t * t / STARTUP_FRACTION) / (2 * STARTUP_FRACTION);
+        return (StartupRing_t){ .angle = (startup_ring_wake.angle + travel) % 360,
+            .span = startup_ring_wake.span + (360 - startup_ring_wake.span) * progress / STARTUP_FRACTION,
+            .opacity = startup_ring_wake.opacity + (LV_OPA_COVER - startup_ring_wake.opacity) * progress / STARTUP_FRACTION };
+    }
+    unsigned fade = wake > STARTUP_RING_FILL_MS + STARTUP_RING_HOLD_MS ?
+        wake - STARTUP_RING_FILL_MS - STARTUP_RING_HOLD_MS : 0;
+    return (StartupRing_t){ .span = 360,
+        .opacity = LV_OPA_COVER * (STARTUP_FRACTION - StartupSmooth(fade, STARTUP_RING_FADE_MS)) / STARTUP_FRACTION };
+}
+
+/* Мордочка занимает центр, кольцо проходит у края дисплея. */
+static void StartupBuild(lv_obj_t *root)
+{
+    startup_panel = StartupRing_Create(root);
+    startup_at_ms = App_Now();
+    startup_wake_ms = 0;
+    startup_curiosity = false;
+    Audio_StartupActive(true);
+    startup_phase = APP_STARTUP_LOCAL;
+    Face_Startup(true);
+    Pet_React(&app->pet, PET_IDLE, startup_at_ms, true);
+#ifdef PETBOX_AUDIO_DIAG
+    Performance_ProbeMotion(true);
+#endif
+}
+
+/* Готовность освобождает экран, даже если сеть недоступна или её ожидание затянулось. */
+static bool StartupUpdate(int64_t now)
+{
+    if (!startup_panel)
+        return false;
+    bool urgent = app->alarms.ringing || app->finished;
+    if (now < startup_frame_ms && !(startup_skip && !startup_wake_ms) && !urgent)
+        return true;
+    AppStartupPhase_t phase = App_StartupPhase(app, welcome_active);
+    int64_t limit = phase == APP_STARTUP_SERVICES ? STARTUP_MAX_MS : STARTUP_NETWORK_MAX_MS;
+    unsigned elapsed = (unsigned)(now - startup_at_ms);
+    /* При задержке инициализации звук сопровождает появление второго глаза. */
+    if (!startup_curiosity && !startup_wake_ms && !urgent && !startup_skip && !welcome_active &&
+        ((elapsed >= 1300 && elapsed <= 2500) || (elapsed >= 2800 && elapsed <= 3600)))
+        startup_curiosity = App_StartupCuriosity(app);
+    if (!startup_wake_ms && (urgent || (elapsed >= STARTUP_REVEAL_MS &&
+        (startup_skip || elapsed >= limit || phase == APP_STARTUP_READY)))) {
+        startup_wake_ms = now;
+        startup_phase = phase;
+        startup_ring_wake = StartupRingPose(elapsed, 0, false);
+        bool greet = !welcome_active && !startup_skip && !urgent;
+        App_StartupPresented(app, greet);
+        ESP_LOGI("ui", "Startup wake at %u ms, phase=%u touch=%u", (unsigned)now,
+            (unsigned)phase, (unsigned)startup_skip);
+    }
+    unsigned wake = startup_wake_ms ? (unsigned)(now - startup_wake_ms) : 0;
+    bool waking = startup_wake_ms != 0;
+    if (urgent || (waking && wake >= STARTUP_WAKE_MS)) {
+        Face_StartupFrame(elapsed, STARTUP_WAKE_MS, true, 0);
+        StartupRing_Destroy();
+        startup_panel = NULL;
+        Audio_StartupActive(false);
+        Face_Startup(false);
+        // Замеры запуска охватывают появление и исчезновение боковых подсказок.
+        startup_profile_until_ms = now + STARTUP_PROFILE_TAIL_MS;
+        next_frame = 0;
+#ifdef PETBOX_AUDIO_DIAG
+        Performance_ProbeMotion(false);
+#endif
+        // Касание загрузки целиком забирает face_control_touch, включая отпускание.
+        Gesture_Reset(&touch, false);
+        ESP_LOGI("ui", "Startup presented at %u ms, waited=%u ms, phase=%u touch=%u",
+            (unsigned)now, elapsed, (unsigned)startup_phase, (unsigned)startup_skip);
+        return false;
+    }
+    startup_frame_ms = now + STARTUP_FRAME_MS;
+    StartupRing_t next_ring = StartupRingPose(elapsed, wake, waking);
+    Face_StartupFrame(elapsed, wake, waking, (next_ring.angle + next_ring.span) % 360);
+    StartupRing_Update(next_ring);
+    return true;
+}
+
 bool Ui_Init(App_t *device)
 {
     pages = heap_caps_calloc(PAGE_COUNT, sizeof(*pages), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -3643,11 +3776,12 @@ bool Ui_Init(App_t *device)
     AlarmScreen_BuildReminder(lv_layer_top());
     if (Services_WelcomePending())
         StartWelcome();
-    startup_profile_until_ms = App_Now() + 4000;
+    StartupBuild(pages[FACE].root);
+    startup_profile_until_ms = App_Now() + STARTUP_PROFILE_TAIL_MS;
     profile = true;
     Performance_Enable(profile);
     lv_scr_load(pages[FACE].root);
-    Face_Draw();
+    Face_StartupFrame(0, 0, false, 270);
     drawn_mood = app->pet.mood;
     return true;
 }
@@ -3694,6 +3828,7 @@ static void PlayerSeekCancel(void)
 {
     player_seek.seconds = 0;
     player_seek.until_ms = 0;
+    player_seek.apply_until_ms = 0;
     player_seek.applying = false;
     PlayerSeekCueHide();
 }
@@ -3730,7 +3865,7 @@ static bool PlayerProgress(void)
     unsigned elapsed = app->audio.music_elapsed_s;
     unsigned position = LV_MIN(elapsed, duration);
     if (player_seek.applying)
-        position = LV_MIN(player_seek.position_s, duration);
+        position = PlayerSeekPosition(player_seek.position_s, duration, app->audio.music_origin != MUSIC_ORIGIN_LOCAL);
     else if (player_seek.seconds && PlayerSeekSameTrack())
         position = PlayerSeekPosition(elapsed, duration, app->audio.music_origin != MUSIC_ORIGIN_LOCAL);
     int32_t value = (1000ULL * position) / duration;
@@ -3805,7 +3940,8 @@ static void PlayerSeekTap(int x, int y, int64_t now)
     int middle = display.x1 + radius;
     int bottom = display.y1 + lv_area_get_height(&display) / 2;
     bool left = first.x < middle;
-    if (touch.shifted || touch.skip_click || player_seek.applying || !app->audio.music_seekable ||
+    if (touch.shifted || touch.skip_click || (!app->audio.music_seekable && !player_seek.applying) ||
+        (player_seek.applying && !PlayerSeekSameTrack()) ||
         now - touch.start_ms >= TAP_BURST_INTERVAL_MS || left != (last.x < middle) ||
         first.y >= bottom || last.y >= bottom ||
         !_lv_area_is_point_on(&display, &first, radius) || !_lv_area_is_point_on(&display, &last, radius)) {
@@ -3813,7 +3949,8 @@ static void PlayerSeekTap(int x, int y, int64_t now)
         return;
     }
 
-    bool continued = player_seek.until_ms && touch.start_ms < player_seek.until_ms && PlayerSeekSameTrack();
+    bool continued = player_seek.until_ms && (touch.start_ms < player_seek.until_ms || player_seek.applying) &&
+        PlayerSeekSameTrack();
     if (player_seek.until_ms && !continued)
         PlayerSeekCancel();
     if (!continued && (!touch.tap_ms || touch.start_ms - touch.tap_ms >= PLAYER_SEEK_IDLE_MS ||
@@ -3946,6 +4083,12 @@ static void QueueClockPush(bool down, bool released, int x, int64_t now, TouchAc
 
 void Ui_Touch(bool down, int x, int y)
 {
+    if (startup_panel) {
+        if (down)
+            startup_skip = true;
+        face_control_touch = down;
+        return;
+    }
     if (down) {
         int64_t now = App_Now();
         App_Activity(app, now);
@@ -4528,10 +4671,11 @@ static void Refresh(Page_t id, int64_t now)
         if (player_seek.applying) {
             bool reached = llabs((int64_t)elapsed - player_seek.position_s) <= 1;
             if (!PlayerSeekSameTrack() || missing_account || track_error || app->audio.error ||
-                status == HOSTED_MUSIC_FAILED || status == HOSTED_MUSIC_TRACK_UNAVAILABLE ||
-                (!waiting && (reached || now >= player_seek.until_ms))) {
+                status == HOSTED_MUSIC_FAILED || status == HOSTED_MUSIC_TRACK_UNAVAILABLE)
+                PlayerSeekCancel();
+            else if (!waiting && (reached || now >= player_seek.apply_until_ms)) {
                 player_seek.applying = false;
-                player_seek.until_ms = 0;
+                player_seek.apply_until_ms = 0;
             }
         }
         PlayerProgress();
@@ -4766,7 +4910,7 @@ static void PublishProbeUi(int64_t now)
         next_memory_ms = now + 1000;
     }
     UiProbeStatus_t snapshot = {
-        .page = !screen_loading && target == page ? names[page] : "transition",
+        .page = startup_panel ? "startup" : !screen_loading && target == page ? names[page] : "transition",
         .carousel = names[last_carousel_page],
         .sampled_ms = now,
         .lvgl_free = memory.free_size,
@@ -4786,6 +4930,7 @@ static void PublishProbeUi(int64_t now)
         .stopwatch = app->stopwatch.running,
         .ringing = app->alarms.ringing != 0,
         .mood = app->pet.mood,
+        .volume = Setting_Value(&app->settings, SET_VOLUME),
         .sleep = sleep_clock_visible,
         .card = app->audio.card,
     };
@@ -4932,6 +5077,12 @@ void Ui_Update(void)
             MessageHistory_Refresh();
     }
     int64_t now = App_Now();
+    if (StartupUpdate(now)) {
+#ifdef PETBOX_AUDIO_DIAG
+        PublishProbeUi(now);
+#endif
+        return;
+    }
     AlarmScreen_Reminder(now < app->reminder_until_ms ? app->reminder_notice : 0);
     NetworkSetupScreen_Update();
     if (startup_profile_until_ms && now >= startup_profile_until_ms) {
@@ -5091,7 +5242,8 @@ void Ui_Update(void)
                 app->audio.music_origin != MUSIC_ORIGIN_LOCAL);
             if (player_seek.seconds && App_SeekMusic(app, player_seek.seconds)) {
                 player_seek.applying = true;
-                player_seek.until_ms = now + PLAYER_SEEK_CONFIRM_MS;
+                player_seek.apply_until_ms = now + PLAYER_SEEK_CONFIRM_MS;
+                player_seek.until_ms = 0;
                 player_seek.seconds = 0;
             } else
                 PlayerSeekCancel();

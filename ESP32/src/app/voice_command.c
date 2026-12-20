@@ -261,6 +261,28 @@ bool VoiceCommand_Plan(const char *text, bool music_only, VoicePlan_t *plan)
     return true;
 }
 
+bool VoiceCommand_MusicPlan(const char *text, VoicePlan_t *plan)
+{
+    if (!text || strnlen(text, VOICE_TEXT_BYTES + 1) > VOICE_TEXT_BYTES)
+        return false;
+    if (!strncmp(text, "PLAN ", sizeof("PLAN ") - 1))
+        return VoiceCommand_Plan(text, true, plan);
+    VoicePlanStep_t step = { .music = VoiceCommand_Music(text) };
+    if (step.music.kind == VOICE_MUSIC_NONE) {
+        step.command = VoiceCommand_Parse(text);
+        switch (step.command) {
+        case VOICE_COMMAND_MUSIC_PLAY: case VOICE_COMMAND_MUSIC_PAUSE: case VOICE_COMMAND_MUSIC_STOP:
+        case VOICE_COMMAND_MUSIC_NEXT: case VOICE_COMMAND_MUSIC_PREVIOUS:
+        case VOICE_COMMAND_VOLUME_UP: case VOICE_COMMAND_VOLUME_DOWN:
+            break;
+        default:
+            return false;
+        }
+    }
+    *plan = (VoicePlan_t){ .steps = {step}, .count = 1 };
+    return true;
+}
+
 const char *VoiceCommand_Answer(const char *text)
 {
     static const char prefix[] = "ANSWER ";

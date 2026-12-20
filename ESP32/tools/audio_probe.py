@@ -145,7 +145,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port", help="Последовательный USB-порт, например COM11")
     parser.add_argument("command", choices=("raw-on", "raw-off", "tone-on", "tone-off", "loop-on", "loop-off",
-                                            "stats", "music", "wake", "wake-pcm", "reply"))
+                                            "stats", "music", "wake", "wake-pcm", "reply", "gateway-pcm", "gateway-stream", "music-cmd-pcm",
+                                            "music-recov-pcm"))
     parser.add_argument("--seconds", type=int, default=10, choices=range(1, 31))
     parser.add_argument("--out", type=Path, help="Путь для диагностического WAV")
     parser.add_argument("--volume", type=int, default=50, choices=range(101), metavar="0..100")
@@ -158,7 +159,7 @@ def main():
     parser.add_argument("--wake-threshold", type=int, default=0, metavar="40..99",
                         help="Порог модели в сотых долях, по умолчанию штатный")
     parser.add_argument("--reset", action="store_true", help="Перезапуск платы перед захватом")
-    parser.add_argument("--track", type=Path, help="Моно WAV PCM16, 16000 Гц для music, wake-pcm или reply")
+    parser.add_argument("--track", type=Path, help="Моно WAV PCM16, 16000 Гц для пробы музыки, речи или цифрового запроса шлюза")
     parser.add_argument("--votes", type=int, default=0, choices=range(3, 16), metavar="3..15")
     parser.add_argument("--pause-gate", action="store_true", help="Зачёт голоса только в естественных паузах ответа")
     parser.add_argument("--play", type=Path, help="Контрольный WAV с ПК")
@@ -167,6 +168,7 @@ def main():
     parser.add_argument("--level-db", type=float, default=0, help="Ослабление контрольного WAV, дБ")
     parser.add_argument("--log", type=argparse.FileType("w", encoding="utf-8"), help="Журнал текстовых строк USB")
     args = parser.parse_args()
+    gateway = args.command in ("gateway-pcm", "gateway-stream", "music-cmd-pcm", "music-recov-pcm")
     speech = args.command in ("music", "wake", "wake-pcm", "reply")
     recording = (speech and not args.counts_only) or args.command.startswith(("raw", "loop"))
     counts_supported = args.command == "wake-pcm" or (args.command == "music" and args.continuous)
@@ -176,8 +178,11 @@ def main():
         parser.error("Для сырой записи нужен путь --out")
     if args.wake_threshold and (not speech or not 40 <= args.wake_threshold <= 99):
         parser.error("--wake-threshold принимает 40..99 в пробах речи")
-    if args.track and args.command not in ("music", "wake-pcm", "reply"):
-        parser.error("--track используется с music, wake-pcm или reply")
+    if args.track and args.command not in ("music", "wake-pcm", "reply", "gateway-pcm", "gateway-stream", "music-cmd-pcm", "music-recov-pcm"):
+        parser.error("--track используется с music, wake-pcm, reply или цифровым запросом шлюза")
+    if gateway and (not args.track or args.play or args.out or args.continuous or args.dsp or args.wake_threshold or
+            args.mic_delay is not None or args.counts_only or args.reference != "digital"):
+        parser.error("Для цифрового запроса шлюза нужен только --track, акустический захват недоступен")
     if args.command == "reply" and not args.track:
         parser.error("Для reply нужен --track")
     if args.command == "reply" and (args.continuous or args.wake_threshold):

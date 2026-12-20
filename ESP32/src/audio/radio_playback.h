@@ -9,6 +9,7 @@ typedef struct {
     Mp3Source_t *decoder;        // Декодер текущего подключения, NULL между попытками
     char url[RADIO_URL_BYTES];   // Байты адреса выбранной станции
     const char *ca_pem;          // Постоянный PEM локального плеера или NULL
+    unsigned setup_timeout_ms;  // Срок установки соединения и получения заголовков, мс
     int64_t retry_at_us;         // Время начала повторного подключения, мкс
     int64_t retry_limit_us;      // Срок получения новых кадров, мкс
     int64_t paused_at_us;        // Время начала паузы, мкс
@@ -19,7 +20,7 @@ typedef struct {
 } RadioPlayback_t;
 
 /* Выбирает станцию и начинает отдельную сессию воспроизведения. */
-bool RadioPlayback_Start(RadioPlayback_t *station, const char *url, const char *ca_pem, bool reconnect);
+bool RadioPlayback_Start(RadioPlayback_t *station, const char *url, const char *ca_pem, bool reconnect, unsigned setup_timeout_ms);
 /* Отменяет подключение и освобождает декодер. */
 void RadioPlayback_Stop(RadioPlayback_t *station);
 /* Учитывает ручную паузу в сроке повторной попытки. */

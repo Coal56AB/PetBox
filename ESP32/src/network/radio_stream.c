@@ -18,7 +18,6 @@ enum {
     RING_BYTES = 32768,
     READ_BYTES = 512,
     IO_TIMEOUT_MS = 750,
-    SETUP_TIMEOUT_MS = 6000,
     QUIET_TIMEOUT_MS = 8000,
     ROOM_WAIT_MS = 10,
     RADIO_IDLE_MS = 2000,
@@ -32,6 +31,7 @@ typedef struct {
     RadioState_t state;         // Итог текущего поколения
     char url[RADIO_URL_BYTES];  // Адрес активного запроса, байты ASCII
     const char *ca_pem;         // Постоянный доверенный PEM или NULL
+    unsigned setup_timeout_ms; // Общий предел установки текущего потока, мс
     size_t readPos;             // Позиция чтения в кольце, байты
     size_t used;                // Число доступных байтов
 } RadioShared_t;
@@ -296,7 +296,7 @@ static RadioState_t Receive(esp_http_client_handle_t client, uint32_t generation
 }
 
 /* Один GET поддерживает прямой MP3 без изменяющих тело кодировок и авторизации. */
-static RadioState_t Run(const char *url, const char *ca_pem, uint32_t generation)
+static RadioState_t Run(const char *url, const char *ca_pem, uint32_t generation, unsigned setup_timeout_ms)
 {
     bool secure = !strncmp(url, "https://", 8);
     time_t utc;
@@ -311,7 +311,7 @@ static RadioState_t Run(const char *url, const char *ca_pem, uint32_t generation
         .cert_pem = secure ? ca_pem : NULL,
         .crt_bundle_attach = secure && !ca_pem ? esp_crt_bundle_attach : NULL,
         .skip_cert_common_name_check = false,
-        .timeout_ms = SETUP_TIMEOUT_MS,
+        .timeout_ms = setup_timeout_ms,
         .disable_auto_redirect = true,
         .max_authorization_retries = -1,
         .buffer_size = READ_BYTES,
@@ -326,11 +326,11 @@ static RadioState_t Run(const char *url, const char *ca_pem, uint32_t generation
     RadioState_t result = RADIO_FAILED;
     bool accepted = false; // Заголовки пригодны для передачи MP3
     /* Соединение и первые заголовки делят один срок, чтение потока идет короткими интервалами. */
-    int64_t deadline = Now() + SETUP_TIMEOUT_MS;
+    int64_t deadline = Now() + setup_timeout_ms;
     if (esp_http_client_set_header(client, "Accept-Encoding", "identity") == ESP_OK &&
         esp_http_client_set_header(client, "Connection", "close") == ESP_OK &&
-        PrepareIo(client, generation, deadline, SETUP_TIMEOUT_MS) && esp_http_client_open(client, 0) == ESP_OK &&
-        PrepareIo(client, generation, deadline, SETUP_TIMEOUT_MS)) {
+        PrepareIo(client, generation, deadline, setup_timeout_ms) && esp_http_client_open(client, 0) == ESP_OK &&
+        PrepareIo(client, generation, deadline, setup_timeout_ms)) {
         int64_t length = esp_http_client_fetch_headers(client);
         headers.finished = true;
         if (length >= 0 && PrepareIo(client, generation, deadline, IO_TIMEOUT_MS) &&
@@ -360,6 +360,7 @@ static void RadioTask(void *context)
         portENTER_CRITICAL(&guard);
         uint32_t generation = shared.generation;
         const char *ca_pem = shared.ca_pem;
+        unsigned setup_timeout_ms = shared.setup_timeout_ms;
         bool start = generation != previous && shared.state == RADIO_OPEN;
         if (start)
             memcpy(url, shared.url, sizeof(url));
@@ -370,7 +371,7 @@ static void RadioTask(void *context)
             continue;
         }
         Network_RadioActive(true);
-        RadioState_t result = Run(url, ca_pem, generation);
+        RadioState_t result = Run(url, ca_pem, generation, setup_timeout_ms);
         Network_RadioActive(false);
         portENTER_CRITICAL(&guard);
         if (shared.generation == generation)
@@ -380,9 +381,9 @@ static void RadioTask(void *context)
 }
 
 /* Первый запрос создает кольцо в PSRAM и единственного владельца HTTP. */
-bool RadioStream_Start(const char *url, const char *ca_pem)
+bool RadioStream_Start(const char *url, const char *ca_pem, unsigned setup_timeout_ms)
 {
-    if (!RadioStream_ValidUrl(url))
+    if (!setup_timeout_ms || !RadioStream_ValidUrl(url))
         return false;
     if (!worker) {
         ring = heap_caps_malloc(RING_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -404,6 +405,7 @@ bool RadioStream_Start(const char *url, const char *ca_pem)
     shared.state = RADIO_OPEN;
     memcpy(shared.url, url, strlen(url) + 1);
     shared.ca_pem = ca_pem;
+    shared.setup_timeout_ms = setup_timeout_ms;
     portEXIT_CRITICAL(&guard);
     xTaskNotifyGive(worker);
     return true;

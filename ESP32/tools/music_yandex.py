@@ -15,6 +15,9 @@ from music_resolve import artist_match_rank, artist_search_spelling, normalize
 
 PLAYBACK_METADATA_COUNT = 256
 PLAYBACK_METADATA_SECONDS = 300
+WARM_STREAM_SECONDS = 60
+WARM_STREAM_REQUEST_TIMEOUT = 2
+TRACK_ID = re.compile(r"[0-9]{1,14}(?::[0-9]{1,14})?")
 DEVICE_MP3_URL_LIMIT = 511
 YANDEX_MP3_URL_LIMIT = 4096
 
@@ -128,6 +131,7 @@ class YandexMusic:
         self.lock = threading.Lock()
         self.metadata_lock = threading.Lock()
         self.metadata = OrderedDict()
+        self.warmed_stream = None
         self.code = None
         self.client = None
         self.account = None
@@ -163,6 +167,7 @@ class YandexMusic:
         self.client = client
         self.account = client.me.account.login
         self.code = None
+        self.warmed_stream = None
         with self.metadata_lock:
             self.metadata.clear()
 
@@ -235,6 +240,7 @@ class YandexMusic:
         with self.lock:
             self.path.unlink(missing_ok=True)
             self.code = self.session = self.client = self.account = None
+            self.warmed_stream = None
             with self.metadata_lock:
                 self.metadata.clear()
 
@@ -351,31 +357,75 @@ class YandexMusic:
             self._remember_metadata(tracks)
             return self._track_playback_metadata(tracks[0])
 
+    def discard_warmed_stream(self):
+        with self.lock:
+            self.warmed_stream = None
+
+    def warm_stream(self, track_id):
+        # Каталог уже открыл клиента. Прогрев не обновляет токен и не сохраняет сеанс.
+        if not isinstance(track_id, str) or not TRACK_ID.fullmatch(track_id) or not self.lock.acquire(blocking=False):
+            return False
+        try:
+            if self.session is None or self.client is None:
+                return False
+            expiry = self.session["expires_at"]
+            if expiry is not None and expiry <= time.time() + 30:
+                return False
+            cached = self.warmed_stream
+            if cached and cached[0] == track_id and cached[1] > time.monotonic():
+                return True
+            self.warmed_stream = None
+            try:
+                track = self._resolve_stream(self.client, track_id, WARM_STREAM_REQUEST_TIMEOUT, warm=True)
+            except (MusicError, TypeError, AttributeError, KeyError):
+                return False
+            self.warmed_stream = track_id, time.monotonic() + WARM_STREAM_SECONDS, track
+            return True
+        finally:
+            self.lock.release()
+
+    def _take_warmed_stream(self, track_id):
+        cached, self.warmed_stream = self.warmed_stream, None
+        if cached and cached[0] == track_id and cached[1] > time.monotonic():
+            return cached[2]
+        return None
+
+    def take_warmed_stream(self, track_id):
+        with self.lock:
+            return self._take_warmed_stream(track_id)
+
     def stream(self, track_id):
-        if not isinstance(track_id, str) or not re.fullmatch(r"[0-9]{1,14}(?::[0-9]{1,14})?", track_id):
+        if not isinstance(track_id, str) or not TRACK_ID.fullmatch(track_id):
             raise MusicError(400, "invalid_track_id")
         with self.lock:
             try:
                 client = self._client()
-                tracks = client.tracks([track_id], timeout=8)
-                if not tracks:
-                    raise MusicError(404, "track_not_found")
-                track = tracks[0]
-                variants = sorted((item for item in track.get_download_info(timeout=8)
-                                   if item.codec == "mp3" and item.preview is False),
-                                  key=lambda item: abs(item.bitrate_in_kbps - 192))
-                for variant in variants:
-                    url = variant.get_direct_link(timeout=8)
-                    if not isinstance(url, str):
-                        continue
-                    needs_relay = len(url) > DEVICE_MP3_URL_LIMIT
-                    if (yandex_mp3_url(url) if needs_relay else https_url(url, DEVICE_MP3_URL_LIMIT)):
-                        metadata = track_metadata(track)
-                        milliseconds = getattr(track, "duration_ms", None)
-                        duration = (milliseconds + 999) // 1000 if type(milliseconds) is int and milliseconds > 0 else None
-                        return {"url": url, "title": metadata["title"], "artist": metadata["artist"],
-                                "duration_s": duration,
-                                "cover_url": track_cover_url(track), "yandex_mp3_relay": needs_relay}
-                raise MusicError(409, "full_mp3_not_available")
             except self.errors:
                 raise MusicError(502, "yandex_stream_failed") from None
+            return self._take_warmed_stream(track_id) or self._resolve_stream(client, track_id, 8)
+
+    def _resolve_stream(self, client, track_id, timeout, *, warm=False):
+        try:
+            tracks = client.tracks([track_id], timeout=timeout)
+            if not tracks:
+                raise MusicError(404, "track_not_found")
+            track = tracks[0]
+            variants = sorted((item for item in track.get_download_info(timeout=timeout)
+                               if item.codec == "mp3" and item.preview is False),
+                              key=lambda item: abs(item.bitrate_in_kbps - 192))
+            # Необязательная подготовка пробует только предпочтительный вариант.
+            for variant in variants[:1] if warm else variants:
+                url = variant.get_direct_link(timeout=timeout)
+                if not isinstance(url, str):
+                    continue
+                needs_relay = len(url) > DEVICE_MP3_URL_LIMIT
+                if (yandex_mp3_url(url) if needs_relay else https_url(url, DEVICE_MP3_URL_LIMIT)):
+                    metadata = track_metadata(track)
+                    milliseconds = getattr(track, "duration_ms", None)
+                    duration = (milliseconds + 999) // 1000 if type(milliseconds) is int and milliseconds > 0 else None
+                    return {"url": url, "title": metadata["title"], "artist": metadata["artist"],
+                            "duration_s": duration,
+                            "cover_url": track_cover_url(track), "yandex_mp3_relay": needs_relay}
+            raise MusicError(409, "full_mp3_not_available")
+        except self.errors:
+            raise MusicError(502, "yandex_stream_failed") from None

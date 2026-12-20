@@ -1,6 +1,9 @@
 #include "codec.h"
 
 #include "driver/i2s_std.h"
+#if defined(PETBOX_AUDIO_DIAG) && defined(PETBOX_SILENT_DIAG)
+#include "driver/gpio.h"
+#endif
 #include "esp_check.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_attr.h"
@@ -253,6 +256,10 @@ bool Codec_ReadTimed(Codec_t *codec, int16_t *slots, CodecRxStamp_t *stamp)
     }
     if (result == ESP_ERR_TIMEOUT && !actual)
         result = i2s_channel_read(codec->rx, slots, BLOCK_BYTES, &actual, IO_TIMEOUT_MS);
+#if defined(PETBOX_AUDIO_DIAG) && defined(PETBOX_SILENT_DIAG)
+    /* В тихом стенде вход нужен только для тактирования; физический звук не обрабатывается. */
+    memset(slots, 0, BLOCK_BYTES);
+#endif
     bool complete = TransferResult(&codec->rx_io, &codec->rx_at_us, start, result, BLOCK_BYTES, actual);
     if (!echo || !echo->rx_synced)
         return complete;
@@ -376,6 +383,11 @@ bool Codec_OutputPending(Codec_t *codec)
 /* Разделяет тактовые линии двух кодеков, сохраняет четырехканальную раскладку Waveshare */
 esp_err_t Codec_Init(Codec_t *codec, i2c_master_bus_handle_t bus)
 {
+#if defined(PETBOX_AUDIO_DIAG) && defined(PETBOX_SILENT_DIAG)
+    /* На стенде усилитель остаётся выключенным при любом цифровом сигнале. */
+    ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_15, 0), "audio", "Silent PA level");
+    ESP_RETURN_ON_ERROR(gpio_set_direction(GPIO_NUM_15, GPIO_MODE_OUTPUT), "audio", "Silent PA output");
+#endif
     codec->echo_core = xPortGetCoreID();
     atomic_init(&codec->echo, NULL);
     i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
@@ -407,6 +419,9 @@ esp_err_t Codec_Init(Codec_t *codec, i2c_master_bus_handle_t bus)
     es8311_codec_cfg_t output = { .ctrl_if = audio_codec_new_i2c_ctrl(&link),
         .gpio_if = audio_codec_new_gpio(), .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
         .pa_pin = 15, .use_mclk = false };
+#if defined(PETBOX_AUDIO_DIAG) && defined(PETBOX_SILENT_DIAG)
+    output.pa_pin = -1;
+#endif
     ESP_RETURN_ON_FALSE(data && input.ctrl_if && output.ctrl_if && output.gpio_if, ESP_ERR_NO_MEM, "audio", "I2C");
 
     /* Оба направления сохраняют одинаковые частоту и ширину слота */
@@ -424,5 +439,11 @@ esp_err_t Codec_Init(Codec_t *codec, i2c_master_bus_handle_t bus)
     ESP_RETURN_ON_ERROR(esp_codec_dev_open(codec->microphone, &info), "audio", "MIC");
     ESP_RETURN_ON_ERROR(esp_codec_dev_open(codec->speaker, &info), "audio", "DAC");
     ESP_RETURN_ON_ERROR(esp_codec_dev_set_in_gain(codec->microphone, MIC_GAIN_NORMAL_DB), "audio", "MIC");
+#if defined(PETBOX_AUDIO_DIAG) && defined(PETBOX_SILENT_DIAG)
+    ESP_RETURN_ON_ERROR(esp_codec_dev_set_out_vol(codec->speaker, 60), "audio", "DAC volume");
+    ESP_RETURN_ON_ERROR(esp_codec_dev_set_out_mute(codec->speaker, true), "audio", "Silent DAC mute");
+    return ESP_OK;
+#else
     return esp_codec_dev_set_out_vol(codec->speaker, 60);
+#endif
 }

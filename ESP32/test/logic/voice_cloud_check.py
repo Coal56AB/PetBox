@@ -33,6 +33,14 @@ class FixtureConnection(voice_cloud.ResponseSocket, http.client.HTTPConnection):
     pass
 
 
+def fixture_wav(pcm=b"\x01\x00\x02\x00" * 800):
+    output = io.BytesIO()
+    with wave.open(output, "wb") as target:
+        target.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        target.writeframes(pcm)
+    return output.getvalue()
+
+
 class CloudVoiceTest(unittest.TestCase):
     def setUp(self):
         self.server = HTTPServer(("127.0.0.1", 0), Fixture)
@@ -52,20 +60,20 @@ class CloudVoiceTest(unittest.TestCase):
 
     def test_speech_multipart_and_normalization(self):
         self.server.response = (200, json.dumps({"text": "Включи «Ёлочку»!"}).encode())
-        self.assertEqual(self.cloud.recognize(b"RIFF fixture"), "включи ёлочку")
+        self.assertEqual(self.cloud.recognize(fixture_wav()), "включи ёлочку")
         path, headers, body = self.server.requests[-1]
         self.assertEqual(path, "/v1/audio/transcriptions")
         self.assertEqual(headers["Authorization"], "Bearer fixture")
         self.assertEqual(headers.get_content_type(), "multipart/form-data")
         self.assertIn(b'name="language"\r\n\r\nru', body)
         self.assertIn(b"name=\"file\"; filename=\"speech.wav\"", body)
-        self.assertIn(b"RIFF fixture", body)
+        self.assertIn(fixture_wav(), body)
 
     def test_groq_transcription_uses_its_own_host_key_and_model(self):
         with patch.dict(voice_cloud.os.environ, {"GROQ_API_KEY": "groq-fixture"}):
             groq = voice_cloud.GroqTranscription({})
         self.server.response = (200, json.dumps({"text": "Таймер на пять минут."}).encode())
-        self.assertEqual(groq.recognize(b"RIFF fixture"), "таймер на пять минут")
+        self.assertEqual(groq.recognize(fixture_wav()), "таймер на пять минут")
         self.assertEqual(self.connection.call_args.args[0], "api.groq.com")
         path, headers, body = self.server.requests[-1]
         self.assertEqual(path, "/openai/v1/audio/transcriptions")
@@ -73,7 +81,12 @@ class CloudVoiceTest(unittest.TestCase):
         self.assertIn(b'name="model"\r\n\r\nwhisper-large-v3-turbo', body)
         self.server.response = (429, b"{}")
         with self.assertRaisesRegex(RequestError, "^stt_cloud_failed$"):
-            groq.recognize(b"RIFF fixture")
+            groq.recognize(fixture_wav())
+
+    def test_cloud_rejects_constant_pcm_before_request(self):
+        for pcm in (bytes(32000), b"\x1e\x00" * 16000):
+            self.assertEqual(self.cloud.recognize(fixture_wav(pcm)), "")
+        self.assertEqual(self.server.requests, [])
 
     def test_chat_translates_local_prompt_to_remote_schema(self):
         self.server.response = (200, b'{"choices": []}')
@@ -137,7 +150,7 @@ class CloudVoiceTest(unittest.TestCase):
     def test_upstream_errors_are_bounded_and_do_not_disclose_body(self):
         self.server.response = (401, b"provider diagnostic")
         with self.assertRaisesRegex(RequestError, "^stt_cloud_failed$"):
-            self.cloud.recognize(b"fixture")
+            self.cloud.recognize(fixture_wav())
         self.server.response = (200, b"x" * (voice_cloud.MAX_TEXT_BYTES + 1))
         with self.assertRaisesRegex(RequestError, "^model_cloud_failed$"):
             self.cloud.chat({"max_tokens": 128})

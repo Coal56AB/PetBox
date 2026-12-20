@@ -63,6 +63,7 @@ typedef struct {
 
 static QueueHandle_t messages, snapshots, setup_snapshots;
 static atomic_bool overflow, credentials_pending, radio_active, speech_active;
+static atomic_bool network_init_failed; // Очереди или задача сети не созданы
 static uint32_t credentials_serial; // Счётчик запросов под флагом credentials_pending
 static NetworkStatus_t status;
 static NetworkSetupInfo_t setup_info;
@@ -795,6 +796,7 @@ static void NetworkTask(void *unused)
     else
         status.phase = NETWORK_ERROR;
 
+    status.initialized = true;
     if (status.enabled)
         StartStation();
     for (;;) {
@@ -847,6 +849,7 @@ bool Network_Init(void)
     if (setup_snapshots)
         vQueueDelete(setup_snapshots);
     messages = snapshots = setup_snapshots = NULL;
+    atomic_store_explicit(&network_init_failed, true, memory_order_release);
     return false;
 }
 
@@ -929,6 +932,11 @@ bool Network_SetupNetwork(unsigned slot, const char *ssid, const char *password,
 void Network_Status(NetworkStatus_t *snapshot)
 {
     *snapshot = (NetworkStatus_t){0};
+    if (atomic_load_explicit(&network_init_failed, memory_order_acquire)) {
+        snapshot->initialized = true;
+        snapshot->phase = NETWORK_ERROR;
+        return;
+    }
     if (snapshots)
         xQueuePeek(snapshots, snapshot, 0);
 }

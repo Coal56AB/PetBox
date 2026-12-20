@@ -15,6 +15,16 @@ int main(void)
     assert(plan.steps[2].command == VOICE_COMMAND_REC_PLAY);
     assert(plan.steps[3].command == VOICE_COMMAND_MESSAGE_REPLY);
     assert(VoiceCommand_Plan("PLAN MUSIC SEEK 300;VOLUME SET 70", true, &plan));
+    assert(VoiceCommand_MusicPlan("PLAN MUSIC SEEK 30;VOLUME SET 70", &plan));
+    assert(plan.count == 2 && plan.steps[0].value == 30 && plan.steps[1].value == 70);
+    assert(VoiceCommand_MusicPlan("следующий трек", &plan));
+    assert(plan.count == 1 && plan.steps[0].command == VOICE_COMMAND_MUSIC_NEXT);
+    assert(VoiceCommand_MusicPlan("MUSIC ORDER SHUFFLE", &plan));
+    assert(plan.count == 1 && plan.steps[0].music.kind == VOICE_MUSIC_ORDER);
+    assert(!VoiceCommand_MusicPlan("запусти таймер", &plan));
+    assert(!VoiceCommand_MusicPlan("PLAN VOLUME UP;OPEN PLAYER", &plan));
+    assert(!VoiceCommand_MusicPlan("HEARD:луна", &plan));
+    assert(!VoiceCommand_MusicPlan("NO_COMMAND", &plan));
     assert(VoiceCommand_Plan("PLAN OPEN CLOCK", false, &plan));
     assert(plan.steps[0].command == VOICE_COMMAND_OPEN && plan.steps[0].value == VOICE_VIEW_CLOCK);
     assert(!VoiceCommand_Plan("PLAN OPEN CLOCK", true, &plan));

@@ -46,6 +46,7 @@ typedef struct {
     char response_reply[6]; // Подтверждение потока ответа pcm16 либо пустая строка
     bool response_pcm_type; // Content-Type соответствует сырым отсчётам PCM16
     bool music_only; // POST использует короткий ответ фонового режима плеера
+    bool music_reply_wav; // Фоновый запрос принимает короткий WAV с командой в заголовке
 } NetworkHttpsVoiceHeaders_t;
 
 /* Токен диалога состоит из 32 строчных шестнадцатеричных цифр. */
@@ -62,6 +63,7 @@ typedef struct {
     const char *ca_pem; // Долгоживущий PEM или системный пакет при NULL
     const char *key; // Долгоживущий ключ устройства или NULL
     unsigned fresh_at_s; // Время первого подключения без сохраненного клиента, секунды работы
+    unsigned renew_after_s; // Предложенный шлюзом срок обновления от полного обмена, с, либо 0
 } NetworkHttpsSession_t;
 
 /* Сетевой владелец освобождает клиент и его билет перед полным обновлением TLS. */
@@ -107,5 +109,9 @@ NetworkHttpsResult_t NetworkHttps_Post(const char *url, const NetworkHttpsPayloa
 /* Обращения к архиву аутентифицируют устройство только внутри проверенного TLS. */
 NetworkHttpsResult_t NetworkHttps_GetAuth(const char *url, const NetworkHttpsAuth_t *auth,
     char *response, size_t capacity, size_t *received, int *http_status);
+/* Короткое фоновое чтение уступает прикладной команде. Общий предел задаётся в мс. */
+NetworkHttpsResult_t NetworkHttps_GetAuthCancelable(const char *url, const NetworkHttpsAuth_t *auth,
+    char *response, size_t capacity, size_t *received, int *http_status,
+    unsigned timeout_ms, bool (*canceled)(void *context), void *context);
 NetworkHttpsResult_t NetworkHttps_SendAuth(const char *url, bool put, const NetworkHttpsAuth_t *auth,
     const NetworkHttpsPayload_t *payload, char *response, size_t capacity, size_t *received, int *http_status);

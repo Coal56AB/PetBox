@@ -185,7 +185,7 @@ static bool SendRaw(const uint8_t *data, size_t count)
 }
 
 /* USB-задача ожидает естественный ответ, после захвата забирает буфер и отправляет его владельцу стенда. */
-static void ReplyTrace(unsigned seconds, bool music, bool mics)
+static void ReplyTrace(unsigned seconds, bool music, bool mics, unsigned action_level)
 {
     unsigned limit = seconds * 100;
     unsigned stride = mics ? sizeof(MusicMicTraceBlock_t) : sizeof(ReplyTraceBlock_t);
@@ -206,6 +206,21 @@ static void ReplyTrace(unsigned seconds, bool music, bool mics)
     portEXIT_CRITICAL(&trace_lock);
     printf("PETTRACE armed blocks=%u record_bytes=%u\n", limit, stride);
     fflush(stdout);
+#ifdef PETBOX_SILENT_DIAG
+    /* Цифровая проба готового клипа идёт через штатную очередь при выключенном усилителе. */
+    if (action_level && !Audio_ActionVoice(ACTION_VOICE_MUSIC_YANDEX, -1, ACTION_VALUE_NONE, action_level)) {
+        portENTER_CRITICAL(&trace_lock);
+        atomic_store_explicit(&trace_active, false, memory_order_release);
+        trace_blocks = NULL;
+        portEXIT_CRITICAL(&trace_lock);
+        heap_caps_free(blocks);
+        puts("PETERROR action_trace_queue");
+        fflush(stdout);
+        return;
+    }
+#else
+    (void)action_level;
+#endif
     int64_t deadline = esp_timer_get_time() + (30 + seconds) * INT64_C(1000000);
     unsigned previous = 0;
     int64_t last_progress = 0;
@@ -291,7 +306,7 @@ static void PrintHealth(void)
         " lvgl=%u lvgl_largest=%u audio=%u speech=%u pair=%u source=%u recordings=%u name=%s"
         " timer=%u stopwatch=%u ringing=%u sleep=%u card=%u wake_resets=%u wake_overflows=%u"
         " message_status=%u message_attempt=%u message_count=%u message_current=%u history_voice=%u history_play_clicks=%u"
-        " music_position=%u music_error=%u music_login=%u mood=%u brightness=%u track=%u reply=%u"
+        " music_position=%u music_error=%u music_login=%u mood=%u brightness=%u volume=%u track=%u reply=%u"
         " music_duration=%u music_order=%u music_shuffle=%u music_title_tag=%u\n",
         (long long)(esp_timer_get_time() / 1000), (long long)ui.sampled_ms,
         (unsigned)esp_reset_reason(), Display_ProbeGestureDone(),
@@ -304,7 +319,7 @@ static void PrintHealth(void)
         (unsigned)ui.sleep, (unsigned)ui.card, wake_resets, wake_overflows, ui.message_status, ui.message_attempt,
         ui.message_count, ui.message_current, (unsigned)ui.history_voice, ui.history_play_clicks,
         (unsigned)playback.music_elapsed_s, (unsigned)playback.music_track_error,
-        (unsigned)HostedMusic_LoginCopy(NULL, 0, NULL, 0), ui.mood, Display_ProbeBrightness(),
+        (unsigned)HostedMusic_LoginCopy(NULL, 0, NULL, 0), ui.mood, Display_ProbeBrightness(), ui.volume,
         playback.track_number, (unsigned)playback.speech_reply, (unsigned)playback.music_duration_s,
         (unsigned)playback.play_order, (unsigned)playback.music_shuffle, RawChecksum((const uint8_t *)playback.title,
             strnlen(playback.title, sizeof(playback.title))));
@@ -314,6 +329,25 @@ static void PrintHealth(void)
 static void ProbeCommand(const char *line)
 {
     static bool frame_span_active; // Серия замеров DMA исключает копирование полос для снимка
+    if (!strcmp(line, "frame-continue 0") || !strcmp(line, "frame-continue 1")) {
+        bool enabled = line[15] == '1';
+        Display_ProbeContinueFrame(enabled);
+        printf("PETCONTINUE %u\n", enabled);
+        fflush(stdout);
+        return;
+    }
+#ifdef PETBOX_SILENT_DIAG
+    if (!strncmp(line, "action-trace ", 13)) {
+        unsigned level;
+        char extra;
+        if (sscanf(line + 13, "%u %c", &level, &extra) != 1 || !level || level > 100) {
+            puts("PETERROR action_trace_args");
+            fflush(stdout);
+        } else
+            ReplyTrace(4, false, false, level);
+        return;
+    }
+#endif
     bool mics = !strncmp(line, "music-mics ", 11);
     if (mics || !strncmp(line, "voice-trace ", 12) || !strncmp(line, "music-trace ", 12)) {
         unsigned seconds;
@@ -322,7 +356,7 @@ static void ProbeCommand(const char *line)
             puts("PETERROR voice_trace_args");
             fflush(stdout);
         } else
-            ReplyTrace(seconds, line[0] == 'm', mics);
+            ReplyTrace(seconds, line[0] == 'm', mics, 0);
         return;
     }
     if (!strcmp(line, "frame-shadow begin") || !strcmp(line, "frame-shadow end")) {
@@ -421,15 +455,23 @@ static void ProbeCommand(const char *line)
     bool wake_pcm = !strcmp(name, "wake-pcm");
     bool wake = !strcmp(name, "wake");
     bool reply = !strcmp(name, "reply");
+#ifdef PETBOX_SILENT_DIAG
+    bool gateway_stream = !strcmp(name, "gateway-stream");
+    config.force_hosted_recovery = !strcmp(name, "music-recov-pcm");
+    bool gateway = gateway_stream || !strcmp(name, "gateway-pcm"),
+        music_command = !strcmp(name, "music-cmd-pcm") || config.force_hosted_recovery;
+#else
+    bool gateway = false, music_command = false;
+#endif
     bool speech = music || wake || wake_pcm || reply;
-    bool upload = music_pcm || wake_pcm || reply;
+    bool upload = music_pcm || wake_pcm || reply || gateway || music_command;
     bool delay = fields >= 12;
     bool delay_valid = !delay ||
         ((music || reply) && config.mic_delay >= ((config.counts_only || config.analog_reference) ? -1 : 0) &&
             config.mic_delay <= PROBE_MIC_DELAY_MAX) ||
         (wake_pcm && config.counts_only && config.mic_delay == -1);
     bool pause = !strcmp(name, "raw-off") || !strcmp(name, "tone-off") || !strcmp(name, "loop-off");
-    if ((!raw && !tone && !stats && !speech) || !seconds || seconds > 30 || config.volume > 100 ||
+    if ((!raw && !tone && !stats && !speech && !gateway && !music_command) || !seconds || seconds > 30 || config.volume > 100 ||
         config.dsp >= SPEECH_INTERRUPT_DIAG_MODE_COUNT ||
         ((config.dsp == SPEECH_INTERRUPT_DIAG_REPLY_CONFIRM ||
             config.dsp == SPEECH_INTERRUPT_DIAG_DIRECTIONAL_REPLY) && !reply) ||
@@ -454,11 +496,11 @@ static void ProbeCommand(const char *line)
     }
     AudioStatus_t status = {0};
     Audio_Status(&status);
-    if (!status.ready || (!stats && status.mode != AUDIO_QUIET)) {
+    if (!status.ready || (!stats && status.mode != (music_command ? AUDIO_MUSIC : AUDIO_QUIET))) {
         puts("PETERROR audio_not_idle");
         return;
     }
-    if (speech && !status.speech_gateway) {
+    if ((speech || gateway || music_command) && !status.speech_gateway) {
         puts("PETERROR speech_not_configured");
         return;
     }
@@ -520,6 +562,10 @@ static void ProbeCommand(const char *line)
         vTaskDelay(pdMS_TO_TICKS(40));
     ProbeMode_t mode = reply ? PROBE_REPLY : music ? PROBE_MUSIC : wake_pcm ? PROBE_WAKE_PCM_INPUT : wake ? PROBE_WAKE : loop ? PROBE_LOOP :
         raw ? PROBE_RAW : tone ? PROBE_TONE : PROBE_STATS;
+#ifdef PETBOX_SILENT_DIAG
+    if (gateway || music_command)
+        mode = gateway_stream ? PROBE_GATEWAY_STREAM_INPUT : gateway ? PROBE_GATEWAY_INPUT : PROBE_MUSIC_COMMAND_INPUT;
+#endif
     if (!Audio_ProbeStart(mode, samples, seconds, config)) {
         atomic_store_explicit(&paused, false, memory_order_relaxed);
         free(track);
@@ -543,7 +589,7 @@ static void ProbeCommand(const char *line)
         " file_read_us=%u file_write_us=%u frames=%u elapsed_us=%u\n", report.rx_overruns, report.rx_lost,
         report.tx_queue, report.tx_zero, report.file_read_us, report.file_write_us, report.frames,
         report.elapsed_us);
-    if (speech)
+    if (speech || gateway || music_command)
         printf("PETAUDIO speech aligned=%u wake=%u wake_ms=%u requests=%u track=%u ram=%u psram=%u"
             " dsp_resets=%u dsp_overflows=%u wake_resets=%u wake_overflows=%u cpu0=%u cpu1=%u\n",
             report.aligned, report.wake, report.wake_ms, report.requests, report.track, report.ram, report.psram,

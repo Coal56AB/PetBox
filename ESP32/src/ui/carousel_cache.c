@@ -505,10 +505,20 @@ void CarouselCache_BlendRowFrom(unsigned slot, unsigned y, unsigned first, lv_co
     if (!CarouselCache_PageReady(slot) || y >= CACHE_HEIGHT)
         return;
     const CacheImage_t *image = &images[slot];
-    for (unsigned index = image->rows[y]; index < image->rows[y + 1]; ++index) {
+    // Интервалы строки отсортированы по X. Закрытая лицом часть не участвует в композиции.
+    unsigned index = image->rows[y], end = image->rows[y + 1];
+    if (index < end && image->spans[index].end <= first) {
+        unsigned upper = end;
+        while (index < upper) {
+            unsigned middle = index + (upper - index) / 2;
+            if (image->spans[middle].end <= first)
+                index = middle + 1;
+            else
+                upper = middle;
+        }
+    }
+    for (; index < end; ++index) {
         CacheSpan_t span = image->spans[index];
-        if (span.end <= first)
-            continue;
         unsigned begin = LV_MAX(first, span.first);
         unsigned offset = span.offset + (begin - span.first);
         BlendPixels(image, span.solid, offset, span.end - begin, dest + (begin - first));

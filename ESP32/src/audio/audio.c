@@ -61,6 +61,7 @@ enum { REPLAY_UNITY = 256, REPLAY_LIMIT = 8, REPLAY_TARGET = 15000 };
 enum { RING_SIGNAL_FRAMES = RATE * 2, RING_PERIOD_FRAMES = RATE * 3, CUE_FRAMES = RATE / 10 };
 enum { WAKE_CUE_FRAMES = RATE * 30 / 100, END_CUE_FRAMES = RATE * 26 / 100, WAKE_CUE_TAIL_US = 60000 };
 enum { MUSIC_DIALOGUE_GAIN_PERCENT = 18, MUSIC_DIALOGUE_WAIT_US = 10000000 };
+enum { VOICE_PROBE_MUSIC_GRACE_US = 5000000 }; // Пауза между музыкой и фоновой пробой, мкс
 enum { MUSIC_ANALOG_VOLUME_MIN = 50 };
 enum { REPLY_BARGE_TAIL_US = 40000, REPLY_BARGE_CHECK_US = 190000,
     REPLY_BARGE_RETRY_US = 650000, REPLY_BARGE_NEAR_RETRY_US = 250000,
@@ -74,6 +75,7 @@ enum { REPLY_BARGE_NEAR_VOTES = 4 }; // Число уверенных речев
 enum { REPLY_BARGE_RETRY_NEAR_VOTES = 3 }; // Число речевых блоков для ранней повторной проверки
 enum { DIALOGUE_PURR_OFFSET = RATE * 18 / 100, DIALOGUE_PURR_FRAMES = RATE * 12 / 100, DIALOGUE_PURR_GAIN = 65 };
 enum { PERSONAL_NOTE_BYTES = 360, PERSONAL_AUDIO_FRAMES = RATE * 60 };
+enum { HOSTED_AUDIO_SETUP_TIMEOUT_MS = 11000 }; // Срок ответа музыкального реле с учётом подготовки потока, мс
 enum { HOSTED_SELECTION_MAX_US = 120000000, MUSIC_ERROR_US = 2500000, MUSIC_END_TOLERANCE_S = 5 };
 enum {
     DANCE_HOLD_MS = 4000, // Продолжение известного темпа во время звучания, мс
@@ -138,6 +140,8 @@ static int64_t music_signal_ms; // Момент последнего звуча�
 static int music_direction = 1; // Направление ручного или автоматического перехода
 static unsigned failed_music_tracks; // Число ошибок подряд от последней команды
 static int64_t music_error_until; // Момент завершения показа ошибки, мкс
+enum { HOSTED_RECOVERY_MAX_ATTEMPTS = 5, HOSTED_RECOVERY_WINDOW_US = 90000000 };
+enum { HOSTED_RECOVERY_VOICE_WAIT_US = 8000000 }; // Срок уже отправленной команды при обрыве потока, мкс
 static bool hosted_resume_pending; // Команда пуска ждет обновленного адреса
 static HostedMusicSelection_t hosted_selection; // Последний выбор текущего сервиса
 static struct {
@@ -148,6 +152,8 @@ static struct {
     bool inflight; // Запрос нового адреса принят сетевой задачей
     bool held; // Позиция сохранена после отказа
     bool manual_refresh; // Адрес обновляется по новой ручной команде
+    int navigation; // Последнее переключение в ожидании восстановления: -1 или 1
+    int64_t voice_until; // Время ожидания отправленной голосовой команды, мкс
 } hosted_recovery;
 static struct {
     char title[AUDIO_TRACK_TITLE_BYTES]; // Последнее название и исполнитель, UTF-8 по байту
@@ -283,6 +289,8 @@ static int64_t message_scan_at; // Следующий опрос карты, м�
 static void *speech_reply_buffer; // Буфер HTTPS WAV, который читает текущий поток
 static SpeechGatewayPcm_t *speech_reply_pcm; // Право чтения кольца HTTPS PCM
 static uint32_t speech_reply_request, speech_reply_draining; // Текущий ответ и его последний блок в DMA
+static SpeechGatewayReply_t music_action_reply; // Подтверждение фоновой команды без смены источника музыки
+static uint32_t music_reply_draining; // Номер последнего блока фонового подтверждения в DMA
 static MusicSource_t music; // Источник текущего потока плеера
 static MusicPause_t paused_music;
 static RadioPlayback_t station; // Единственное сетевое воспроизведение, включая паузу
@@ -293,6 +301,13 @@ static uint32_t record_overruns;
 static unsigned file_read_us, file_write_us;
 static unsigned reply_underrun_blocks, reply_pause_blocks; // Пустые блоки сети и проверки перебивания по 10 мс
 static unsigned action_trace_sequence; // Номер принятого блока во время диагностики готового клипа
+static unsigned music_reply_frames; // Число отсчётов фонового WAV, переданных в I2S
+#ifdef PETBOX_SILENT_DIAG
+static uint32_t probe_gateway_request; // Номер цифровой проверки пути до готового звука
+static uint32_t probe_gateway_serial = UINT32_C(0x70000000); // Номера отдельных цифровых разговоров
+static int64_t probe_gateway_idle_at; // Момент завершения обмена без звукового результата, мкс
+static unsigned probe_gateway_offset; // Переданные отсчёты цифровой потоковой реплики
+#endif
 static atomic_uint probe_state;
 static ProbeMode_t probe_mode;
 static int16_t *probe_raw;
@@ -383,6 +398,11 @@ static bool music_start_pending; // Динамик ещё выводит под�
 static bool voice_music_starting; // Голосовой запуск ещё ждёт первого блока музыки
 static atomic_int pet_state;
 static atomic_bool pet_on_face; // Фоновые реакции звучат только на обычном лице
+static atomic_bool startup_active; // Заставка разрешает только явные стартовые реакции
+static Sound_t startup_chime; // Текущий явный клип запуска
+#ifdef PETBOX_AUDIO_DIAG
+static unsigned startup_chime_frames; // Успешно переданные отсчеты клипа, PCM16
+#endif
 static atomic_bool pet_sleeping;
 static int observed_pet_state;
 static Sound_t pending_held;
@@ -414,7 +434,7 @@ static int64_t Now(void)
 /* Все клипы одной реплики остаются в порядке приёма команды. */
 static bool ActionVoiceBusy(void)
 {
-    return action_voice.pcm || action_count;
+    return action_voice.pcm || action_count || music_action_reply.stream || music_reply_draining;
 }
 
 static void ClearActionVoice(void)
@@ -500,7 +520,7 @@ static void AdvanceActionVoice(void)
 {
     if (!ActionVoiceAllowed() && !action_previous_volume)
         action_voice = (PetVoice_t){0};
-    if (action_voice.pcm || state.speech_reply)
+    if (action_voice.pcm || state.speech_reply || music_action_reply.stream || music_reply_draining)
         return;
     while (action_count) {
         AudioActionVoice_t phrase = action_clips[action_head].phrase;
@@ -626,8 +646,41 @@ static void ReleaseMusicSource(MusicSource_t *source)
 }
 
 /* Закрывает поток и публикует только целый файл с верным заголовком */
+/* Фоновая реплика не владеет музыкальным декодером. */
+static void ReleaseMusicReply(bool complete)
+{
+    uint32_t request = music_action_reply.request;
+#ifdef PETBOX_AUDIO_DIAG
+    if (request)
+        ESP_LOGI("voice_output", "Music reply frames=%u complete=%u", music_reply_frames, (unsigned)complete);
+    music_reply_frames = 0;
+#endif
+    if (music_action_reply.stream)
+        fclose(music_action_reply.stream);
+    heap_caps_free(music_action_reply.allocation);
+    SpeechGateway_ClosePcm(music_action_reply.pcm);
+    music_action_reply = (SpeechGatewayReply_t){0};
+    if (request) {
+        if (complete)
+            music_reply_draining = request;
+        else
+            state.music_reply_failed = request;
+    }
+}
+
+static void CancelMusicReply(void)
+{
+    if (music_action_reply.request)
+        ReleaseMusicReply(false);
+    if (music_reply_draining) {
+        state.music_reply_failed = music_reply_draining;
+        music_reply_draining = 0;
+    }
+}
+
 static void StopOutput(bool keep_dialogue)
 {
+    CancelMusicReply();
     if (speech_reply_request) {
         state.speech_reply_failed = speech_reply_request;
         speech_reply_request = 0;
@@ -725,6 +778,7 @@ static void StopOutput(bool keep_dialogue)
     dialogue_purr_requested = false;
     dialogue_purr = (PetVoice_t){0};
     voice = (PetVoice_t){0};
+    startup_chime = SOUND_NONE;
     pending_wink = false;
     replay_peak = 0;
     state.mode = AUDIO_QUIET;
@@ -1043,7 +1097,7 @@ static void StartStation(FILE *playlist)
     bool valid = ReadMediaUrl(playlist, url, sizeof(url));
     fclose(playlist);
     stream = NULL;
-    music.radio = valid && RadioPlayback_Start(&station, url, NULL, true);
+    music.radio = valid && RadioPlayback_Start(&station, url, NULL, true, RADIO_SETUP_TIMEOUT_MS);
 }
 
 /* Название сохраняет целую строку UTF-8 по границе буфера. */
@@ -1135,8 +1189,16 @@ static void StartPet(Sound_t effect, bool held)
 static void ApplyPetState(void)
 {
     bool on_face = atomic_load_explicit(&pet_on_face, memory_order_relaxed);
-    int desired = on_face ?
-        atomic_load_explicit(&pet_state, memory_order_relaxed) : PET_MUTED;
+    int configured = atomic_load_explicit(&pet_state, memory_order_relaxed);
+    /* Во время стартового клипа выключение звуков действует между блоками независимо от страницы. */
+    if (startup_chime) {
+        if (!volume || atomic_load_explicit(&ring_volume, memory_order_relaxed) ||
+            !atomic_load_explicit(&startup_active, memory_order_relaxed))
+            Stop();
+        else if (configured == PET_MUTED)
+            PetVoice_End(&voice, true);
+    }
+    int desired = on_face ? configured : PET_MUTED;
     if (desired != observed_pet_state) {
         observed_pet_state = desired;
         pending_held = SOUND_NONE;
@@ -1369,6 +1431,13 @@ static void ReturnSpeech(void)
 static void ToggleMusic(void);
 static void StopMusic(void);
 static void PublishAudio(void);
+static void NavigateMusic(bool previous);
+
+/* Отправленная команда сохраняет приоритет перед восстановлением прерванного потока. */
+static bool HostedRecoveryVoicePending(void)
+{
+    return hosted_recovery.pending && state.music_command_request && Now() < hosted_recovery.voice_until;
+}
 
 /* Аудиозадача забирает поток WAV только для текущей отправленной фразы. */
 static void PlayGatewayReply(void)
@@ -1376,7 +1445,20 @@ static void PlayGatewayReply(void)
     SpeechGatewayReply_t reply;
     if (!SpeechGateway_TakeReply(&reply))
         return;
-    if (state.speech_status == SPEECH_STATUS_SENDING && state.speech_sent &&
+    if (reply.music_only) {
+        // Пока принятая фраза звучит, музыкальный источник сохраняет позицию и режим.
+        if (reply.request == state.music_command_request && (state.mode == AUDIO_MUSIC || HostedRecoveryVoicePending()) &&
+            !ActionVoiceBusy() && !music_speech_until && reply.stream && reply.samples) {
+            if (!volume || atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED)
+                state.music_reply_completed = reply.request;
+            else if (!alarm_left && !atomic_load_explicit(&ring_volume, memory_order_relaxed)) {
+                music_action_reply = reply;
+                return;
+            } else
+                state.music_reply_failed = reply.request;
+        } else
+            state.music_reply_failed = reply.request;
+    } else if (state.speech_status == SPEECH_STATUS_SENDING && state.speech_sent &&
         state.speech_request == reply.request) {
         state.speech_status = SPEECH_STATUS_ANSWER;
         bool audible = volume && !alarm_left && !atomic_load_explicit(&ring_volume, memory_order_relaxed) &&
@@ -1461,7 +1543,10 @@ static void CopyTrackTitle(unsigned index, char title[AUDIO_TRACK_TITLE_BYTES]);
 /* Короткоживущий сетевой адрес повторно открывается только в пределах срока выбора. */
 static bool HostedSelectionFresh(void)
 {
-    return hosted_selection.url[0] && Now() - hosted_selection.received_us <= HOSTED_SELECTION_MAX_US;
+    int64_t limit = HOSTED_SELECTION_MAX_US;
+    if (hosted_selection.prepared)
+        limit = (int64_t)hosted_selection.prepared_ttl_s * 1000000 - 2000000;
+    return hosted_selection.url[0] && Now() - hosted_selection.received_us <= limit;
 }
 
 /* Название Яндекса остается доступным после истечения адреса потока. */
@@ -1548,10 +1633,14 @@ static void HostedRecoveryFailed(void)
 /* Сетевой запрос не занимает декодер и ожидает восстановления Wi-Fi в ограниченном окне. */
 static void ScheduleHostedRecovery(int64_t delay)
 {
-    if (hosted_recovery.attempts >= 2 || !hosted_selection.seekable || Now() >= hosted_recovery.deadline) {
+    if (hosted_recovery.attempts >= HOSTED_RECOVERY_MAX_ATTEMPTS || !hosted_selection.seekable || Now() >= hosted_recovery.deadline) {
         HostedRecoveryFailed();
         return;
     }
+    // После общего сетевого обрыва повторные обращения получают возрастающую паузу.
+    int64_t backoff = hosted_recovery.attempts * INT64_C(1500000);
+    if (backoff > delay)
+        delay = backoff;
     hosted_recovery.retry_at = Now() + delay;
     hosted_recovery.inflight = false;
     hosted_recovery.pending = hosted_resume_pending = true;
@@ -1561,7 +1650,7 @@ static void ScheduleHostedRecovery(int64_t delay)
     music_error_until = 0;
 }
 
-/* Две попытки между устойчивыми отрезками звука, без перехода к следующему треку. */
+/* Ограниченное восстановление между устойчивыми отрезками звука сохраняет текущий трек. */
 static void BeginHostedRecovery(uint32_t cursor, bool manual_refresh)
 {
     hosted_recovery.cursor = cursor;
@@ -1570,7 +1659,7 @@ static void BeginHostedRecovery(uint32_t cursor, bool manual_refresh)
         hosted_recovery.manual_refresh = true;
     }
     if (!hosted_recovery.attempts)
-        hosted_recovery.deadline = Now() + 30000000;
+        hosted_recovery.deadline = Now() + HOSTED_RECOVERY_WINDOW_US;
     ScheduleHostedRecovery(500000);
 }
 
@@ -1589,6 +1678,11 @@ static void PollHostedRecovery(void)
     Network_Status(&network);
     if (network.phase != NETWORK_ONLINE)
         return;
+    if (hosted_recovery.navigation) {
+        NavigateMusic(hosted_recovery.navigation < 0);
+        if (hosted_recovery.inflight || !hosted_recovery.pending)
+            return;
+    }
     ++hosted_recovery.attempts;
     hosted_recovery.inflight = HostedMusic_Seek(hosted_recovery.cursor);
     if (!hosted_recovery.inflight) {
@@ -1607,7 +1701,7 @@ static void StartHostedSelection(void)
             HostedMusic_Step(0) : HostedMusic_PlayIndex(1, 0);
         return;
     }
-    state.error = !RadioPlayback_Start(&station, hosted_selection.url, hosted_selection.ca_pem, false);
+    state.error = !RadioPlayback_Start(&station, hosted_selection.url, hosted_selection.ca_pem, false, HOSTED_AUDIO_SETUP_TIMEOUT_MS);
     if (state.error) {
         if (hosted_recovery.attempts)
             ScheduleHostedRecovery(1000000);
@@ -1635,13 +1729,10 @@ static void StartSelectedMusic(void)
 }
 
 #ifdef MUSIC_VOICE_ENABLED
-/* Ручная смена состояния делает результат предыдущей реплики неактуальным. */
-static void CancelMusicVoice(void)
+/* Остановка захвата освобождает очищенную фразу и опору эхоподавления. */
+static void ResetMusicListener(void)
 {
     memset(&music_gain, 0, sizeof(music_gain));
-    if (state.music_command_request)
-        SpeechGateway_Cancel(state.music_command_request);
-    state.music_command_request = 0;
     heap_caps_free(music_phrase);
     music_phrase = NULL;
     if (music_listener) {
@@ -1652,6 +1743,16 @@ static void CancelMusicVoice(void)
         music_wake_listening = false;
     }
 }
+
+/* Ручная смена состояния делает результат предыдущей реплики неактуальным. */
+static void CancelMusicVoice(void)
+{
+    CancelMusicReply();
+    if (state.music_command_request)
+        SpeechGateway_Cancel(state.music_command_request);
+    state.music_command_request = 0;
+    ResetMusicListener();
+}
 #endif
 
 /* Пауза освобождает аудиотракт, файл и позиция остаются у аудиозадачи */
@@ -1661,7 +1762,13 @@ static void ToggleMusic(void)
     CancelMusicVoice();
 #endif
     if (hosted_recovery.pending) {
-        StopMusic();
+        // Пауза отменяет автоматический пуск, курсор сохраняется для следующего возобновления.
+        hosted_recovery.pending = hosted_recovery.inflight = false;
+        hosted_recovery.navigation = 0;
+        hosted_recovery.voice_until = 0;
+        hosted_resume_pending = false;
+        state.music_buffering = false;
+        state.music_paused = true;
         return;
     }
     if (state.mode == AUDIO_MUSIC) {
@@ -1771,7 +1878,9 @@ static void PollHostedMusic(void)
     if (hosted_resume_pending && (status == HOSTED_MUSIC_FAILED || status == HOSTED_MUSIC_TRACK_UNAVAILABLE ||
         status == HOSTED_MUSIC_QUEUE_END)) {
         if (hosted_recovery.pending) {
-            if (hosted_recovery.inflight)
+            if (status != HOSTED_MUSIC_FAILED)
+                HostedRecoveryFailed();
+            else if (hosted_recovery.inflight)
                 ScheduleHostedRecovery(1000000);
         }
         else {
@@ -1810,6 +1919,17 @@ static void PollHostedMusic(void)
         return;
     }
     RememberHostedTrack(&command);
+    if (command.prepared) {
+        // Новый адрес прежней композиции доступен кнопке пуска, но не занимает звуковой тракт.
+        if (state.music_origin == command.origin && state.mode == AUDIO_QUIET && !state.music_paused &&
+            !hosted_resume_pending && !hosted_recovery.held && !ActionVoiceBusy() &&
+            command.revision >= hosted_selection.revision) {
+            hosted_selection = command;
+            strlcpy(state.title, command.title, sizeof(state.title));
+            ESP_LOGI("music", "Startup selection ready: revision=%llu", (unsigned long long)command.revision);
+        }
+        return;
+    }
     if (command.remembered) {
         if (command.queue_reset && state.music_origin == command.origin) {
             hosted_resume_pending = false;
@@ -1834,6 +1954,7 @@ static void PollHostedMusic(void)
     uint32_t recovered_cursor = hosted_recovery.cursor;
     int64_t recovery_deadline = hosted_recovery.deadline;
     bool manual_refresh = hosted_recovery.manual_refresh;
+    int navigation = recovery_selection ? hosted_recovery.navigation : 0;
     StopMusic();
     if (recovery_selection) {
         hosted_recovery.attempts = attempts;
@@ -1850,8 +1971,11 @@ static void PollHostedMusic(void)
     strlcpy(state.title, hosted_selection.title, sizeof(state.title));
     if (keep_idle)
         state.music_paused = paused;
-    else
+    else {
         StartHostedSelection();
+        if (navigation)
+            NavigateMusic(navigation < 0);
+    }
 }
 
 /* Курсор на паузе меняется без возобновления звука. */
@@ -1915,7 +2039,14 @@ static unsigned ShuffleMusic(void);
 /* Принятое переключение освобождает звук, следующий трек запускается после получения потока. */
 static void WaitForHostedTrack(void)
 {
-    if (state.mode != AUDIO_MUSIC) {
+    // При сбое новой команды прежняя позиция ещё пригодна для восстановления.
+    if (hosted_recovery.pending) {
+        hosted_recovery.inflight = true;
+        hosted_recovery.navigation = 0;
+        PublishAudio();
+        return;
+    }
+    if (state.mode != AUDIO_MUSIC && !hosted_resume_pending) {
         memset(&hosted_recovery, 0, sizeof(hosted_recovery));
         return;
     }
@@ -1928,15 +2059,18 @@ static void WaitForHostedTrack(void)
 static void NavigateMusic(bool previous)
 {
     if (state.music_origin != MUSIC_ORIGIN_LOCAL) {
-        uint64_t frames = state.music_paused ? paused_music.position :
-            state.mode == AUDIO_MUSIC ? position : 0;
-        if (state.music_paused || state.mode == AUDIO_MUSIC)
+        uint64_t frames = hosted_recovery.held ? (uint64_t)hosted_recovery.cursor * RATE :
+            state.music_paused ? paused_music.position : state.mode == AUDIO_MUSIC ? position : 0;
+        if (!hosted_recovery.held && (state.music_paused || state.mode == AUDIO_MUSIC))
             frames += (uint64_t)hosted_selection.position_s * RATE;
         bool restart = previous && frames > 5 * RATE;
         bool queued = !previous && state.music_shuffle ? HostedMusic_Shuffle() :
             HostedMusic_Step(restart ? 0 : previous ? -1 : 1);
         if (queued)
             WaitForHostedTrack();
+        // Запрос восстановления уже выполняется; последнее переключение ждёт его результата.
+        else if (hosted_recovery.pending)
+            hosted_recovery.navigation = previous ? -1 : 1;
         return;
     }
 
@@ -2081,8 +2215,11 @@ static void FinishPlayback(bool error)
     // Конец трека освобождает источник. Окно команды продолжает идти между композициями.
     StopOutput(state.mode == AUDIO_MUSIC && music_speech_until);
     if (failed_track) {
-        if (recover)
+        if (recover) {
             BeginHostedRecovery(recovery_cursor, false);
+            if (hosted_recovery.pending && state.music_command_request && SpeechGateway_Busy())
+                hosted_recovery.voice_until = Now() + HOSTED_RECOVERY_VOICE_WAIT_US;
+        }
         else if (hosted && hosted_recovery.attempts) {
             hosted_recovery.cursor = recovery_cursor;
             HostedRecoveryFailed();
@@ -2272,8 +2409,6 @@ static void Command(Request_t request)
         PlayLocalTrack(request.track_generation, request.value);
         return;
     case AUDIO_HOSTED_TRACK_PLAY:
-        if (state.music_origin == request.hosted_track.origin && hosted_recovery.pending)
-            StopMusic();
         if (state.music_origin == request.hosted_track.origin && !PlaybackBlocked() &&
             HostedMusic_PlayIndex(request.value, request.hosted_track.playlist)) {
             SetMusicDirection(1);
@@ -2367,8 +2502,6 @@ static void Command(Request_t request)
     }
     if (request.command == AUDIO_NEXT || request.command == AUDIO_PREVIOUS) {
         SetMusicDirection(request.command == AUDIO_PREVIOUS ? -1 : 1);
-        if (hosted_recovery.pending)
-            StopMusic();
         NavigateMusic(request.command == AUDIO_PREVIOUS);
         return;
     }
@@ -2385,6 +2518,25 @@ static void Command(Request_t request)
     }
     if (request.command == AUDIO_SENSITIVITY) {
         sensitivity = request.value;
+        return;
+    }
+    if (request.command == AUDIO_STARTUP_CHIME) {
+        /* Явный клип запуска разрешен независимо от обычного лица. */
+        if (atomic_load_explicit(&startup_active, memory_order_relaxed) &&
+            (request.value == SOUND_CURIOSITY || request.value == SOUND_JOY) &&
+            atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED && volume &&
+            AudioIdle() && !ActionVoiceBusy() && !WaitingQuietReply() && !music_start_pending &&
+            !music_speech_until && !cue_left && !alarm_left && !wake_cue_left &&
+            !atomic_load_explicit(&alarm_preview_volume, memory_order_relaxed) &&
+            Now() - request.queued_us <= PET_EVENT_MAX_US) {
+            StartPet(request.value, false);
+            if (voice.pcm) {
+                startup_chime = request.value;
+#ifdef PETBOX_AUDIO_DIAG
+                startup_chime_frames = 0;
+#endif
+            }
+        }
         return;
     }
     if (request.command == AUDIO_CHIME) {
@@ -2427,6 +2579,23 @@ static void Command(Request_t request)
 /* Голосовой запуск ждёт завершения короткого подтверждения. */
 static void Dispatch(Request_t request)
 {
+#ifdef MUSIC_VOICE_ENABLED
+    if (state.music_command_request) {
+        // Новое управление плеером или вход в разговор отменяют ожидание фоновой команды.
+        switch (request.command) {
+        case AUDIO_MUSIC_TOGGLE: case AUDIO_MUSIC_STOP: case AUDIO_MUSIC_PLAY: case AUDIO_MUSIC_PAUSE:
+        case AUDIO_VOICE_MUSIC_PLAY: case AUDIO_NEXT: case AUDIO_PREVIOUS: case AUDIO_MUSIC_SEEK:
+        case AUDIO_MUSIC_SOURCE: case AUDIO_MUSIC_START_SOURCE: case AUDIO_MUSIC_FIND:
+        case AUDIO_MUSIC_ORDER_NEXT: case AUDIO_MUSIC_ORDER_SET: case AUDIO_MUSIC_SHUFFLE_TOGGLE:
+        case AUDIO_MUSIC_REPEAT_NEXT: case AUDIO_TRACK_PLAY: case AUDIO_TRACK_SELECT: case AUDIO_HOSTED_TRACK_PLAY:
+        case AUDIO_VOLUME: case AUDIO_STOP: case AUDIO_SPEECH_START: case AUDIO_SPEECH_WAKE:
+            CancelMusicVoice();
+            break;
+        default:
+            break;
+        }
+    }
+#endif
     if (request.command == AUDIO_ACTION_VOICE) {
         SpeakActionValue(request.value, request.action_number, request.action_units, request.action_volume);
         return;
@@ -2552,7 +2721,7 @@ static void WriteActionVoice(void)
     PetVoice_t next = action_voice;
     unsigned frames = PetVoice_Read(&next, mono, BLOCK);
     int level = action_previous_volume ? (int)action_previous_volume : volume; // Громкость подтверждения, %
-    // Встроенные клипы громче сетевой речи; запас 8 дБ устраняет насыщение входа на максимуме.
+    // Встроенные клипы громче сетевой речи; запас 8 дБ снижает риск насыщения на максимуме.
     level = level * 40 / 100;
     for (unsigned index = 0; index < BLOCK; ++index) {
         int32_t sample = index < frames ? (int32_t)mono[index] * level / 100 : 0;
@@ -2574,6 +2743,34 @@ static void WriteActionVoice(void)
 #endif
     if (!state.error)
         action_voice = next;
+    quiet_until = Now() + 350000;
+}
+
+/* Сетевой клип воспроизводится поверх паузы декодирования, сохраняя позицию трека. */
+static void WriteMusicReply(void)
+{
+    unsigned count = music_action_reply.samples < BLOCK ? music_action_reply.samples : BLOCK;
+    if (fread(mono, sizeof(*mono), count, music_action_reply.stream) != count) {
+        ReleaseMusicReply(false);
+        return;
+    }
+    music_action_reply.samples -= count;
+    memset(mono + count, 0, (BLOCK - count) * sizeof(*mono));
+    bool ok = WritePlayback(mono, true);
+#ifdef PETBOX_AUDIO_DIAG
+    if (ok) {
+        if (!music_reply_frames)
+            ESP_LOGI("voice_latency", "music_action_i2s_ms=%u", (unsigned)(Now() / 1000));
+        music_reply_frames += count;
+    }
+    if (action_trace_sequence) {
+        for (unsigned index = 0; index < BLOCK; ++index)
+            mono[index] = (int16_t)(output[2 * index] / 65536);
+        AudioProbe_ReplyTraceClean(action_trace_sequence, mono, 0);
+    }
+#endif
+    if (!ok || !music_action_reply.samples)
+        ReleaseMusicReply(ok);
     quiet_until = Now() + 350000;
 }
 
@@ -3177,8 +3374,12 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
         if (probe_reply_check_at)
             ProbeResumeReply(sequence);
 #endif
-        if (music_listener)
-            CancelMusicVoice();
+        if (music_listener) {
+            if (music_action_reply.request || music_reply_draining || HostedRecoveryVoicePending())
+                ResetMusicListener();
+            else
+                CancelMusicVoice();
+        }
         return;
     }
     bool continuous_wake = SpeechInterrupt_ContinuousWake(profile);
@@ -3513,6 +3714,15 @@ static void PlayBlock(void)
     Analyze(measured, false);
     bool output_failed = !WritePlayback(mono, track_fade || (speech_reply_request && count));
 #ifdef PETBOX_AUDIO_DIAG
+    if (startup_chime && count && !output_failed) {
+        if (!startup_chime_frames)
+            ESP_LOGI("startup_audio", "sound=%u first_i2s_ms=%u volume=%u", (unsigned)startup_chime,
+                (unsigned)(Now() / 1000), (unsigned)volume);
+        startup_chime_frames += count;
+        if (ended && !failed)
+            ESP_LOGI("startup_audio", "sound=%u last_i2s_ms=%u frames=%u", (unsigned)startup_chime,
+                (unsigned)(Now() / 1000), startup_chime_frames);
+    }
     if (speech_reply_pcm && count && position == count && !output_failed)
         ESP_LOGI("voice_latency", "first_i2s_ms=%u", (unsigned)(Now() / 1000));
 #endif
@@ -3593,6 +3803,60 @@ static void StartSpeechProbe(void)
     probe_start_us = Now();
     for (unsigned core = 0; core < 2; ++core)
         probe_idle_us[core] = ulTaskGetIdleRunTimeCounterForCore(core);
+#ifdef PETBOX_SILENT_DIAG
+    if (probe_mode == PROBE_GATEWAY_INPUT || probe_mode == PROBE_GATEWAY_STREAM_INPUT ||
+        probe_mode == PROBE_MUSIC_COMMAND_INPUT) {
+        bool background = probe_mode == PROBE_MUSIC_COMMAND_INPUT;
+        bool streaming = probe_mode == PROBE_GATEWAY_STREAM_INPUT;
+        unsigned frames = probe_speech_config.track_frames;
+        int16_t *pcm = streaming ? NULL : heap_caps_malloc(frames * sizeof(*pcm), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        uint32_t request = background ? ++music_voice_serial : ++probe_gateway_serial;
+        bool sent = false;
+        if (streaming && AudioIdle()) {
+            SpeechGateway_EndConversation();
+            sent = SpeechGateway_BeginStream(speech_url, speech_ca, speech_key, request, "followup");
+        } else if (pcm) {
+            memcpy(pcm, probe_speech_config.track_pcm, frames * sizeof(*pcm));
+            if (background && state.mode == AUDIO_MUSIC && !ActionVoiceBusy() &&
+                (!probe_speech_config.force_hosted_recovery || (music.radio && state.music_origin != MUSIC_ORIGIN_LOCAL)))
+                sent = SpeechGateway_Music(speech_url, speech_ca, speech_key, request, pcm, frames);
+            else if (!background && AudioIdle()) {
+                SpeechGateway_EndConversation();
+                sent = SpeechGateway_Start(speech_url, speech_ca, speech_key, request, pcm, 0, frames,
+                    SPEECH_MESSAGE_AUTO, "manual");
+            }
+        }
+        if (!sent) {
+            heap_caps_free(pcm);
+            volume = probe_volume;
+            atomic_store_explicit(&probe_state, PROBE_DONE, memory_order_release);
+            ESP_LOGW("voice_probe", "Digital request rejected");
+            return;
+        }
+        if (background)
+            state.music_command_request = request;
+        else {
+            state.speech_request = request;
+            state.speech_sent = true;
+            state.speech_status = SPEECH_STATUS_SENDING;
+        }
+        probe_gateway_request = request;
+        probe_gateway_offset = 0;
+        probe_gateway_idle_at = 0;
+        probe_report.requests = 1;
+        probe_blocks = frames / BLOCK;
+        ESP_LOGI("voice_probe", "Digital request=%u begin_ms=%u background=%u", (unsigned)request,
+            (unsigned)(probe_start_us / 1000), (unsigned)background);
+        atomic_store_explicit(&probe_state, PROBE_RUNNING, memory_order_release);
+        // Диагностический обрыв использует штатный путь восстановления без записи микрофона.
+        if (probe_speech_config.force_hosted_recovery) {
+            station.transport_failed = true;
+            ESP_LOGI("voice_probe", "Digital music transport interruption request=%u", (unsigned)request);
+            FinishPlayback(true);
+        }
+        return;
+    }
+#endif
     atomic_store_explicit(&probe_speech, true, memory_order_release);
     WakeWord_Reset();
     atomic_store_explicit(&wake_detected, false, memory_order_release);
@@ -3677,6 +3941,59 @@ static void FinishSpeechProbe(void)
     probe_report.psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     atomic_store_explicit(&probe_state, PROBE_DONE, memory_order_release);
 }
+
+#ifdef PETBOX_SILENT_DIAG
+/* Сетевой поток и физический I2S остаются штатными, усилитель отключён. */
+static void PollGatewayProbe(void)
+{
+    uint32_t request = probe_gateway_request;
+    if (!request)
+        return;
+    bool background = probe_mode == PROBE_MUSIC_COMMAND_INPUT;
+    bool complete = (background ? state.music_reply_completed : state.speech_reply_completed) == request;
+    bool failed = (background ? state.music_reply_failed : state.speech_reply_failed) == request;
+    if (probe_mode == PROBE_GATEWAY_STREAM_INPUT && probe_gateway_offset < probe_speech_config.track_frames) {
+        unsigned remaining = probe_speech_config.track_frames - probe_gateway_offset;
+        unsigned count = remaining < BLOCK ? remaining : BLOCK;
+        if (SpeechGateway_FeedStream(request, probe_speech_config.track_pcm + probe_gateway_offset, count)) {
+            probe_gateway_offset += count;
+            if (probe_gateway_offset == probe_speech_config.track_frames) {
+                SpeechGateway_EndStream(request);
+                ESP_LOGI("voice_probe", "Digital request=%u input_end_ms=%u", (unsigned)request, (unsigned)(Now() / 1000));
+            }
+        } else
+            failed = true;
+    }
+    // Ответ без аудио завершает сетевой обмен; очередь результата получает время на обработку.
+    bool playing = background ? music_action_reply.stream || music_reply_draining :
+        state.speech_reply || speech_reply_request || speech_reply_draining;
+    if (!SpeechGateway_Busy() && !playing) {
+        if (!probe_gateway_idle_at)
+            probe_gateway_idle_at = Now();
+        else if (Now() - probe_gateway_idle_at >= 200000)
+            failed = true;
+    } else
+        probe_gateway_idle_at = 0;
+    if (!complete && !failed && Now() - probe_start_us < 45 * INT64_C(1000000))
+        return;
+    if (!complete) {
+        SpeechGateway_Cancel(request);
+        if (background)
+            CancelMusicVoice();
+        else
+            CancelSpeech();
+    }
+    if (!background) {
+        state.speech_status = SPEECH_STATUS_IDLE;
+        state.speech_sent = false;
+        SpeechGateway_EndConversation();
+    }
+    ESP_LOGI("voice_probe", "Digital request=%u finished=%u elapsed_ms=%u", (unsigned)request,
+        (unsigned)complete, (unsigned)((Now() - probe_start_us) / 1000));
+    probe_gateway_request = 0;
+    FinishSpeechProbe();
+}
+#endif
 
 /* AFE формирует более длинный первый кадр и заполняет очередь после запуска. */
 static unsigned ProbeDrainLimit(void)
@@ -4217,6 +4534,8 @@ static void AudioTask(void *context)
     state.card_checked = true;
     PublishAudio();
     if (!state.ready) {
+        state.startup_ready = true;
+        PublishAudio();
         /* Доступная карта обслуживает копии и при отказе кодека. */
         while (state.card) {
             BackupIo_Poll(true, true);
@@ -4230,13 +4549,21 @@ static void AudioTask(void *context)
     unsigned ring_frame = 0;
     unsigned preview_frame = 0;
     bool wake_ready = state.speech_gateway && WakeWord_Init(); // Модель нужна только с настроенным шлюзом
+    state.startup_ready = true;
+    PublishAudio();
+    ESP_LOGI("audio", "Startup local ready at %u ms, wake=%u", (unsigned)(Now() / 1000), (unsigned)wake_ready);
     bool wake_listening = false; // Предыдущий блок доступен детектору непрерывно
     int64_t voice_probe_after = 0; // Следующая проверка готовности сети, мкс
     for (;;) {
 #ifdef PETBOX_AUDIO_DIAG
         if (atomic_load_explicit(&probe_state, memory_order_acquire) == PROBE_PENDING) {
             if (probe_mode == PROBE_MUSIC || probe_mode == PROBE_REPLY ||
-                probe_mode == PROBE_WAKE || probe_mode == PROBE_WAKE_PCM_INPUT)
+                probe_mode == PROBE_WAKE || probe_mode == PROBE_WAKE_PCM_INPUT
+#ifdef PETBOX_SILENT_DIAG
+                || probe_mode == PROBE_GATEWAY_INPUT || probe_mode == PROBE_GATEWAY_STREAM_INPUT ||
+                probe_mode == PROBE_MUSIC_COMMAND_INPUT
+#endif
+                )
                 StartSpeechProbe();
             else
                 RunProbe();
@@ -4253,8 +4580,13 @@ static void AudioTask(void *context)
                 quiet_until = after;
         }
         unsigned level = atomic_exchange(&preview_volume, 0);
-        if (level)
+        if (level) {
+#ifdef MUSIC_VOICE_ENABLED
+            if (state.music_command_request && level - 1 != volume)
+                CancelMusicVoice();
+#endif
             volume = level - 1;
+        }
         Request_t request;
         while (xQueueReceive(requests, &request, 0))
             Dispatch(request);
@@ -4275,6 +4607,9 @@ static void AudioTask(void *context)
                     VoiceMusicFailed();
             }
         }
+        // После музыки ближайший запрос владельца получает сохранённый билет первым.
+        if (state.mode == AUDIO_MUSIC)
+            voice_probe_after = Now() + VOICE_PROBE_MUSIC_GRACE_US;
         if (state.speech_gateway && Now() >= voice_probe_after && AudioIdle() && !state.speech_reply &&
             !music_speech_until && !ActionVoiceBusy() && !music_start_pending && !WaitingQuietReply()) {
             voice_probe_after = Now() + 1000000;
@@ -4287,6 +4622,7 @@ static void AudioTask(void *context)
                 voice_probe_after = Now() + 30000000;
         }
         if (!ActionVoiceBusy() && !music_start_pending && !music_speech_until && !PlaybackBlocked() &&
+            !HostedRecoveryVoicePending() &&
             !WaitingQuietReply()) {
             PollHostedMusic();
             PollHostedRecovery();
@@ -4307,15 +4643,26 @@ static void AudioTask(void *context)
             state.speech_reply_completed = speech_reply_draining;
             speech_reply_draining = 0;
         }
+        if (music_reply_draining && !Codec_OutputPending(&codec)) {
+            state.music_reply_completed = music_reply_draining;
+            music_reply_draining = 0;
+        }
 #ifdef MUSIC_VOICE_ENABLED
         if (music_listener && state.mode != AUDIO_MUSIC && !state.speech_reply
 #ifdef PETBOX_AUDIO_DIAG
             && !probe_reply_playing
 #endif
-            )
-            CancelMusicVoice();
+            ) {
+            if (HostedRecoveryVoicePending())
+                ResetMusicListener();
+            else
+                CancelMusicVoice();
+        }
 #endif
         PlayGatewayReply();
+#ifdef PETBOX_SILENT_DIAG
+        PollGatewayProbe();
+#endif
         /* Пока идёт запрос из тихого диалога, запись архива может задержать чтение PCM ответа. */
         bool idle_between_replies = AudioIdle() && !ActionVoiceBusy() && !music_start_pending &&
             !music_speech_until && !cue_left && !alarm_left;
@@ -4344,6 +4691,9 @@ static void AudioTask(void *context)
             preview_frame = 0;
         if (ringing)
             pending_wink = false;
+        if (ringing || timer_signal || previewing || !volume ||
+            atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED)
+            CancelMusicReply();
         if ((state.mode == AUDIO_SPEECH || state.speech_reply || state.personal_playing) && (ringing || timer_signal))
             Stop();
         bool button_speech = music_speech_until && speech_entry_reason && !strcmp(speech_entry_reason, "button");
@@ -4391,7 +4741,8 @@ static void AudioTask(void *context)
             vTaskDelay(pdMS_TO_TICKS(40));
             continue;
         }
-        bool listen_wake = wake_ready && AudioIdle() && !ActionVoiceBusy() && !music_start_pending && !music_speech_until &&
+        bool listen_wake = wake_ready && !atomic_load_explicit(&startup_active, memory_order_relaxed) &&
+            AudioIdle() && !ActionVoiceBusy() && !music_start_pending && !music_speech_until &&
             volume && !cue_left && !alarm_left && !previewing &&
             atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
         bool sensitive_wake = listen_wake && !wake_cue_left && !dialogue_purr_output && Now() >= quiet_until;
@@ -4467,7 +4818,11 @@ static void AudioTask(void *context)
 #endif
         if (action_voice.pcm && Now() >= action_voice_until)
             action_voice = (PetVoice_t){0};
-        if (action_voice.pcm && !ringing && !timer_signal && !previewing) {
+        if (music_action_reply.stream) {
+            WriteMusicReply();
+        } else if (music_reply_draining) {
+            /* Последний блок фонового подтверждения завершает вывод перед командой. */
+        } else if (action_voice.pcm && !ringing && !timer_signal && !previewing) {
             WriteActionVoice();
         } else if (music_start_pending) {
             // Последний блок подтверждения ещё идёт через DMA.
@@ -4848,6 +5203,11 @@ void Audio_PetState(Sound_t held, bool enabled, bool sleeping)
 void Audio_PetFace(bool visible)
 {
     atomic_store_explicit(&pet_on_face, visible, memory_order_relaxed);
+}
+
+void Audio_StartupActive(bool active)
+{
+    atomic_store_explicit(&startup_active, active, memory_order_relaxed);
 }
 
 /* Только рабочая задача меняет исходный снимок */

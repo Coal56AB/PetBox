@@ -33,6 +33,51 @@ static bool PetSounds(const App_t *app)
     return app->settings.values[SET_SOUNDS] && !app->settings.dnd;
 }
 
+AppStartupPhase_t App_StartupPhase(const App_t *app, bool first_setup)
+{
+    if (first_setup)
+        return APP_STARTUP_READY;
+    if (!app->audio.startup_ready)
+        return APP_STARTUP_LOCAL;
+    if (!app->audio.ready)
+        return APP_STARTUP_READY;
+    NetworkStatus_t network;
+    Network_Status(&network);
+    if (!network.initialized)
+        return APP_STARTUP_NETWORK;
+    if (!network.enabled || network.phase == NETWORK_NEEDS_SETUP || network.phase == NETWORK_OFF ||
+        network.phase == NETWORK_ERROR || network.phase == NETWORK_RETRY)
+        return APP_STARTUP_READY;
+    time_t utc;
+    uint32_t serial;
+    if (network.phase != NETWORK_ONLINE || !NetworkClock_Now(&utc, &serial))
+        return APP_STARTUP_NETWORK;
+    if ((app->audio.speech_gateway && !SpeechGateway_ProbeReady()) ||
+        (app->audio.music_service_configured && !HostedMusic_StartupReady()))
+        return APP_STARTUP_SERVICES;
+    return APP_STARTUP_READY;
+}
+
+/* Стартовая реакция использует свободный тракт без открытия обычного лица. */
+static bool StartupSound(const App_t *app, Sound_t sound)
+{
+    return app->audio.ready && app->audio.mode == AUDIO_QUIET && !app->alarms.ringing &&
+        !app->finished && PetSounds(app) && app->settings.values[SET_VOLUME] &&
+        Audio_Command(AUDIO_STARTUP_CHIME, sound);
+}
+
+bool App_StartupCuriosity(const App_t *app)
+{
+    return app->audio.startup_ready && StartupSound(app, SOUND_CURIOSITY);
+}
+
+void App_StartupPresented(App_t *app, bool greet)
+{
+    Pet_React(&app->pet, PET_IDLE, App_Now(), true);
+    if (greet)
+        StartupSound(app, SOUND_JOY);
+}
+
 /* Уведомление таймера управляется общей громкостью */
 static void Effect(App_t *app, Sound_t sound)
 {
@@ -1095,7 +1140,7 @@ static void SpeakVoiceAction(App_t *app, VoiceCommand_t command, VoiceMusicActio
 static SpeechStatus_t ApplyVoicePlan(App_t *app, const char *text, bool music_only, bool confirmed)
 {
     VoicePlan_t plan;
-    if (!VoiceCommand_Plan(text, music_only, &plan)) {
+    if (!(music_only ? VoiceCommand_MusicPlan(text, &plan) : VoiceCommand_Plan(text, false, &plan))) {
         if (!music_only)
             SpeakVoiceAction(app, VOICE_COMMAND_NONE, (VoiceMusicAction_t){0}, 0, SPEECH_STATUS_UNKNOWN, 0);
         return SPEECH_STATUS_UNKNOWN;
@@ -1167,6 +1212,22 @@ static void CompleteVoiceAction(App_t *app)
         app->speech_report = SPEECH_STATUS_IDLE;
 }
 
+/* Фоновое действие остаётся привязано к выбору плеера до конца подтверждения. */
+static void CompleteMusicAction(App_t *app)
+{
+    uint32_t request = app->music_action_request;
+    if (!request)
+        return;
+    if (request != app->audio.music_command_request || app->audio.music_reply_failed == request) {
+        app->music_action_request = 0;
+        return;
+    }
+    if (app->audio.music_reply_completed != request)
+        return;
+    app->music_action_request = 0;
+    ApplyVoicePlan(app, app->music_action, true, true);
+}
+
 static void UpdateSpeech(App_t *app)
 {
     /* Снимок службы включает завершение и более поздней объединённой записи. */
@@ -1181,30 +1242,19 @@ static void UpdateSpeech(App_t *app)
     bool received = SpeechGateway_Response(&response);
     if (received && response.music_only && response.result == NETWORK_HTTPS_OK &&
         response.request == app->audio.music_command_request) {
-        VoiceMusicAction_t action = VoiceCommand_Music(response.text);
-        if (!strncmp(response.text, "HEARD:", sizeof("HEARD:") - 1)) {
+        if (response.audio) {
+            VoicePlan_t plan;
+            if (!strncmp(response.text, "ACTION ", sizeof("ACTION ") - 1) &&
+                VoiceCommand_MusicPlan(response.text + sizeof("ACTION ") - 1, &plan)) {
+                strlcpy(app->music_action, response.text + sizeof("ACTION ") - 1, sizeof(app->music_action));
+                app->music_action_request = response.request;
+            }
+        } else if (!strncmp(response.text, "HEARD:", sizeof("HEARD:") - 1)) {
             if (app->audio.mode == AUDIO_MUSIC && !app->speech_auto_send && !app->speech_pending && !app->speech_action_request &&
                 NameWake_MatchesText(app->settings.pet_name, response.text + sizeof("HEARD:") - 1))
                 Audio_ConfirmMusicWake();
-        } else if (!strncmp(response.text, "PLAN ", sizeof("PLAN ") - 1))
+        } else
             ApplyVoicePlan(app, response.text, true, false);
-        else if (action.kind != VOICE_MUSIC_NONE)
-            SpeakVoiceAction(app, VOICE_COMMAND_NONE, action, 0, ApplyVoiceMusic(app, action, false), 0);
-        else {
-            VoiceCommand_t command = VoiceCommand_Parse(response.text);
-            switch (command) {
-            case VOICE_COMMAND_MUSIC_PLAY: case VOICE_COMMAND_MUSIC_PAUSE: case VOICE_COMMAND_MUSIC_STOP:
-            case VOICE_COMMAND_MUSIC_NEXT: case VOICE_COMMAND_MUSIC_PREVIOUS:
-            case VOICE_COMMAND_VOLUME_UP: case VOICE_COMMAND_VOLUME_DOWN:
-                {
-                    unsigned previous_volume = PetSounds(app) ? Setting_Value(&app->settings, SET_VOLUME) : 0;
-                    SpeechStatus_t result = ApplyVoiceCommand(app, command, 0, false);
-                    SpeakVoiceAction(app, command, action, 0, result, previous_volume);
-                }
-                break;
-            default: break;
-            }
-        }
     }
     if (received && !response.music_only && app->speech_pending && response.request == app->speech_serial) {
         app->speech_pending = false;
@@ -1287,6 +1337,7 @@ static void UpdateSpeech(App_t *app)
             Audio_Command(AUDIO_SPEECH_REPLY, app->speech_report);
     }
     CompleteVoiceAction(app);
+    CompleteMusicAction(app);
 }
 
 void App_DeleteRecording(App_t *app, unsigned number)

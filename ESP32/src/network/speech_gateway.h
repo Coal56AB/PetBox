@@ -13,6 +13,8 @@ enum {
     SPEECH_GATEWAY_RESPONSE_WAIT_MS = 12000, // Срок ожидания заголовков после отправки WAV, мс
     SPEECH_GATEWAY_REPLY_MAX_SAMPLES = 16000 * 20, // Отсчеты WAV за 20 секунд
     SPEECH_GATEWAY_REPLY_MAX_BYTES = SPEECH_GATEWAY_REPLY_MAX_SAMPLES * sizeof(int16_t) + 1024, // Байты WAV
+    SPEECH_GATEWAY_MUSIC_REPLY_MAX_SAMPLES = 16000 * 6, // Отсчёты короткого фонового WAV
+    SPEECH_GATEWAY_MUSIC_REPLY_MAX_BYTES = SPEECH_GATEWAY_MUSIC_REPLY_MAX_SAMPLES * sizeof(int16_t) + 1024,
     SPEECH_GATEWAY_PCM_MAX_SECONDS = 60 // Предел озвучки при чтении из кольца, секунд
 };
 
@@ -39,6 +41,7 @@ typedef struct {
     void *allocation; // Буфер WAV в PSRAM до закрытия потока
     uint32_t samples; // Число отсчетов PCM16 на 16 кГц
     SpeechGatewayPcm_t *pcm; // Кольцо ответа HTTPS вместо буфера WAV
+    bool music_only;  // Короткое подтверждение фоновой команды плеера
 } SpeechGatewayReply_t;
 
 /* Работник принимает буфер PCM16. Необязательные PEM и ключ доступны до выключения. */
@@ -46,6 +49,8 @@ bool SpeechGateway_Start(const char *url, const char *ca_pem, const char *key, u
     unsigned offset, unsigned samples, SpeechMessageKind_t kind, const char *entry_reason);
 /* Фоновая проба не занимает номер запроса. Возвращает завершение проверки. */
 bool SpeechGateway_Probe(const char *url, const char *ca_pem, const char *key);
+/* Первый успешный ответ пробного запроса подтверждает готовность шлюза. */
+bool SpeechGateway_ProbeReady(void);
 /* Поток доступен после подтверждения шлюзом. */
 bool SpeechGateway_BeginStream(const char *url, const char *ca_pem, const char *key, uint32_t request,
     const char *entry_reason);
