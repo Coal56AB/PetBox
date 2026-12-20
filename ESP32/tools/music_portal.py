@@ -213,11 +213,12 @@ class MusicPortal(BoundedHttpServer):
                     resolved = position_s
                 self.selection["position_s"] = resolved
             source = cover_url(track.get("cover_url"))
-            same_cover = (position_s is not None or prepared_revision is not None) and self.cover_source == source
+            previous = remembered or self.last_tracks.get(provider)
+            same_cover = bool(source and previous and previous.get("cover_source") == source)
             self.cover_source = source
-            if remembered and source and remembered.get("cover_source") == source:
-                self.cover_revision = remembered.get("cover_revision", remembered["revision"])
-            elif not same_cover:
+            if same_cover:
+                self.cover_revision = previous.get("cover_revision") or previous["revision"]
+            else:
                 self.cover_revision = self.revision if source else None
             if self.cover_source:
                 self.selection["has_cover"] = True

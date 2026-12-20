@@ -665,7 +665,7 @@ class MusicPortalTest(unittest.TestCase):
             load.assert_called_once_with(source)
             status, queued = self.request(server, "/api/yandex/play", {"id": "17:3"})
             self.assertEqual(status, 200)
-            self.assertEqual(self.request(server, path, auth="device")[0], 404)
+            self.assertEqual(self.request(server, path, auth="device"), (200, image))
             path = f"/device/cover?revision={queued['revision']}"
             self.assertEqual(self.request(server, path, auth="device"), (200, image))
             load.assert_called_once_with(source)
@@ -710,9 +710,50 @@ class MusicPortalTest(unittest.TestCase):
             with patch.object(server, "_resolve_track", return_value=track):
                 switched = server.select("18:3")
             selection = self.request(server, path, auth="device")[1]
-            self.assertEqual(selection["cover_revision"], switched["revision"])
-            self.assertEqual(self.request(server, cover, auth="device")[0], 404)
+            self.assertEqual(selection["cover_revision"], first["cover_revision"])
+            self.assertNotEqual(selection["cover_revision"], switched["revision"])
+            self.assertEqual(self.request(server, cover, auth="device"), (200, image))
             self.assertEqual(self.request(server, renewed, auth="device")[0], 404)
+
+    def test_device_play_reuses_cover_revision_for_yandex_and_vk(self):
+        image = b"\x00\xf8" * (96 * 96)
+        vk = SimpleNamespace(session=True,
+            library=lambda *_: {"tracks": [("-8_31", "VK - Утро")], "playlists": []})
+        with portal(self.provider, vk=vk) as server, patch("music_portal.fetch_cover", return_value=image) as load:
+            self.connect(server)
+            for provider, track_id, source in (
+                    ("yandex", "17:3", "https://avatars.yandex.net/get-music-content/42/200x200"),
+                    ("vk", "-8_31", "https://sun9-1.vkuserphoto.ru/impg/album.jpg")):
+                track = {"url": "https://cdn.example/track.mp3", "title": f"{provider} track",
+                         "cover_url": source}
+                with patch.object(server, "_resolve_track", return_value=track) as resolve:
+                    initial = server.select(track_id, provider)
+                    resolve.reset_mock()
+                    selection = self.request(server, f"/device/selection?provider={provider}", auth="device")[1]
+                    cover_revision = selection["cover_revision"]
+                    self.assertEqual(self.request(server, f"/device/cover?revision={cover_revision}", auth="device"),
+                                     (200, image))
+                    server.expires = 0
+                    command = server.device_play(provider=provider, step=0)
+                    deadline = time.monotonic() + 2
+                    while time.monotonic() < deadline:
+                        status = server.device_play_status(command)
+                        if status["state"] != "pending":
+                            self.assertEqual(status["state"], "ready", status)
+                            break
+                        time.sleep(0.01)
+                    else:
+                        self.fail(f"{provider} Play command did not complete")
+                    resolve.assert_called_once_with(track_id, provider)
+                result_revision = status["revision"]
+                self.assertGreater(result_revision, initial["revision"])
+                self.assertEqual(server.last_tracks[provider]["cover_revision"], cover_revision)
+                live_status, live = self.request(server, f"/device/selection?provider={provider}", auth="device")
+                self.assertEqual(live_status, 200)
+                self.assertEqual(live["cover_revision"], cover_revision)
+                self.assertEqual(self.request(server, f"/device/cover?revision={cover_revision}", auth="device"),
+                                 (200, image))
+            self.assertEqual(load.call_count, 2)
 
     def test_vk_only_uses_track_and_album_art(self):
         cdn = "https://sun9-1.vkuserphoto.ru/impg/album.jpg"

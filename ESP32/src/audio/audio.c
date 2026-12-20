@@ -4182,8 +4182,10 @@ static void PublishAudio(void)
                 duration = (uint64_t)hosted_selection.duration_s * RATE;
         }
     }
-    if (service && (state.mode == AUDIO_MUSIC || state.music_paused)) {
-        elapsed += (uint64_t)hosted_selection.position_s * RATE;
+    // Метаданные выбранной композиции сохраняют шкалу до открытия аудиопотока.
+    if (service && (HostedSelectionKnown() || state.mode == AUDIO_MUSIC || state.music_paused)) {
+        if (state.mode == AUDIO_MUSIC || state.music_paused)
+            elapsed += (uint64_t)hosted_selection.position_s * RATE;
         if (!duration)
             duration = (uint64_t)hosted_selection.duration_s * RATE;
     }
