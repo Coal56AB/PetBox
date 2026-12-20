@@ -402,6 +402,8 @@ static atomic_bool startup_active; // Заставка разрешает тол
 static Sound_t startup_chime; // Текущий явный клип запуска
 #ifdef PETBOX_AUDIO_DIAG
 static unsigned startup_chime_frames; // Успешно переданные отсчеты клипа, PCM16
+static bool music_latency_pcm_logged; // Первый непустой PCM текущей облачной композиции уже отмечен
+static bool music_latency_write_logged; // Первый успешный вывод текущей облачной композиции уже отмечен
 #endif
 static atomic_bool pet_sleeping;
 static int observed_pet_state;
@@ -1701,6 +1703,12 @@ static void StartHostedSelection(void)
             HostedMusic_Step(0) : HostedMusic_PlayIndex(1, 0);
         return;
     }
+#ifdef PETBOX_AUDIO_DIAG
+    music_latency_pcm_logged = false;
+    music_latency_write_logged = false;
+    const char *provider = state.music_origin == MUSIC_ORIGIN_VK ? "vk" : "yandex";
+    ESP_LOGI("music_latency", "t_us=%lld event=audio_track_start provider=%s", (long long)Now(), provider);
+#endif
     state.error = !RadioPlayback_Start(&station, hosted_selection.url, hosted_selection.ca_pem, false, HOSTED_AUDIO_SETUP_TIMEOUT_MS);
     if (state.error) {
         if (hosted_recovery.attempts)
@@ -3706,6 +3714,13 @@ static void PlayBlock(void)
         return;
     }
     state.music_buffering = music.radio && !count;
+#ifdef PETBOX_AUDIO_DIAG
+    if (music.radio && state.mode == AUDIO_MUSIC && count && !music_latency_pcm_logged) {
+        music_latency_pcm_logged = true;
+        ESP_LOGI("music_latency", "t_us=%lld event=decoded_pcm_first samples=%u",
+            (long long)Now(), count);
+    }
+#endif
     if (state.mode == AUDIO_REPLAY && state.message_status != AUDIO_MESSAGE_PLAYING)
         LevelReplay(count);
     /* Неполный хвост дополняется тишиной перед анализом уровня */
@@ -3714,6 +3729,11 @@ static void PlayBlock(void)
     Analyze(measured, false);
     bool output_failed = !WritePlayback(mono, track_fade || (speech_reply_request && count));
 #ifdef PETBOX_AUDIO_DIAG
+    if (music.radio && state.mode == AUDIO_MUSIC && count && !output_failed && !music_latency_write_logged) {
+        music_latency_write_logged = true;
+        ESP_LOGI("music_latency", "t_us=%lld event=write_playback_first samples=%u",
+            (long long)Now(), count);
+    }
     if (startup_chime && count && !output_failed) {
         if (!startup_chime_frames)
             ESP_LOGI("startup_audio", "sound=%u first_i2s_ms=%u volume=%u", (unsigned)startup_chime,

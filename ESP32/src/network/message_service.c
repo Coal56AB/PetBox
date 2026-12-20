@@ -292,7 +292,7 @@ static void MessageTask(void *context)
     const MessageConfig_t *config = &work->config;
     MessageDelivery_t *delivery = &work->delivery;
     AudioMessageOutgoing_t *outgoing = &work->outgoing;
-    NetworkHttpsAuth_t auth = { config->device, config->api_token, config->ca };
+    NetworkHttpsAuth_t auth = { .username = config->device, .password = config->api_token, .ca_pem = config->ca };
     MessageTransportConfig_t mqtt = { config->mqtt_uri, config->device, config->mqtt_user,
         config->mqtt_password, config->inbox, config->outbox, config->ca };
     uint32_t tag = PairTag(config);

@@ -379,7 +379,7 @@ static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, char *f
 /* Обмен получает собственный срок ответа после завершающего участка потока. */
 static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const NetworkHttpsPayload_t *payload,
     char *body, size_t capacity, size_t *received, int *http_status, int64_t *deadline_at, bool *connect_timeout,
-    bool *error_body_complete)
+    bool *error_body_complete, bool *cancel_reusable)
 {
     int64_t deadline = *deadline_at;
     NetworkHttpsResult_t result = CheckWindow(deadline, payload);
@@ -456,7 +456,10 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
 #ifdef PETBOX_AUDIO_DIAG
     int64_t opened_at = esp_timer_get_time(); // Начало открытия HTTPS, мкс
 #endif
+    *cancel_reusable = false;
     esp_err_t opened = esp_http_client_open(client, request_size);
+    // Успешное открытие сохранило билет. HTTP-парсер ещё не получил ответ.
+    *cancel_reusable = opened == ESP_OK;
 #ifdef PETBOX_AUDIO_DIAG
     int64_t connected_at = esp_timer_get_time(); // Конец открытия HTTPS, мкс
 #endif
@@ -515,6 +518,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
         result = PrepareIo(client, header_deadline, payload, IO_TIMEOUT_MS);
         if (result != NETWORK_HTTPS_OK)
             return result;
+        // После начала разбора ответа клиент может содержать непрочитанные данные.
+        *cancel_reusable = false;
         length = esp_http_client_fetch_headers(client);
     } while (wait && length == -ESP_ERR_HTTP_EAGAIN);
 #ifdef PETBOX_AUDIO_DIAG
@@ -573,6 +578,34 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
 }
 
 #ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+enum { AUTH_SESSION_MAX_AGE_S = 240 }; // Консервативный срок билета без заголовка обновления
+
+/* Сеанс переходит только между адресами с одинаковой HTTPS-частью authority. */
+static bool SameHttpsOrigin(const char *left, const char *right)
+{
+    static const char scheme[] = "https://";
+    if (!left || !right || strncasecmp(left, scheme, sizeof(scheme) - 1) ||
+        strncasecmp(right, scheme, sizeof(scheme) - 1))
+        return false;
+    left += sizeof(scheme) - 1;
+    right += sizeof(scheme) - 1;
+    size_t left_length = strcspn(left, "/?#");
+    size_t right_length = strcspn(right, "/?#");
+    return left_length && left_length == right_length && !memchr(left, '@', left_length) &&
+        !memchr(right, '@', right_length) && !strncasecmp(left, right, left_length);
+}
+
+/* Авторизованный владелец сверяет credentials с сохраненным HTTP-клиентом. */
+static bool SessionAuthMatches(esp_http_client_handle_t client, const NetworkHttpsAuth_t *auth)
+{
+    char *username = NULL;
+    char *password = NULL;
+    return auth && auth->username && auth->password &&
+        esp_http_client_get_username(client, &username) == ESP_OK && username &&
+        esp_http_client_get_password(client, &password) == ESP_OK && password &&
+        !strcmp(username, auth->username) && !strcmp(password, auth->password);
+}
+
 /* Новый запрос сохраняет адрес назначения, а остальные заголовки относятся только к одному обмену. */
 static bool ResetSessionHeaders(esp_http_client_handle_t client, VoiceHeaderReader_t *reader)
 {
@@ -604,6 +637,10 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     const NetworkHttpsPayload_t *payload, const NetworkHttpsAuth_t *auth,
     char *body, size_t capacity, size_t *received, int *http_status, unsigned timeout_ms)
 {
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+    bool voice_session = payload && payload->session;
+    NetworkHttpsSession_t *auth_session = !voice_session && auth ? auth->session : NULL;
+#endif
     VoiceHeaderReader_t reader = { .voice = payload ? payload->voice : NULL };
     if (reader.voice) {
         reader.voice->response_type[0] = 0;
@@ -618,23 +655,36 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         *received = 0;
     if (http_status)
         *http_status = 0;
-    if (!body || !capacity)
+    if (!body || !capacity) {
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+        if (auth_session)
+            NetworkHttps_ClearSession(auth_session);
+#endif
         return NETWORK_HTTPS_INVALID_ARGUMENT;
+    }
     body[0] = '\0';
     if (!received || !http_status || !ValidUrl(url) ||
         (method != HTTP_METHOD_GET && !ValidPayload(payload)) ||
         (payload && payload->stream && method != HTTP_METHOD_POST) ||
         (auth && (!auth->username || !auth->username[0] || strchr(auth->username, ':') ||
-            !auth->password || !auth->password[0])))
+            !auth->password || !auth->password[0]))) {
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+        if (auth_session)
+            NetworkHttps_ClearSession(auth_session);
+#endif
         return NETWORK_HTTPS_INVALID_ARGUMENT;
-    if (Canceled(payload))
+    }
+    if (Canceled(payload)) {
         return NETWORK_HTTPS_CANCELED;
-    if (!Online())
+    }
+    if (!Online()) {
         return NETWORK_HTTPS_OFFLINE;
+    }
     time_t utc;
     uint32_t serial;
-    if (!NetworkClock_Now(&utc, &serial))
+    if (!NetworkClock_Now(&utc, &serial)) {
         return NETWORK_HTTPS_CLOCK_UNAVAILABLE;
+    }
 
     int64_t deadline = Now() + (timeout_ms ? timeout_ms :
         payload && payload->stream ? STREAM_TIMEOUT_MS : payload ? POST_TIMEOUT_MS : GET_TIMEOUT_MS);
@@ -642,9 +692,16 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     if (auth && auth->ca_pem)
         ca_pem = auth->ca_pem;
 #ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
-    NetworkHttpsSession_t *session = payload ? payload->session : NULL;
+    NetworkHttpsSession_t *session = voice_session ? payload->session : auth_session;
     const char *key = auth ? auth->password : NULL;
-    if (session && session->client &&
+    if (auth_session && auth_session->client) {
+        unsigned now_s = (unsigned)(esp_timer_get_time() / 1000000);
+        if (!auth_session->auth_fresh_at_s || (unsigned)(now_s + 1 - auth_session->auth_fresh_at_s) >=
+                AUTH_SESSION_MAX_AGE_S ||
+            !SameHttpsOrigin(auth_session->url, url) || auth_session->ca_pem != ca_pem ||
+            auth_session->key != key || !SessionAuthMatches(auth_session->client, auth))
+            NetworkHttps_ClearSession(auth_session);
+    } else if (voice_session && session->client &&
         (strcmp(session->url, url) || session->ca_pem != ca_pem || session->key != key)) {
         NetworkHttps_ClearSession(session);
     }
@@ -674,18 +731,32 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         .user_data = reader.voice ? &reader : NULL
 #endif
     };
-    unsigned attempts = payload && payload->retry_connect ? 2 : 1;
+    unsigned attempts = payload && payload->retry_connect ? 2 :
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+        auth_session && method == HTTP_METHOD_GET ? 2 :
+#endif
+        1;
     NetworkHttpsResult_t result;
     bool connect_timeout;
     do {
         connect_timeout = false;
         bool error_body_complete = false;
+        bool cancel_reusable = false;
         esp_http_client_handle_t client = NULL; // Клиент выполняет текущий обмен в этой задаче
 #ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+        bool reused = false;
         if (session && session->client) {
             client = session->client;
             session->client = NULL;
-            if (!ResetSessionHeaders(client, &reader)) {
+            bool ready = true;
+            if (auth_session)
+                ready = esp_http_client_set_url(client, url) == ESP_OK &&
+                    esp_http_client_set_method(client, method) == ESP_OK;
+            if (ready && !ResetSessionHeaders(client, &reader))
+                ready = false;
+            if (ready)
+                reused = true;
+            else {
                 esp_http_client_cleanup(client);
                 client = NULL;
                 session->fresh_at_s = 0;
@@ -695,35 +766,71 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
             }
         }
         bool fresh = !client;
+        cancel_reusable = reused;
         unsigned fresh_at_s = (unsigned)(esp_timer_get_time() / 1000000);
 #endif
         if (!client)
             client = esp_http_client_init(&config);
-        if (!client)
-            return Canceled(payload) ? NETWORK_HTTPS_CANCELED : NETWORK_HTTPS_TRANSPORT_ERROR;
-        result = Exchange(client, payload, body, capacity, received, http_status, &deadline, &connect_timeout,
-            &error_body_complete);
+        if (!client) {
 #ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
-        if (session && (result == NETWORK_HTTPS_OK || error_body_complete) && strlen(url) < sizeof(session->url)) {
+            if (auth_session) {
+#ifdef PETBOX_AUDIO_DIAG
+                ESP_LOGI("music_latency", "t_us=%" PRId64 " event=tls_session state=fresh init=failed method=%s",
+                    esp_timer_get_time(), method == HTTP_METHOD_GET ? "get" : "write");
+#endif
+                NetworkHttps_ClearSession(auth_session);
+            }
+#endif
+            return Canceled(payload) ? NETWORK_HTTPS_CANCELED : NETWORK_HTTPS_TRANSPORT_ERROR;
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+        }
+#ifdef PETBOX_AUDIO_DIAG
+        if (auth_session)
+            ESP_LOGI("music_latency", "t_us=%" PRId64 " event=tls_session state=%s method=%s",
+                esp_timer_get_time(),
+                reused ? "reused" : "fresh", method == HTTP_METHOD_GET ? "get" : "write");
+#endif
+#else
+        }
+#endif
+        result = Exchange(client, payload, body, capacity, received, http_status, &deadline, &connect_timeout,
+            &error_body_complete, &cancel_reusable);
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+        bool keep_error_body = voice_session && error_body_complete;
+        bool keep_canceled = auth_session && cancel_reusable && result == NETWORK_HTTPS_CANCELED;
+        if (session && (result == NETWORK_HTTPS_OK || keep_error_body || keep_canceled) &&
+            strlen(url) < sizeof(session->url)) {
             esp_http_client_close(client);
             esp_http_client_set_user_data(client, NULL);
             session->client = client;
             session->ca_pem = ca_pem;
             session->key = key;
-            if (fresh)
+            if (fresh) {
                 session->fresh_at_s = fresh_at_s;
-            // Сторонний шлюз без этого заголовка сохраняет обычный срок обновления.
-            unsigned renew = strspn(reader.tls_renew, "0123456789") == strlen(reader.tls_renew) ?
-                (unsigned)strtoul(reader.tls_renew, NULL, 10) : 0;
-            session->renew_after_s = renew >= 60 && renew <= 3600 ? renew : 0;
+                if (auth_session)
+                    session->auth_fresh_at_s = fresh_at_s + 1;
+            }
+            if (auth_session) {
+                session->renew_after_s = 0;
+            } else {
+                // Сторонний шлюз без этого заголовка сохраняет обычный срок обновления.
+                unsigned renew = strspn(reader.tls_renew, "0123456789") == strlen(reader.tls_renew) ?
+                    (unsigned)strtoul(reader.tls_renew, NULL, 10) : 0;
+                session->renew_after_s = renew >= 60 && renew <= 3600 ? renew : 0;
+            }
             strlcpy(session->url, url, sizeof(session->url));
 #ifdef PETBOX_AUDIO_DIAG
-            ESP_LOGI("voice_https", "Session retained full=%u http=%d renew_s=%u", (unsigned)fresh,
-                *http_status, session->renew_after_s);
+            if (keep_canceled)
+                ESP_LOGI("music_latency", "t_us=%" PRId64 " event=tls_cancel_retained", esp_timer_get_time());
+            if (!auth_session)
+                ESP_LOGI("voice_https", "Session retained full=%u http=%d renew_s=%u", (unsigned)fresh,
+                    *http_status, session->renew_after_s);
 #endif
             break;
         }
-        if (session)
+        if (auth_session)
+            NetworkHttps_ClearSession(auth_session);
+        else if (session)
             session->fresh_at_s = 0;
 #endif
         esp_http_client_cleanup(client);
@@ -732,6 +839,10 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         result = NETWORK_HTTPS_CANCELED;
     else if (result == NETWORK_HTTPS_OK)
         result = CheckWindow(deadline, payload);
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+    if (auth_session && result != NETWORK_HTTPS_OK && result != NETWORK_HTTPS_CANCELED)
+        NetworkHttps_ClearSession(auth_session);
+#endif
     if (result != NETWORK_HTTPS_OK) {
         *received = 0;
         if (reader.voice) {
@@ -772,11 +883,12 @@ NetworkHttpsResult_t NetworkHttps_GetAuthCancelable(const char *url, const Netwo
 {
     if (!auth || !timeout_ms || !canceled)
         return NETWORK_HTTPS_INVALID_ARGUMENT;
+    unsigned connect_limit = auth->session && timeout_ms >= GET_TIMEOUT_MS ? CONNECT_TIMEOUT_MS : 1200;
     const NetworkHttpsPayload_t options = {
         .content_type = "application/json",
         .canceled = canceled,
         .context = context,
-        .connect_timeout_ms = timeout_ms < 1200 ? timeout_ms : 1200,
+        .connect_timeout_ms = timeout_ms < connect_limit ? timeout_ms : connect_limit,
         .response_wait_ms = timeout_ms,
     };
     return Request(url, HTTP_METHOD_GET, &options, auth, response, capacity, received, http_status, timeout_ms);

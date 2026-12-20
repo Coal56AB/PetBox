@@ -512,7 +512,7 @@ static bool StoreEnabled(bool enabled)
 static void RemoteTask(void *context)
 {
     RemoteSettings_t *remote = context;
-    NetworkHttpsAuth_t auth = {remote->device, remote->token, remote->ca};
+    NetworkHttpsAuth_t auth = { .username = remote->device, .password = remote->token, .ca_pem = remote->ca };
     // Задача начинает работу после публикации конфигурации для экрана.
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     for (;;) {
