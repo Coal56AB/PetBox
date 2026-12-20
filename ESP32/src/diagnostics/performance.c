@@ -226,7 +226,8 @@ void Performance_Report(void)
         bool show_stack = !strcmp(task->pcTaskName, "audio") || !strcmp(task->pcTaskName, "ui") ||
             !strcmp(task->pcTaskName, "board");
 #ifdef PETBOX_AUDIO_DIAG
-        show_stack |= !strcmp(task->pcTaskName, "weather") || !strcmp(task->pcTaskName, "network");
+        show_stack |= !strcmp(task->pcTaskName, "weather") || !strcmp(task->pcTaskName, "network") ||
+            !strcmp(task->pcTaskName, "remote_settings") || !strcmp(task->pcTaskName, "message_net");
 #endif
         if (show_stack)
             ESP_LOGI("perf", "%s stack_min_bytes=%u", task->pcTaskName, (unsigned)task->usStackHighWaterMark);

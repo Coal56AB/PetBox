@@ -10,3 +10,11 @@ enum {
 /* Вызывает только владелец microSD. Родитель каталога заранее существует. */
 MessageArchiveResult_t MessageStorage_Save(const char *directory, const Message_t *entry,
     const void *wav, size_t size);
+/* Сохранение полученного из серверного архива сообщения с производной волной. */
+MessageArchiveResult_t MessageStorage_SaveArchived(const char *directory, const Message_t *entry,
+    const void *wav, size_t size);
+
+/* Заполняет волну только выбранной записи. Недоступный WAV оставляет пустую волну. */
+void MessageStorage_Waveform(const char *directory, MessageArchiveEntry_t *entry);
+/* Удаляет запись и производный кэш волны. */
+MessageArchiveResult_t MessageStorage_Delete(const char *directory, const char *id);

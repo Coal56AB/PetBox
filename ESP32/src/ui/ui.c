@@ -245,13 +245,15 @@ static int64_t clock_slide_started_ms; // Вход на экран часов, �
 static bool clock_weather_target; // Вид прогноза на экране и цель перехода
 static Page_t timer_return = CLOCK; // Экран под уведомлением таймера
 static Page_t speech_return = RECORDER; // Экран, с которого открыли запись
+static bool speech_from_compose_menu; // Запись начата из выбора сообщения
+static bool restore_compose_menu; // Отмена записи возвращает к выбору
 static bool page_back_swipe; // Обратный сдвиг по жесту текущего экрана
-static bool speech_reading; // Открыт текст входящего сообщения
 static bool wake_speech; // Открытый голосовой разговор с главного экрана
 static int64_t wake_next_ms; // Момент повторного захвата или возврата, мс
 static int64_t wake_reconnect_until_ms; // Крайний срок ожидания сети в разговоре, мс
 static bool sleep_clock_visible; // Часы замещают мимику после засыпания
 static int64_t sleep_clock_at_ms; // Момент смены экрана после приглушения, мс
+static bool sleep_face_return; // Касание во сне возвращает лицо без анимации меню
 enum { SLEEP_FACE_MS = 45000 }; // Лицо перед появлением часов, мс
 enum { WAKE_DEFER_MS = 900 }; // Запас на окончание перехода или короткой реакции, мс
 
@@ -1019,7 +1021,7 @@ static void ChooseTrack(unsigned number)
 
 static void ToggleSpeechCapture(void)
 {
-    if (!speech_reading && !screen_loading && !touch.skip_click && target == SPEECH_PAGE) {
+    if (!screen_loading && !touch.skip_click && target == SPEECH_PAGE) {
         SpeechStatus_t status = App_SpeechStatus(app);
         if (app->message_composing && (status == SPEECH_STATUS_ACTIVE || status == SPEECH_STATUS_WAITING))
             App_Audio(app, AUDIO_SPEECH_FINISH);
@@ -1039,8 +1041,11 @@ static void ToggleSpeechReplay(void)
 
 static void SendSpeechClip(void)
 {
-    if (!screen_loading && !touch.skip_click && target == SPEECH_PAGE)
+    if (!screen_loading && !touch.skip_click && target == SPEECH_PAGE) {
+        if (speech_from_compose_menu && App_CanSendSpeech(app))
+            speech_from_compose_menu = false;
         App_SendSpeech(app);
+    }
 }
 
 static void ChangeSpeechKind(void)
@@ -1071,6 +1076,7 @@ static void NewHistoryMessage(void)
 {
     if (target == MESSAGE_HISTORY && !screen_loading && App_MessageCompose(app, false)) {
         speech_return = MESSAGE_HISTORY;
+        speech_from_compose_menu = true;
         target = SPEECH_PAGE;
     }
 }
@@ -1092,12 +1098,9 @@ static bool SendHistoryEvent(MessageEvent_t event)
 
 static void OpenHistoryEntry(const MessageArchiveEntry_t *entry)
 {
-    if (target != MESSAGE_HISTORY || screen_loading || !App_MessagePlayArchive(app, entry))
-        return;
-    if (!entry->message.audio_id[0] && Messages_Event(&entry->message) == MESSAGE_EVENT_NONE) {
-        speech_reading = true;
-        speech_return = MESSAGE_HISTORY;
-        target = SPEECH_PAGE;
+    if (target == MESSAGE_HISTORY && !screen_loading) {
+        App_ClearMessagePlaybackError(app);
+        App_MessagePlayArchive(app, entry);
     }
 }
 
@@ -1115,6 +1118,7 @@ static void ReplyHistoryVoice(void)
     if (!screen_loading && target == MESSAGE_HISTORY && id && last && !strcmp(id, last->id) &&
         App_MessageCompose(app, true)) {
         speech_return = MESSAGE_HISTORY;
+        speech_from_compose_menu = false;
         target = SPEECH_PAGE;
     }
 }
@@ -4179,16 +4183,17 @@ void Ui_Touch(bool down, int x, int y)
         face_control_touch = down;
         return;
     }
-    if (screen_loading || carousel_drag.settling || target != page || app->alarms.ringing)
-        return;
-    if (down && app->pet.mood == PET_SLEEP && (page == FACE || page == MESSAGE_HISTORY)) {
+    if (down && app->pet.mood == PET_SLEEP && !welcome_active && !app->alarms.ringing && !app->finished) {
         face_control_touch = true;
+        sleep_face_return = true;
         Gesture_Reset(&touch, false);
         lv_indev_wait_release(lv_indev_get_act());
         App_Contact(app, PET_WAKE, SOUND_WAKE);
         target = FACE;
         return;
     }
+    if (screen_loading || carousel_drag.settling || target != page || app->alarms.ringing)
+        return;
     bool face = page == FACE;
     bool wake_face = page == SPEECH_PAGE && wake_speech;
     int64_t now = App_Now();
@@ -4345,6 +4350,7 @@ void Ui_Touch(bool down, int x, int y)
             StopHistoryVoice();
         if (!MessageHistory_Back())
             target = FACE;
+        App_ClearMessagePlaybackError(app);
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == MUSIC_LOGIN_PAGE || page == REMOTE_ACCESS_PAGE)) {
@@ -4377,6 +4383,11 @@ void Ui_Touch(bool down, int x, int y)
         return;
     }
     if (action == TOUCH_SWIPE_RIGHT && (page == ARCHIVE_PAGE || (page == SPEECH_PAGE && !wake_face))) {
+        if (page == SPEECH_PAGE && speech_from_compose_menu && app->message_composing) {
+            SpeechStatus_t status = App_SpeechStatus(app);
+            restore_compose_menu = status != SPEECH_STATUS_DRAFT_SAVED && status != SPEECH_STATUS_DRAFT_SENT &&
+                status != SPEECH_STATUS_DRAFT_DELIVERED;
+        }
         target = page == SPEECH_PAGE ? speech_return : RECORDER;
         return;
     }
@@ -4509,7 +4520,7 @@ static void Refresh(Page_t id, int64_t now)
         [SET_SOUNDS] = "Звуки питомца", [SET_SENSE] = "Чувствительность", [SET_SLEEP] = "Сон через",
         [SET_EMPTY_MV] = "Батарея 0%", [SET_FULL_MV] = "Батарея 100%", [SET_MIC_FLIP] = "Лево и право",
         [SET_DETAIL] = "Больше деталей", [SET_DND] = "Не беспокоить", [SET_TEMPERAMENT] = "Характер" };
-    static const char *const temperament[TEMPERAMENT_COUNT] = { "Спокойный", "Обычный", "Живой" };
+    static const char *const temperament[TEMPERAMENT_COUNT] = { "Сухой", "Обычный", "Живой" };
     struct tm *date = &app->sensors.date;
     unsigned seconds = (app->left_ms + 999) / 1000;
     char battery_text[48];
@@ -5095,7 +5106,8 @@ static void RefreshFace(bool ringing)
         app->audio.message_attempt == app->messages.attempt;
     Face_Speech(current != NULL, talking, current && current->type == SPEECH_MESSAGE_WISH,
         app->audio.speech_output_level);
-    Face_Messages(!ringing, Messages_Unheard(&app->messages), current != NULL, app->message_error);
+    Face_Messages(!ringing, Messages_Unheard(&app->messages), current != NULL,
+        App_MessagePlaybackError(app, NULL));
     Face_Draw();
     bool show_track = app->pet.mood == PET_DANCE && app->audio.mode == AUDIO_MUSIC && *app->audio.title;
     Visible(face_track.object, show_track);
@@ -5112,7 +5124,13 @@ static void RefreshFace(bool ringing)
 static void RefreshHistory(int64_t now)
 {
     static AudioMessageHistory_t history; // Последняя полученная страница
+    static uint32_t archive_generation; // Поколение последнего отображённого архива
+    MessageHistory_UpdateEmoji();
     MessageHistory_Storage(app->audio.card_checked, app->audio.card);
+    if (archive_generation != app->audio.message_archive_generation) {
+        archive_generation = app->audio.message_archive_generation;
+        MessageHistory_Refresh();
+    }
     MessageHistory_Pair(MessageService_PairState());
     const char *voice_id = MessageHistory_VoiceId();
     if (voice_id) {
@@ -5128,7 +5146,8 @@ static void RefreshHistory(int64_t now)
             playback_started = now;
         }
         bool reply = last && !strcmp(last->id, voice_id) && App_MessageCanCompose(app, true);
-        MessageHistory_Playback(playing, playing ? (unsigned)(now - playback_started) : 0, reply);
+        MessageHistory_Playback(playing, playing ? (unsigned)(now - playback_started) : 0, reply,
+            App_MessagePlaybackError(app, voice_id));
     }
     if (message_event_pending && app->audio.message_event_serial == message_event_serial) {
         message_event_pending = false;
@@ -5226,7 +5245,7 @@ void Ui_Update(void)
     if ((wake || button_dialogue) && !ringing && !app->finished &&
             App_BeginWakeSpeech(app, true, button_dialogue, wake && music)) {
         wake_until = 0;
-        speech_return = page;
+        speech_return = sleep_clock_at_ms || sleep_clock_visible ? FACE : page;
         target = SPEECH_PAGE;
         wake_speech = true;
         wake_next_ms = 0;
@@ -5263,6 +5282,8 @@ void Ui_Update(void)
         if (page != SPEECH_PAGE)
             App_EndSpeech(app, false);
     }
+    if (app->speech_listen_requested && page == SPEECH_PAGE && target == SPEECH_PAGE && !app->message_composing)
+        wake_speech = true;
     if (!screen_loading && wake_speech && page == SPEECH_PAGE && target == SPEECH_PAGE) {
         SpeechStatus_t status = App_SpeechStatus(app);
         bool music_pending = status == SPEECH_STATUS_APPLIED && HostedMusic_Status() == HOSTED_MUSIC_PENDING;
@@ -5270,9 +5291,11 @@ void Ui_Update(void)
             app->speech_pending || app->speech_action_request || app->audio.speech_reply || app->audio.speech_playing ||
             app->audio.speech_action_pending || music_pending;
         // Пока сеть восстанавливается, токен диалога остается у шлюза.
-        bool followup = app->audio.mode == AUDIO_QUIET && (status == SPEECH_STATUS_ANSWER ||
+        bool continue_listening = app->speech_listen_requested;
+        bool followup = (app->audio.mode == AUDIO_QUIET || (continue_listening && music)) && (status == SPEECH_STATUS_ANSWER ||
             status == SPEECH_STATUS_APPLIED || status == SPEECH_STATUS_OFFLINE ||
-            status == SPEECH_STATUS_GATEWAY_ERROR || status == SPEECH_STATUS_TIMEOUT);
+            status == SPEECH_STATUS_GATEWAY_ERROR || status == SPEECH_STATUS_TIMEOUT ||
+            (continue_listening && status == SPEECH_STATUS_EMPTY));
         NetworkStatus_t network = {0};
         if (!busy && followup)
             Network_Status(&network);
@@ -5290,9 +5313,9 @@ void Ui_Update(void)
         else if (busy)
             wake_next_ms = 0;
         else if (!wake_next_ms)
-            wake_next_ms = now + (followup ? 450 : 1600);
+            wake_next_ms = now + (followup ? (continue_listening ? 0 : 450) : 1600);
         else if (now >= wake_next_ms) {
-            if (followup && App_BeginWakeSpeech(app, false, false, false)) {
+            if (followup && App_BeginWakeSpeech(app, false, false, continue_listening && music)) {
                 wake_next_ms = 0;
                 wake_reconnect_until_ms = 0;
             }
@@ -5332,18 +5355,18 @@ void Ui_Update(void)
             next_frame = 0;
         }
     }
-    /* Лицо или история сменяются часами в конце приглушения подсветки. */
+    /* Любой экран сменяется часами в конце приглушения подсветки. */
     bool was_sleep_clock = sleep_clock_visible;
+    bool was_sleep_dimming = sleep_clock_at_ms != 0;
     bool can_show_sleep = app->pet.mood == PET_SLEEP && !welcome_active && !ringing && !app->finished;
     if (!screen_loading) {
-        bool history = page == MESSAGE_HISTORY && target == MESSAGE_HISTORY;
-        bool face = target == FACE && (was_sleep_clock || page != FACE || now - app->pet.since_ms >= SLEEP_FACE_MS);
-        if (!can_show_sleep || (!face && !history))
+        bool ready = page != FACE || was_sleep_clock || now - app->pet.since_ms >= SLEEP_FACE_MS;
+        if (!can_show_sleep || !ready)
             sleep_clock_at_ms = 0;
         else if (!sleep_clock_at_ms)
             sleep_clock_at_ms = now + UI_SLEEP_LIGHT_FADE_MS;
         sleep_clock_visible = sleep_clock_at_ms && now >= sleep_clock_at_ms;
-        if (history && sleep_clock_visible)
+        if (sleep_clock_visible || (was_sleep_dimming && !can_show_sleep && !ringing && !app->finished && target == page))
             target = FACE;
     }
     if (sleep_clock_visible && (!was_sleep_clock || now >= next_frame)) {
@@ -5357,7 +5380,7 @@ void Ui_Update(void)
     bool overlay = ringing || app->finished || now < app->reminder_until_ms;
     FacePlayerPoll(now);
     CarouselRasterPoll(now);
-    PrepareClockPush(now, overlay || was_sleep_clock || sleep_clock_visible);
+    PrepareClockPush(now, overlay || was_sleep_dimming || sleep_clock_at_ms || sleep_face_return);
     if (overlay)
         Display_ForgetSlide();
     if (display_slide && !Display_SlideStep(target != page || overlay)) {
@@ -5372,7 +5395,6 @@ void Ui_Update(void)
         bool entering_wake = target == SPEECH_PAGE && wake_speech;
         bool leaving_wake = page == SPEECH_PAGE && wake_speech;
         bool returning_wake = leaving_wake && target == speech_return;
-        bool returning_message = page == SPEECH_PAGE && speech_reading && target == MESSAGE_HISTORY;
         lv_obj_t *previous_root = pages[page].root;
         lv_obj_t *previous_screen = PageScreen(page);
         bool carousel_commit = carousel_drag.settling && carousel_drag.commit && target == carousel_drag.next;
@@ -5396,13 +5418,13 @@ void Ui_Update(void)
             WeatherScreen_Leave();
         if (page == ARCHIVE_PAGE)
             RecordingsScreen_Leave();
-        if (page == MESSAGE_HISTORY && !(target == SPEECH_PAGE && speech_reading))
+        if (page == MESSAGE_HISTORY) {
             MessageHistory_Leave();
+            App_ClearMessagePlaybackError(app);
+        }
         if (page == SPEECH_PAGE) {
             bool cue = wake_speech && !ringing && !app->finished && !music;
-            if (speech_reading && !returning_message)
-                MessageHistory_Leave();
-            speech_reading = false;
+            speech_from_compose_menu = false;
             wake_speech = false;
             wake_reconnect_until_ms = 0;
             SpeechScreen_Visible(false);
@@ -5438,8 +5460,9 @@ void Ui_Update(void)
             transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
         else if (IsUtility(page) && IsUtility(target))
             transition = target == NextUtility(page, 1) ? LV_SCR_LOAD_ANIM_MOVE_TOP : LV_SCR_LOAD_ANIM_MOVE_BOTTOM;
+        bool sleep_transition = was_sleep_dimming || was_sleep_clock || sleep_clock_visible || sleep_face_return;
         bool reverse_slide = transition == LV_SCR_LOAD_ANIM_OUT_RIGHT && UsesDirectSlide(target, page) && !overlay &&
-            !carousel_commit && !was_sleep_clock && !sleep_clock_visible;
+            !carousel_commit && !sleep_transition;
         if (!reverse_slide)
             Display_ForgetSlide();
         CarouselDotsSelect(target, !carousel_commit && IsUtility(page) && IsUtility(target));
@@ -5459,10 +5482,19 @@ void Ui_Update(void)
             Visible(face_artist.object, false);
             SpeechScreen_Visible(true);
         }
-        if (page == MESSAGE_HISTORY && !returning_message)
+        if (page == MESSAGE_HISTORY) {
             MessageHistory_Enter(App_ClockOffset(&app->settings));
+            if (restore_compose_menu) {
+                restore_compose_menu = false;
+                MessageHistory_Storage(app->audio.card_checked, app->audio.card);
+                MessageHistory_Pair(MessageService_PairState());
+                MessageHistory_ReturnToCompose();
+            }
+        } else {
+            restore_compose_menu = false;
+        }
         if (page != FACE) {
-            Face_Messages(false, 0, false, false);
+            Face_Messages(false, 0, false, NULL);
             if (previous_root == pages[FACE].root && page != SPEECH_PAGE)
                 Face_Speech(false, false, false, 0);
         }
@@ -5519,11 +5551,11 @@ void Ui_Update(void)
         }
 #ifdef PETBOX_AUDIO_DIAG
         Performance_ProbeMotion(PageScreen(page) != previous_screen && !carousel_commit &&
-            !was_sleep_clock && !sleep_clock_visible);
+            !sleep_transition);
 #endif
         if (PageScreen(page) == previous_screen)
             screen_loading = false;
-        else if (carousel_commit || was_sleep_clock || sleep_clock_visible)
+        else if (carousel_commit || sleep_transition)
             lv_scr_load(PageScreen(page));
         else if (reverse_slide) {
             lv_obj_t *dots = IsUtility(page) ? carousel_dots : NULL;
@@ -5599,6 +5631,8 @@ void Ui_Update(void)
         DiscardClockPush();
         next_frame = 0;
     }
+    if (page == FACE && target == FACE && !screen_loading)
+        sleep_face_return = false;
     if (page == CLOCK) {
         if (welcome_active && !practice_hint) {
             practice_hint = Ui_Label(pages[CLOCK].root, 287, 224, "Смахните влево");
@@ -5646,7 +5680,7 @@ void Ui_Update(void)
         SpeechScreen_Show(App_SpeechStatus(app), app->audio.speech_playing,
             App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer, app->speech_kind, wake_speech,
             app->audio.voice_level, app->audio.speech_output_level, app->message_composing,
-            app->audio.speech_ms, speech_reading);
+            app->audio.speech_ms);
     }
     else
         Refresh(page, now);

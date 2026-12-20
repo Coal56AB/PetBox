@@ -25,6 +25,7 @@ static char inbox_topic[MESSAGE_TRANSPORT_TOPIC_BYTES];  // Байты вход�
 static char outbox_topic[MESSAGE_TRANSPORT_TOPIC_BYTES]; // Байты исходящей темы
 static atomic_uint connection; // Номер подписки и флаг соединения в младшем бите
 static atomic_uint overflow_generation; // Потерянные из-за полной очереди события
+static bool (*receive_hint)(const char *data, size_t size); // Обработчик короткого сигнала владельца
 
 /* Части одного пакета принадлежат только задаче ESP-MQTT. */
 static MessageTransportEvent_t packet;
@@ -99,7 +100,7 @@ static void Receive(const esp_mqtt_event_t *event)
     packet_received += (size_t)event->data_len;
     if (packet_received == packet.size) {
         packet.data[packet.size] = '\0';
-        if (xQueueSend(inbox, &packet, 0) != pdTRUE)
+        if ((!receive_hint || !receive_hint(packet.data, packet.size)) && xQueueSend(inbox, &packet, 0) != pdTRUE)
             atomic_fetch_add(&overflow_generation, 1u);
         packet.size = 0;
     }
@@ -159,6 +160,7 @@ bool MessageTransport_Start(const MessageTransportConfig_t *config)
 
     strcpy(inbox_topic, config->inbox_topic);
     strcpy(outbox_topic, config->outbox_topic);
+    receive_hint = config->hint;
     inbox = xQueueCreateWithCaps(INBOX_COUNT, sizeof(MessageTransportEvent_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!inbox)
         return false;
@@ -214,6 +216,7 @@ bool MessageTransport_Stop(void)
         vQueueDeleteWithCaps(inbox);
         inbox = NULL;
     }
+    receive_hint = NULL;
     Offline();
     task_launched = false;
     atomic_store(&task_entered, false);

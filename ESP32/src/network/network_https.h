@@ -38,6 +38,7 @@ typedef struct {
     const char *weather_at; // Метка свежих условий в секундах UTC либо NULL
     const char *schedules; // Снимок будильников и напоминаний в ASCII либо NULL
     const char *gender; // Пол питомца, male или female
+    const char *temperament; // Характер питомца, цифра от 0 до 2 в снимке диалога
     const char *name; // Имя колонки в процентном кодировании либо NULL
     const char *state; // Режим передачи снимка full, same либо NULL
     const char *recovery; // Готовность восстановить снимок, токен отложенной реплики либо NULL
@@ -65,6 +66,7 @@ typedef struct {
     unsigned fresh_at_s; // Время первого подключения без сохраненного клиента, секунды работы
     unsigned renew_after_s; // Предложенный шлюзом срок обновления от полного обмена, с, либо 0
     unsigned auth_fresh_at_s; // Владелец авторизованных запросов: время TLS-сеанса плюс один, с
+    bool connection_open; // Предыдущий HTTP-ответ разрешил дальнейшие запросы по тому же сокету
 } NetworkHttpsSession_t;
 
 /* Сетевой владелец освобождает клиент и его билет перед полным обновлением TLS. */
@@ -97,6 +99,7 @@ typedef struct {
     const char *password; // Пароль устройства, доступный до возврата
     const char *ca_pem; // Корневой сертификат PEM либо NULL для штатного пакета
     NetworkHttpsSession_t *session; // Необязательный TLS-сеанс владельца авторизованных запросов
+    bool persistent; // Владелец удерживает проверенное соединение между короткими запросами
 } NetworkHttpsAuth_t;
 
 /* Фоновый владелец читает один ответ HTTPS. Емкость в байтах учитывает завершающий нуль */

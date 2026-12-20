@@ -16,6 +16,7 @@
 #include "network.h"
 #include "network_clock.h"
 #include "network_https.h"
+#include "remote_settings.h"
 #include "freertos/idf_additions.h"
 #include "sensors/services.h"
 #include "mbedtls/platform_util.h"
@@ -166,10 +167,11 @@ static bool NetworkReady(void)
 
 /* Одна запись в запросе ограничивает память и сохраняет серверный порядок. */
 static bool FetchEntry(const MessageConfig_t *config, const NetworkHttpsAuth_t *auth,
-    uint64_t cursor, MessageDelivery_t *delivery, bool *empty, char body[ARCHIVE_BODY_BYTES])
+    uint64_t cursor, bool sent, MessageDelivery_t *delivery, bool *empty, char body[ARCHIVE_BODY_BYTES])
 {
     char url[URL_BYTES + 64];
-    snprintf(url, sizeof(url), "%s/messages?after=%llu&limit=1", config->https_base, (unsigned long long)cursor);
+    snprintf(url, sizeof(url), "%s/messages?after=%llu&limit=1%s", config->https_base,
+        (unsigned long long)cursor, sent ? "&direction=sent" : "");
     int status;
     size_t size;
     if (NetworkHttps_GetAuth(url, auth, body, ARCHIVE_BODY_BYTES, &size, &status) != NETWORK_HTTPS_OK)
@@ -187,8 +189,9 @@ static bool FetchEntry(const MessageConfig_t *config, const NetworkHttpsAuth_t *
         if (count != 0) {
             ok = ok && count == 1 && delivery->cursor > cursor &&
                 cJSON_PrintPreallocated(cJSON_GetArrayItem(items, 0), body, ARCHIVE_BODY_BYTES, false) &&
-                MessageWire_Decode(body, strlen(body), config->device, &delivery->envelope) &&
-                !strcmp(config->peer, delivery->envelope.message.sender_id);
+                MessageWire_Decode(body, strlen(body), sent ? config->peer : config->device, &delivery->envelope) &&
+                !strcmp(sent ? config->device : config->peer, delivery->envelope.message.sender_id);
+            delivery->envelope.message.outgoing = sent;
         }
     }
     cJSON_Delete(root);
@@ -285,6 +288,16 @@ static bool Delivered(const MessageConfig_t *config, const NetworkHttpsAuth_t *a
     return received;
 }
 
+/* Служебное событие только будит владельца HTTPS-настроек. */
+static bool SettingsHint(const char *data, size_t size)
+{
+    static const char hint[] = "{\"event\":\"settings_changed\"}";
+    if (size != sizeof(hint) - 1 || memcmp(data, hint, size))
+        return false;
+    RemoteSettings_Notify();
+    return true;
+}
+
 /* Событие MQTT ускоряет сверку. Пропущенные сообщения восстанавливает архив. */
 static void MessageTask(void *context)
 {
@@ -294,11 +307,11 @@ static void MessageTask(void *context)
     AudioMessageOutgoing_t *outgoing = &work->outgoing;
     NetworkHttpsAuth_t auth = { .username = config->device, .password = config->api_token, .ca_pem = config->ca };
     MessageTransportConfig_t mqtt = { config->mqtt_uri, config->device, config->mqtt_user,
-        config->mqtt_password, config->inbox, config->outbox, config->ca };
+        config->mqtt_password, config->inbox, config->outbox, config->ca, SettingsHint };
     uint32_t tag = PairTag(config);
     MessageNvs_t saved = { .action = MESSAGE_NVS_READ, .tag = tag };
     bool has_nvs = Services_MessageNvs(&saved);
-    uint64_t cursor = saved.cursor;
+    uint64_t cursors[2] = {saved.cursor, saved.sent_cursor}; // Входящие и исходящие по признаку направления
     bool revoke_saved = saved.revoked;
     if (revoke_saved)
         atomic_store(&pair_action, PAIR_REVOKE);
@@ -306,7 +319,10 @@ static void MessageTask(void *context)
     bool pair_known = false, was_ready = false;
     int64_t pair_at = 0, save_revoke_at = 0;
     uint32_t reconnect = 0, overflow = 0;
-    int64_t sync_at = 0, start_at = 0, outgoing_at = 0, receipt_at = 0;
+    int64_t sync_at[2] = {0}; // Сроки сверки по признаку направления, мс
+    int64_t start_at = 0, outgoing_at = 0, receipt_at = 0;
+    bool sync_sent = false; // Направление следующей сверки
+    bool delivery_sent = false; // Направление записи, принятой владельцем карты
     bool started = false, writing = false, confirm = false;
     bool mqtt_online = false;
     for (;;) {
@@ -323,14 +339,14 @@ static void MessageTask(void *context)
             reconnect = status.reconnect_generation;
             overflow = status.overflow_generation;
             mqtt_online = status.online;
-            sync_at = now;
+            sync_at[0] = sync_at[1] = now;
             pair_at = now;
         }
         static const char hint[] = "{\"event\":\"messages_changed\"}";
         static const char pair_hint[] = "{\"event\":\"pair_changed\"}";
         if (MessageTransport_Next(&work->event)) {
             if (work->event.size == sizeof(hint) - 1 && !memcmp(work->event.data, hint, work->event.size))
-                sync_at = now;
+                sync_at[0] = sync_at[1] = now;
             else if (work->event.size == sizeof(pair_hint) - 1 && !memcmp(work->event.data, pair_hint, work->event.size))
                 pair_at = now;
         }
@@ -364,7 +380,7 @@ static void MessageTask(void *context)
             }
             bool active = pair_known && pair.consent && pair.peer_consent;
             if (!was_active && active)
-                sync_at = outgoing_at = receipt_at = now;
+                sync_at[0] = sync_at[1] = outgoing_at = receipt_at = now;
             atomic_store(&pair_status, !pair_known ? OfflinePair(&pair) : active ? MESSAGE_PAIR_ACTIVE :
                 pair.consent ? MESSAGE_PAIR_WAITING : MESSAGE_PAIR_AVAILABLE);
             pair_at = now + (active && mqtt_online ? PAIR_ACTIVE_SYNC_MS : PAIR_SYNC_MS);
@@ -378,41 +394,50 @@ static void MessageTask(void *context)
         if (writing && Audio_StoreMessageResult(&stored)) {
             writing = false;
             confirm = stored;
-            sync_at = stored ? now : now + RETRY_MS;
+            sync_at[delivery_sent] = stored ? now : now + RETRY_MS;
         }
         bool exchange = ready && pair_known && pair.consent && pair.peer_consent &&
             atomic_load(&pair_action) == PAIR_IDLE;
-        if (exchange && !writing && now >= sync_at) {
-            if (confirm) {
-                if (Confirm(config, &auth, delivery->envelope.message.id)) {
-                    cursor = delivery->cursor;
+        if (exchange && !writing) {
+            /* После записи исходящий курсор продвигается без квитанции получателя. */
+            if (confirm && now >= sync_at[delivery_sent]) {
+                if (delivery_sent || Confirm(config, &auth, delivery->envelope.message.id)) {
+                    cursors[delivery_sent] = delivery->cursor;
                     if (has_nvs) {
-                        MessageNvs_t record = { .action = MESSAGE_NVS_CURSOR, .tag = tag, .cursor = cursor };
+                        MessageNvs_t record = { .action = delivery_sent ? MESSAGE_NVS_SENT_CURSOR : MESSAGE_NVS_CURSOR,
+                            .tag = tag, .cursor = delivery->cursor };
                         Services_MessageNvs(&record);
                     }
                     confirm = false;
-                    sync_at = now;
+                    sync_at[delivery_sent] = now;
                 } else {
-                    sync_at = now + RETRY_MS;
+                    sync_at[delivery_sent] = now + RETRY_MS;
                 }
-            } else {
+            } else if (!confirm && (now >= sync_at[0] || now >= sync_at[1])) {
+                /* Сверка чередует доступные направления, оставляя время отправке и квитанциям. */
+                if (now < sync_at[sync_sent])
+                    sync_sent = !sync_sent;
+                delivery_sent = sync_sent;
+                sync_sent = !sync_sent;
                 bool empty;
-                if (!FetchEntry(config, &auth, cursor, delivery, &empty, work->archive_body))
-                    sync_at = now + RETRY_MS;
+                if (!FetchEntry(config, &auth, cursors[delivery_sent], delivery_sent, delivery, &empty, work->archive_body))
+                    sync_at[delivery_sent] = now + RETRY_MS;
                 else if (empty)
-                    sync_at = now + SYNC_MS;
+                    sync_at[delivery_sent] = now + SYNC_MS;
                 else if (FetchAndStore(config, &auth, &delivery->envelope.message))
                     writing = true;
                 else
-                    sync_at = now + RETRY_MS;
+                    sync_at[delivery_sent] = now + RETRY_MS;
             }
         }
         if (exchange && now >= outgoing_at) {
             if (Audio_TakeOutgoing(outgoing)) {
                 bool sent = SendOutgoing(config, &auth, outgoing, pair.revision);
                 heap_caps_free(outgoing->wav);
-                if (sent)
+                if (sent) {
                     Audio_MarkOutgoingSaved(outgoing->envelope.message.id);
+                    sync_at[1] = now;
+                }
                 outgoing_at = now + (sent ? 1000 : RETRY_MS);
             } else {
                 Audio_RequestOutgoing();
@@ -459,7 +484,7 @@ bool MessageService_Configure(const char *json, const char *ca_pem)
             memcpy(config->ca, ca_pem, length);
     }
     if ((!ca_pem || config->ca) && ParseConfig(json, config) &&
-        xTaskCreateWithCaps(MessageTask, "message_net", 6144, work, 3, NULL,
+        xTaskCreateWithCaps(MessageTask, "message_net", 8192, work, 3, NULL,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
         atomic_store_explicit(&configured, config, memory_order_release);
         return true;

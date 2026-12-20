@@ -16,7 +16,7 @@ typedef enum {
     MESSAGE_ACCEPTED, MESSAGE_DUPLICATE, MESSAGE_FULL, MESSAGE_INVALID
 } MessageReceive_t;
 
-typedef enum { MESSAGE_EVENT_NONE = -1, MESSAGE_EVENT_HEART, MESSAGE_EVENT_HUG, MESSAGE_EVENT_FLOWER } MessageEvent_t;
+typedef enum { MESSAGE_EVENT_NONE = -1, MESSAGE_EVENT_HEART, MESSAGE_EVENT_HUG, MESSAGE_EVENT_FLOWER, MESSAGE_EVENT_KISS } MessageEvent_t;
 
 /* Короткое событие передается как текстовое пожелание. */
 const char *Messages_EventText(MessageEvent_t event);
@@ -30,6 +30,7 @@ typedef struct {
     int64_t created_at;               // Объявленное время UTC, секунды, либо 0
     uint32_t duration_ms;             // Длительность аудио, мс, либо 0
     bool heard;                       // Подтверждено полное прослушивание
+    bool outgoing;                    // Сообщение отправлено владельцем
 } Message_t;
 
 /* Узнает штатную реакцию среди текстовых пожеланий, включая сохраненные ранее. */

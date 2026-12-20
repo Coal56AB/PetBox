@@ -225,14 +225,14 @@ void App_SetPace(App_t *app, PaceSample_t field, uint16_t speed)
     Services_Save(&app->settings);
 }
 
-void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT])
+uint32_t App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT])
 {
     uint32_t previous[PET_COLOR_COUNT]; // RGB888 по детали лица
     Settings_GetPalette(&app->settings, previous);
     if (memcmp(previous, colors, sizeof(previous)) == 0)
-        return;
+        return 0;
     Settings_SetPalette(&app->settings, colors);
-    Services_Save(&app->settings);
+    return Services_Save(&app->settings);
 }
 
 void App_ApplyPetProfile(const App_t *app)
@@ -279,14 +279,14 @@ void App_SetNightSchedule(App_t *app, unsigned start, unsigned end)
     Services_Save(&app->settings);
 }
 
-void App_ClockZone(App_t *app, int quarters, bool automatic, bool by_city)
+uint32_t App_ClockZone(App_t *app, int quarters, bool automatic, bool by_city)
 {
     int slot = CLOCK_ZONE_ZERO + quarters;
     if (slot < 0 || slot > CLOCK_ZONE_MAX)
-        return;
+        return 0;
     uint8_t zone = (uint8_t)(slot | (automatic ? CLOCK_ZONE_AUTO : 0));
     if (app->settings.clock_zone == zone && Setting_ClockZoneByCity(&app->settings) == by_city)
-        return;
+        return 0;
     app->settings.clock_zone = zone;
     if (by_city)
         app->settings.utility_flags &= ~UTILITY_CLOCK_MANUAL_ZONE;
@@ -294,7 +294,7 @@ void App_ClockZone(App_t *app, int quarters, bool automatic, bool by_city)
         app->settings.utility_flags |= UTILITY_CLOCK_MANUAL_ZONE;
     app->clock_sync_used = 0;
     app->clock_check_ms = 0;
-    Services_Save(&app->settings);
+    return Services_Save(&app->settings);
 }
 
 bool App_ClockCityOffset(int *seconds)
@@ -417,7 +417,7 @@ void App_PomodoroToggle(App_t *app)
 }
 
 /* Изменение расписания заменяет и его календарную привязку. */
-static bool SaveSchedule(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t date,
+bool App_ScheduleSaveDated(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t date,
     uint32_t *write_serial)
 {
     if (slot >= (reminder ? REMINDER_COUNT : ALARM_COUNT) || !Alarm_Valid(config) ||
@@ -451,10 +451,10 @@ bool App_ScheduleSave(App_t *app, bool reminder, unsigned slot, AlarmConfig_t co
     const uint32_t *dates = reminder ? app->settings.reminder_dates : app->settings.alarm_dates;
     uint32_t date = config.enabled && !config.days && config.hour == previous->hour &&
         config.minute == previous->minute ? dates[slot] : 0;
-    return SaveSchedule(app, reminder, slot, config, date, write_serial);
+    return App_ScheduleSaveDated(app, reminder, slot, config, date, write_serial);
 }
 
-bool App_AlarmDelete(App_t *app, unsigned slot)
+bool App_AlarmDeleteTracked(App_t *app, unsigned slot, uint32_t *write_serial)
 {
     if (slot >= ALARM_COUNT || !(app->settings.alarm_slots & (1u << slot)))
         return false;
@@ -464,8 +464,15 @@ bool App_AlarmDelete(App_t *app, unsigned slot)
     app->alarms.last_day[slot] = 0;
     app->alarms.snooze_ms[slot] = 0;
     app->alarms.ringing &= ~(1u << slot);
-    Services_Save(&app->settings);
+    uint32_t written = Services_Save(&app->settings);
+    if (write_serial)
+        *write_serial = written;
     return true;
+}
+
+bool App_AlarmDelete(App_t *app, unsigned slot)
+{
+    return App_AlarmDeleteTracked(app, slot, NULL);
 }
 
 void App_AlarmAcknowledge(App_t *app, bool snooze)
@@ -575,6 +582,7 @@ static void ClearSpeech(App_t *app, bool end_conversation, bool cue)
     app->speech_pending = false;
     app->speech_action_request = 0;
     app->speech_end_requested = false;
+    app->speech_listen_requested = false;
     app->speech_retry_used = false;
     app->voice_schedule_write = 0;
     app->speech_auto_send = false;
@@ -651,6 +659,7 @@ bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button, boo
     app->speech_answer[0] = 0;
     app->speech_report = SPEECH_STATUS_IDLE;
     app->speech_auto_send = true;
+    app->speech_listen_requested = false;
     app->speech_clock_until_ms = 0;
     return true;
 }
@@ -665,6 +674,7 @@ void App_ContinueAfterBarge(App_t *app)
     app->speech_report = SPEECH_STATUS_IDLE;
     app->speech_pending = false;
     app->speech_auto_send = true;
+    app->speech_listen_requested = true;
     app->speech_clock_until_ms = 0;
 }
 
@@ -725,18 +735,65 @@ MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry)
     return result;
 }
 
+void App_ClearMessagePlaybackError(App_t *app)
+{
+    app->message_error = AUDIO_MESSAGE_ERROR_NONE;
+    app->message_error_id[0] = 0;
+    app->message_error_from_archive = false;
+}
+
+/* Ошибка сохраняется вместе с исходным сообщением, даже после выхода из истории. */
+static bool MessagePlaybackFailure(App_t *app, const char *id, bool archive, AudioMessageError_t reason)
+{
+    app->message_error = reason;
+    strlcpy(app->message_error_id, id, sizeof(app->message_error_id));
+    app->message_error_from_archive = archive;
+    return false;
+}
+
+const char *App_MessagePlaybackError(const App_t *app, const char *id)
+{
+    if (app->message_error == AUDIO_MESSAGE_ERROR_NONE ||
+            (id ? strcmp(id, app->message_error_id) : app->message_error_from_archive))
+        return NULL;
+    switch (app->message_error) {
+    case AUDIO_MESSAGE_ERROR_VOLUME: return "Громкость 0. Увеличьте громкость";
+    case AUDIO_MESSAGE_ERROR_CARD: return "Карта памяти недоступна";
+    case AUDIO_MESSAGE_ERROR_FILE: return "Аудиофайл отсутствует или повреждён";
+    case AUDIO_MESSAGE_ERROR_BUSY: return "Звук занят. Попробуйте ещё раз";
+    case AUDIO_MESSAGE_ERROR_SIGNAL: return "Звучит будильник или таймер";
+    case AUDIO_MESSAGE_ERROR_READ: return "Ошибка чтения аудио";
+    case AUDIO_MESSAGE_ERROR_UNAVAILABLE: return "Звук недоступен";
+    default: return NULL;
+    }
+}
+
 static bool PlayMessageEntry(App_t *app, const Message_t *entry, bool archive)
 {
-    if (!entry || Messages_Current(&app->messages))
+    if (!entry)
         return false;
+    App_ClearMessagePlaybackError(app);
+    if (Messages_Current(&app->messages))
+        return MessagePlaybackFailure(app, entry->id, archive, AUDIO_MESSAGE_ERROR_BUSY);
+    if (!app->audio.ready)
+        return MessagePlaybackFailure(app, entry->id, archive, AUDIO_MESSAGE_ERROR_UNAVAILABLE);
+    if (entry->audio_id[0]) {
+        if (!app->audio.card)
+            return MessagePlaybackFailure(app, entry->id, archive, AUDIO_MESSAGE_ERROR_CARD);
+        if (!Setting_Value(&app->settings, SET_VOLUME))
+            return MessagePlaybackFailure(app, entry->id, archive, AUDIO_MESSAGE_ERROR_VOLUME);
+        if (app->alarms.ringing || app->finished)
+            return MessagePlaybackFailure(app, entry->id, archive, AUDIO_MESSAGE_ERROR_SIGNAL);
+    }
     uint32_t attempt = archive ? Messages_StartArchive(&app->messages, entry) : Messages_Start(&app->messages, entry->id);
     if (!attempt)
-        return false;
+        return MessagePlaybackFailure(app, entry->id, archive, AUDIO_MESSAGE_ERROR_BUSY);
     if (!Audio_PlayMessage(attempt, entry)) {
+        MessagePlaybackFailure(app, entry->id, archive, AUDIO_MESSAGE_ERROR_BUSY);
         Messages_Stop(&app->messages, attempt);
         return false;
     }
-    app->message_error = false;
+    app->message_play_from_archive = archive;
     if (!entry->audio_id[0]) {
         strlcpy(app->speech_answer, entry->text, sizeof(app->speech_answer));
         app->speech_reply_kind = entry->type;
@@ -803,12 +860,19 @@ static void UpdateMessages(App_t *app)
         else
             Messages_Receive(&app->messages, &incoming.entry);
     }
-    if (Messages_Current(&app->messages) && app->audio.message_attempt == app->messages.attempt) {
-        if (app->audio.message_status == AUDIO_MESSAGE_FINISHED)
+    const Message_t *playing = Messages_Current(&app->messages);
+    if (playing && app->audio.message_attempt == app->messages.attempt) {
+        if (app->audio.message_status == AUDIO_MESSAGE_FINISHED) {
             app->message_actions = Messages_Finish(&app->messages, app->audio.message_attempt);
-        else if (app->audio.message_status == AUDIO_MESSAGE_INTERRUPTED || app->audio.message_status == AUDIO_MESSAGE_ERROR) {
+            App_ClearMessagePlaybackError(app);
+        } else if (app->audio.message_status == AUDIO_MESSAGE_INTERRUPTED || app->audio.message_status == AUDIO_MESSAGE_ERROR) {
+            if (app->audio.message_status == AUDIO_MESSAGE_ERROR) {
+                AudioMessageError_t reason = app->audio.message_error_reason;
+                MessagePlaybackFailure(app, playing->id, app->message_play_from_archive,
+                    reason == AUDIO_MESSAGE_ERROR_NONE ? AUDIO_MESSAGE_ERROR_UNAVAILABLE : reason);
+            } else
+                App_ClearMessagePlaybackError(app);
             Messages_Stop(&app->messages, app->audio.message_attempt);
-            app->message_error = app->audio.message_status == AUDIO_MESSAGE_ERROR;
         }
     }
     bool music = app->audio.mode == AUDIO_MUSIC; // Уведомление смешивается с текущим треком
@@ -836,7 +900,7 @@ static void UpdateMessages(App_t *app)
 static SpeechStatus_t SaveVoiceSchedule(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t date)
 {
     uint32_t serial;
-    if (!SaveSchedule(app, reminder, slot, config, date, &serial))
+    if (!App_ScheduleSaveDated(app, reminder, slot, config, date, &serial))
         return SPEECH_STATUS_ERROR;
     if (serial)
         app->voice_schedule_write = serial;
@@ -1261,6 +1325,10 @@ static void UpdateSpeech(App_t *app)
     }
     if (received && !response.music_only && app->speech_pending && response.request == app->speech_serial) {
         app->speech_pending = false;
+        // Молчаливый ответ на перебивание и «Слушаю» возвращают пользователя к захвату.
+        app->speech_listen_requested = !app->message_composing && response.result == NETWORK_HTTPS_OK &&
+            (!strcmp(response.text, "ANSWER Слушаю.") ||
+             (app->speech_listen_requested && !strcmp(response.text, "NO_COMMAND")));
         if (!response.audio)
             Audio_SpeechResolved(response.request);
         app->speech_reply_kind = response.result == NETWORK_HTTPS_OK ? response.kind : SPEECH_MESSAGE_AUTO;

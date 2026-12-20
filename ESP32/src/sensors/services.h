@@ -18,12 +18,13 @@ typedef struct {
     uint32_t restore_failed; // Номер последнего неудачного восстановления настроек
 } Sensors_t;
 
-typedef enum { MESSAGE_NVS_READ, MESSAGE_NVS_CURSOR, MESSAGE_NVS_REVOKE, MESSAGE_NVS_CLEAR } MessageNvsAction_t;
+typedef enum { MESSAGE_NVS_READ, MESSAGE_NVS_CURSOR, MESSAGE_NVS_REVOKE, MESSAGE_NVS_CLEAR, MESSAGE_NVS_SENT_CURSOR } MessageNvsAction_t;
 
 typedef struct {
     MessageNvsAction_t action; // Операция с состоянием обмена
     uint32_t tag;              // Идентификатор пары без секретов
     uint64_t cursor;           // Последняя подтвержденная позиция на сервере
+    uint64_t sent_cursor;      // Последняя сохраненная позиция исходящих
     bool revoked;              // Сохранённый запрос отвязки для этой пары
     bool stored;               // Чтение или запись прошли
 } MessageNvs_t;

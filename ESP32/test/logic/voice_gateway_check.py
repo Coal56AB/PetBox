@@ -104,11 +104,13 @@ class SpeechStreamTest(unittest.TestCase):
         self.server.recognizer_factory.return_value.FinalResult.return_value = '{"text":"расскажи короткую сказку"}'
         self.server.piper = Mock()
 
-        def stream(*args):
-            yield first
-            if not release.wait(3):
-                raise RuntimeError("second sentence blocked")
-            yield second
+        def stream(text, gender):
+            if text == "Hello.":
+                yield first
+            else:
+                if not release.wait(3):
+                    raise RuntimeError("second sentence blocked")
+                yield second
 
         self.server.piper.stream_pcm.side_effect = stream
         link = self.request(b"X-PetBox-Reply: pcm16\r\nX-PetBox-Reply-Limit: 60\r\nX-PetBox-Reply-Stream: pcm16\r\n")
@@ -120,7 +122,7 @@ class SpeechStreamTest(unittest.TestCase):
         self.assertTrue(response.chunked)
         self.assertEqual(response.read(len(first)), first)
         release.set()
-        self.assertEqual(response.read(), second)
+        self.assertEqual(response.read(), bytes(4160) + second)
         self.server.piper.synthesize.assert_not_called()
 
     def model_provider(self, send):
@@ -221,8 +223,87 @@ class SpeechStreamTest(unittest.TestCase):
         self.assertEqual(resumed[2].decode(), "ANSWER Свет рассеивается. Поэтому небо голубое.")
         self.assertEqual([prompt["stream"] for prompt in requests], [True])
         instructions = requests[0]["messages"][0]["content"]
-        self.assertIn("не больше 8 слов",instructions)
+        self.assertIn("сначала передай суть, затем содержательно объясни детали",instructions)
         self.assertIn("Не предваряй ответ словами «Коротко», «Детально»",instructions)
+
+    def test_llm_sse_length_discards_unfinished_tail(self):
+        pcm = b"\x03\x00" * 100
+        spoken = []
+
+        def send(handler, prompt):
+            self.model_headers(handler)
+            self.model_event(handler, "Свет рассеивается. ")
+            self.model_event(handler, "Небо голубое. ")
+            self.model_event(handler, "Незавершённая третья мысль и", "length")
+
+        self.model_provider(send)
+        def synthesize(text, gender):
+            spoken.append(text)
+            yield pcm
+        self.server.piper.stream_pcm.side_effect = synthesize
+        response = self.model_speech()
+        self.assertEqual(response.read(), pcm + bytes(4160) + pcm)
+        self.assertEqual(spoken, ["Свет рассеивается.", "Небо голубое."])
+        token = response.getheader(gateway.CONVERSATION_HEADER)
+        self.assertEqual(self.server.conversations.active[token][1][-1][1], "Свет рассеивается. Небо голубое.")
+
+    def test_llm_sse_length_keeps_short_answer_without_punctuation(self):
+        pcm = b"\x03\x00" * 100
+        def send(handler, prompt):
+            self.model_headers(handler)
+            self.model_event(handler, "Короткий ответ", "length")
+        self.model_provider(send)
+        def synthesize(text, gender):
+            self.assertEqual(text, "Короткий ответ")
+            yield pcm
+        self.server.piper.stream_pcm.side_effect = synthesize
+        response = self.model_speech()
+        self.assertEqual(response.read(), pcm)
+        token = response.getheader(gateway.CONVERSATION_HEADER)
+        self.assertEqual(self.server.conversations.active[token][1][-1][1], "Короткий ответ")
+
+    def test_llm_sse_length_keeps_complete_final_sentence(self):
+        pcm = b"\x03\x00" * 100
+        spoken = []
+        def send(handler, prompt):
+            self.model_headers(handler)
+            self.model_event(handler, "Первая мысль. ")
+            self.model_event(handler, "Вторая тоже закончена.", "length")
+        self.model_provider(send)
+        def synthesize(text, gender):
+            spoken.append(text)
+            yield pcm
+        self.server.piper.stream_pcm.side_effect = synthesize
+        response = self.model_speech()
+        self.assertEqual(response.read(), pcm + bytes(4160) + pcm)
+        self.assertEqual(spoken, ["Первая мысль.", "Вторая тоже закончена."])
+        token = response.getheader(gateway.CONVERSATION_HEADER)
+        self.assertEqual(self.server.conversations.active[token][1][-1][1], "Первая мысль. Вторая тоже закончена.")
+
+    def test_pcm_budget_finishes_cleanly_before_overlong_sentence(self):
+        first = b"\x01\x00" * (25 * gateway.WAV_RATE)
+        second = b"\x02\x00" * (30 * gateway.WAV_RATE)
+        third = b"\x03\x00" * (15 * gateway.WAV_RATE)
+        calls = []
+        def send(handler, prompt):
+            self.model_headers(handler)
+            self.model_event(handler, "Первая мысль. ")
+            self.model_event(handler, "Вторая мысль. ")
+            self.model_event(handler, "Третья мысль. ", "stop")
+        self.model_provider(send)
+        def synthesize(text, gender):
+            calls.append(text)
+            yield {"Первая мысль.":first,"Вторая мысль.":second,"Третья мысль.":third}[text]
+        self.server.piper.stream_pcm.side_effect = synthesize
+        response = self.model_speech()
+        self.assertTrue(response.chunked)
+        expected = first + bytes(4160) + second
+        self.assertEqual(response.read(), expected)
+        self.assertEqual(calls, ["Первая мысль.", "Вторая мысль.", "Третья мысль."])
+        token = response.getheader(gateway.CONVERSATION_HEADER)
+        self.assertEqual(self.server.conversations.active[token][1][-1][1], "Первая мысль. Вторая мысль.")
+        resumed = self.server.conversations.resume_pcm(token, 0)
+        self.assertEqual(resumed[0], expected)
 
     def test_llm_sse_broken_before_first_sentence_falls_back_without_duplication(self):
         pcm = b"\x02\x00" * 100
@@ -876,7 +957,9 @@ class VoiceGatewayTest(unittest.TestCase):
             self.handler.end_headers = Mock()
             self.handler.wfile = Mock()
             self.handler.wfile.write.side_effect = BrokenPipeError()
-            self.handler.reply_piper_stream(piper, "Ответ", "female", "dialogue", b"caption", "token")
+            reply = self.handler.start_piper_reply(piper, "Ответ", "female", "dialogue", "token")
+            if reply.started:
+                reply.finish(b"caption")
             resumed = self.handler.server.conversations.resume_pcm("token", 50)
             if fail_synthesis:
                 self.assertIsNone(resumed)
@@ -1143,7 +1226,8 @@ class VoiceGatewayTest(unittest.TestCase):
         self.handler.headers["X-PetBox-Dialogue-Entry"] = "barge"
         token, _, _ = self.request("расскажи историю", "new")
         for phrase in ("стой", "стой подожди", "то подожди", "той подожди",
-                       "ты подожди", "тыподожди", "о подожди", "ы подожди", "ойподожди", "ройподожди"):
+                       "ты подожди", "тыподожди", "о подожди", "ы подожди", "ойподожди", "ройподожди",
+                       "стоп", "нет, это не то", "дай договорить", "секунду"):
             with self.subTest(phrase=phrase):
                 reply_token, history, reply = self.request(phrase, token)
                 self.assertEqual(reply_token, token)
@@ -1152,16 +1236,32 @@ class VoiceGatewayTest(unittest.TestCase):
         _, history, _ = self.request("подожди автобус у дома", token)
         self.assertIsNotNone(history)
 
+    def test_listen_acknowledgement_has_no_model_or_extra_words(self):
+        self.handler.headers["X-PetBox-Dialogue-Entry"] = "followup"
+        token, _, _ = self.request("расскажи историю", "new")
+        for phrase in ("слушай", "Слушай!", "а слушай", "слушай, пожалуйста"):
+            with self.subTest(phrase=phrase):
+                _, history, reply = self.request(phrase, token)
+                self.assertIsNone(history)
+                self.assertEqual(reply[3], "ANSWER Слушаю.".encode("utf-8"))
+                _, history, reply = self.request(phrase, token, audio=False)
+                self.assertIsNone(history)
+                self.assertEqual(reply[0], "ANSWER Слушаю.".encode("utf-8"))
+        _, history, _ = self.request("слушай что такое гравитация", token)
+        self.assertIsNotNone(history)
+
     def test_explicit_dialogue_end_bypasses_model(self):
         token, _, _ = self.request("расскажи историю", "new")
         for phrase in ("всё, пока", "До свидания!", "завершай диалог", "заверши разговор",
-                       "можешь закончить диалог", "заканчивай диалог", "пока"):
+                       "можешь закончить диалог", "заканчивай диалог", "пока", "прикольно ладно пока",
+                       "ну ладно давай пока", "спасибо, до встречи", "хорошо тогда до свидания"):
             with self.subTest(phrase=phrase):
                 _, history, reply = self.request(phrase, token)
                 self.assertIsNone(history)
                 self.assertEqual(reply[0], b"DIALOGUE END")
         for phrase in ("пока играет музыка", "как завершить диалог?", "не завершай диалог",
-                       "скажи до свидания", "что означает «пока»"):
+                       "скажи до свидания", "что означает «пока»", "прикольно ладно пока играет музыка",
+                       "я жду пока ты закончишь", "пока не уходи"):
             with self.subTest(phrase=phrase):
                 self.assertFalse(gateway.dialogue_end(phrase))
         self.handler.headers[gateway.VOICE_MODE_HEADER] = "music"
@@ -1180,11 +1280,12 @@ class VoiceGatewayTest(unittest.TestCase):
             self.assertEqual(self.handler.reply.call_args.args[0], b"DIALOGUE END")
             self.handler.headers["X-PetBox-Action-Reply"] = "pcm16"
             self.handler.reply_action("DIALOGUE END", "message")
-            model.assert_called_once()
-            piper.synthesize.assert_called_once_with("До скорой встречи!", "female")
+            model.assert_not_called()
+            piper.synthesize.assert_called_once_with("Пока!", "female")
             self.assertEqual(self.handler.reply.call_args.args,
                 (b"\x01\x00" * 160, gateway.REPLY_PCM_MEDIA, "message", b"ACTION DIALOGUE END"))
             self.handler.reply_action("PLAN VOLUME SET 70", "message")
+            model.assert_called_once()
             self.assertEqual(self.handler.reply.call_args.args[3], b"ACTION PLAN VOLUME SET 70")
             piper.synthesize.side_effect = ValueError("bad audio")
             self.handler.reply_action("DIALOGUE END", "message")
@@ -1456,7 +1557,7 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertEqual(reply[0].decode(), "ANSWER Нет прерванного ответа.")
         self.assertNotIn(token, self.handler.server.conversations.pcm_replies)
 
-    def test_empty_barge_resumes_reply_when_playback_advances(self):
+    def test_empty_barge_waits_and_only_explicit_continue_resumes_reply(self):
         token = "b" * 32
         pcm = bytes(range(100)) * 1000
         self.handler.server.conversations.remember_pcm(token, pcm, "message", "Сказка.")
@@ -1466,16 +1567,18 @@ class VoiceGatewayTest(unittest.TestCase):
         returned, history, reply = self.request("", token)
         self.assertEqual(returned, token)
         self.assertIsNone(history)
-        self.assertEqual(reply[0], pcm[10:])
-        _, _, reply = self.request("", token)
         self.assertEqual(reply[0], b"NO_COMMAND")
-        self.handler.headers.replace_header(gateway.REPLY_PLAYED_HEADER, str(gateway.WAV_RATE))
-        _, _, reply = self.request("", token)
-        advanced = 10 + gateway.WAV_RATE * 2
-        self.assertEqual(reply[0], pcm[advanced:])
-        self.handler.headers.replace_header(gateway.REPLY_PLAYED_HEADER, "5")
+        del self.handler.headers[gateway.REPLY_PLAYED_HEADER]
+        self.handler.headers.replace_header("X-PetBox-Dialogue-Entry", "followup")
+        _, history, reply = self.request("слушай", token)
+        self.assertIsNone(history)
+        self.assertEqual(reply[3], "ANSWER Слушаю.".encode("utf-8"))
+        _, history, reply = self.request("продолжай", token)
+        self.assertIsNone(history)
+        self.assertEqual(reply[0], pcm[10:])
+        # Следующий фрагмент уже звучит, поэтому продолжение без перебивания недоступно.
         _, _, reply = self.request("продолжай", token)
-        self.assertEqual(reply[0], pcm[advanced + 10:])
+        self.assertEqual(reply[0].decode(), "ANSWER Нет прерванного ответа.")
 
     def test_voice_resume_offset_is_single_bounded_nonnegative_decimal(self):
         for invalid in ("-1", "3.5", "10000000"):

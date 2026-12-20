@@ -33,6 +33,12 @@ typedef enum {
     AUDIO_MESSAGE_IDLE, AUDIO_MESSAGE_PLAYING, AUDIO_MESSAGE_FINISHED, AUDIO_MESSAGE_INTERRUPTED, AUDIO_MESSAGE_ERROR
 } AudioMessageStatus_t;
 
+typedef enum {
+    AUDIO_MESSAGE_ERROR_NONE, AUDIO_MESSAGE_ERROR_VOLUME, AUDIO_MESSAGE_ERROR_CARD,
+    AUDIO_MESSAGE_ERROR_FILE, AUDIO_MESSAGE_ERROR_UNAVAILABLE, AUDIO_MESSAGE_ERROR_BUSY,
+    AUDIO_MESSAGE_ERROR_SIGNAL, AUDIO_MESSAGE_ERROR_READ
+} AudioMessageError_t;
+
 typedef struct {
     Message_t entry; // Метаданные принятого сообщения
     void *wav;       // Буфер WAV, владельцем после приема становится аудиозадача
@@ -52,7 +58,7 @@ typedef struct {
 
 enum { AUDIO_MESSAGE_HISTORY_PAGE = 4 };
 typedef struct {
-    uint64_t before; // Курсор запрошенной страницы
+    MessageArchiveCursor_t before; // Курсор запрошенной страницы
     uint32_t serial; // Номер запроса страницы
     size_t count; // Число записей
     bool has_older; // Архив содержит еще более старые записи
@@ -103,6 +109,8 @@ typedef struct {
     bool personal_playing;    // Звучит голосовой фрагмент
     uint32_t message_attempt; // Номер последней попытки проигрывания сообщения
     AudioMessageStatus_t message_status; // Результат попытки или текущий вывод
+    AudioMessageError_t message_error_reason; // Причина ошибки той же попытки
+    uint32_t message_archive_generation; // Поколение опубликованной истории
     uint32_t message_event_serial; // Номер обработанного запроса на отправку события
     bool message_event_saved; // Событие записано в исходящие
     bool ready;               // Кодеки открыты
@@ -181,7 +189,7 @@ bool Audio_MarkOutgoingSaved(const char *id);
 void Audio_RequestMessageReceipt(void);
 bool Audio_TakeMessageReceipt(char id[MESSAGE_ID_BYTES]);
 bool Audio_MarkMessageDelivered(const char *id);
-bool Audio_RequestMessageHistory(uint64_t before);
+bool Audio_RequestMessageHistory(MessageArchiveCursor_t before);
 bool Audio_TakeMessageHistory(AudioMessageHistory_t *history);
 bool Audio_DeleteMessage(const char *id);
 bool Audio_TakeMessageDeletion(AudioMessageDeletion_t *deletion);

@@ -294,7 +294,7 @@ static void ShowPersonal(SpeechStatus_t status, bool playing, bool can_send, uns
 
 void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
     bool replying, const char *answer, SpeechMessageKind_t kind, bool conversation,
-    unsigned microphone_level, unsigned playback_level, bool personal, unsigned duration_ms, bool reading)
+    unsigned microphone_level, unsigned playback_level, bool personal, unsigned duration_ms)
 {
     Visible(overlay, speech_visible && !personal);
     Visible(personal_panel, speech_visible && personal);
@@ -315,7 +315,7 @@ void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
     };
     bool listening = status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE;
     bool ready = status == SPEECH_STATUS_READY;
-    bool answering = (reading || status == SPEECH_STATUS_ANSWER) && answer && *answer;
+    bool answering = status == SPEECH_STATUS_ANSWER && answer && *answer;
     Visible(answer_panel, answering);
     if (answering && strcmp(answer_label.text, answer)) {
         Ui_Text(&answer_label, "%s", answer);
@@ -326,8 +326,8 @@ void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
         Ui_Text(&answer_label, "");
 
     bool failed = status == SPEECH_STATUS_TIMEOUT || status == SPEECH_STATUS_GATEWAY_ERROR;
-    Visible(failure_ring, !reading && failed);
-    bool ring_visible = !reading && !failed && (conversation || listening || replying ||
+    Visible(failure_ring, failed);
+    bool ring_visible = !failed && (conversation || listening || replying ||
         status == SPEECH_STATUS_SENDING || status == SPEECH_STATUS_SYNC_TIME);
     bool ring_opening = ring_visible && lv_obj_has_flag(listen_ring, LV_OBJ_FLAG_HIDDEN);
     Visible(listen_ring, ring_visible);
@@ -347,11 +347,11 @@ void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
     }
     unsigned index = (unsigned)status;
     const char *title = index < sizeof(labels) / sizeof(*labels) && labels[index] ? labels[index] : "";
-    Visible(caption.object, !reading && *title && !(conversation && status == SPEECH_STATUS_EMPTY));
+    Visible(caption.object, *title && !(conversation && status == SPEECH_STATUS_EMPTY));
     Ui_Text(&caption, "%s", title);
 
     lv_obj_t *capture = lv_obj_get_parent(capture_label.object);
-    Visible(capture, !reading);
+    Visible(capture, true);
     int action_width = can_send ? 90 : failed ? RETRY_WIDTH : PRIMARY_WIDTH;
     lv_obj_set_x(capture, can_send ? 69 : ready ? 157 : 180 - action_width / 2);
     int action_y = answering ? ANSWER_ACTION_Y : can_send ? DRAFT_CONTROL_Y : ready ? READY_Y : PRIMARY_Y;
@@ -361,9 +361,9 @@ void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
     lv_obj_set_height(capture, action_height);
     Ui_Text(&capture_label, "%s", replying ? "Стоп" : listening || status == SPEECH_STATUS_SENDING ?
         "Отмена" : ready || can_send ? "Заново" : failed ? "Повторить" : "Начать");
-    Visible(replay.button, !reading && ready);
-    Visible(lv_obj_get_parent(kind_label.object), !reading && can_send);
-    Visible(send_button, !reading && can_send);
+    Visible(replay.button, ready);
+    Visible(lv_obj_get_parent(kind_label.object), can_send);
+    Visible(send_button, can_send);
     if (can_send) {
         const char *kind_name = kind == SPEECH_MESSAGE_WISH ? "Пожелание" :
             kind == SPEECH_MESSAGE_MESSAGE ? "Сообщение" : "Авто";

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -20,7 +21,8 @@ SERVICE = runpy.run_path(str(SOURCE))
 ORIGIN = "https://settings.example.net:9444"
 VALUES = dict(brightness=65, volume=45, sensitivity=50, sleep=5, sounds=1, dnd=0, temperament=1)
 CAPABILITIES = dict(supports_pet_name=True, supports_alarms=True, supports_weather_place=True,
-                    supports_face_background=True)
+                    supports_face_background=True, supports_alarm_slots=True, supports_clock=True,
+                    supports_face_palette=True, supports_pet_gender=True)
 SECRETS = {
     "owner-one": "local-test-owner-secret-one", "owner-two": "local-test-owner-secret-two",
     "device-one": "local-test-device-token-one", "device-two": "local-test-device-token-two",
@@ -103,6 +105,23 @@ class RemoteSettingsCheck(unittest.TestCase):
             self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
             self.assertIn(b'src="/theme.js"', self.request(None, "GET", "/settings")[1])
             self.assertEqual(self.request(None, "POST", "/theme.js")[0], 405)
+
+    def test_emoji_asset_ranges_require_device_auth(self):
+        asset = self.directory / "emoji.bin"
+        data = bytes(range(256)) * 300
+        asset.write_bytes(data)
+        route = "/api/device/emoji"
+        with patch.dict(SERVICE["Handler"].execute.__globals__, {"EMOJI_ATLAS": asset}), self.server():
+            self.assertEqual(self.request(None, "GET", route)[0], 401)
+            self.assertEqual(self.request("owner-one", "GET", route)[0], 401)
+            self.assertEqual(self.request("device-one", "GET", route, origin=ORIGIN)[0], 403)
+            self.assertEqual(self.request("device-one", "GET", route), (200, data))
+            self.assertEqual(self.request("device-one", "GET", route + "?offset=123&length=32768"),
+                             (200, data[123:32891]))
+            self.assertEqual(self.request("device-one", "GET", route + "?offset=0&length=0")[0], 416)
+            self.assertEqual(self.request("device-one", "GET", route + "?offset=0&length=65537")[0], 416)
+            self.assertEqual(self.request("device-one", "GET", route + "?offset=90000&length=1")[0], 416)
+            self.assertEqual(self.request("device-one", "GET", route + "?offset=-1&length=2")[0], 400)
 
     def test_incomplete_client_does_not_create_unbounded_workers(self):
         entered = threading.Event()
@@ -271,7 +290,7 @@ class RemoteSettingsCheck(unittest.TestCase):
         third = dict(hour=23, minute=59, days=127, volume=100, enabled=1)
         changed = dict(hour=6, minute=7, days=65, volume=42, enabled=1)
         snapshot = dict(VALUES, alarm_1=first, alarm_2=first, alarm_3=third)
-        for bad in (None, [], 0, dict(first, extra=0), {"hour": 1}, dict(first, hour=24),
+        for bad in ([], 0, dict(first, extra=0), {"hour": 1}, dict(first, hour=24),
                     dict(first, minute=60), dict(first, volume=-1), dict(first, volume=101),
                     dict(first, enabled=True), dict(first, enabled=2), dict(first, days=128)):
             self.assertFalse(SERVICE["valid_setting"]("alarm_1", bad), repr(bad))
@@ -286,6 +305,7 @@ class RemoteSettingsCheck(unittest.TestCase):
             self.assertEqual(self.settings("owner-one")["values"], snapshot)
             self.assertEqual(self.settings("owner-two")["values"], VALUES)
             self.assertEqual(self.queue("owner-two", "alarm_2", changed)[0], 409)
+            self.assertEqual(self.queue("owner-one", "alarm_2", None)[0], 409)
             self.assertEqual(self.queue("owner-one", "alarm_4", changed)[0], 400)
             self.assertEqual(self.queue("owner-one", "alarm_2", dict(changed, volume=42.5))[0], 400)
             code, queued = self.queue("owner-one", "alarm_2", changed)
@@ -302,6 +322,48 @@ class RemoteSettingsCheck(unittest.TestCase):
             self.assertEqual(self.publish("device-one", updated, job)[0], 200)
             self.assertEqual(self.settings("owner-one")["values"], updated)
             self.assertEqual(self.settings("owner-one")["last_result"], {"id": job, "saved": True})
+
+    def test_alarm_slots_clock_and_palette(self):
+        alarm = dict(hour=6, minute=30, days=0, volume=70, enabled=1, date=20270228)
+        snapshot = dict(VALUES, **{f"alarm_{slot}": None for slot in range(1, 21)})
+        time_value = dict(year=2027, month=2, day=28, hour=6, minute=29)
+        clock = dict(auto=1, by_city=1, quarters=12)
+        palette = dict(eyes=0x123456, expression=0x654321, cheeks=0xabcdef,
+                       background=0x010203, brows=0x112233)
+        snapshot.update(clock=clock, clock_time=time_value, face_palette=palette, pet_shape="gift", pet_gender="female")
+        for bad in (dict(alarm, date=20270229), dict(alarm, enabled=0), dict(alarm, days=1)):
+            self.assertFalse(SERVICE["valid_setting"]("alarm_20", bad))
+        self.assertFalse(SERVICE["valid_setting"]("clock_time", dict(time_value, day=30)))
+        self.assertFalse(SERVICE["valid_setting"]("clock", dict(clock, quarters=57)))
+        self.assertFalse(SERVICE["valid_setting"]("face_palette", dict(palette, eyes=0x1000000)))
+        self.assertFalse(SERVICE["valid_setting"]("pet_shape", "gift"))
+        self.assertFalse(SERVICE["valid_setting"]("pet_gender", "female"))
+        with self.server():
+            self.assertEqual(self.publish("device-one", snapshot)[0], 200)
+            self.assertEqual(self.queue("owner-one", "clock_time", time_value)[0], 409)
+            self.assertEqual(self.queue("owner-one", "alarm_20", alarm)[0], 202)
+            job = self.request("device-one", "GET", "/api/device/settings")[1]["pending"]["id"]
+            self.assertEqual(self.publish("device-one", snapshot, job)[0], 409)
+            snapshot["alarm_20"] = alarm
+            self.assertEqual(self.publish("device-one", snapshot, job)[0], 200)
+            self.assertEqual(self.queue("owner-one", "alarm_20", None)[0], 202)
+            job = self.request("device-one", "GET", "/api/device/settings")[1]["pending"]["id"]
+            snapshot["alarm_20"] = None
+            self.assertEqual(self.publish("device-one", snapshot, job)[0], 200)
+            snapshot["clock"] = dict(clock, auto=0)
+            self.assertEqual(self.queue("owner-one", "clock", snapshot["clock"])[0], 202)
+            job = self.request("device-one", "GET", "/api/device/settings")[1]["pending"]["id"]
+            self.assertEqual(self.publish("device-one", snapshot, job)[0], 200)
+            self.assertEqual(self.queue("owner-one", "clock_time", time_value)[0], 202)
+            job = self.request("device-one", "GET", "/api/device/settings")[1]["pending"]["id"]
+            snapshot["clock_time"] = dict(time_value, minute=31)
+            self.assertEqual(self.publish("device-one", snapshot, job)[0], 409)
+            snapshot["clock_time"] = dict(time_value, minute=30)
+            self.assertEqual(self.publish("device-one", snapshot, job)[0], 200)
+            snapshot["face_palette"] = dict(palette, background=0x999999)
+            self.assertEqual(self.queue("owner-one", "face_palette", snapshot["face_palette"])[0], 202)
+            job = self.request("device-one", "GET", "/api/device/settings")[1]["pending"]["id"]
+            self.assertEqual(self.publish("device-one", snapshot, job)[0], 200)
 
     def test_weather_place_snapshot_bounds_and_pending_command(self):
         place = dict(lat=5974, lon=3032, name="Санкт-Петербург", country="RU")

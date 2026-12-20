@@ -122,8 +122,9 @@ class PairCheck(unittest.TestCase):
             rows = db.execute("SELECT topic,body FROM outbox ORDER BY seq").fetchall()
         self.assertEqual([(row["topic"], row["body"]) for row in rows],
                          [("test/" + topic, server_module.PAIR_SIGNAL if pairing else server_module.CHANGE_SIGNAL)
-                          for topic, pairing in (("b", True), ("a", True), ("b", False), ("b", True),
-                                                 ("a", True), ("b", True), ("b", False), ("d", True), ("c", True))])
+                          for topic, pairing in (("b", True), ("a", True), ("b", False), ("a", False), ("b", True),
+                                                 ("a", True), ("b", True), ("b", False), ("a", False),
+                                                 ("d", True), ("c", True))])
 
     def test_concurrent_revision(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:

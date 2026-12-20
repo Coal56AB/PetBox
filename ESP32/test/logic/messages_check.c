@@ -123,8 +123,25 @@ static void ArchivePlayback(void)
     assert(!strcmp(Messages_Next(&messages)->id, "message-2"));
 }
 
+/* Все отправляемые реакции однозначно узнаются среди текстовых пожеланий. */
+static void Reactions(void)
+{
+    Message_t message = { .type = SPEECH_MESSAGE_WISH };
+    for (MessageEvent_t event = MESSAGE_EVENT_HEART; event <= MESSAGE_EVENT_KISS; ++event) {
+        strcpy(message.text, Messages_EventText(event));
+        assert(Messages_Event(&message) == event);
+    }
+    assert(!strcmp(Messages_EventText(MESSAGE_EVENT_KISS), "Целую 😘"));
+    strcpy(message.audio_id, "voice");
+    assert(Messages_Event(&message) == MESSAGE_EVENT_NONE);
+    message.audio_id[0] = 0;
+    message.type = SPEECH_MESSAGE_MESSAGE;
+    assert(Messages_Event(&message) == MESSAGE_EVENT_NONE);
+}
+
 int main(void)
 {
+    Reactions();
     Playback();
     Receive();
     ArchivePlayback();

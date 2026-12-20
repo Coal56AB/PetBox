@@ -159,12 +159,20 @@ static void PollMessageNvs(void)
                 if (saved == state.tag)
                     memcpy(&state.cursor, bytes + sizeof(saved), sizeof(state.cursor));
             }
+            length = sizeof(bytes);
+            state.sent_cursor = 0;
+            if (nvs_get_blob(pair, "sent_cursor", bytes, &length) == ESP_OK && length == sizeof(bytes)) {
+                memcpy(&saved, bytes, sizeof(saved));
+                if (saved == state.tag)
+                    memcpy(&state.sent_cursor, bytes + sizeof(saved), sizeof(state.sent_cursor));
+            }
             state.revoked = nvs_get_u32(pair, "revoke", &saved) == ESP_OK && saved == state.tag;
             break;
         case MESSAGE_NVS_CURSOR:
+        case MESSAGE_NVS_SENT_CURSOR:
             memcpy(bytes, &state.tag, sizeof(state.tag));
             memcpy(bytes + sizeof(state.tag), &state.cursor, sizeof(state.cursor));
-            result = nvs_set_blob(pair, "cursor", bytes, sizeof(bytes));
+            result = nvs_set_blob(pair, state.action == MESSAGE_NVS_CURSOR ? "cursor" : "sent_cursor", bytes, sizeof(bytes));
             break;
         case MESSAGE_NVS_REVOKE:
             result = nvs_set_u32(pair, "revoke", state.tag);

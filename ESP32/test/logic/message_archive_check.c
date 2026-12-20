@@ -128,6 +128,30 @@ int main(void)
         Remove(directory, broken);
     }
 
+    /* Старое исходящее поступает после нового входящего, равное время разбирает номер приема. */
+    Message_t sent = first;
+    strcpy(sent.id, "5");
+    sent.outgoing = true;
+    sent.created_at--;
+    Message_t tie = sent;
+    strcpy(tie.id, "6");
+    assert(MessageArchive_Save(directory, &sent) == MESSAGE_ARCHIVE_OK);
+    assert(MessageArchive_Save(directory, &tie) == MESSAGE_ARCHIVE_OK);
+    assert(MessageArchive_Save(directory, &sent) == MESSAGE_ARCHIVE_DUPLICATE);
+    assert(MessageArchive_ReadUnheardAfter(directory, 0, page, 2, &count) == MESSAGE_ARCHIVE_OK && count == 0);
+    assert(MessageArchive_ReadChronological(directory, (MessageArchiveCursor_t){0}, page, 2, &count) ==
+        MESSAGE_ARCHIVE_OK && count == 2);
+    assert(page[0].sequence == 1 && !page[0].message.outgoing && page[0].message.heard);
+    assert(page[1].sequence == 6 && page[1].message.outgoing && page[1].message.heard);
+    MessageArchiveCursor_t before = {page[1].message.created_at, page[1].sequence};
+    assert(MessageArchive_Delete(directory, tie.id) == MESSAGE_ARCHIVE_OK);
+    assert(MessageArchive_ReadChronological(directory, before, page, 2, &count) == MESSAGE_ARCHIVE_OK && count == 1);
+    assert(page[0].sequence == 5 && page[0].message.outgoing && page[0].message.heard);
+    assert(MessageArchive_Save(directory, &tie) == MESSAGE_ARCHIVE_DUPLICATE);
+    assert(MessageArchive_Delete(directory, sent.id) == MESSAGE_ARCHIVE_OK);
+    Remove(directory, "0000000000000005-35.del");
+    Remove(directory, "0000000000000006-36.del");
+
     Remove(directory, "0000000000000003-33.msg");
     Remove(directory, "0000000000000002-6162.del");
     Remove(directory, "0000000000000004-34.del");

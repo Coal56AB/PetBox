@@ -272,7 +272,9 @@ static MessageArchiveResult_t ReadRecord(const char *directory, const char *name
     memcpy(message.sender_id, record.sender_id, sizeof(record.sender_id));
     memcpy(message.audio_id, record.audio_id, sizeof(record.audio_id));
     memcpy(message.text, record.text, sizeof(record.text));
-    message.type = (SpeechMessageKind_t)record.type;
+    /* Старший бит кода типа хранит направление. Прежние записи остаются входящими. */
+    message.outgoing = (record.type & 0x80) != 0;
+    message.type = (SpeechMessageKind_t)(record.type & 0x7f);
     message.duration_ms = (uint32_t)GetNumber(record.duration_ms, sizeof(record.duration_ms));
     uint64_t utc = GetNumber(record.created_at, sizeof(record.created_at));
     message.created_at = utc <= INT64_MAX ? (int64_t)utc : -1 - (int64_t)(UINT64_MAX - utc);
@@ -289,7 +291,7 @@ static MessageArchiveResult_t ReadRecord(const char *directory, const char *name
     if (result == MESSAGE_ARCHIVE_IO)
         return result;
     /* Неполная отметка оставляет сообщение непрослушанным. */
-    message.heard = result == MESSAGE_ARCHIVE_OK;
+    message.heard = message.outgoing || result == MESSAGE_ARCHIVE_OK;
     *entry = (MessageArchiveEntry_t){ .message = message, .sequence = sequence };
     return MESSAGE_ARCHIVE_OK;
 }
@@ -365,7 +367,7 @@ MessageArchiveResult_t MessageArchive_SaveAttached(const char *directory, const 
     PutNumber(record.sequence, sizeof(record.sequence), sequence);
     PutNumber(record.created_at, sizeof(record.created_at), (uint64_t)entry->created_at);
     PutNumber(record.duration_ms, sizeof(record.duration_ms), entry->duration_ms);
-    record.type = (uint8_t)entry->type;
+    record.type = (uint8_t)entry->type | (entry->outgoing ? 0x80 : 0);
     strcpy(record.id, entry->id);
     strcpy(record.sender_id, entry->sender_id);
     strcpy(record.audio_id, entry->audio_id);
@@ -457,13 +459,21 @@ MessageArchiveResult_t MessageArchive_Delete(const char *directory, const char *
     return MESSAGE_ARCHIVE_OK;
 }
 
+/* Сравнение включает единственный местный номер для сообщений с одинаковым временем. */
+static bool Older(const MessageArchiveEntry_t *entry, MessageArchiveCursor_t cursor)
+{
+    return entry->message.created_at < cursor.created_at ||
+        (entry->message.created_at == cursor.created_at && entry->sequence < cursor.sequence);
+}
+
 /* На каждой итерации сохраняется только лучшая часть страницы. */
-static MessageArchiveResult_t ReadPage(const char *directory, uint64_t cursor, bool oldest_unheard,
+static MessageArchiveResult_t ReadPage(const char *directory, MessageArchiveCursor_t before, bool oldest_unheard, bool chronological,
     MessageArchiveEntry_t *entries, size_t capacity, size_t *count)
 {
     if (!directory || !*directory || !entries || !capacity || !count)
         return MESSAGE_ARCHIVE_INVALID;
     *count = 0;
+    uint64_t cursor = before.sequence;
     DIR *listing = opendir(directory);
     if (!listing)
         return errno == ENOENT ? MESSAGE_ARCHIVE_OK : MESSAGE_ARCHIVE_IO;
@@ -478,9 +488,9 @@ static MessageArchiveResult_t ReadPage(const char *directory, uint64_t cursor, b
         }
         uint64_t sequence = RecordSequence(item->d_name);
         if (!sequence || strcmp(item->d_name + strlen(item->d_name) - 4, ".msg") ||
-            (oldest_unheard ? sequence <= cursor : cursor && sequence >= cursor))
+            (!chronological && (oldest_unheard ? sequence <= cursor : cursor && sequence >= cursor)))
             continue;
-        if (*count == capacity) {
+        if (!chronological && *count == capacity) {
             uint64_t edge = entries[capacity - 1].sequence;
             if (oldest_unheard ? sequence >= edge : sequence <= edge)
                 continue;
@@ -493,9 +503,13 @@ static MessageArchiveResult_t ReadPage(const char *directory, uint64_t cursor, b
         }
         if (read != MESSAGE_ARCHIVE_OK || (oldest_unheard && candidate.message.heard))
             continue;
+        MessageArchiveCursor_t key = {candidate.message.created_at, candidate.sequence};
+        if (chronological && ((cursor && !Older(&candidate, before)) ||
+                (*count == capacity && !Older(&entries[capacity - 1], key))))
+            continue;
         size_t index = *count < capacity ? (*count)++ : capacity - 1;
-        while (index && (oldest_unheard ? entries[index - 1].sequence > sequence :
-                entries[index - 1].sequence < sequence)) {
+        while (index && (chronological ? Older(&entries[index - 1], key) :
+                oldest_unheard ? entries[index - 1].sequence > sequence : entries[index - 1].sequence < sequence)) {
             entries[index] = entries[index - 1];
             --index;
         }
@@ -510,7 +524,7 @@ MessageArchiveResult_t MessageArchive_ReadPage(const char *directory, uint64_t b
     if (!directory || !*directory || !entries || !capacity || !count)
         return MESSAGE_ARCHIVE_INVALID;
     if (capacity > PAGE_CANDIDATES)
-        return ReadPage(directory, before_sequence, false, entries, capacity, count);
+        return ReadPage(directory, (MessageArchiveCursor_t){.sequence = before_sequence}, false, false, entries, capacity, count);
 
     *count = 0;
     DIR *listing = opendir(directory);
@@ -551,7 +565,7 @@ MessageArchiveResult_t MessageArchive_ReadPage(const char *directory, uint64_t b
     if (closedir(listing) || failed)
         return MESSAGE_ARCHIVE_IO;
     if (fallback)
-        return ReadPage(directory, before_sequence, false, entries, capacity, count);
+        return ReadPage(directory, (MessageArchiveCursor_t){.sequence = before_sequence}, false, false, entries, capacity, count);
 
     for (unsigned index = 0; index < used && *count < capacity; ++index) {
         ArchiveCandidate_t *candidate = &candidates[index];
@@ -563,12 +577,18 @@ MessageArchiveResult_t MessageArchive_ReadPage(const char *directory, uint64_t b
     }
     /* За поврежденными записями полной пачки могут оставаться более старые сообщения. */
     if (*count < capacity && used == PAGE_CANDIDATES)
-        return ReadPage(directory, before_sequence, false, entries, capacity, count);
+        return ReadPage(directory, (MessageArchiveCursor_t){.sequence = before_sequence}, false, false, entries, capacity, count);
     return MESSAGE_ARCHIVE_OK;
+}
+
+MessageArchiveResult_t MessageArchive_ReadChronological(const char *directory, MessageArchiveCursor_t before,
+    MessageArchiveEntry_t *entries, size_t capacity, size_t *count)
+{
+    return ReadPage(directory, before, false, true, entries, capacity, count);
 }
 
 MessageArchiveResult_t MessageArchive_ReadUnheardAfter(const char *directory, uint64_t after_sequence,
     MessageArchiveEntry_t *entries, size_t capacity, size_t *count)
 {
-    return ReadPage(directory, after_sequence, true, entries, capacity, count);
+    return ReadPage(directory, (MessageArchiveCursor_t){.sequence = after_sequence}, true, false, entries, capacity, count);
 }

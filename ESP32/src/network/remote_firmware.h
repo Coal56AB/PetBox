@@ -17,4 +17,5 @@ typedef struct {
 } RemoteFirmware_t;
 
 /* Сетевой владелец сверяет задание и сообщает ход обновления по существующим учетным данным. */
-void RemoteFirmware_Poll(RemoteFirmware_t *firmware, const char *settings_url, const NetworkHttpsAuth_t *auth);
+void RemoteFirmware_Poll(RemoteFirmware_t *firmware, const char *settings_url, const NetworkHttpsAuth_t *auth,
+    bool (*settings_priority)(void *context));

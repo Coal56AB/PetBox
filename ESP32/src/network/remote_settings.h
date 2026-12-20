@@ -12,6 +12,8 @@ enum { REMOTE_PAIR_CODE_BYTES = 15, REMOTE_PAIR_LINK_BYTES = 282 }; // Буфе�
 bool RemoteSettings_Available(void);
 bool RemoteSettings_Enabled(void);
 void RemoteSettings_SetEnabled(bool enabled);
+/* Сетевой сигнал ускоряет чтение очереди, сама команда остается на HTTPS. */
+void RemoteSettings_Notify(void);
 
 typedef enum {
     REMOTE_PAIR_DISABLED, // Сервис выключен либо не задан на карте

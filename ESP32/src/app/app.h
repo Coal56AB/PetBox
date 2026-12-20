@@ -26,6 +26,7 @@ typedef struct {
     uint32_t music_action_request; // Номер фоновой команды, ожидающей конца подтверждения
     char music_action[SPEECH_GATEWAY_TEXT_BYTES]; // Текст фоновой команды после озвучки
     bool speech_auto_send;     // Слово активации разрешило отправку одного вопроса
+    bool speech_listen_requested; // После перебивания или короткого подтверждения диалог продолжает слушать
     bool speech_retry_used; // Диалог уже предлагал повтор нераспознанной реплики
     bool speech_end_requested; // Явная голосовая команда завершения разговора
     VoiceView_t voice_view;    // Экран, запрошенный голосовой командой
@@ -36,7 +37,10 @@ typedef struct {
     SpeechMessageKind_t message_notice; // Самая свежая ожидающая реакция
     bool message_notice_handled; // Звуковое уведомление обработано в утилите
     bool message_actions;      // Доступны команды только что прослушанного сообщения
-    bool message_error;        // Вложение не удалось воспроизвести
+    AudioMessageError_t message_error; // Причина последней ошибки воспроизведения
+    char message_error_id[MESSAGE_ID_BYTES]; // ID сообщения, к которому относится ошибка
+    bool message_error_from_archive; // Ошибка относится к открытому сообщению в истории
+    bool message_play_from_archive; // Текущая попытка воспроизведения начата из истории
     bool message_composing;    // Речь адресована сопряженному устройству
     char message_reply_to[MESSAGE_ID_BYTES]; // ID исходного сообщения, пусто для нового
     SettingsBackupStatus_t backup_status; // Состояние работы с копией
@@ -98,7 +102,7 @@ uint32_t App_Adjust(App_t *app, Setting_t field, int delta);
 /* Сохраняет измеренную скорость выбранного движения, пиксели/с */
 void App_SetPace(App_t *app, PaceSample_t field, uint16_t speed);
 /* Сохраняет палитру после завершенного изменения */
-void App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT]);
+uint32_t App_SetPalette(App_t *app, const uint32_t colors[PET_COLOR_COUNT]);
 /* Сохраняет подтвержденное имя питомца. */
 bool App_SetPetName(App_t *app, const char *name, uint32_t *write_serial);
 /* Передает имя из настроек локальному распознавателю и голосовому шлюзу. */
@@ -114,7 +118,7 @@ void App_TimerToggle(App_t *app);
 /* Возвращает таймер к выбранной длительности */
 void App_TimerReset(App_t *app);
 /* Сохраняет смещение UTC в четвертях часа и выбор автовремени */
-void App_ClockZone(App_t *app, int quarters, bool automatic, bool by_city);
+uint32_t App_ClockZone(App_t *app, int quarters, bool automatic, bool by_city);
 /* Возвращает смещение из прогноза для выбранного места, секунды. */
 bool App_ClockCityOffset(int *seconds);
 /* Действующее смещение местного времени относительно UTC, секунды. */
@@ -123,8 +127,12 @@ int App_ClockOffset(const Settings_t *settings);
 void App_PomodoroToggle(App_t *app);
 /* Сохраняет расписание и при необходимости возвращает номер записи, 0 без изменений. */
 bool App_ScheduleSave(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t *write_serial);
-/* Останавливает активные будильники или переносит их на десять минут */
+bool App_ScheduleSaveDated(App_t *app, bool reminder, unsigned slot, AlarmConfig_t config, uint32_t date,
+    uint32_t *write_serial);
+/* Удаляет будильник, освобождает его слот и возвращает номер сохранения. */
+bool App_AlarmDeleteTracked(App_t *app, unsigned slot, uint32_t *write_serial);
 bool App_AlarmDelete(App_t *app, unsigned slot);
+/* Останавливает активные будильники или переносит их на десять минут */
 void App_AlarmAcknowledge(App_t *app, bool snooze);
 /* Реагирует на контакт и выбирает звуковое сопровождение */
 void App_Contact(App_t *app, PetMood_t mood, Sound_t sound);
@@ -149,6 +157,8 @@ void App_SendSpeech(App_t *app);
 MessageReceive_t App_MessageReceive(App_t *app, const Message_t *entry);
 bool App_MessagePlay(App_t *app, bool repeat);
 bool App_MessagePlayArchive(App_t *app, const MessageArchiveEntry_t *entry);
+const char *App_MessagePlaybackError(const App_t *app, const char *id);
+void App_ClearMessagePlaybackError(App_t *app);
 bool App_MessageStop(App_t *app);
 bool App_MessageCanCompose(const App_t *app, bool reply);
 bool App_MessageSendEvent(const App_t *app, uint32_t serial, MessageEvent_t event);

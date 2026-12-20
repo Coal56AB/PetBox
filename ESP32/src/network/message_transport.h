@@ -17,6 +17,7 @@ typedef struct {
     const char *inbox_topic;  // Разрешенная точная тема получения
     const char *outbox_topic; // Разрешенная точная тема отправки
     const char *ca_pem;      // PEM CA до остановки клиента либо NULL для пакета ESP-IDF
+    bool (*hint)(const char *data, size_t size); // Быстрая обработка служебного сигнала, true при принятии
 } MessageTransportConfig_t;
 
 typedef struct {

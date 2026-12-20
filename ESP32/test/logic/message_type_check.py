@@ -98,6 +98,17 @@ class MessageTypeCheck(unittest.TestCase):
         self.assertEqual(self.stored(archive, "manual_audio")["type"], "wish")
         self.assertFalse(self.calls.exists())
 
+    def test_kiss_keeps_text_without_synthesis(self):
+        archive = self.archive(tts=[sys.executable, "-c", "raise SystemExit(1)"])
+        self.active(archive)
+        message = self.message("kiss", "wish", "Целую 😘", audio=False)
+        self.assertEqual(archive.store(message, "test/two", 2), (True, "server_saved"))
+        self.assertEqual(archive.store(message, "test/two", 2), (False, "server_saved"))
+        stored = self.stored(archive, "kiss")
+        self.assertEqual((stored["type"], stored["text"], stored["audio_id"], stored["duration_ms"]),
+                         ("wish", "Целую 😘", None, 0))
+        self.assertFalse(archive.audio_path("kiss").exists())
+
     def test_recognition_once_with_repeat_restart_and_consent(self):
         archive = self.archive(self.command())
         self.active(archive)

@@ -77,7 +77,8 @@ static bool ReadJob(const cJSON *root, uint32_t *id, const char **download_url)
     return !*id || (*download_url && !strncmp(*download_url, "https://", 8));
 }
 
-void RemoteFirmware_Poll(RemoteFirmware_t *firmware, const char *settings_url, const NetworkHttpsAuth_t *auth)
+void RemoteFirmware_Poll(RemoteFirmware_t *firmware, const char *settings_url, const NetworkHttpsAuth_t *auth,
+    bool (*settings_priority)(void *context))
 {
     int64_t now = esp_timer_get_time() / 1000;
     if (!OtaUpdate_AutoAvailable() || now < firmware->next_poll)
@@ -98,9 +99,14 @@ void RemoteFirmware_Poll(RemoteFirmware_t *firmware, const char *settings_url, c
 
     size_t received;
     int status;
-    if (NetworkHttps_GetAuth(firmware->url, auth, firmware->response, sizeof(firmware->response),
-            &received, &status) != NETWORK_HTTPS_OK) {
-        firmware->next_poll = now + IDLE_POLL_MS;
+    NetworkHttpsResult_t result = settings_priority ? NetworkHttps_GetAuthCancelable(firmware->url, auth,
+        firmware->response, sizeof(firmware->response), &received, &status, 3500, settings_priority, NULL) :
+        NetworkHttps_GetAuth(firmware->url, auth, firmware->response, sizeof(firmware->response), &received, &status);
+    if (result != NETWORK_HTTPS_OK) {
+        if (result == NETWORK_HTTPS_CANCELED)
+            firmware->next_poll = now + WAIT_POLL_MS;
+        else
+            firmware->next_poll = now + IDLE_POLL_MS;
         return;
     }
     cJSON *root = cJSON_ParseWithLengthOpts(firmware->response, received + 1, NULL, true);

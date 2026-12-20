@@ -20,7 +20,7 @@ lv_color_t Face_PupilColor(lv_color_t eye);
 void Face_Speech(bool active, bool talking, bool wish, unsigned level);
 /* Конверт открывает историю, кнопка «Стоп» завершает текущее воспроизведение. */
 void Face_MessageControls(void (*open)(void), void (*stop)(void));
-void Face_Messages(bool visible, unsigned unread, bool playing, bool error);
+void Face_Messages(bool visible, unsigned unread, bool playing, const char *error);
 bool Face_MessageControlAt(int x, int y);
 void Face_Wink(bool right);
 EyeHit_t Face_EyeAt(int x, int y);

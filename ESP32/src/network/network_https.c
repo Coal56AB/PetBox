@@ -45,6 +45,8 @@ typedef struct {
     bool closed;      // Началось чтение тела, хвостовые поля не учитываются
     char tls_renew[5]; // Необязательный срок, четыре цифры и завершающий нуль
     bool tls_seen;    // Срок обновления уже встретился до тела
+    char connection[12]; // Объявленный сервером режим повторного соединения
+    bool connection_seen; // Одно значение Connection до начала тела
 } VoiceHeaderReader_t;
 
 /* Неоднозначный или слишком длинный заголовок оставляет значение пустым. */
@@ -78,6 +80,8 @@ static esp_err_t ReadVoiceHeader(esp_http_client_event_t *event)
         return ESP_OK;
     if (!strcasecmp(event->header_key, voice_tls_header))
         StoreVoiceHeader(reader->tls_renew, sizeof(reader->tls_renew), &reader->tls_seen, event->header_value);
+    if (!strcasecmp(event->header_key, "Connection"))
+        StoreVoiceHeader(reader->connection, sizeof(reader->connection), &reader->connection_seen, event->header_value);
     if (!reader->voice)
         return ESP_OK;
     if (!strcasecmp(event->header_key, voice_type_header))
@@ -174,8 +178,12 @@ static bool ValidPayload(const NetworkHttpsPayload_t *payload)
         const char *conversation = payload->voice->conversation;
         if (payload->voice->music_only && (conversation || payload->voice->local_info ||
             payload->voice->place || payload->voice->date || payload->voice->weather_at ||
-            payload->voice->schedules ||
+            payload->voice->schedules || payload->voice->temperament ||
             payload->voice->state || payload->voice->recovery))
+            return false;
+        if (payload->voice->temperament &&
+                (payload->voice->temperament[0] < '0' || payload->voice->temperament[0] > '2' ||
+                 payload->voice->temperament[1]))
             return false;
         if (payload->voice->state && strcmp(payload->voice->state, "full") && strcmp(payload->voice->state, "same"))
             return false;
@@ -431,6 +439,8 @@ static NetworkHttpsResult_t Exchange(esp_http_client_handle_t client, const Netw
             header = esp_http_client_set_header(client, "X-PetBox-Name", payload->voice->name);
         if (header == ESP_OK && payload->voice && payload->voice->gender)
             header = esp_http_client_set_header(client, "X-PetBox-Gender", payload->voice->gender);
+        if (header == ESP_OK && payload->voice && payload->voice->temperament)
+            header = esp_http_client_set_header(client, "X-PetBox-Temperament", payload->voice->temperament);
         if (header == ESP_OK && payload->voice && payload->voice->state)
             header = esp_http_client_set_header(client, voice_state_header, payload->voice->state);
         if (header == ESP_OK && payload->voice && payload->voice->recovery)
@@ -640,6 +650,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
 #ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
     bool voice_session = payload && payload->session;
     NetworkHttpsSession_t *auth_session = !voice_session && auth ? auth->session : NULL;
+    bool persistent = auth_session && auth->persistent;
 #endif
     VoiceHeaderReader_t reader = { .voice = payload ? payload->voice : NULL };
     if (reader.voice) {
@@ -740,14 +751,23 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
     bool connect_timeout;
     do {
         connect_timeout = false;
+        *received = 0;
+        *http_status = 0;
         bool error_body_complete = false;
         bool cancel_reusable = false;
         esp_http_client_handle_t client = NULL; // Клиент выполняет текущий обмен в этой задаче
 #ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
         bool reused = false;
+        bool reused_connection = false;
+        reader.connection[0] = 0;
+        reader.connection_seen = false;
+        if (persistent)
+            reader.closed = false;
         if (session && session->client) {
             client = session->client;
             session->client = NULL;
+            reused_connection = persistent && session->connection_open;
+            session->connection_open = false;
             bool ready = true;
             if (auth_session)
                 ready = esp_http_client_set_url(client, url) == ESP_OK &&
@@ -759,6 +779,7 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
             else {
                 esp_http_client_cleanup(client);
                 client = NULL;
+                reused_connection = false;
                 session->fresh_at_s = 0;
 #ifdef PETBOX_AUDIO_DIAG
                 ESP_LOGI("voice_https", "Session headers reset failed");
@@ -793,6 +814,14 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
 #else
         }
 #endif
+        // Только короткая служба, явно согласовавшая keep-alive, сохраняет сокет.
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+        if (persistent && esp_http_client_set_header(client, "Connection", "keep-alive") != ESP_OK) {
+            esp_http_client_cleanup(client);
+            NetworkHttps_ClearSession(auth_session);
+            return NETWORK_HTTPS_TRANSPORT_ERROR;
+        }
+#endif
         result = Exchange(client, payload, body, capacity, received, http_status, &deadline, &connect_timeout,
             &error_body_complete, &cancel_reusable);
 #ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
@@ -800,9 +829,14 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
         bool keep_canceled = auth_session && cancel_reusable && result == NETWORK_HTTPS_CANCELED;
         if (session && (result == NETWORK_HTTPS_OK || keep_error_body || keep_canceled) &&
             strlen(url) < sizeof(session->url)) {
-            esp_http_client_close(client);
+            bool keep_connection = persistent && result == NETWORK_HTTPS_OK &&
+                !strcasecmp(reader.connection, "keep-alive") && !esp_http_client_is_chunked_response(client) &&
+                esp_http_client_is_complete_data_received(client);
+            if (!keep_connection)
+                esp_http_client_close(client);
             esp_http_client_set_user_data(client, NULL);
             session->client = client;
+            session->connection_open = keep_connection;
             session->ca_pem = ca_pem;
             session->key = key;
             if (fresh) {
@@ -828,6 +862,10 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
 #endif
             break;
         }
+        // GET при закрытии сохранённого сокета безопасно повторяется с новым TLS.
+        if (reused_connection && method == HTTP_METHOD_GET &&
+                (result == NETWORK_HTTPS_TRANSPORT_ERROR || result == NETWORK_HTTPS_TIMEOUT))
+            connect_timeout = true;
         if (auth_session)
             NetworkHttps_ClearSession(auth_session);
         else if (session)

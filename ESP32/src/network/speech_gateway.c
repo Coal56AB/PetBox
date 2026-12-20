@@ -102,6 +102,7 @@ typedef struct {
     char weather_at[NETWORK_HTTPS_VOICE_WEATHER_AT_BYTES]; // Байт отметки свежих условий UTC
     char schedules[NETWORK_HTTPS_VOICE_SCHEDULE_BYTES]; // Будильники и напоминания по номеру позиции
     char name[NETWORK_HTTPS_VOICE_NAME_BYTES]; // Байт имени после процентного кодирования
+    char temperament[2]; // Настройка характера, ASCII и завершающий нуль
 } LocalVoice_t;
 
 /* Поля UTF-8 не попадают в заголовок напрямую. */
@@ -154,17 +155,14 @@ void SpeechGateway_SetPetMale(bool male)
 }
 
 /* Снимок отличает отсутствие активных расписаний от недоступных настроек. */
-static void EncodeSchedules(char output[NETWORK_HTTPS_VOICE_SCHEDULE_BYTES])
+static void EncodeSchedules(char output[NETWORK_HTTPS_VOICE_SCHEDULE_BYTES], const Settings_t *settings)
 {
-    Settings_t settings;
-    if (!SettingsBrowser_Snapshot(&settings))
-        return;
     size_t written = 0;
     for (unsigned index = 0; index < 3 + REMINDER_COUNT; ++index) {
         unsigned slot = index < 3 ? index : index - 3;
         bool reminder = index >= 3;
-        const AlarmConfig_t *config = &(reminder ? settings.reminders : settings.alarms)[slot];
-        uint32_t date = (reminder ? settings.reminder_dates : settings.alarm_dates)[slot];
+        const AlarmConfig_t *config = &(reminder ? settings->reminders : settings->alarms)[slot];
+        uint32_t date = (reminder ? settings->reminder_dates : settings->alarm_dates)[slot];
         if (index)
             output[written++] = ',';
         if (config->enabled)
@@ -196,8 +194,11 @@ static void ReadLocalInfo(LocalVoice_t *local)
     time_t utc;
     uint32_t sync;
     Services_Read(&sensors);
-    if (!sensors.storage_error)
-        EncodeSchedules(local->schedules);
+    Settings_t settings;
+    bool configured = SettingsBrowser_Snapshot(&settings);
+    local->temperament[0] = '0' + (configured ? Setting_Value(&settings, SET_TEMPERAMENT) : TEMPERAMENT_NORMAL);
+    if (!sensors.storage_error && configured)
+        EncodeSchedules(local->schedules, &settings);
     Weather_Status(&weather);
     EncodePlace(local->place, &weather);
     ReadVoiceName(local);
@@ -596,6 +597,7 @@ static void SpeechTask(void *context)
             .schedules = local.schedules[0] ? local.schedules : NULL,
             .name = local.name[0] ? local.name : NULL,
             .gender = job.music_only ? NULL : atomic_load(&voice_pet_male) ? "male" : "female",
+            .temperament = job.music_only ? NULL : local.temperament,
             .state = job.music_only ? NULL : "full",
             .music_only = job.music_only,
         };

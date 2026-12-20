@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+from datetime import datetime
 import getpass
 import hashlib
 import hmac
@@ -22,6 +23,8 @@ from remote_firmware import FirmwareStore, FirmwareError, IMAGE_ROUTE
 
 
 PORTAL_THEME = Path(__file__).resolve().parents[1] / "src" / "network" / "portal_theme.js"
+EMOJI_ATLAS = Path(__file__).resolve().parents[1] / "src" / "display" / "emoji18-v1.bin"
+EMOJI_ROUTE = "/api/device/emoji"
 
 
 SETTING_RANGES = {
@@ -29,22 +32,32 @@ SETTING_RANGES = {
     "sleep": (0, 30), "sounds": (0, 1), "dnd": (0, 1), "temperament": (0, 2),
 }
 PET_NAME_SETTING = "pet_name"
+PET_GENDER = "pet_gender"
 PET_NAME = re.compile(r"[A-Za-z0-9А-Яа-яЁё]+(?: [A-Za-z0-9А-Яа-яЁё]+)*")
-ALARM_SETTINGS = {"alarm_1", "alarm_2", "alarm_3"}
+LEGACY_ALARMS = {"alarm_1", "alarm_2", "alarm_3"}
+ALARM_SETTINGS = {f"alarm_{slot}" for slot in range(1, 21)}
 ALARM_RANGES = {"hour": (0, 23), "minute": (0, 59), "days": (0, 127),
                 "volume": (0, 100), "enabled": (0, 1)}
+CLOCK_SETTING = "clock"
+CLOCK_TIME = "clock_time"
+CLOCK_RANGES = {"auto": (0, 1), "by_city": (0, 1), "quarters": (-48, 56)}
+CLOCK_TIME_RANGES = {"year": (2000, 2099), "month": (1, 12), "day": (1, 31),
+                     "hour": (0, 23), "minute": (0, 59)}
 WEATHER_SETTING = "weather_place"
 WEATHER_KEYS = {"lat", "lon", "name", "country"}
 WEATHER_NAME_INVALID = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 COUNTRY_CODE = re.compile(r"[A-Z]{2}")
 FACE_BACKGROUND = "face_background"
-OPTIONAL_SETTINGS = ALARM_SETTINGS | {PET_NAME_SETTING, WEATHER_SETTING}
+FACE_PALETTE = "face_palette"
+PALETTE_KEYS = {"eyes", "expression", "cheeks", "background", "brows"}
+PET_SHAPE = "pet_shape"
+OPTIONAL_SETTINGS = ALARM_SETTINGS | {PET_NAME_SETTING, WEATHER_SETTING, CLOCK_SETTING, CLOCK_TIME, FACE_PALETTE}
 DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,36}")
 OWNER_NAME = re.compile(r"[A-Za-z0-9._-]{1,48}")
 PASSWORD_HASH = re.compile(r"pbkdf2_sha256\$600000\$([a-f0-9]{32})\$([a-f0-9]{64})")
 HASH_ROUNDS = 600_000
 SAFE_ID = (1 << 53) - 1
-MAX_JSON = 1024
+MAX_JSON = 4096
 PAIR_CODE = re.compile(r"[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){2}")
 PAIR_SECONDS = 5 * 60
 SESSION_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -98,26 +111,92 @@ def valid_weather(value, allow_legacy):
             isinstance(country, str) and (not country or COUNTRY_CODE.fullmatch(country) is not None))
 
 
+def date_value(value):
+    if not valid_integer(value, (20000101, 20991231)):
+        return False
+    try:
+        datetime(value // 10000, value // 100 % 100, value % 100)
+        return True
+    except ValueError:
+        return False
+
+
+def valid_alarm(setting, value):
+    if value is None:
+        return True
+    if not isinstance(value, dict):
+        return False
+    if value.keys() == ALARM_RANGES.keys():
+        return setting in LEGACY_ALARMS and all(valid_integer(value[key], bounds)
+                                                for key, bounds in ALARM_RANGES.items())
+    if value.keys() != ALARM_RANGES.keys() | {"date"} or not all(
+            valid_integer(value[key], bounds) for key, bounds in ALARM_RANGES.items()):
+        return False
+    date = value["date"]
+    return type(date) is int and (date == 0 or value["enabled"] == 1 and value["days"] == 0 and date_value(date))
+
+
+def valid_clock_time(value):
+    if not isinstance(value, dict) or value.keys() != CLOCK_TIME_RANGES.keys() or not all(
+            valid_integer(value[key], bounds) for key, bounds in CLOCK_TIME_RANGES.items()):
+        return False
+    try:
+        datetime(**value)
+        return True
+    except ValueError:
+        return False
+
+
 def valid_setting(setting, value, snapshot=False):
     if not isinstance(setting, str):
         return False
     if setting == PET_NAME_SETTING:
         return isinstance(value, str) and len(value) <= 12 and PET_NAME.fullmatch(value) is not None
+    if setting == PET_GENDER:
+        return snapshot and value in ("male", "female")
     if setting == WEATHER_SETTING:
         return valid_weather(value, snapshot)
     if setting == FACE_BACKGROUND:
         return snapshot and valid_integer(value, (0, 0xFFFFFF))
+    if setting == FACE_PALETTE:
+        return (isinstance(value, dict) and value.keys() == PALETTE_KEYS and
+                all(valid_integer(color, (0, 0xFFFFFF)) for color in value.values()))
+    if setting == PET_SHAPE:
+        return snapshot and value in ("standard", "gift")
     if setting in ALARM_SETTINGS:
-        return (isinstance(value, dict) and value.keys() == ALARM_RANGES.keys() and
-                all(valid_integer(value[key], bounds) for key, bounds in ALARM_RANGES.items()))
+        return valid_alarm(setting, value)
+    if setting == CLOCK_SETTING:
+        return (isinstance(value, dict) and value.keys() == CLOCK_RANGES.keys() and
+                all(valid_integer(value[key], bounds) for key, bounds in CLOCK_RANGES.items()))
+    if setting == CLOCK_TIME:
+        return (snapshot and value is None) or valid_clock_time(value)
     bounds = SETTING_RANGES.get(setting)
     return bounds is not None and valid_integer(value, bounds)
 
 
 def valid_snapshot(values):
-    return (isinstance(values, dict) and SETTING_RANGES.keys() <= values.keys() and
-            (not ALARM_SETTINGS.intersection(values) or ALARM_SETTINGS <= values.keys()) and
+    if not isinstance(values, dict) or not SETTING_RANGES.keys() <= values.keys():
+        return False
+    alarms = ALARM_SETTINGS.intersection(values)
+    if alarms:
+        if alarms == ALARM_SETTINGS:
+            if any(values[key] is not None and (not isinstance(values[key], dict) or "date" not in values[key])
+                   for key in alarms):
+                return False
+        elif alarms != LEGACY_ALARMS or any(not isinstance(values[key], dict) or "date" in values[key]
+                                            for key in alarms):
+            return False
+    return ((CLOCK_SETTING in values) == (CLOCK_TIME in values) and
+            (FACE_PALETTE in values) == (PET_SHAPE in values) and
             all(valid_setting(key, value, snapshot=True) for key, value in values.items()))
+
+
+def matches_setting(setting, value, values):
+    if setting not in values:
+        return False
+    if setting == CLOCK_TIME and values[setting] is not None:
+        return abs((datetime(**values[setting]) - datetime(**value)).total_seconds()) <= 60
+    return values[setting] == value
 
 
 def validate_origin(origin):
@@ -182,6 +261,7 @@ class Accounts:
 
 class SettingsStore:
     def __init__(self, directory):
+        self.notify_settings = None
         directory.mkdir(parents=True, exist_ok=True)
         self.path = directory / "remote_settings.sqlite3"
         with contextlib.closing(sqlite3.connect(self.path, isolation_level=None)) as db:
@@ -279,26 +359,39 @@ class SettingsStore:
         with self.database() as db:
             return {"pending": self.pending(db, device), "supports_pet_name": True,
                     "supports_alarms": True, "supports_weather_place": True,
-                    "supports_face_background": True}
+                    "supports_face_background": True, "supports_alarm_slots": True,
+                    "supports_clock": True, "supports_face_palette": True, "supports_pet_gender": True}
 
     def queue(self, device, setting, value):
         with self.database(write=True) as db:
             if setting in OPTIONAL_SETTINGS:
-                snapshot = db.execute("SELECT values_json FROM snapshots WHERE device=?", (device,)).fetchone()
-                if snapshot is None or setting not in json.loads(snapshot["values_json"]):
+                row = db.execute("SELECT values_json FROM snapshots WHERE device=?", (device,)).fetchone()
+                snapshot = json.loads(row["values_json"]) if row else {}
+                if setting not in snapshot:
                     fail(409, "unsupported_setting")
+                if setting in ALARM_SETTINGS:
+                    modern = ALARM_SETTINGS <= snapshot.keys()
+                    if modern != (value is None or "date" in value):
+                        fail(409, "unsupported_setting")
+                if setting == CLOCK_TIME and snapshot[CLOCK_SETTING]["auto"]:
+                    fail(409, "clock_automatic")
             current = self.pending(db, device)
             if current is not None:
                 if current["setting"] == setting and current["value"] == value:
-                    return current
-                fail(409, "pending")
-            # JSON сохраняет составные настройки и строковое имя в числовом столбце SQLite.
-            stored_value = json.dumps(value, ensure_ascii=False) if setting in OPTIONAL_SETTINGS else value
-            cursor = db.execute("INSERT INTO pending(device,setting,value) VALUES(?,?,?)",
-                                (device, setting, stored_value))
-            if cursor.lastrowid > SAFE_ID:
-                fail(503, "id_exhausted")
-            return {"id": cursor.lastrowid, "setting": setting, "value": value}
+                    result = current
+                else:
+                    fail(409, "pending")
+            else:
+                # JSON сохраняет составные настройки и строковое имя в числовом столбце SQLite.
+                stored_value = json.dumps(value, ensure_ascii=False) if setting in OPTIONAL_SETTINGS else value
+                cursor = db.execute("INSERT INTO pending(device,setting,value) VALUES(?,?,?)",
+                                    (device, setting, stored_value))
+                if cursor.lastrowid > SAFE_ID:
+                    fail(503, "id_exhausted")
+                result = {"id": cursor.lastrowid, "setting": setting, "value": value}
+        if self.notify_settings:
+            self.notify_settings(device)
+        return result
 
     def publish(self, device, values, applied, saved):
         with self.database(write=True) as db:
@@ -312,7 +405,7 @@ class SettingsStore:
                     if previous and previous["ack_id"] == applied:
                         return
                     fail(409, "unknown_request")
-                if saved and values.get(current["setting"]) != current["value"]:
+                if saved and not matches_setting(current["setting"], current["value"], values):
                     fail(409, "value_mismatch")
                 db.execute("DELETE FROM pending WHERE device=? AND id=?", (device, applied))
                 ack, outcome = applied, saved
@@ -380,6 +473,29 @@ class Handler(BaseHTTPRequestHandler):
 
     def execute(self, method, device):
         store = self.server.store
+        if self.path == EMOJI_ROUTE or self.path.startswith(EMOJI_ROUTE + "?"):
+            if self.headers.get_all("Origin"):
+                fail(403, "device_origin")
+            if method != "GET":
+                fail(405, "method")
+            query = self.path[len(EMOJI_ROUTE):]
+            part = re.fullmatch(r"\?offset=([0-9]{1,10})&length=([0-9]{1,5})", query)
+            if query and not part:
+                fail(400, "bad_range")
+            try:
+                with EMOJI_ATLAS.open("rb") as file:
+                    file.seek(0, 2)
+                    size = file.tell()
+                    offset, length = (int(part[1]), int(part[2])) if part else (0, size)
+                    if not length or offset + length > size or part and length > 65536:
+                        fail(416, "bad_range")
+                    file.seek(offset)
+                    data = file.read(length)
+                    if len(data) != length:
+                        fail(503, "asset_unavailable")
+            except OSError:
+                fail(503, "asset_unavailable")
+            return self.respond(200, data, "application/octet-stream")
         if self.path == "/api/device/firmware":
             if self.headers.get_all("Origin"):
                 fail(403, "device_origin")
@@ -458,10 +574,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self, method):
         roles = {"/settings": None, "/theme.js": None, "/api/settings": "owner", "/api/device/settings": "device",
-                 "/api/pair": None, "/api/device/pair": "device", "/api/device/firmware": "device"}
-        if self.path not in roles and not self.path.startswith(IMAGE_ROUTE):
+                 "/api/pair": None, "/api/device/pair": "device", "/api/device/firmware": "device",
+                 EMOJI_ROUTE: "device"}
+        path = EMOJI_ROUTE if self.path.startswith(EMOJI_ROUTE + "?") else self.path
+        if path not in roles and not self.path.startswith(IMAGE_ROUTE):
             return self.respond(404, {"error": "not_found"})
-        role = roles.get(self.path)
+        role = roles.get(path)
         try:
             device = self.authenticate(role) if role else None
             if role and device is None:

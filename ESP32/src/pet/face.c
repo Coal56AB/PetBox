@@ -470,10 +470,11 @@ void Face_MessageControls(void (*open)(void), void (*stop)(void))
     lv_obj_set_style_bg_opa(message_unread, LV_OPA_COVER, LV_PART_MAIN);
     Ui_ThemeStyle(message_unread, UI_TONE_ACCENT, LV_PART_MAIN);
     message_controls[MESSAGE_STOP] = lv_obj_get_parent(Ui_Button(face_root, 180, 315, 112, "Стоп"));
-    message_error.object = Ui_Label(face_root, 279, 196, "Звук недоступен");
+    message_error.object = Ui_Label(face_root, 271, 228, "");
+    lv_label_set_long_mode(message_error.object, LV_LABEL_LONG_WRAP);
     for (unsigned index = 0; index < MESSAGE_CONTROL_COUNT; ++index)
         lv_obj_add_event_cb(message_controls[index], MessageAction, LV_EVENT_CLICKED, (void *)(uintptr_t)index);
-    Face_Messages(false, 0, false, false);
+    Face_Messages(false, 0, false, NULL);
 }
 
 static void SetVisible(lv_obj_t *object, bool visible)
@@ -486,13 +487,14 @@ static void SetVisible(lv_obj_t *object, bool visible)
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
 
-void Face_Messages(bool visible, unsigned unread, bool playing, bool error)
+void Face_Messages(bool visible, unsigned unread, bool playing, const char *error)
 {
     if (!message_controls[MESSAGE_OPEN])
         return;
     SetVisible(message_controls[MESSAGE_OPEN], visible && unread);
     SetVisible(message_unread, visible && unread);
     SetVisible(message_controls[MESSAGE_STOP], visible && playing);
+    Ui_Text(&message_error, "%s", error ? error : "");
     SetVisible(message_error.object, visible && error && !playing);
 }
 
