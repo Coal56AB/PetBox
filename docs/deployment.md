@@ -334,9 +334,15 @@ location = /api/settings { return 404; }
 
 Для более высокого и выразительного женского голоса укажите в `piper.female` путь к `ru_RU-sova200-medium.onnx`. Этот вариант используется на стенде владельца. [Модель Sova200](https://huggingface.co/rraaww/ru_piper)
 
-Для более низкого мужского голоса на стенде выбран `ru_RU-ruslan-medium.onnx` в `piper.male`. Условия использования записей, на которых обучена модель, приведены в карточке. [Модель Руслан](https://huggingface.co/rhasspy/piper-voices/blob/main/ru/ru_RU/ruslan/medium/MODEL_CARD)
+Для мужского голоса Евгений из Silero установите CPU-версию PyTorch и модель русского языка в окружение действующего голосового шлюза. [Silero](https://github.com/snakers4/silero-models)
 
-Параметр `piper.male_clarity_eq` ослабляет гулкий диапазон мужского голоса. Для Руслана на стенде задано `true`. По умолчанию параметр выключен.
+```bash
+/srv/petbox/venv/bin/python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+/srv/petbox/venv/bin/python -m pip install num2words==0.5.14
+curl -fL -o /srv/petbox/models/v5_6_ru.pt https://models.silero.ai/models/tts/ru/v5_6_ru.pt
+```
+
+Добавьте в конфигурацию `"silero": {"male": "/srv/petbox/models/v5_6_ru.pt", "threads": 1, "rate": 0.85}`. При наличии этого объекта мужские ответы озвучивает Silero, женские — Piper. `silero.rate` задаёт темп мужского голоса относительно исходного (1.0 по умолчанию), `piper.rate` относится к Piper. Без объекта `silero` оба голоса выбираются по путям `piper.female` и `piper.male`.
 
 Задайте поля ниже в конфигурации голосового шлюза. Относительные пути отсчитываются от её каталога. `rate` задаёт темп относительно голоса модели, по умолчанию 1.0. `threads` задаёт один или два потока CPU, по умолчанию один. После запуска модели остаются в памяти.
 
