@@ -304,10 +304,11 @@ location ~ ^/(?:api/device/settings|api/device/pair)$ {
 install -m 0644 /srv/petbox/app/Server/Web/petbox-web.service /etc/systemd/system/
 install -m 0644 /srv/petbox/app/Server/Web/petbox-web-voice.service /etc/systemd/system/
 install -m 0644 /srv/petbox/app/Server/Web/petbox-web-voice.timer /etc/systemd/system/
+install -m 0644 /srv/petbox/app/Server/Web/petbox-web-voice.path /etc/systemd/system/
 runuser -u petbox-settings -- /srv/petbox/venv/bin/python \
   /srv/petbox/app/Server/Web/main.py /etc/petbox/web.json --create-admin admin
 systemctl daemon-reload
-systemctl enable --now petbox-web.service petbox-web-voice.timer
+systemctl enable --now petbox-web.service petbox-web-voice.timer petbox-web-voice.path
 ```
 
 В основном HTTPS `server` Nginx направьте следующие маршруты веб-приложению. Исключите `/` из прежнего музыкального маршрута и удалите прежние браузерные маршруты настройки `/api/settings` и `/api/pair`. Маршруты музыкальных устройств и голосовых шлюзов сохраните.
@@ -316,6 +317,7 @@ systemctl enable --now petbox-web.service petbox-web-voice.timer
 location = / { proxy_pass http://127.0.0.1:9462; proxy_set_header Host $host; }
 location = /settings { proxy_pass http://127.0.0.1:9462; proxy_set_header Host $host; }
 location ^~ /web/ {
+    client_max_body_size 8m;
     proxy_pass http://127.0.0.1:9462;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
@@ -325,6 +327,8 @@ location ^~ /web/ {
 location = /api/pair { return 404; }
 location = /api/settings { return 404; }
 ```
+
+Для удалённого обновления расширьте действующий блок HTTPS-прокси службы настроек маршрутом `/api/device/firmware` на тот же `127.0.0.1:9461`. Путь `/api/device/firmware/image/` направьте туда же отдельным блоком с `proxy_buffering on` и `access_log off`. Вкладка «Прошивка» принимает подписанный `.bin` текущего варианта устройства и передаёт задание колонке. Первая установка приложения с поддержкой удалённого обновления выполняется через USB, последующие выпуски загружаются через веб-портал.
 
 При подключении своего домена настройте DNS, сертификат и основной HTTPS-хост Nginx, затем измените `origin` в конфигурациях веб-портала и удалённых настроек. Адрес удалённого сервиса у колонок должен соответствовать опубликованному адресу, чтобы новые QR открывали портал. Если старый HTTPS-адрес ещё используется устройствами, сохраняйте обработку их запросов до перенастройки.
 

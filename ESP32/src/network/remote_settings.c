@@ -16,6 +16,7 @@
 #include "network.h"
 #include "network_https.h"
 #include "nvs.h"
+#include "remote_firmware.h"
 #include "weather_service.h"
 
 enum { URL_BYTES = 272, TOKEN_BYTES = 97, RESPONSE_BYTES = 384, POLL_MS = 4000, SAVE_POLL_MS = 250, SNAPSHOT_MS = 30000 };
@@ -66,6 +67,7 @@ typedef struct {
     bool complete, saved; // Состояние локального изменения и записи NVS
     bool enabled_stored; // Последнее записанное положение переключателя
     int64_t report_at; // Срок следующего снимка, мс с запуска
+    RemoteFirmware_t firmware; // Отчеты и опрос удаленного задания прошивки
 } RemoteSettings_t;
 
 static portMUX_TYPE pair_guard = portMUX_INITIALIZER_UNLOCKED;
@@ -538,6 +540,12 @@ static void RemoteTask(void *context)
             }
         }
         if (online && RemoteSettings_Enabled() && SettingsBrowser_Snapshot(&settings)) {
+            if (!remote->job || OtaUpdate_Busy())
+                RemoteFirmware_Poll(&remote->firmware, remote->url, &auth);
+            if (OtaUpdate_Busy()) {
+                ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+                continue;
+            }
             int64_t now = esp_timer_get_time() / 1000;
             WeatherStatus_t weather = {0};
             if (remote->supports_weather)

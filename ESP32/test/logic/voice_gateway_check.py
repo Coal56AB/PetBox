@@ -768,8 +768,8 @@ class SpeechStreamTest(unittest.TestCase):
         request = self.request(b"X-PetBox-Dialogue-Entry: quiet_wake\r\n")
         request.sendall(b"4\r\n" + pcm + b"\r\n0\r\n\r\n")
         response, payload = self.response(request)
-        self.assertEqual(response.status, 422)
-        self.assertEqual(json.loads(payload)["error"], "speech_not_recognized")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(payload, b"NO_COMMAND")
         primary.assert_called_once_with(gateway.pcm_wav(pcm))
         reserve.assert_called_once_with(gateway.pcm_wav(pcm), followup=True)
 
@@ -1123,6 +1123,22 @@ class VoiceGatewayTest(unittest.TestCase):
         args, kwargs = self.handler.reply.call_args
         return kwargs.get("conversation"), history, args
 
+    def test_empty_automatic_capture_is_silent_and_manual_capture_reports_failure(self):
+        for entry in ("quiet_wake", "music_wake", "followup", "barge"):
+            with self.subTest(entry=entry):
+                self.handler.headers["X-PetBox-Dialogue-Entry"] = entry
+                _, history, reply = self.request("")
+                self.assertIsNone(history)
+                self.assertEqual(reply[0], b"NO_COMMAND")
+                del self.handler.headers["X-PetBox-Dialogue-Entry"]
+        for entry in ("manual", "button"):
+            with self.subTest(entry=entry):
+                self.handler.headers["X-PetBox-Dialogue-Entry"] = entry
+                with self.assertRaises(gateway.RequestError) as error:
+                    self.request("")
+                self.assertEqual(str(error.exception), "speech_not_recognized")
+                del self.handler.headers["X-PetBox-Dialogue-Entry"]
+
     def test_wait_during_barge_returns_silently_without_calling_model(self):
         self.handler.headers["X-PetBox-Dialogue-Entry"] = "barge"
         token, _, _ = self.request("расскажи историю", "new")
@@ -1451,9 +1467,8 @@ class VoiceGatewayTest(unittest.TestCase):
         self.assertEqual(returned, token)
         self.assertIsNone(history)
         self.assertEqual(reply[0], pcm[10:])
-        with self.assertRaises(gateway.RequestError) as error:
-            self.request("", token)
-        self.assertEqual(str(error.exception), "speech_not_recognized")
+        _, _, reply = self.request("", token)
+        self.assertEqual(reply[0], b"NO_COMMAND")
         self.handler.headers.replace_header(gateway.REPLY_PLAYED_HEADER, str(gateway.WAV_RATE))
         _, _, reply = self.request("", token)
         advanced = 10 + gateway.WAV_RATE * 2

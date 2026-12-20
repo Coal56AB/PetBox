@@ -58,6 +58,11 @@ bool SettingsBrowser_Snapshot(Settings_t *snapshot)
     return snapshots && xQueuePeek(snapshots, snapshot, 0) == pdTRUE;
 }
 
+bool SettingsBrowser_Busy(void)
+{
+    return atomic_load(&busy);
+}
+
 /* Один запрос владеет очередью до подтверждения записи. */
 static bool Request(BrowserChange_t change, uint32_t *serial)
 {

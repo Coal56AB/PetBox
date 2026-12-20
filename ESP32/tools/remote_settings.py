@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from https_server import BoundedHttpServer as Server
+from remote_firmware import FirmwareStore, FirmwareError, IMAGE_ROUTE
 
 
 PORTAL_THEME = Path(__file__).resolve().parents[1] / "src" / "network" / "portal_theme.js"
@@ -205,6 +206,7 @@ class SettingsStore:
                 );
                 COMMIT;
             """)
+        self.firmware = FirmwareStore(self.database)
 
     @contextlib.contextmanager
     def database(self, write=False):
@@ -346,7 +348,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        if kind == "application/octet-stream":
+            # Тайм-аут сокета ограничивает отдельный блок, а не передачу всего образа.
+            block = 64 * 1024
+            for offset in range(0, len(data), block):
+                self.wfile.write(data[offset:offset + block])
+        else:
+            self.wfile.write(data)
 
     def body(self, fields):
         lengths = self.headers.get_all("Content-Length", [])
@@ -372,6 +380,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def execute(self, method, device):
         store = self.server.store
+        if self.path == "/api/device/firmware":
+            if self.headers.get_all("Origin"):
+                fail(403, "device_origin")
+            if method == "GET":
+                return self.respond(200, store.firmware.next(device, self.server.origin))
+            if method == "POST":
+                body = self.body({"id", "status", "progress", "version", "failure", "variant"})
+                store.firmware.report(device, **body)
+                return self.respond(200, {})
+        if self.path.startswith(IMAGE_ROUTE) and method == "GET":
+            return self.respond(200, store.firmware.image(self.path[len(IMAGE_ROUTE):]), "application/octet-stream")
         if self.path == "/settings" and method == "GET":
             return self.respond(200, self.server.page, "text/html; charset=utf-8")
         if self.path == "/theme.js" and method == "GET":
@@ -439,16 +458,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self, method):
         roles = {"/settings": None, "/theme.js": None, "/api/settings": "owner", "/api/device/settings": "device",
-                 "/api/pair": None, "/api/device/pair": "device"}
-        if self.path not in roles:
+                 "/api/pair": None, "/api/device/pair": "device", "/api/device/firmware": "device"}
+        if self.path not in roles and not self.path.startswith(IMAGE_ROUTE):
             return self.respond(404, {"error": "not_found"})
-        role = roles[self.path]
+        role = roles.get(self.path)
         try:
             device = self.authenticate(role) if role else None
             if role and device is None:
                 return self.respond(401, {"error": "authorization"}, role=role)
             self.execute(method, device)
-        except RequestError as error:
+        except (RequestError, FirmwareError) as error:
             self.respond(error.status, {"error": error.code})
         except sqlite3.Error:
             self.respond(503, {"error": "storage"})

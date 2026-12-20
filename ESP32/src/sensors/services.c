@@ -1,6 +1,7 @@
 #include "services.h"
 #include "diagnostics/audio_probe.h"
 #include "diagnostics/ota_boot.h"
+#include "network/ota_update.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -197,6 +198,7 @@ static void ServiceTask(void *context)
         }
         PollTouch(board);
         OtaBoot_Poll();
+        OtaUpdate_Poll();
         StoreWelcome(false);
         PollMessageNvs();
         SaveRequest_t change;

@@ -28,6 +28,7 @@
 #include "network/music_login_screen.h"
 #include "network/weather_screen.h"
 #include "network/weather_service.h"
+#include "network/ota_update.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -74,6 +75,8 @@ static View_t *pages;
 static App_t *app;
 static TouchGesture_t touch;
 static bool screen_loading;
+static lv_obj_t *firmware_panel, *firmware_ring; // Экран установки и кольцо прогресса
+static Label_t firmware_percent; // Процент записи образа
 static bool display_slide; // Входящий экран движется поверх уже выведенного предыдущего
 static bool face_control_touch; // Начавшееся на кнопке касание остается у LVGL
 static PetColor_t color_role;
@@ -254,12 +257,13 @@ enum { WAKE_DEFER_MS = 900 }; // Запас на окончание перехо
 
 bool Ui_FaceVisible(void)
 {
-    return page == FACE && target == FACE && !screen_loading && !startup_panel;
+    return page == FACE && target == FACE && !screen_loading && !startup_panel &&
+        (!firmware_panel || lv_obj_has_flag(firmware_panel, LV_OBJ_FLAG_HIDDEN));
 }
 
 bool Ui_SleepClockDimming(void)
 {
-    return sleep_clock_at_ms != 0;
+    return sleep_clock_at_ms != 0 && (!firmware_panel || lv_obj_has_flag(firmware_panel, LV_OBJ_FLAG_HIDDEN));
 }
 static bool profile, setting_clock;
 /* Скрытые замеры остаются совместимыми с сохраненными данными версии 5 */
@@ -3216,6 +3220,79 @@ static void Visible(lv_obj_t *object, bool visible)
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* Установка занимает весь экран, ход записи виден по кольцу и проценту. */
+static void FirmwarePanelBuild(void)
+{
+    firmware_panel = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(firmware_panel);
+    lv_obj_set_size(firmware_panel, 360, 360);
+    lv_obj_clear_flag(firmware_panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(firmware_panel, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_opa(firmware_panel, LV_OPA_COVER, LV_PART_MAIN);
+    Ui_ThemeStyle(firmware_panel, UI_TONE_SCREEN, LV_PART_MAIN);
+
+    firmware_ring = lv_arc_create(firmware_panel);
+    lv_obj_remove_style_all(firmware_ring);
+    lv_obj_clear_flag(firmware_ring, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(firmware_ring, 324, 324);
+    lv_obj_center(firmware_ring);
+    lv_arc_set_rotation(firmware_ring, 270);
+    lv_arc_set_bg_angles(firmware_ring, 0, 360);
+    lv_arc_set_range(firmware_ring, 0, 100);
+    lv_obj_set_style_arc_width(firmware_ring, 7, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(firmware_ring, 7, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(firmware_ring, true, LV_PART_INDICATOR);
+
+    firmware_percent.object = Ui_Label(firmware_panel, 0, 240, "");
+    lv_obj_set_style_text_font(firmware_percent.object, &lv_font_montserrat_48, LV_PART_MAIN);
+    lv_obj_align(firmware_percent.object, LV_ALIGN_CENTER, 0, -18);
+    Ui_ThemeStyle(firmware_percent.object, UI_TONE_TEXT, LV_PART_MAIN);
+    lv_obj_t *caption = Ui_Label(firmware_panel, 0, 240, "Обновление");
+    lv_obj_set_style_text_font(caption, &petbox_font, LV_PART_MAIN);
+    lv_obj_align(caption, LV_ALIGN_CENTER, 0, 37);
+    Ui_ThemeStyle(caption, UI_TONE_TEXT, LV_PART_MAIN);
+    Visible(firmware_panel, false);
+}
+
+/* Только активная запись или перезапуск удерживают экран поверх страниц. */
+static bool FirmwarePanelUpdate(void)
+{
+    OtaUpdateSnapshot_t update = OtaUpdate_Snapshot();
+    bool active = update.status == OTA_DOWNLOADING || update.status == OTA_RESTARTING;
+    bool was_active = !lv_obj_has_flag(firmware_panel, LV_OBJ_FLAG_HIDDEN);
+    if (active && (screen_loading || display_slide))
+        return false;
+    if (active != was_active) {
+        if (active)
+            CarouselDragReset();
+        Gesture_Reset(&touch, TouchDownAtTransition());
+        Visible(firmware_panel, active);
+        if (active) {
+            lv_obj_move_foreground(firmware_panel);
+            Display_ForgetSlide();
+            lv_obj_set_style_arc_color(firmware_ring, Ui_ThemeTone(UI_TONE_LINE), LV_PART_MAIN);
+            lv_obj_set_style_arc_color(firmware_ring, Ui_ThemeTone(UI_TONE_ACCENT), LV_PART_INDICATOR);
+        }
+    }
+    if (active) {
+        unsigned progress = update.status == OTA_RESTARTING ? 100 : update.progress;
+        if (lv_arc_get_value(firmware_ring) != progress)
+            lv_arc_set_value(firmware_ring, progress);
+        Ui_Text(&firmware_percent, "%u%%", progress);
+    }
+    return active;
+}
+
+/* Обновление допускается на неподвижных экранах без незавершенного редактирования. */
+bool Ui_FirmwareIdle(void)
+{
+    bool idle_page = page == FACE || page == CLOCK || page == PLAYER || page == TIMER ||
+        page == RECORDER || page == WEATHER_PAGE || page == DIAGNOSTICS || page == TRACKS_PAGE;
+    return idle_page && page == target && !screen_loading && !display_slide &&
+        !startup_panel && !welcome_active && !carousel_drag.active && !touch.down &&
+        !TouchDownAtTransition();
+}
+
 /* Новый текст начинает прокрутку с первого символа и останавливается на краях. */
 static void RefreshScrollingText(Label_t *label, const char *text)
 {
@@ -3774,6 +3851,7 @@ bool Ui_Init(App_t *device)
     AlarmScreen_BuildNotice(pages[FACE].root, device);
     CarouselDotsBuild(lv_layer_top());
     AlarmScreen_BuildReminder(lv_layer_top());
+    FirmwarePanelBuild();
     if (Services_WelcomePending())
         StartWelcome();
     StartupBuild(pages[FACE].root);
@@ -4083,6 +4161,8 @@ static void QueueClockPush(bool down, bool released, int x, int64_t now, TouchAc
 
 void Ui_Touch(bool down, int x, int y)
 {
+    if (firmware_panel && !lv_obj_has_flag(firmware_panel, LV_OBJ_FLAG_HIDDEN))
+        return;
     if (startup_panel) {
         if (down)
             startup_skip = true;
@@ -5070,6 +5150,8 @@ static void RefreshHistory(int64_t now)
 void Ui_Update(void)
 {
     Ui_ThemeSet(Settings_Color(&app->settings, COLOR_BACKGROUND));
+    if (FirmwarePanelUpdate())
+        return;
     AudioMessageDeletion_t deletion;
     if (Audio_TakeMessageDeletion(&deletion) && deletion.removed) {
         Messages_Forget(&app->messages, deletion.id);

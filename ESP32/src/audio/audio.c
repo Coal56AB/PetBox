@@ -27,6 +27,7 @@
 #include "network/network.h"
 #include "network/network_clock.h"
 #include "network/remote_settings.h"
+#include "network/ota_update.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -246,6 +247,7 @@ static bool dialogue_purr_output;       // DMA еще выводит мурча�
 static unsigned wake_cue_left; // Отсчёты оставшейся ноты активации
 static int64_t music_speech_until; // Момент возврата громкости при отсутствии команды, мкс
 static bool music_speech_captured; // Принятая поверх музыки фраза ожидает ответ шлюза
+static bool dialogue_paused_music; // Музыка временно остановлена на время голосового ответа
 static int64_t reply_barge_check_at, reply_barge_retry_at; // Начало проверки и следующая попытка, мкс
 static int64_t reply_barge_weak_retry_at; // Повтор слабого кандидата после тишины, мкс
 static uint16_t reply_barge_near; // Речевые признаки AEC в последних 16 блоках текущей попытки
@@ -1435,6 +1437,17 @@ static void StopMusic(void);
 static void PublishAudio(void);
 static void NavigateMusic(bool previous);
 
+/* После ответа и ручного выхода сохраняется позиция временно остановленного трека. */
+static void ResumeDialogueMusic(void)
+{
+    if (!dialogue_paused_music || OtaUpdate_Busy() || state.mode != AUDIO_QUIET || speech_reply_draining ||
+        atomic_load_explicit(&ring_volume, memory_order_relaxed) || alarm_left)
+        return;
+    dialogue_paused_music = false;
+    if (state.music_paused)
+        ToggleMusic();
+}
+
 /* Отправленная команда сохраняет приоритет перед восстановлением прерванного потока. */
 static bool HostedRecoveryVoicePending(void)
 {
@@ -1467,8 +1480,10 @@ static void PlayGatewayReply(void)
             atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED &&
             !atomic_load_explicit(&speech_cancel, memory_order_relaxed);
         // Молчаливая команда плеера сохраняет воспроизведение. Только голосовой ответ занимает динамик.
-        if (audible && state.mode == AUDIO_MUSIC)
+        if (audible && state.mode == AUDIO_MUSIC) {
             ToggleMusic();
+            dialogue_paused_music = state.music_paused;
+        }
         if (audible && AudioIdle()) {
             stream = reply.stream;
             speech_reply_buffer = reply.allocation;
@@ -1766,6 +1781,7 @@ static void CancelMusicVoice(void)
 /* Пауза освобождает аудиотракт, файл и позиция остаются у аудиозадачи */
 static void ToggleMusic(void)
 {
+    dialogue_paused_music = false;
 #ifdef MUSIC_VOICE_ENABLED
     CancelMusicVoice();
 #endif
@@ -1841,6 +1857,7 @@ static void ToggleMusic(void)
 /* Стоп и смена композиции сбрасывают только источник музыки */
 static void StopMusic(void)
 {
+    dialogue_paused_music = false;
 #ifdef MUSIC_VOICE_ENABLED
     CancelMusicVoice();
 #endif
@@ -2493,6 +2510,7 @@ static void Command(Request_t request)
     }
     if (request.command == AUDIO_MUSIC_TOGGLE || request.command == AUDIO_MUSIC_PLAY ||
         request.command == AUDIO_MUSIC_PAUSE) {
+        dialogue_paused_music = false;
         bool playing = state.mode == AUDIO_MUSIC || hosted_recovery.pending;
         SetMusicDirection(1);
         if (request.command == AUDIO_MUSIC_TOGGLE ||
@@ -4632,7 +4650,7 @@ static void AudioTask(void *context)
         // После музыки ближайший запрос владельца получает сохранённый билет первым.
         if (state.mode == AUDIO_MUSIC)
             voice_probe_after = Now() + VOICE_PROBE_MUSIC_GRACE_US;
-        if (state.speech_gateway && Now() >= voice_probe_after && AudioIdle() && !state.speech_reply &&
+        if (!OtaUpdate_Busy() && state.speech_gateway && Now() >= voice_probe_after && AudioIdle() && !state.speech_reply &&
             !music_speech_until && !ActionVoiceBusy() && !music_start_pending && !WaitingQuietReply()) {
             voice_probe_after = Now() + 1000000;
             NetworkStatus_t network;
@@ -4643,7 +4661,7 @@ static void AudioTask(void *context)
                 SpeechGateway_Probe(speech_url, speech_ca, speech_key))
                 voice_probe_after = Now() + 30000000;
         }
-        if (!ActionVoiceBusy() && !music_start_pending && !music_speech_until && !PlaybackBlocked() &&
+        if (!OtaUpdate_Busy() && !ActionVoiceBusy() && !music_start_pending && !music_speech_until && !PlaybackBlocked() &&
             !HostedRecoveryVoicePending() &&
             !WaitingQuietReply()) {
             PollHostedMusic();
@@ -4657,6 +4675,7 @@ static void AudioTask(void *context)
         if (cancel) {
             bool music_dialogue = music_speech_until != 0;
             CancelSpeech();
+            ResumeDialogueMusic();
             if ((cancel & SPEECH_END_CUE) || music_dialogue)
                 DialogueEndCue();
         }
@@ -4664,6 +4683,7 @@ static void AudioTask(void *context)
         if (speech_reply_draining && !Codec_OutputPending(&codec)) {
             state.speech_reply_completed = speech_reply_draining;
             speech_reply_draining = 0;
+            ResumeDialogueMusic();
         }
         if (music_reply_draining && !Codec_OutputPending(&codec)) {
             state.music_reply_completed = music_reply_draining;
@@ -4682,6 +4702,8 @@ static void AudioTask(void *context)
         }
 #endif
         PlayGatewayReply();
+        if (state.speech_status == SPEECH_STATUS_ANSWER || state.speech_status == SPEECH_STATUS_IDLE)
+            ResumeDialogueMusic();
 #ifdef PETBOX_SILENT_DIAG
         PollGatewayProbe();
 #endif

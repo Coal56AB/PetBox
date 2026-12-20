@@ -9,6 +9,7 @@
 #include "network/network.h"
 #include "network/hosted_music.h"
 #include "network/network_clock.h"
+#include "network/ota_update.h"
 #include "network/message_service.h"
 #include "network/speech_gateway.h"
 #include "network/weather_service.h"
@@ -628,6 +629,8 @@ void App_ToggleSpeech(App_t *app)
 /* Голосовая активация открывает штатный захват и разрешает одну отправку. */
 bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button, bool wake_over_music)
 {
+    if (OtaUpdate_Busy())
+        return false;
     uint32_t request = app->speech_serial == INT32_MAX ? 1 : app->speech_serial + 1;
     AudioWakeMusic_t music = music_button || wake_over_music ? AUDIO_WAKE_DUCK_MUSIC : AUDIO_WAKE_QUIET;
     bool ready = app->audio.mode == AUDIO_QUIET || (music != AUDIO_WAKE_QUIET && app->audio.mode == AUDIO_MUSIC);
@@ -1447,6 +1450,55 @@ void App_Activity(App_t *app, int64_t now_ms)
     app->pet.contact_ms = now_ms;
 }
 
+enum { FIRMWARE_IDLE_MS = 60000, FIRMWARE_ALARM_MIN = 3 };
+
+/* Окно охватывает скачивание, проверку и первый запуск новой прошивки. */
+static bool ScheduleSoon(const AlarmState_t *state, const AlarmConfig_t *slots, const uint32_t *dates,
+    unsigned count, const Sensors_t *sensors, int64_t now)
+{
+    const struct tm *date = &sensors->date;
+    int minute_now = date->tm_hour * 60 + date->tm_min;
+    int32_t day = date->tm_year * 512 + date->tm_yday;
+    for (unsigned slot = 0; slot < count; ++slot) {
+        if (state->snooze_ms[slot] && state->snooze_ms[slot] - now <= FIRMWARE_ALARM_MIN * 60000)
+            return true;
+        const AlarmConfig_t *alarm = &slots[slot];
+        if (!alarm->enabled)
+            continue;
+        if (!sensors->clock_valid)
+            return true;
+        int left = alarm->hour * 60 + alarm->minute - minute_now;
+        bool tomorrow = left < 0;
+        if (tomorrow)
+            left += 24 * 60;
+        if (left > FIRMWARE_ALARM_MIN || (!tomorrow && state->last_day[slot] == day))
+            continue;
+        unsigned weekday = (date->tm_wday + tomorrow) % 7;
+        if (alarm->days && !(alarm->days & (1u << weekday)))
+            continue;
+        if (!dates[slot] || dates[slot] == Alarm_Date(date, tomorrow))
+            return true;
+    }
+    return false;
+}
+
+bool App_FirmwareReady(const App_t *app)
+{
+    int64_t now = App_Now();
+    if (now - app->pet.contact_ms < FIRMWARE_IDLE_MS || app->pet.tracking || !app->audio.startup_ready || !app->audio.ready ||
+        app->audio.mode != AUDIO_QUIET || app->audio.music_buffering || app->audio.music_seeking ||
+        app->speech_auto_send || app->speech_pending || app->speech_action_request || app->music_action_request ||
+        app->audio.speech_playing || app->audio.speech_reply || app->audio.speech_action_pending ||
+        app->message_composing || Messages_Current(&app->messages) || app->music_dialogue_requested ||
+        app->running || app->stopwatch.running || app->pomodoro.state == POMODORO_RUNNING ||
+        app->alarms.ringing || now < app->reminder_until_ms || SettingsBrowser_Busy() || app->voice_schedule_write ||
+        BackupBusy(app) ||
+        (app->sensors.battery.mode == BAT_CONNECTED && app->sensors.battery.percent <= 5))
+        return false;
+    return !ScheduleSoon(&app->alarms, app->settings.alarms, app->settings.alarm_dates, ALARM_COUNT, &app->sensors, now) &&
+        !ScheduleSoon(&app->reminders, app->settings.reminders, app->settings.reminder_dates, REMINDER_COUNT, &app->sensors, now);
+}
+
 /* Обслуживает все события без ожидания периферии */
 void App_Update(App_t *app, bool face_visible)
 {
@@ -1461,6 +1513,21 @@ void App_Update(App_t *app, bool face_visible)
     static bool battery_low;
     bool sleep_requested = false;
     Audio_Status(&app->audio);
+    if (OtaUpdate_Busy()) {
+        // Запись и календарь продолжают работу, новые жесты и реакции ждут завершения OTA.
+        while (Services_Button() != BUTTON_NONE) {}
+        Services_Read(&app->sensors);
+        Audio_PersonalDate(app->sensors.clock_valid ? &app->sensors.date : NULL);
+        UpdateBackup(app);
+        SyncClock(app, now);
+        SettingsBrowser_Update(app);
+        UpdateTimer(app, now);
+        UpdateAlarms(app, now);
+        if (Pomodoro_Update(&app->pomodoro, now))
+            PomodoroNotice(app, now);
+        Audio_PetState(SOUND_NONE, false, false);
+        return;
+    }
     if (app->speech_auto_send && app->audio.speech_stream_request == app->speech_serial && app->speech_serial) {
         app->speech_auto_send = false;
         app->speech_pending = true;

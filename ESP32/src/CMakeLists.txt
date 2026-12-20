@@ -20,7 +20,7 @@ idf_component_register(
          "network/radio_stream.c" "network/hosted_music.c" "network/music_login_screen.c" "network/speech_gateway.c"
          "network/message_transport.c" "network/message_wire.c" "network/message_service.c"
          "network/remote_settings.c"
-         "network/ota_https.c" "network/ota_image.c" "network/ota_update.c"
+         "network/ota_https.c" "network/ota_image.c" "network/ota_update.c" "network/remote_firmware.c"
          "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c" "display/ui_font.c"
          "diagnostics/audio_probe.c" "diagnostics/ota_boot.c"
          "audio/wake_word.c" "audio/speech_interrupt.c" "audio/speech_echo_fit.c" "audio/speech_afe_probe.c"

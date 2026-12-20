@@ -88,10 +88,10 @@ esp_err_t OtaImage_Write(const void *data, size_t size)
 }
 
 /* Проверяет завершенность потока, подпись и границы подписанного образа. */
-esp_err_t OtaImage_Finish(void)
+esp_err_t OtaImage_Finish(const esp_partition_t **target)
 {
 #if OTA_IMAGE_ENABLED
-    if (transfer.target == NULL)
+    if (!target || transfer.target == NULL)
         return ESP_ERR_INVALID_STATE;
     if (transfer.written != transfer.expected) {
         OtaImage_Abort();
@@ -123,8 +123,10 @@ esp_err_t OtaImage_Finish(void)
     if (strncmp(candidate.project_name, esp_app_get_description()->project_name, sizeof(candidate.project_name)))
         return ESP_ERR_INVALID_VERSION;
 
-    return esp_ota_set_boot_partition(completed.target);
+    *target = completed.target;
+    return ESP_OK;
 #else
+    (void)target;
     return ESP_ERR_NOT_SUPPORTED;
 #endif
 }

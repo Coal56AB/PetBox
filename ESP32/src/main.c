@@ -4,6 +4,7 @@
 #include "diagnostics/audio_probe.h"
 #include "diagnostics/ota_boot.h"
 #include "network/network.h"
+#include "network/ota_update.h"
 #include "network/weather_service.h"
 #include "ui/ui.h"
 #include "esp_heap_caps.h"
@@ -87,6 +88,7 @@ static void UiTask(void *unused)
     int64_t previous_ms = App_Now();
     for (;;) {
         if (AudioProbe_Paused()) {
+            OtaUpdate_SetAutoReady(false);
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
@@ -103,6 +105,7 @@ static void UiTask(void *unused)
             UpdateBacklight(now);
             Performance_Report();
         }
+        OtaUpdate_SetAutoReady(screen && Ui_FirmwareIdle() && App_FirmwareReady(&app));
         previous_ms = now;
         vTaskDelay(pdMS_TO_TICKS(UI_ACTIVE_PERIOD_MS));
     }
@@ -112,6 +115,7 @@ static void UiTask(void *unused)
 void app_main(void)
 {
     OtaBoot_Begin();
+    OtaUpdate_Init();
     bool board_ready = Board_Init(&board) == ESP_OK;
     if (!board_ready)
         ESP_LOGW("board", "Peripheral reset unavailable");
