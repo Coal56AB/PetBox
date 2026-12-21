@@ -35,6 +35,8 @@ void MessageHistory_Refresh(void);
 void MessageHistory_UpdateEmoji(void);
 /* Прокрутка захватывает вертикальный жест в пределах списка. */
 bool MessageHistory_DragAt(int x, int y);
+/* Видимая позиция конкретного сообщения для демонстрации касания. */
+bool MessageHistory_WelcomeTarget(const char *id, lv_point_t *center);
 /* Снимает метку после подтверждения чтения аудиозадачей. */
 void MessageHistory_MarkRead(const char *id);
 /* Передает результат чтения в порядке от новых к старым. */

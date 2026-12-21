@@ -81,8 +81,10 @@ unsigned Settings_ClockInterval(const Settings_t *settings, bool weather);
 bool Settings_SetClockInterval(Settings_t *settings, bool weather, unsigned seconds);
 /* Определяет ночной режим по локальным часам и минутам. */
 bool Settings_NightAt(const Settings_t *settings, int hour, int minute);
-/* Проверяет алфавит и длину имени UTF-8 в знаках. */
+/* Проверяет сохраненное имя с учетом прежнего алфавита. */
 bool Settings_PetNameValid(const char *name);
+/* Проверяет новое имя: русские буквы, одиночные пробелы и длина. */
+bool Settings_PetNameEditValid(const char *name);
 /* Возвращает значение по номеру настройки независимо от поля хранения */
 unsigned Setting_Value(const Settings_t *settings, Setting_t setting);
 enum { VOLUME_LEVEL_MAX = 10, VOLUME_LEVEL_STEP = 10 }; // Уровней и процентов на один уровень

@@ -38,7 +38,9 @@ static bool SlowMotion(TouchGesture_t *gesture, float step, uint32_t elapsed_ms)
 
     gesture->pace_travel += step;
     gesture->pace_ms += elapsed_ms;
-    if (gesture->pace_ms < 320 || gesture->pace_travel < 30)
+    /* В середине плавного разворота скорость на короткое время падает почти до нуля. */
+    unsigned window_ms = gesture->active == TOUCH_STROKE ? 600 : 320;
+    if (gesture->pace_ms < window_ms || gesture->pace_travel < 30)
         return false;
 
     bool slow = !FastEnough(gesture->pace_travel, gesture->pace_ms, onset / 2);
@@ -124,11 +126,13 @@ static TouchAction_t Figure(const TouchGesture_t *gesture, bool reserve_swipe)
         bool menu_direction = navigation && height * 2 <= abs(x);
         int distance_sq = x * x + y * y;
         int threshold = detailed ? 90 : STROKE_PX;
+        // Медленное поглаживание не вытесняет уже распознанный круг или щекотку.
+        unsigned stroke_speed = detailed ? STROKE_CHANGE_PX_PER_S : STROKE_PX_PER_S;
         if (!menu_direction && offset >= 2 && distance_sq >= threshold * threshold) {
             float span = sqrtf((float)distance_sq);
             bool left_tickle = gesture->active != TOUCH_SCRATCH || elapsed_ms >= 180 || span >= 185;
             if (left_tickle && largest_step <= span * 0.8f && length <= span * 1.2f &&
-                FastEnough(span, elapsed_ms, STROKE_PX_PER_S) && (!detailed || abs(twice_area) <= 4 * span))
+                FastEnough(span, elapsed_ms, stroke_speed) && (!detailed || abs(twice_area) <= 4 * span))
                 stroke = true;
         }
 
@@ -272,10 +276,11 @@ TouchAction_t Gesture_Sample(TouchGesture_t *gesture, bool face,
             BeginFigure(gesture, x, y, (uint32_t)now_ms);
         if (held && !gesture->shifted && !gesture->expressed)
             action = TOUCH_HOLD;
-        /* Спокойный ход и пауза щекотки возвращают слежение за пальцем. */
-        bool scratch_paused = gesture->active == TOUCH_SCRATCH && !advanced &&
-            (uint32_t)now_ms - last.time_ms >= TOUCH_MOTION_IDLE_MS;
-        if ((slowed || scratch_paused) && gesture->active != TOUCH_TRACK && action == TOUCH_NONE) {
+        /* Долгая остановка завершает эмоцию, при поглаживании палец успевает развернуться. */
+        uint32_t idle_ms = (uint32_t)now_ms - last.time_ms;
+        bool paused = !advanced && ((gesture->active == TOUCH_SCRATCH && idle_ms >= TOUCH_MOTION_IDLE_MS) ||
+            (gesture->active == TOUCH_STROKE && idle_ms >= TOUCH_STROKE_IDLE_MS));
+        if ((slowed || paused) && gesture->active != TOUCH_TRACK && action == TOUCH_NONE) {
             gesture->active = TOUCH_TRACK;
             BeginFigure(gesture, x, y, (uint32_t)now_ms);
             return TOUCH_TRACK;

@@ -20,7 +20,9 @@ enum {
     ROW_WIDTH = 236,   // Максимальная ширина сообщения, пиксели
     ROW_GAP = 5,      // Интервал между сообщениями, пиксели
     LIST_TOP = 88,    // Верх прокрутки, пиксели
-    LIST_HEIGHT = 180, // Область диалога, пиксели
+    LIST_HEIGHT = 180, // Обычная область диалога, пиксели
+    MANAGE_TOP = 64, // Верх диалога при удалении, пиксели
+    MANAGE_BOTTOM = 296, // Низ диалога над кнопкой отвязки, пиксели
     STICKER_PREVIEW = 68, // Сторона стикера в переписке, пиксели
     STICKER_BYTES = 64 + STICKER_PREVIEW * STICKER_PREVIEW / 2,
     ROW_COUNT = 2 * MESSAGE_HISTORY_PAGE_COUNT // Две соседние порции под одним окном
@@ -81,7 +83,9 @@ static void (*stop_voice_action)(void);
 static void (*reply_voice_action)(void);
 static void Description(Label_t *label, const Message_t *message, bool detail);
 static void RefreshRow(Row_t *row, const MessageArchiveEntry_t *entry);
-static Label_t heading, manage_label;
+static void LayoutRows(void);
+static Label_t heading;
+static int history_top = LIST_TOP, history_height = LIST_HEIGHT; // Видимое окно диалога, пиксели
 static uint32_t event_at; // Время показа результата по монотонным тикам LVGL
 static bool event_result_visible;
 static bool composing, managing;
@@ -137,6 +141,27 @@ static bool CanDelete(void)
     return remove_action && card_available && row_count;
 }
 
+/* При правке окно занимает свободную область между заголовком и кнопкой пары. */
+static void HistoryViewport(bool show_manage)
+{
+    int top = show_manage ? MANAGE_TOP : LIST_TOP;
+    int height = show_manage ? MANAGE_BOTTOM - top : LIST_HEIGHT;
+    if (history_top == top && history_height == height)
+        return;
+    bool latest = lv_obj_get_scroll_bottom(history_scroll) <= 0;
+    int scroll = lv_obj_get_scroll_y(history_scroll);
+    history_top = top;
+    history_height = height;
+    lv_obj_set_y(history_scroll, top);
+    lv_obj_set_height(history_scroll, height);
+    lv_obj_set_style_pad_right(history_scroll, show_manage ? 44 : 27, LV_PART_SCROLLBAR);
+    LayoutRows();
+    lv_obj_update_layout(history_scroll);
+    if (latest)
+        scroll = lv_obj_get_scroll_y(history_scroll) + lv_obj_get_scroll_bottom(history_scroll);
+    lv_obj_scroll_to_y(history_scroll, LV_MAX(0, scroll), LV_ANIM_OFF);
+}
+
 static void Controls(void)
 {
     bool modal = confirming || pair_confirming ||
@@ -144,14 +169,15 @@ static void Controls(void)
     bool show_manage = managing;
     Visible(history_title, !modal && !managing);
     Visible(heading.object, !modal && managing);
-    Visible(pair_label.object, !modal && (pair_state != MESSAGE_PAIR_ACTIVE || event_result_visible));
+    bool show_status = !managing && (pair_state != MESSAGE_PAIR_ACTIVE || event_result_visible);
+    Visible(pair_label.object, !modal && show_status);
     Visible(manage_button, !modal && show_manage);
     Visible(history_menu, !modal && !managing && (CanRevoke() || CanDelete()));
-    Ui_Text(&heading, "%s", managing && CanDelete() ? "Удалить запись" :
+    Ui_Text(&heading, "%s", managing && CanDelete() ? "Удаление" :
         managing ? "Управление" : "Сообщения");
-    Ui_Text(&manage_label, "%s", managing ? "Готово" : "Правка");
-    lv_obj_set_width(pair_label.object, show_manage ? 138 : 216);
-    lv_obj_align(pair_label.object, LV_ALIGN_TOP_MID, show_manage ? -54 : 0, 62);
+    lv_obj_set_width(pair_label.object, 216);
+    lv_obj_align(pair_label.object, LV_ALIGN_TOP_MID, 0, 62);
+    HistoryViewport(show_manage);
     Visible(retry_button, card_available && reading_error && !modal);
     Visible(new_button, !modal && !managing && !reading_error && CanCompose());
     Visible(pair_accept, !modal && !managing && !reading_error && pair_state == MESSAGE_PAIR_AVAILABLE);
@@ -701,13 +727,16 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     confirmation = NULL;
     MediaColor(root, MEDIA_BACKGROUND);
     history_title = MediaMask(root, 180, 53, &messages_title, MEDIA_TEXT);
-    heading.object = Ui_Label(root, 53, 214, "");
+    heading.object = Ui_Label(root, 43, 156, "");
+    lv_obj_align(heading.object, LV_ALIGN_TOP_MID, -35, 30);
     MediaLabel(heading.object, &petbox_ui_title_font, MEDIA_TEXT);
     pair_label.object = Ui_Label(root, 65, 216, "");
     MediaStyle(pair_label.object, MEDIA_MUTED, LV_STYLE_TEXT_COLOR, LV_PART_MAIN);
     empty_label.object = Ui_Label(root, 170, 240, "");
     lv_label_set_long_mode(empty_label.object, LV_LABEL_LONG_WRAP);
 
+    history_top = LIST_TOP;
+    history_height = LIST_HEIGHT;
     history_scroll = MediaShape(root, 0, LIST_TOP, 360, LIST_HEIGHT, 0, MEDIA_BACKGROUND);
     lv_obj_add_flag(history_scroll, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(history_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_CHAIN_VER);
@@ -730,15 +759,16 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     lv_obj_add_event_cb(new_button, Click, LV_EVENT_CLICKED, (void *)(uintptr_t)CREATE);
     retry_button = Button(root, 180, 302, 124, "Повторить", RETRY);
     pair_accept = Button(root, 180, 302, 108, "Связать", PAIR_ACCEPT);
-    pair_cancel = Button(root, 180, 302, 118, "Отвязать", PAIR_CANCEL);
+    pair_cancel = Button(root, 180, 316, 118, "Отвязать", PAIR_CANCEL);
+    lv_obj_set_height(pair_cancel, 36);
+    lv_obj_set_y(pair_cancel, 298);
     history_menu = MediaShape(root, 58, 46, 236, 28, 0, MEDIA_BACKGROUND);
     lv_obj_set_style_bg_opa(history_menu, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(history_menu, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(history_menu, Click, LV_EVENT_LONG_PRESSED, (void *)(uintptr_t)MANAGE);
-    manage_button = Button(root, 250, 63, 104, "", MANAGE);
-    manage_label.object = lv_obj_get_child(manage_button, 0);
-    lv_obj_set_height(manage_button, 32);
-    lv_obj_set_y(manage_button, 59);
+    manage_button = Button(root, 250, 43, 42, LV_SYMBOL_OK, MANAGE);
+    lv_obj_set_style_radius(manage_button, 21, LV_PART_MAIN);
+    lv_obj_set_style_text_font(lv_obj_get_child(manage_button, 0), LV_FONT_DEFAULT, LV_PART_MAIN);
 
     pair_confirmation = lv_obj_create(root);
     lv_obj_remove_style_all(pair_confirmation);
@@ -950,6 +980,26 @@ void MessageHistory_Refresh(void)
         Request(shown_before, PAGE_SAME);
 }
 
+bool MessageHistory_WelcomeTarget(const char *id, lv_point_t *center)
+{
+    if (!active || pending || transitioning || text_open || voice_open || reaction_open)
+        return false;
+    lv_area_t viewport; // Видимое окно истории, пиксели
+    lv_obj_get_coords(history_scroll, &viewport);
+    for (unsigned index = 0; index < row_count; ++index) {
+        if (strcmp(rows[index].entry.message.id, id))
+            continue;
+        lv_area_t bounds, visible; // Границы записи и видимая часть, пиксели
+        lv_obj_get_coords(rows[index].item, &bounds);
+        if (!_lv_area_intersect(&visible, &viewport, &bounds))
+            return false;
+        center->x = (visible.x1 + visible.x2) / 2;
+        center->y = (visible.y1 + visible.y2) / 2;
+        return true;
+    }
+    return false;
+}
+
 bool MessageHistory_DragAt(int x, int y)
 {
     if (transitioning)
@@ -1085,7 +1135,7 @@ static void LayoutRows(void)
     int height = 0;
     for (size_t index = 0; index < row_count; ++index)
         height += rows[index].height + ROW_GAP;
-    int y = LV_MAX(0, LIST_HEIGHT - height);
+    int y = LV_MAX(0, history_height - height);
     for (size_t index = row_count; index; --index) {
         lv_obj_set_y(rows[index - 1].item, y);
         y += rows[index - 1].height + ROW_GAP;

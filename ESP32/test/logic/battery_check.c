@@ -265,12 +265,19 @@ static void PetNameStorage(void)
     assert(Settings_PetNameValid("x"));
     assert(Settings_PetNameValid("Ёж Max 9"));
     assert(Settings_PetNameValid("ЁёЯяннРсКвЮя"));
+    assert(Settings_PetNameEditValid("Ёж Луна"));
+    assert(Settings_PetNameEditValid("ЁёЯяннРсКвЮя"));
+    assert(!Settings_PetNameEditValid("esp"));
+    assert(!Settings_PetNameEditValid("007"));
+    assert(!Settings_PetNameEditValid("Ёж Max 9"));
     static const char *const invalid[] = { // Неверные имена по номеру примера
         NULL, "", " ", "Лютик ", " Лютик", "Лютик  2", "А\tБ", "А\nБ", "А-Б",
         "0123456789012", "ЁёЯяннРсКвЮяЁ", "Имя\xd0", "\xc0\xaf", "\xd1\x20", "🎵"
     };
-    for (unsigned index = 0; index < sizeof(invalid) / sizeof(*invalid); ++index)
+    for (unsigned index = 0; index < sizeof(invalid) / sizeof(*invalid); ++index) {
         assert(!Settings_PetNameValid(invalid[index]));
+        assert(!Settings_PetNameEditValid(invalid[index]));
+    }
 
     settings.temperament = TEMPERAMENT_LIVELY;
     settings.dnd = 1;

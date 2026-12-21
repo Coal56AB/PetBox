@@ -33,7 +33,8 @@ SETTING_RANGES = {
 }
 PET_NAME_SETTING = "pet_name"
 PET_GENDER = "pet_gender"
-PET_NAME = re.compile(r"[A-Za-z0-9А-Яа-яЁё]+(?: [A-Za-z0-9А-Яа-яЁё]+)*")
+PET_NAME_LEGACY = re.compile(r"[A-Za-z0-9А-Яа-яЁё]+(?: [A-Za-z0-9А-Яа-яЁё]+)*")
+PET_NAME = re.compile(r"[А-Яа-яЁё]+(?: [А-Яа-яЁё]+)*")
 LEGACY_ALARMS = {"alarm_1", "alarm_2", "alarm_3"}
 ALARM_SETTINGS = {f"alarm_{slot}" for slot in range(1, 21)}
 ALARM_RANGES = {"hour": (0, 23), "minute": (0, 59), "days": (0, 127),
@@ -151,7 +152,8 @@ def valid_setting(setting, value, snapshot=False):
     if not isinstance(setting, str):
         return False
     if setting == PET_NAME_SETTING:
-        return isinstance(value, str) and len(value) <= 12 and PET_NAME.fullmatch(value) is not None
+        pattern = PET_NAME_LEGACY if snapshot else PET_NAME
+        return isinstance(value, str) and len(value) <= 12 and pattern.fullmatch(value) is not None
     if setting == PET_GENDER:
         return snapshot and value in ("male", "female")
     if setting == WEATHER_SETTING:
@@ -281,6 +283,9 @@ class SettingsStore:
                     consumed INTEGER NOT NULL CHECK(consumed IN (0,1))
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS pairing_active_device ON pairing(device) WHERE consumed=0;
+                CREATE TABLE IF NOT EXISTS pairing_confirmations (
+                    code_hash TEXT PRIMARY KEY, device TEXT NOT NULL, expires_at INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS browser_sessions (
                     token_hash TEXT PRIMARY KEY, device TEXT NOT NULL, expires_at INTEGER NOT NULL
                 );
@@ -301,14 +306,32 @@ class SettingsStore:
         now = int(time.time())
         with self.database(write=True) as db:
             db.execute("DELETE FROM pairing WHERE expires_at<=?", (now,))
+            db.execute("DELETE FROM pairing_confirmations WHERE expires_at<=?", (now,))
             current = db.execute("SELECT device FROM pairing WHERE code_hash=?", (digest,)).fetchone()
             if current:
                 if current["device"] != device:
                     fail(409, "pair_collision")
                 return
             db.execute("UPDATE pairing SET consumed=1 WHERE device=? AND consumed=0", (device,))
+            db.execute("DELETE FROM pairing_confirmations WHERE device=?", (device,))
             db.execute("INSERT INTO pairing(code_hash,device,expires_at,consumed) VALUES(?,?,?,0)",
                        (digest, device, now + PAIR_SECONDS))
+
+    @staticmethod
+    def confirm_pair(db, digest):
+        # Подтверждение фиксируется только в транзакции успешной привязки.
+        db.execute('''
+            INSERT INTO pairing_confirmations(code_hash,device,expires_at)
+            SELECT code_hash,device,expires_at FROM pairing WHERE code_hash=?
+            ''', (digest,))
+        db.execute("UPDATE pairing SET consumed=1 WHERE code_hash=?", (digest,))
+
+    def pair_status(self, device, digest):
+        with self.database() as db:
+            row = db.execute(
+                "SELECT 1 FROM pairing_confirmations WHERE code_hash=? AND device=? AND expires_at>?",
+                (digest, device, int(time.time()))).fetchone()
+            return row is not None
 
     def pair_browser(self, code, devices):
         digest = hashlib.sha256(code.encode("ascii")).hexdigest()
@@ -320,7 +343,7 @@ class SettingsStore:
                                  (digest, now)).fetchone()
             if current is None or current["device"] not in devices:
                 fail(404, "pair_code")
-            db.execute("UPDATE pairing SET consumed=1 WHERE code_hash=?", (digest,))
+            self.confirm_pair(db, digest)
             db.execute("DELETE FROM browser_sessions WHERE expires_at<=?", (now,))
             db.execute("INSERT INTO browser_sessions(token_hash,device,expires_at) VALUES(?,?,?)",
                        (token_hash, current["device"], now + SESSION_SECONDS))
@@ -511,6 +534,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, self.server.page, "text/html; charset=utf-8")
         if self.path == "/theme.js" and method == "GET":
             return self.respond(200, self.server.theme, "text/javascript; charset=utf-8")
+        if self.path.startswith("/api/device/pair?") and method == "GET":
+            if self.headers.get_all("Origin"):
+                fail(403, "device_origin")
+            digest = re.fullmatch(r"/api/device/pair\?digest=([a-f0-9]{64})", self.path)
+            if not digest:
+                fail(400, "bad_digest")
+            return self.respond(200, {"bound": store.pair_status(device, digest[1])})
         if self.path in ("/api/pair", "/api/device/pair") and method == "POST":
             origins = self.headers.get_all("Origin", [])
             if self.path == "/api/device/pair":
@@ -576,7 +606,11 @@ class Handler(BaseHTTPRequestHandler):
         roles = {"/settings": None, "/theme.js": None, "/api/settings": "owner", "/api/device/settings": "device",
                  "/api/pair": None, "/api/device/pair": "device", "/api/device/firmware": "device",
                  EMOJI_ROUTE: "device"}
-        path = EMOJI_ROUTE if self.path.startswith(EMOJI_ROUTE + "?") else self.path
+        path = self.path
+        for route in (EMOJI_ROUTE, "/api/device/pair"):
+            if path.startswith(route + "?"):
+                path = route
+                break
         if path not in roles and not self.path.startswith(IMAGE_ROUTE):
             return self.respond(404, {"error": "not_found"})
         role = roles.get(path)

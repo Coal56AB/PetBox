@@ -7,6 +7,7 @@
 #include "acoustics.h"
 #include "app/messages.h"
 #include "app/message_archive.h"
+#include "welcome_voice.h"
 #include "network/message_wire.h"
 #include "speech_message.h"
 #include "speech_status.h"
@@ -89,6 +90,15 @@ typedef struct {
     SpeechStatus_t speech_status; // Состояние ручной сессии речи
     unsigned speech_ms;       // Длительность выделенной фразы, мс
     bool speech_playing;       // Идет прослушивание фразы
+    bool welcome_voice_busy;   // Реплика знакомства ожидает сеть или воспроизводится
+    bool welcome_voice_playing; // Озвучка знакомства в динамике
+    uint32_t welcome_voice_frames; // Отсчёты PCM в полной реплике, 16 кГц
+    uint32_t welcome_voice_played; // Отсчёты после оценки задержки DMA, 16 кГц
+    unsigned welcome_voice_symbols; // Число приблизительно произнесённых символов UTF-8
+    bool welcome_voice_ok;     // Последняя реплика знакомства прозвучала полностью
+    char welcome_message_request_id[MESSAGE_ID_BYTES]; // Базовый ID запроса знакомства
+    char welcome_message_id[MESSAGE_ID_BYTES]; // Фактический ID сохранённой записи знакомства
+    bool welcome_message_saved; // Запись знакомства сохранена либо уже существует
     bool speech_reply;         // Звучит готовый ответ питомца
     bool speech_action_pending; // Звучит подтверждение или плеер ждёт начало трека
     uint32_t music_command_request; // Текущий номер фоновой команды плеера
@@ -159,6 +169,10 @@ bool Audio_Command(AudioCommand_t command, int value);
 bool Audio_CommandConfirmed(AudioCommand_t command, int value);
 typedef enum { ACTION_VALUE_NONE, ACTION_VALUE_MINUTES, ACTION_VALUE_SECONDS, ACTION_VALUE_CLOCK } AudioActionValue_t;
 /* Передает реплику действия, параметр и громкость до выключения звука (0 означает обычную). */
+void Audio_SetPetVoiceStyle(int style);
+bool Audio_WelcomeSpeak(WelcomeVoice_t line);
+void Audio_WelcomeCancel(void);
+bool Audio_WelcomeMessage(const char *id);
 bool Audio_ActionVoice(AudioActionVoice_t phrase, int number, AudioActionValue_t units, unsigned previous_volume);
 /* Передает номер фразы и выбор типа одним сообщением очереди. */
 bool Audio_SendSpeech(uint32_t request, SpeechMessageKind_t kind);

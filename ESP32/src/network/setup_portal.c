@@ -578,7 +578,7 @@ static esp_err_t SetDeviceSetting(httpd_req_t *request)
     uint32_t serial;
     if (!strcmp(key, "petName")) {
         char name[PET_NAME_BYTES];
-        if (!Field(form, "value", name, sizeof(name)) || !Settings_PetNameValid(name))
+        if (!Field(form, "value", name, sizeof(name)) || !Settings_PetNameEditValid(name))
             return InvalidForm(request);
         if (!SettingsBrowser_RequestPetName(name, &serial))
             return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");

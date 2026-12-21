@@ -123,7 +123,7 @@ static void Continuous(void)
     for (int y = 205; y > 95; y -= 3)
         Gesture_Sample(&contact, true, true, 208, y, EYE_OUTSIDE, 1610 + (205 - y));
     assert(contact.active == TOUCH_STROKE);
-    assert(Gesture_Sample(&contact, true, true, 208, 95, EYE_OUTSIDE, 6100) == TOUCH_NONE);
+    assert(Gesture_Sample(&contact, true, true, 208, 95, EYE_OUTSIDE, 6100) == TOUCH_TRACK);
     assert(Gesture_Sample(&contact, true, false, 208, 95, EYE_OUTSIDE, 6200) == TOUCH_NONE);
 }
 
@@ -244,6 +244,52 @@ static void Pace(void)
     assert(Gesture_Sample(&contact, true, false, 150, 163, EYE_OUTSIDE, 6470) == TOUCH_NONE);
 }
 
+/* Плавные широкие возвраты сохраняют мурлыканье, быстрые короткие возвраты вызывают смех. */
+static void GentleStroke(void)
+{
+    TouchGesture_t contact = {0};
+    unsigned strokes = 0;
+    for (unsigned ms = 0; ms <= 3600; ms += 20) {
+        unsigned leg = ms / 600;
+        int offset = (int)(170 * (ms % 600) / 600);
+        int y = leg % 2 ? 270 - offset : 100 + offset;
+        int x = 180 + (int)(ms / 20 % 5) - 2;
+        TouchAction_t action = Gesture_Sample(&contact, true, true, x, y, EYE_OUTSIDE, 100 + ms);
+        assert(action == TOUCH_NONE || action == TOUCH_TRACK || action == TOUCH_STROKE);
+        if (action == TOUCH_STROKE)
+            ++strokes;
+    }
+    assert(strokes && contact.active == TOUCH_STROKE);
+    assert(Gesture_Sample(&contact, true, false, 180, 100, EYE_OUTSIDE, 3720) == TOUCH_NONE);
+}
+
+/* Плавный ход замедляется в обоих концах. Короткая пауза на развороте сохраняет мурчание. */
+static void StrokeTurnaround(void)
+{
+    for (unsigned pause = 0; pause <= 400; pause += 80) {
+        TouchGesture_t contact = {0};
+        unsigned strokes = 0;
+        unsigned leg_ms = 800 + pause;
+        for (unsigned ms = 0; ms <= 6 * leg_ms; ms += 20) {
+            unsigned phase = ms % leg_ms;
+            if (phase > 800)
+                phase = 800;
+            int offset = (int)lround(85 * cos(3.14159265358979 * phase / 800));
+            int y = ms / leg_ms % 2 ? 180 + offset : 180 - offset;
+            TouchAction_t action = Gesture_Sample(&contact, true, true, 180, y, EYE_OUTSIDE, 100 + ms);
+            if (action == TOUCH_STROKE)
+                ++strokes;
+            if (strokes)
+                assert(contact.active == TOUCH_STROKE);
+        }
+        assert(strokes == 1);
+        TracePoint_t last = contact.points[contact.newest];
+        uint32_t stopped = last.time_ms + TOUCH_STROKE_IDLE_MS;
+        assert(Gesture_Sample(&contact, true, true, last.x, last.y, EYE_OUTSIDE, stopped - 1) == TOUCH_NONE);
+        assert(Gesture_Sample(&contact, true, true, last.x, last.y, EYE_OUTSIDE, stopped) == TOUCH_TRACK);
+        assert(Gesture_Sample(&contact, true, false, last.x, last.y, EYE_OUTSIDE, stopped + 1) == TOUCH_NONE);
+    }
+}
 /* Один быстрый ход дает сердечки, затем умеренная щекотка той же ширины вызывает смех */
 static void StrokeToTickle(void)
 {
@@ -435,6 +481,8 @@ int main(void)
     Navigation();
     Continuous();
     Pace();
+    GentleStroke();
+    StrokeTurnaround();
     StrokeToTickle();
     Diagonals();
     Hysteresis();

@@ -38,6 +38,7 @@ static bool animation_enabled = true;
 static ConnectionLight_t wifi_light, setup_light;
 static lv_obj_t *remote_toggle_button, *remote_pair_button, *remote_qr_frame, *remote_qr;
 static Label_t remote_heading, remote_toggle_text, remote_pair_text, remote_code_text;
+static void (*remote_welcome_finish)(void); // Переход к следующему шагу знакомства
 static bool remote_pair_requested; // Экран показывает результат запроса кода
 
 /* Положение точек меняется по окружности. LVGL обновляет их старые и новые области. */
@@ -497,8 +498,12 @@ void NetworkSetupScreen_Refresh(void)
 static void RemoteToggle(lv_event_t *event)
 {
     (void)event;
+    if (remote_welcome_finish && (RemoteSettings_Enabled() || !RemoteSettings_Available())) {
+        remote_welcome_finish();
+        return;
+    }
     RemoteSettings_SetEnabled(!RemoteSettings_Enabled());
-    RemoteAccessScreen_Leave();
+    remote_pair_requested = false;
     RemoteAccessScreen_Refresh();
 }
 
@@ -560,22 +565,33 @@ void RemoteAccessScreen_Refresh(void)
         lv_obj_add_flag(remote_qr_frame, LV_OBJ_FLAG_HIDDEN);
     const char *heading = !configured ? "Доступ не настроен" : !enabled ? "Доступ выключен" :
         !remote_pair_requested ? "Доступ включён" : status == REMOTE_PAIR_WAIT ? "Получение кода" :
-        status == REMOTE_PAIR_FAILED ? "Ошибка подключения" : ready ? "" : "Код истёк";
+        status == REMOTE_PAIR_FAILED ? "Ошибка подключения" :
+        status == REMOTE_PAIR_BOUND ? "Доступ привязан" : ready ? "" : "Код истёк";
     Ui_Text(&remote_heading, "%s", heading);
     Ui_Text(&remote_code_text, "%s", ready ? code : "");
     if (enabled && !ready && status != REMOTE_PAIR_WAIT)
         lv_obj_clear_flag(remote_pair_button, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(remote_pair_button, LV_OBJ_FLAG_HIDDEN);
-    Ui_Text(&remote_pair_text, "%s", remote_pair_requested ? "Повторить" : "Привязать");
-    if (configured)
+    Ui_Text(&remote_pair_text, "%s", status == REMOTE_PAIR_BOUND ? "Привязать снова" :
+        remote_pair_requested ? "Повторить" : "Привязать");
+    if (configured || remote_welcome_finish)
         lv_obj_clear_flag(remote_toggle_button, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(remote_toggle_button, LV_OBJ_FLAG_HIDDEN);
-    Ui_Text(&remote_toggle_text, "%s", enabled ? "Выключить" : "Включить");
+    bool next = remote_welcome_finish && (enabled || !configured);
+    Ui_Text(&remote_toggle_text, "%s", next ? "Далее" : enabled ? "Выключить" : "Включить");
+}
+
+void RemoteAccessScreen_SetWelcome(void (*finish)(void))
+{
+    remote_welcome_finish = finish;
+    if (remote_toggle_button)
+        RemoteAccessScreen_Refresh();
 }
 
 void RemoteAccessScreen_Leave(void)
 {
     remote_pair_requested = false;
+    remote_welcome_finish = NULL;
 }

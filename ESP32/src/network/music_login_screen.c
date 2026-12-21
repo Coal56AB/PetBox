@@ -8,7 +8,7 @@
 #include "ui/player_source_art.inc"
 
 static lv_obj_t *chooser, *details, *brand, *provider_name, *frame, *code, *retry, *disconnect;
-static lv_obj_t *chooser_title, *welcome_skip, *welcome_next; // Заголовок и выход из выбора сервисов
+static lv_obj_t *chooser_title, *welcome_next; // Заголовок и выход из выбора сервисов
 static void (*finish_welcome)(void); // Переход к практике из знакомства
 static lv_obj_t *keypad, *keypad_caption;
 static lv_obj_t *checking_spinner; // Индикатор появляется только при проверке кода
@@ -320,14 +320,8 @@ void MusicLoginScreen_Build(lv_obj_t *screen)
     MediaLabel(chooser_title, &petbox_ui_title_font, MEDIA_TEXT);
     Service(chooser, 127, MUSIC_ORIGIN_YANDEX);
     Service(chooser, 191, MUSIC_ORIGIN_VK);
-    lv_obj_t *skip_label = Ui_Button(chooser, 180, 287, 146, "Пропустить");
-    welcome_skip = lv_obj_get_parent(skip_label);
-    lv_obj_set_style_bg_opa(welcome_skip, LV_OPA_TRANSP, LV_PART_MAIN);
-    MediaLabel(skip_label, &petbox_ui_font, MEDIA_TEXT);
-    lv_obj_add_event_cb(welcome_skip, ContinueWelcome, LV_EVENT_CLICKED, NULL);
     welcome_next = MediaWelcomeNext(chooser);
     lv_obj_add_event_cb(welcome_next, ContinueWelcome, LV_EVENT_CLICKED, NULL);
-    Show(welcome_skip, false);
     Show(welcome_next, false);
 
     details = MediaShape(screen, LOGIN_WIDTH, 0, LOGIN_WIDTH, 360, 0, MEDIA_BACKGROUND);
@@ -361,10 +355,7 @@ void MusicLoginScreen_SetWelcome(void (*finish)(void))
 {
     finish_welcome = finish;
     lv_label_set_text_static(chooser_title, finish ? "Настройте сервисы" : "Сервисы");
-    if (!finish) {
-        Show(welcome_skip, false);
-        Show(welcome_next, false);
-    }
+    Show(welcome_next, finish != NULL);
     MusicLoginScreen_Refresh();
 }
 
@@ -387,13 +378,7 @@ void MusicLoginScreen_Refresh(void)
     if (!details || closing)
         return;
     if (lv_obj_has_flag(details, LV_OBJ_FLAG_HIDDEN)) {
-        if (finish_welcome) {
-            bool yandex = false, vk = false;
-            HostedMusic_Account(MUSIC_ORIGIN_YANDEX, &yandex);
-            HostedMusic_Account(MUSIC_ORIGIN_VK, &vk);
-            Show(welcome_skip, !yandex && !vk);
-            Show(welcome_next, yandex || vk);
-        }
+        Show(welcome_next, finish_welcome != NULL);
         return;
     }
     char url[HOSTED_MUSIC_LOGIN_URL_BYTES]; // Ссылка по позиции байта

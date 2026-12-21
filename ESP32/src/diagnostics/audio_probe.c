@@ -307,7 +307,8 @@ static void PrintHealth(void)
         " timer=%u stopwatch=%u ringing=%u sleep=%u card=%u wake_resets=%u wake_overflows=%u"
         " message_status=%u message_attempt=%u message_count=%u message_current=%u history_voice=%u history_play_clicks=%u"
         " music_position=%u music_error=%u music_login=%u mood=%u brightness=%u volume=%u track=%u reply=%u"
-        " music_duration=%u music_order=%u music_shuffle=%u music_title_tag=%u\n",
+        " music_duration=%u music_order=%u music_shuffle=%u music_title_tag=%u"
+        " welcome_stage=%u welcome_shown=%u welcome_pcm=%u welcome_symbols=%u\n",
         (long long)(esp_timer_get_time() / 1000), (long long)ui.sampled_ms,
         (unsigned)esp_reset_reason(), Display_ProbeGestureDone(),
         ui.page ? ui.page : "starting", ui.carousel ? ui.carousel : "starting",
@@ -322,7 +323,8 @@ static void PrintHealth(void)
         (unsigned)HostedMusic_LoginCopy(NULL, 0, NULL, 0), ui.mood, Display_ProbeBrightness(), ui.volume,
         playback.track_number, (unsigned)playback.speech_reply, (unsigned)playback.music_duration_s,
         (unsigned)playback.play_order, (unsigned)playback.music_shuffle, RawChecksum((const uint8_t *)playback.title,
-            strnlen(playback.title, sizeof(playback.title))));
+            strnlen(playback.title, sizeof(playback.title))), ui.welcome_stage, ui.welcome_symbols,
+        (unsigned)playback.welcome_voice_played, playback.welcome_voice_symbols);
     fflush(stdout);
 }
 

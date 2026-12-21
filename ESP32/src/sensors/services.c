@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -40,8 +41,15 @@ static const gpio_num_t boot_pin = GPIO_NUM_0;
 enum { WELCOME_INACTIVE, WELCOME_PENDING, WELCOME_WRITE };
 enum { WELCOME_WRITE_ATTEMPTS = 3, WELCOME_RETRY_US = 1000000 };
 static atomic_uint welcome;
+static atomic_uint welcome_progress; // Номер сохранённого шага знакомства
+static atomic_uint welcome_settings_serial; // Запись выбранных параметров, предшествующая шагу
+static uint32_t welcome_run; // Номер первого знакомства для локального сообщения
+static bool welcome_run_saved; // Номер опубликован в NVS
+static unsigned stored_welcome_progress; // Последняя отметка, записанная владельцем NVS
 static atomic_bool welcome_restart; // После сохранения применяются подключения
 static const char welcome_key[] = "welcome_ks";
+static const char welcome_progress_key[] = "welcome_step";
+static const char welcome_run_key[] = "welcome_run";
 
 /* Только отсутствие ключа подтверждает, что знакомство еще не отмечено. */
 static void LoadWelcome(void)
@@ -50,6 +58,43 @@ static void LoadWelcome(void)
     esp_err_t read = storage_ready ? nvs_get_u8(nvs, welcome_key, &seen) : ESP_FAIL;
     atomic_store_explicit(&welcome,
         read == ESP_ERR_NVS_NOT_FOUND ? WELCOME_PENDING : WELCOME_INACTIVE, memory_order_relaxed);
+    uint8_t step = 0;
+    if (read == ESP_ERR_NVS_NOT_FOUND && nvs_get_u8(nvs, welcome_progress_key, &step) == ESP_OK)
+        stored_welcome_progress = step;
+    atomic_store(&welcome_progress, stored_welcome_progress);
+    if (read == ESP_ERR_NVS_NOT_FOUND) {
+        welcome_run_saved = nvs_get_u32(nvs, welcome_run_key, &welcome_run) == ESP_OK && welcome_run;
+        if (!welcome_run_saved) {
+            do {
+                welcome_run = esp_random();
+            } while (!welcome_run);
+        }
+    }
+}
+
+/* Прогресс следует за сохранением выбранных параметров в той же задаче. */
+static bool StoreWelcomeProgress(uint32_t settings_written, bool write_ok)
+{
+    static int64_t retry_at_us; // Следующая попытка записи шага, мкс
+    unsigned step = atomic_load(&welcome_progress);
+    unsigned required = atomic_load(&welcome_settings_serial);
+    if (required && ((int32_t)(settings_written - required) < 0 || !write_ok))
+        return false;
+    if (atomic_load(&welcome) != WELCOME_PENDING)
+        return true;
+    if (step == stored_welcome_progress && welcome_run_saved)
+        return true;
+    int64_t now = esp_timer_get_time();
+    if (now < retry_at_us)
+        return false;
+    if ((!welcome_run_saved && nvs_set_u32(nvs, welcome_run_key, welcome_run) != ESP_OK) ||
+        nvs_set_u8(nvs, welcome_progress_key, (uint8_t)step) != ESP_OK || nvs_commit(nvs) != ESP_OK) {
+        retry_at_us = now + WELCOME_RETRY_US;
+        return false;
+    }
+    stored_welcome_progress = step;
+    welcome_run_saved = true;
+    return true;
 }
 
 /* Временный отказ допускает несколько попыток с паузой в задаче периферии. */
@@ -207,7 +252,6 @@ static void ServiceTask(void *context)
         PollTouch(board);
         OtaBoot_Poll();
         OtaUpdate_Poll();
-        StoreWelcome(false);
         PollMessageNvs();
         SaveRequest_t change;
         if (xQueueReceive(changes, &change, 0)) {
@@ -215,7 +259,10 @@ static void ServiceTask(void *context)
             sensors.storage_error = !StoreSettings(&board_settings);
             sensors.settings_write = change.serial;
         }
-        if (atomic_load_explicit(&welcome, memory_order_relaxed) == WELCOME_INACTIVE &&
+        bool progress_saved = StoreWelcomeProgress(sensors.settings_write, !sensors.storage_error);
+        if (progress_saved)
+            StoreWelcome(false);
+        if (progress_saved && atomic_load(&welcome) != WELCOME_WRITE &&
             atomic_exchange_explicit(&welcome_restart, false, memory_order_relaxed)) {
             OtaBoot_PrepareRestart();
             esp_restart();
@@ -283,9 +330,30 @@ bool Services_WelcomePending(void)
     return atomic_load_explicit(&welcome, memory_order_relaxed) == WELCOME_PENDING;
 }
 
+uint32_t Services_WelcomeRun(void)
+{
+    return welcome_run;
+}
+
+unsigned Services_WelcomeProgress(void)
+{
+    return atomic_load(&welcome_progress);
+}
+
+void Services_SaveWelcomeProgress(unsigned step, bool restart)
+{
+    if (atomic_load(&welcome) == WELCOME_PENDING && step <= UINT8_MAX) {
+        atomic_store(&welcome_settings_serial, save_serial);
+        atomic_store(&welcome_progress, step);
+    }
+    if (restart)
+        atomic_store(&welcome_restart, true);
+}
+
 void Services_FinishWelcome(bool restart)
 {
     unsigned pending = WELCOME_PENDING;
+    atomic_store(&welcome_settings_serial, save_serial);
     atomic_compare_exchange_strong_explicit(&welcome, &pending, WELCOME_WRITE,
         memory_order_relaxed, memory_order_relaxed);
     atomic_store_explicit(&welcome_restart, restart, memory_order_relaxed);

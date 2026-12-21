@@ -20,7 +20,8 @@ typedef enum {
     REMOTE_PAIR_IDLE,     // Новый код доступен по запросу
     REMOTE_PAIR_WAIT,     // Сервер получает запрос регистрации
     REMOTE_PAIR_READY,    // Код действует
-    REMOTE_PAIR_FAILED    // Запрос не подтвержден
+    REMOTE_PAIR_FAILED,   // Запрос не подтвержден
+    REMOTE_PAIR_BOUND     // Код принят браузером владельца
 } RemotePairStatus_t;
 
 /* Экран запрашивает код и читает снимок без ожидания сети. */

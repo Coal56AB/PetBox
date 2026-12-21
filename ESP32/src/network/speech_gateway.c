@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "audio/audio.h"
+#include "audio/codec.h"
 #include "audio/wav.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -253,6 +254,7 @@ static void DecodeAnswer(char text[SPEECH_GATEWAY_TEXT_BYTES], const char *encod
     text[bytes] = 0;
 }
 
+/* Тихие интервалы получают меньший вес, речь с разной громкостью сохраняет равномерность. */
 /* Аудиозадача получает готовый поток вместе с буфером WAV. */
 static NetworkHttpsResult_t QueueReply(SpeechJob_t *job, char *body, size_t received)
 {

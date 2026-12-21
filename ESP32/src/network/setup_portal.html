@@ -369,7 +369,7 @@
             <div class="pet-settings">
                 <label>Характер<select name="temperament" disabled><option value="0">Спокойный</option><option value="1">Обычный</option><option value="2">Живой</option></select></label>
                 <form class="pet-name-form" id="pet-name-form">
-                    <label>Имя питомца<input id="pet-name" maxlength="12" pattern="[A-Za-zА-Яа-яЁё0-9]+(?: [A-Za-zА-Яа-яЁё0-9]+)*" autocomplete="off" spellcheck="false" required disabled></label>
+                    <label>Имя питомца<input id="pet-name" maxlength="12" pattern="[А-Яа-яЁё]+(?: [А-Яа-яЁё]+)*" title="Русские буквы и пробелы между словами" autocomplete="off" spellcheck="false" required disabled></label>
                     <button class="secondary" id="pet-name-save" type="submit" disabled>Готово</button>
                 </form>
             </div>
@@ -407,10 +407,9 @@
             <h1 id="wizard-title"></h1>
         </div>
         <div id="wizard-current"></div>
-        <p class="panel" id="wizard-handoff" hidden>Дальше следуйте подсказкам на экране колонки.</p>
+        <p class="panel" id="wizard-handoff" hidden>Готово! Продолжим на колонке.</p>
         <nav class="wizard-nav" aria-label="Шаги настройки">
             <button type="button" class="secondary" id="wizard-back">Назад</button>
-            <button type="button" class="secondary" id="wizard-skip">Пропустить</button>
             <button type="button" class="primary" id="wizard-next">Дальше</button>
         </nav>
         <p class="note" id="wizard-note" role="status"></p>
@@ -688,7 +687,7 @@
     function showWizard() {
         if (!wizard) return;
         const wifiConnected = latest.online && !wifiAttempt && !latest.connecting;
-        const titles = [wifiConnected ? 'Wi-Fi' : 'Подключите Wi-Fi', 'Выберите город'];
+        const titles = [wifiConnected ? 'Wi-Fi' : 'Подключите Wi-Fi', 'Где мы будем жить?'];
         const weatherStep = wizardStep === 1;
         wifi.hidden = element('wifi-note').hidden = !!wifiConnected;
         const wifiStatus = element('wizard-wifi-connected');
@@ -699,16 +698,13 @@
         element('wizard-progress').textContent = wizardDone ? '' : (wizardStep + 1) + ' из ' + titles.length;
         element('wizard-title').textContent = wizardDone ? 'Настройка завершена' : titles[wizardStep];
         element('wizard-back').hidden = wizardStep === 0;
-        const completed = weatherStep ? savedCity || !!latest.place : wifiConnected;
-        element('wizard-skip').hidden = completed;
+        const completed = wifiConnected && (!weatherStep || savedCity || !!latest.place);
         element('wizard-next').hidden = !completed;
         element('wizard-next').textContent = weatherStep ? 'Готово' : 'Дальше';
         const busy = wizardSending || serviceSending || (weatherStep && saving);
         element('wizard-next').disabled = busy || !portalAvailable;
-        element('wizard-skip').disabled = busy || !portalAvailable ||
-            (wizardStep === 0 && (!!wifiAttempt || !!latest.connecting));
         element('wizard-back').disabled = busy;
-        element('wizard-next').closest('nav').hidden = wizardDone;
+        element('wizard-next').closest('nav').hidden = wizardDone || (!weatherStep && !completed);
         element('wizard-handoff').hidden = !wizardDone;
     }
 
@@ -1181,7 +1177,14 @@
         event.preventDefault();
         if (element('connect').disabled) return;
         const data = new FormData(wifi);
-        wifiAttempt = {ssid: data.get('ssid'), previous: latest.wifiSerial, until: Date.now() + 25000};
+        const ssid = wifiSsid.value.replace(/ +$/, '');
+        wifiSsid.value = ssid;
+        if (!ssid) {
+            controls();
+            return;
+        }
+        data.set('ssid', ssid);
+        wifiAttempt = {ssid, previous: latest.wifiSerial, until: Date.now() + 25000};
         note('wifi-note', 'Колонка подключается к домашней сети. Подождите.');
         controls();
         try {
@@ -1385,6 +1388,7 @@
     if (wizard) {
         element('wizard-back').addEventListener('click', () => moveWizard(-1));
         const advanceWizard = async () => {
+            if (element('wizard-next').hidden || element('wizard-next').disabled) return;
             if (wizardStep < wizardPanels.length - 1) {
                 moveWizard(1);
                 return;
@@ -1403,7 +1407,6 @@
                 if (wizardDone) element('wizard-title').focus();
             }
         };
-        element('wizard-skip').addEventListener('click', advanceWizard);
         element('wizard-next').addEventListener('click', advanceWizard);
     } else {
         window.addEventListener('hashchange', openServicePanel);

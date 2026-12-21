@@ -137,14 +137,14 @@ def render(syllables, release, tail):
     return signal
 
 
-def render_purr():
-    """Два мягких голосовых подъема с легкой неровностью."""
+def render_purr(pace=1.0):
+    """Темп меняет длительность дыхания и вибрацию, высота голоса сохраняется."""
     rng = random.Random(186)
     duration = 1.86
     phase = low = mid = 0.0
     signal = []
-    for index in range(round(duration * RATE) + 1):
-        time = index / RATE
+    for index in range(round(duration * RATE / pace) + 1):
+        time = index / RATE * pace
         first = math.exp(-0.5 * ((time - 0.43) / 0.145) ** 2)
         second = math.exp(-0.5 * ((time - 1.10) / 0.20) ** 2)
         phase += TAU * (183 + 49 * first + 65 * second) / RATE
@@ -194,10 +194,12 @@ def sustain(clip, begin, end, overlap):
     return crossfade + clip[start + width:stop - width]
 
 
-def firmware_assets(directory, clips, scale):
+def firmware_assets(directory, clips, scale, purr_gain):
     """Упаковывает однократные реакции и циклы для чтения из Flash."""
     samples = dict(clips)
-    samples["purr_loop"] = sustain(clips["purr"], 0.24, 1.53, 0.23)
+    # Спокойное дыхание занимает два хода. На выбранных границах совпадают фазы голоса.
+    held_purr = [sample * purr_gain for sample in render_purr(0.6)]
+    samples["purr_loop"] = sustain(held_purr, 0.3005, 2.4120625, 0.025)
     samples["dizzy_loop"] = sustain(clips["dizzy"], 0.08, 0.95, 0.17)
     pcm = bytearray()
     entries = []
@@ -232,7 +234,7 @@ def main():
         gain = level * peak / max(map(abs, clip))
         clips[name] = [value * gain for value in clip]
     if args.firmware:
-        firmware_assets(args.firmware, clips, scale)
+        firmware_assets(args.firmware, clips, scale, purr_gain)
     for name, clip in clips.items():
         pcm = struct.pack("<{}h".format(len(clip)), *(round(value * scale) for value in clip))
         with wave.open(str(args.output / (name + ".wav")), "wb") as target:

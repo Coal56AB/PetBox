@@ -136,6 +136,8 @@ bool App_AlarmDelete(App_t *app, unsigned slot);
 void App_AlarmAcknowledge(App_t *app, bool snooze);
 /* Реагирует на контакт и выбирает звуковое сопровождение */
 void App_Contact(App_t *app, PetMood_t mood, Sound_t sound);
+/* Показывает эмоциональную реакцию выбранного характера. */
+void App_PreviewTemperament(App_t *app);
 /* Продлевает смех от серии коротких касаний */
 void App_TapLaugh(App_t *app);
 /* Отпускание щекотки согласует возврат лица с аудиозадачей. */

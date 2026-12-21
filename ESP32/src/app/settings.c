@@ -109,8 +109,8 @@ unsigned Setting_Max(Setting_t setting)
     return maximum[setting];
 }
 
-/* Имя содержит русские и латинские буквы, цифры и одиночные пробелы между словами. */
-bool Settings_PetNameValid(const char *name)
+/* Сохраненные имена прежних версий остаются допустимыми при чтении. */
+static bool PetNameValid(const char *name, bool legacy)
 {
     if (!name)
         return false;
@@ -131,7 +131,7 @@ bool Settings_PetNameValid(const char *name)
             continue;
         }
         previous_space = false;
-        if ((byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9'))
+        if (legacy && ((byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9')))
             continue;
 
         /* Следующий байт завершает только допустимую русскую букву. */
@@ -145,6 +145,18 @@ bool Settings_PetNameValid(const char *name)
             return false;
     }
     return false;
+}
+
+/* Проверка старого снимка не изменяет ранее сохраненное имя. */
+bool Settings_PetNameValid(const char *name)
+{
+    return PetNameValid(name, true);
+}
+
+/* Новое имя содержит русские буквы и одиночные пробелы между словами. */
+bool Settings_PetNameEditValid(const char *name)
+{
+    return PetNameValid(name, false);
 }
 
 /* Начало входит в интервал, конец выключает ночь. Равные границы обозначают отключение. */

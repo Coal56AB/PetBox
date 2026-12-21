@@ -43,6 +43,8 @@ typedef struct {
     unsigned volume;        // Сохранённая громкость, 0–100
     bool sleep;             // Видны часы сна
     bool card;              // Приложение видит microSD
+    unsigned welcome_stage; // Этап знакомства либо 255 вне сценария
+    unsigned welcome_symbols; // Число видимых символов реплики
 } UiProbeStatus_t;
 
 /* USB читает готовый снимок без обращения к LVGL. */

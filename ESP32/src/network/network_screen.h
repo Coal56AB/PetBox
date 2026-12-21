@@ -23,4 +23,5 @@ void NetworkSetupScreen_Update(void);
 /* Доступ к настройкам колонки из интернета. */
 void RemoteAccessScreen_Build(lv_obj_t *screen);
 void RemoteAccessScreen_Refresh(void);
+void RemoteAccessScreen_SetWelcome(void (*finish)(void));
 void RemoteAccessScreen_Leave(void);

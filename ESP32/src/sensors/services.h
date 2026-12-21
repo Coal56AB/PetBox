@@ -33,6 +33,10 @@ typedef struct {
 bool Services_LoadSettings(Settings_t *settings);
 /* Сообщает о первом знакомстве в подарочной сборке после чтения NVS. */
 bool Services_WelcomePending(void);
+/* Шаг знакомства хранится отдельно от отметки завершения. */
+uint32_t Services_WelcomeRun(void);
+unsigned Services_WelcomeProgress(void);
+void Services_SaveWelcomeProgress(unsigned step, bool restart);
 /* Отмечает завершение или пропуск знакомства, запись выполняет задача периферии. */
 void Services_FinishWelcome(bool restart);
 /* Готовит опрос кнопки и периферии */

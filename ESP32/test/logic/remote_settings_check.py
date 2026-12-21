@@ -3,6 +3,7 @@
 import base64
 import concurrent.futures
 import contextlib
+import hashlib
 import http.client
 import json
 import runpy
@@ -250,35 +251,37 @@ class RemoteSettingsCheck(unittest.TestCase):
     def test_pet_name_requires_device_support_and_survives_restart(self):
         current = dict(VALUES, pet_name="Луна Ёж 1")
         for invalid in ("", " Имя", "Имя ", "Имя  1", "Имя\n", "НеизвестныйИмя", "A-1", "é",
-                        "A😀", "A\x00B", "A\u00a0B", "Ө", 42, False, None):
+                        "A😀", "A\x00B", "A\u00a0B", "Ө", "007", "Zz 19", "Луна 1", 42, False, None):
             self.assertFalse(SERVICE["valid_setting"]("pet_name", invalid), repr(invalid))
-        for valid in ("Я", "Ёж", "007", "Zz 19", "Я" * 12):
+        for valid in ("Я", "Ёж", "Луна Ёж", "Я" * 12):
             self.assertTrue(SERVICE["valid_setting"]("pet_name", valid), repr(valid))
 
         with self.server():
-            self.assertEqual(self.queue("owner-one", "pet_name", "007")[0], 409)
+            self.assertEqual(self.queue("owner-one", "pet_name", "Ёж")[0], 409)
             self.assertEqual(self.publish("device-one")[0], 200)
-            self.assertEqual(self.queue("owner-one", "pet_name", "007")[0], 409)
+            self.assertEqual(self.queue("owner-one", "pet_name", "Ёж")[0], 409)
             self.assertEqual(self.publish("device-one", dict(current, pet_name="А Б "))[0], 400)
             self.assertEqual(self.publish("device-one", dict(current, extra=5))[0], 400)
             self.assertEqual(self.publish("device-one", current)[0], 200)
             self.assertEqual(self.publish("device-two")[0], 200)
             self.assertEqual(self.settings("owner-one")["values"], current)
             self.assertEqual(self.settings("owner-two")["values"], VALUES)
-            self.assertEqual(self.queue("owner-two", "pet_name", "007")[0], 409)
+            self.assertEqual(self.queue("owner-two", "pet_name", "Ёж")[0], 409)
             self.assertEqual(self.queue("owner-one", "pet_name", "A-1")[0], 400)
-            code, queued = self.queue("owner-one", "pet_name", "007")
+            self.assertEqual(self.queue("owner-one", "pet_name", "007")[0], 400)
+            self.assertEqual(self.queue("owner-one", "pet_name", "Luna")[0], 400)
+            code, queued = self.queue("owner-one", "pet_name", "Ёж")
             self.assertEqual(code, 202)
             job = queued["pending"]["id"]
-            self.assertEqual(self.queue("owner-one", "pet_name", "007"), (202, queued))
+            self.assertEqual(self.queue("owner-one", "pet_name", "Ёж"), (202, queued))
 
         with self.server():
             code, reply = self.request("device-one", "GET", "/api/device/settings")
             self.assertEqual(code, 200)
-            self.assertEqual(reply["pending"], {"id": job, "setting": "pet_name", "value": "007"})
+            self.assertEqual(reply["pending"], {"id": job, "setting": "pet_name", "value": "Ёж"})
             self.assertEqual(self.publish("device-one", VALUES, job)[0], 409)
             self.assertEqual(self.publish("device-one", current, job)[0], 409)
-            updated = dict(current, pet_name="007")
+            updated = dict(current, pet_name="Ёж")
             self.assertEqual(self.publish("device-one", updated, job)[0], 200)
             self.assertEqual(self.settings("owner-one")["values"], updated)
             self.assertEqual(self.settings("owner-one")["last_result"], {"id": job, "saved": True})
@@ -462,6 +465,28 @@ class RemoteSettingsCheck(unittest.TestCase):
                                           ORIGIN, headers=browser)[0], 202)
             self.assertIsNotNone(self.request(None, "GET", "/api/settings", headers=browser)[1]["pending"])
             self.assertIsNone(self.request(None, "GET", "/api/settings", headers=other)[1]["pending"])
+
+    def test_pair_status_requires_confirmed_code_and_own_device(self):
+        replaced = "1234-ABCD-EFGH"
+        current = "7890-JKMN-PQRS"
+        def path(code):
+            digest = hashlib.sha256(code.encode("ascii")).hexdigest()
+            return "/api/device/pair?digest=" + digest
+        with self.server() as server:
+            self.assertEqual(self.register_pair("device-one", replaced)[0], 200)
+            self.assertEqual(self.register_pair("device-one", current)[0], 200)
+            for code in (replaced, current):
+                self.assertEqual(self.request("device-one", "GET", path(code)), (200, {"bound": False}))
+            self.assertEqual(self.request(None, "GET", path(current))[0], 401)
+            self.assertEqual(self.request("owner-one", "GET", path(current))[0], 401)
+            self.assertEqual(self.request("device-one", "GET", path(current), origin=ORIGIN)[0], 403)
+            self.assertEqual(self.pair(current)[0], 200)
+            self.assertEqual(self.request("device-one", "GET", path(current)), (200, {"bound": True}))
+            self.assertEqual(self.request("device-two", "GET", path(current)), (200, {"bound": False}))
+            self.assertEqual(self.request("device-one", "GET", path(replaced)), (200, {"bound": False}))
+            with server.store.database(write=True) as db:
+                db.execute("UPDATE pairing_confirmations SET expires_at=0")
+            self.assertEqual(self.request("device-one", "GET", path(current)), (200, {"bound": False}))
 
     def test_pairing_codes_expire_replace_and_redeem_once(self):
         expired = "1234-ABCD-EFGH"

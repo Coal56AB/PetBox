@@ -133,6 +133,24 @@ typedef struct {
 } MusicPause_t;
 
 static QueueHandle_t requests, snapshots, track_pages;
+typedef struct {
+    WelcomeVoice_t line; // Номер фразы знакомства
+    bool male; // Снимок выбранного пола на момент передачи
+} WelcomeVoiceJob_t;
+static QueueHandle_t welcome_voice_jobs; // Локальная реплика знакомства
+static atomic_bool welcome_voice_cancel; // Запрос отмены нынешней подсказки
+static atomic_bool welcome_voice_busy; // Локальная реплика ожидает вывод или звучит
+static atomic_int welcome_voice_style; // Последний голосовой стиль, снимок пола для очереди
+static QueueHandle_t welcome_message_jobs; // ID локальной записи знакомства
+enum { WELCOME_VOICE_REQUEST = INT32_MAX }; // Отдельный номер, вне диалога владельца
+static bool welcome_voice_discard; // Локальный клип отменён до полного вывода
+enum { WELCOME_DMA_BLOCKS = CODEC_DMA_WINDOW_FRAMES / CODEC_BLOCK_FRAMES,
+    WELCOME_WEIGHT_SLOTS = WELCOME_DMA_BLOCKS + 2 };
+static uint32_t welcome_weight_total, welcome_weight_written; // Вес полного WAV и отправленных отсчётов
+static uint32_t welcome_weight_history[WELCOME_WEIGHT_SLOTS]; // Накопленные веса по номеру блока DMA
+static unsigned welcome_blocks, welcome_symbol_total; // Выданные блоки и символы реплики
+static uint32_t welcome_frames_written; // Успешно переданные отсчёты PCM
+static bool welcome_voice_active; // Локальная реплика готова и ожидает завершения DMA
 static SemaphoreHandle_t music_catalog_lock; // Снимок читает сетевая задача
 static AudioMusicCatalog_t *music_catalog; // Названия и состояние плеера в PSRAM
 static uint32_t track_generation = 1; // Поколение списка в текущем сеансе
@@ -574,6 +592,155 @@ static bool AudioIdle(void)
 {
     return state.mode == AUDIO_QUIET && !speech_reply_draining &&
         !atomic_load_explicit(&ring_volume, memory_order_relaxed);
+}
+
+typedef struct {
+    const uint8_t *data; // Сжатый диапазон встроенного MP3
+    size_t size; // Полный размер диапазона, байты
+    size_t offset; // Следующий байт декодеру
+} WelcomeVoiceInput_t;
+
+/* Декодер читает короткий клип из диапазона общего MP3 без копии с Flash. */
+static size_t ReadWelcomeVoice(void *context, uint8_t *destination, size_t capacity, bool *ended, bool *error)
+{
+    WelcomeVoiceInput_t *input = context;
+    size_t remaining = input->size - input->offset;
+    size_t count = remaining < capacity ? remaining : capacity;
+    memcpy(destination, input->data + input->offset, count);
+    input->offset += count;
+    *ended = input->offset == input->size;
+    *error = false;
+    return count;
+}
+
+/* Встроенные реплики используют тот же PCM-вес, что и серверные WAV. */
+static uint32_t WelcomeVoiceWeight(const int16_t *pcm, unsigned count)
+{
+    if (!count)
+        return 0;
+    uint32_t sum = 0; // Сумма модулей PCM одной порции
+    for (unsigned index = 0; index < count; ++index)
+        sum += pcm[index] < 0 ? -(int32_t)pcm[index] : pcm[index];
+    unsigned level = sum / count / 120;
+    return count * (1 + (level > 12 ? 12 : level));
+}
+
+/* Подготовка полностью декодирует одну фразу до начала вывода в I2S. */
+static int16_t *DecodeWelcomeVoice(WelcomeVoice_t line, bool male, unsigned *samples)
+{
+    const uint8_t *data;
+    size_t bytes;
+    if (!WelcomeVoice_Clip(line, male, &data, &bytes) ||
+        bytes > (SIZE_MAX / sizeof(int16_t) - RATE) * 3 / 16)
+        return NULL;
+    WelcomeVoiceInput_t input = {.data = data, .size = bytes};
+    Mp3Source_t *decoder = Mp3Source_OpenInput(ReadWelcomeVoice, &input);
+    if (!decoder)
+        return NULL;
+    size_t capacity = bytes * 16 / 3 + RATE;
+    int16_t *pcm = heap_caps_malloc(capacity * sizeof(*pcm), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pcm) {
+        Mp3Source_Close(decoder);
+        return NULL;
+    }
+    size_t used = 0;
+    bool ended = false, failed = false;
+    while (!ended && !failed && !atomic_load_explicit(&welcome_voice_cancel, memory_order_acquire)) {
+        if (used == capacity) {
+            if (capacity > SIZE_MAX / 2 / sizeof(*pcm)) {
+                failed = true;
+                break;
+            }
+            size_t next = capacity * 2;
+            int16_t *grown = heap_caps_realloc(pcm, next * sizeof(*pcm), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!grown) {
+                failed = true;
+                break;
+            }
+            pcm = grown;
+            capacity = next;
+        }
+        unsigned available = capacity - used < BLOCK ? (unsigned)(capacity - used) : BLOCK;
+        unsigned count = Mp3Source_Read(decoder, pcm + used, available, &ended, &failed);
+        used += count;
+    }
+    Mp3Source_Close(decoder);
+    if (failed || atomic_load_explicit(&welcome_voice_cancel, memory_order_acquire) || !ended || !used) {
+        heap_caps_free(pcm);
+        return NULL;
+    }
+    *samples = (unsigned)used;
+    return pcm;
+}
+
+/* UTF-8 длина нужна для привязки раскрытия мордочки к выведенному голосу. */
+static unsigned WelcomeVoiceSymbols(const char *text)
+{
+    unsigned symbols = 0;
+    for (const unsigned char *ch = (const unsigned char *)text; *ch; ++ch)
+        if ((*ch & 0xC0) != 0x80)
+            ++symbols;
+    return symbols;
+}
+
+/* Печать сохраняет тот же порядок экранной части и продолжения реплики. */
+static unsigned WelcomeVoiceLineSymbols(WelcomeVoice_t line)
+{
+    const char *text = WelcomeVoice_Text(line);
+    const char *addition = WelcomeVoice_Addition(line);
+    unsigned symbols = WelcomeVoiceSymbols(text);
+    if (*addition) {
+        size_t length = strlen(text);
+        bool punctuation = length && strchr(".!?", text[length - 1]);
+        symbols += (punctuation ? 1 : 2) + WelcomeVoiceSymbols(addition);
+    }
+    return symbols;
+}
+
+/* Локальный MP3 становится штатным PCM-ответом только после полной подготовки. */
+static bool StartWelcomeVoice(WelcomeVoiceJob_t job)
+{
+    if (!volume)
+        return false;
+    unsigned samples = 0;
+    int16_t *pcm = DecodeWelcomeVoice(job.line, job.male, &samples);
+    if (!pcm)
+        return false;
+    if (atomic_load_explicit(&welcome_voice_cancel, memory_order_acquire) || !AudioIdle() ||
+        state.speech_status != SPEECH_STATUS_IDLE || state.speech_reply) {
+        heap_caps_free(pcm);
+        return false;
+    }
+    welcome_voice_discard = false;
+    welcome_voice_active = true;
+    state.welcome_voice_ok = false;
+    state.welcome_voice_frames = samples;
+    state.welcome_voice_played = state.welcome_voice_symbols = 0;
+    welcome_weight_total = 0;
+    welcome_weight_written = welcome_frames_written = 0;
+    welcome_blocks = 0;
+    welcome_symbol_total = WelcomeVoiceLineSymbols(job.line);
+    for (unsigned offset = 0; offset < samples;) {
+        unsigned count = samples - offset < BLOCK ? samples - offset : BLOCK;
+        welcome_weight_total += WelcomeVoiceWeight(pcm + offset, count);
+        offset += count;
+    }
+    welcome_weight_history[0] = 0;
+    heap_caps_free(speech_reply_buffer);
+    speech_reply_buffer = pcm;
+    stream = NULL;
+    SpeechGateway_ClosePcm(speech_reply_pcm);
+    speech_reply_pcm = NULL;
+    speech_reply_request = WELCOME_VOICE_REQUEST;
+    total = samples;
+    position = 0;
+    sound = SOUND_NONE;
+    cue_left = 0;
+    state.error = false;
+    state.speech_reply = true;
+    state.mode = AUDIO_EFFECT;
+    ESP_LOGI("welcome", "local voice playback start samples=%u", (unsigned)samples);
+    return true;
 }
 
 static void ArchiveMove(bool newer)
@@ -1203,10 +1370,13 @@ static void StartTone(Sound_t effect)
 /* Реакция занимает динамик только при свободном тракте */
 static void StartPet(Sound_t effect, bool held)
 {
-    if (PetVoice_Start(&voice, effect, held, 94 + esp_random() % 7)) {
+    if (!atomic_load(&welcome_voice_busy) && PetVoice_Start(&voice, effect, held, 94 + esp_random() % 7)) {
         sound = effect;
         state.mode = AUDIO_EFFECT;
         pet_allowed_us = Now() + PET_GAP_US;
+#ifdef PETBOX_AUDIO_DIAG
+        ESP_LOGI("petvoice", "effect=%u held=%u", (unsigned)effect, (unsigned)held);
+#endif
     }
 }
 
@@ -1234,9 +1404,12 @@ static void ApplyPetState(void)
             if (voice.loop || desired == PET_MUTED || laugh_priority)
                 PetVoice_End(&voice, !on_face || laugh_priority || (sound == SOUND_GIGGLE && desired != SOUND_NONE));
         }
-        if (desired > SOUND_NONE && (state.mode == AUDIO_QUIET || voice.pcm))
+        if (desired > SOUND_NONE && (state.mode == AUDIO_QUIET || voice.pcm || atomic_load(&welcome_voice_busy)))
             pending_held = desired;
     }
+    /* Сохраняется текущая реакция пальца, пока звучит реплика знакомства. */
+    if (pending_held != SOUND_NONE && atomic_load(&welcome_voice_busy))
+        return;
     if (pending_held != SOUND_NONE && state.mode == AUDIO_QUIET) {
         StartPet(pending_held, true);
         pending_held = SOUND_NONE;
@@ -3640,7 +3813,7 @@ static void CaptureMusicVoice(CodecRxStamp_t stamp, bool enabled, bool wake_read
 #endif
         atomic_store_explicit(&wake_detected, true, memory_order_release);
     } else if (complete) {
-        if (++music_voice_serial > INT32_MAX)
+        if (++music_voice_serial >= INT32_MAX)
             music_voice_serial = UINT32_C(0x40000000);
         unsigned frames = (music_phrase_blocks - music_phrase_tail / 2) * BLOCK;
 #ifdef PETBOX_AUDIO_DIAG
@@ -3710,6 +3883,13 @@ static void PlayBlock(void)
         if (!count && !ended && !failed)
             ++reply_underrun_blocks;
 #endif
+    } else if (speech_reply_request == WELCOME_VOICE_REQUEST && speech_reply_buffer) {
+        count = total - position;
+        if (count > BLOCK)
+            count = BLOCK;
+        memcpy(mono, (const int16_t *)speech_reply_buffer + position, count * sizeof(*mono));
+        position += count;
+        ended = position == total;
     } else if (music.radio) {
         count = RadioPlayback_Read(&station, mono, BLOCK, Now(), &ended, &failed);
         position += count;
@@ -3771,6 +3951,18 @@ static void PlayBlock(void)
     AcousticBlock_t measured = Acoustics_Measure(mono, BLOCK);
     Analyze(measured, false);
     bool output_failed = !WritePlayback(mono, track_fade || (speech_reply_request && count));
+    if (speech_reply_request == WELCOME_VOICE_REQUEST && !output_failed) {
+        welcome_frames_written += count;
+        welcome_weight_written += WelcomeVoiceWeight(mono, count);
+        ++welcome_blocks;
+        welcome_weight_history[welcome_blocks % WELCOME_WEIGHT_SLOTS] = welcome_weight_written;
+        if (welcome_frames_written > CODEC_DMA_WINDOW_FRAMES && welcome_weight_total) {
+            state.welcome_voice_played = welcome_frames_written - CODEC_DMA_WINDOW_FRAMES;
+            unsigned completed = state.welcome_voice_played / BLOCK;
+            uint32_t weight = welcome_weight_history[completed % WELCOME_WEIGHT_SLOTS];
+            state.welcome_voice_symbols = weight * welcome_symbol_total / welcome_weight_total;
+        }
+    }
 #ifdef PETBOX_AUDIO_DIAG
     if (music.radio && state.mode == AUDIO_MUSIC && count && !output_failed && !music_latency_write_logged) {
         music_latency_write_logged = true;
@@ -4201,6 +4393,8 @@ static void PublishMusicCatalog(void)
 /* Номер композиции публикуется вместе с ее названием и состоянием */
 static void PublishAudio(void)
 {
+    state.welcome_voice_busy = atomic_load(&welcome_voice_busy);
+    state.welcome_voice_playing = speech_reply_request == WELCOME_VOICE_REQUEST;
     state.speech_action_pending = ActionVoiceBusy() || music_start_pending || voice_music_starting || speech_reply_draining;
     state.giggle_sustained = volume && ((voice.pcm && voice.loop && !voice.ending && sound == SOUND_GIGGLE) ||
         (!dialogue_purr_output && !speech_reply_request && !speech_reply_draining && Codec_OutputPending(&codec)));
@@ -4316,18 +4510,60 @@ static void PollMessageArchive(void)
             (unsigned)result, (unsigned)((Now() - started) / 1000));
 #endif
     }
-    AudioMessageStore_t job;
-    if (uxQueueSpacesAvailable(message_store_results) && xQueueReceive(message_store_jobs, &job, 0) == pdTRUE) {
-        MessageArchiveResult_t result = state.card ?
-            MessageStorage_SaveArchived(message_directory, &job.entry, job.wav, job.wav_size) : MESSAGE_ARCHIVE_IO;
-        if (result == MESSAGE_ARCHIVE_OK && message_history_cache)
+    // Приветствие создаётся тем же владельцем архива независимо от сетевых квитанций.
+    AudioMessageStore_t job = {0};
+    bool remote = uxQueueSpacesAvailable(message_store_results) &&
+        xQueueReceive(message_store_jobs, &job, 0) == pdTRUE;
+    char welcome_id[MESSAGE_ID_BYTES]; // ID учебного сообщения, собственный слот очереди
+    bool local = !remote && xQueueReceive(welcome_message_jobs, welcome_id, 0) == pdTRUE;
+    MessageArchiveResult_t store_result = MESSAGE_ARCHIVE_IO;
+    if (local) {
+        job.entry = (Message_t){ .sender_id = "petbox",
+            .text = "Привет! Теперь мы друзья! Добро пожаловать в PetBox!",
+            .type = SPEECH_MESSAGE_MESSAGE };
+        memcpy(job.entry.id, welcome_id, sizeof(job.entry.id));
+        // Возобновление знакомства сохраняет первоначальное время и отметку о прочтении.
+        if (state.card) {
+            /* Удалённое учебное письмо получает следующий устойчивый ID этого же знакомства. */
+            for (unsigned suffix = 0; suffix < 16; ++suffix) {
+                if (suffix && snprintf(job.entry.id, sizeof(job.entry.id), "%s-%u", welcome_id, suffix) >= sizeof(job.entry.id)) {
+                    store_result = MESSAGE_ARCHIVE_INVALID;
+                    break;
+                }
+                MessageArchiveEntry_t existing;
+                store_result = MessageArchive_Get(message_directory, job.entry.id, &existing);
+                if (store_result == MESSAGE_ARCHIVE_DELETED)
+                    continue;
+                if (store_result == MESSAGE_ARCHIVE_OK)
+                    store_result = MESSAGE_ARCHIVE_DUPLICATE;
+                if (store_result == MESSAGE_ARCHIVE_NOT_FOUND) {
+                    time_t utc;
+                    uint32_t serial;
+                    if (NetworkClock_Now(&utc, &serial))
+                        job.entry.created_at = utc;
+                }
+                break;
+            }
+        }
+    }
+    if (remote || local) {
+        if (state.card && (remote || store_result == MESSAGE_ARCHIVE_NOT_FOUND))
+            store_result = MessageStorage_SaveArchived(message_directory, &job.entry, job.wav, job.wav_size);
+        if (store_result == MESSAGE_ARCHIVE_OK && message_history_cache)
             message_history_cache->ready = false;
-        bool stored = result == MESSAGE_ARCHIVE_OK || result == MESSAGE_ARCHIVE_DUPLICATE;
+        bool stored = store_result == MESSAGE_ARCHIVE_OK || store_result == MESSAGE_ARCHIVE_DUPLICATE;
         heap_caps_free(job.wav);
-        xQueueSend(message_store_results, &stored, 0);
-        if (result == MESSAGE_ARCHIVE_OK)
+        if (remote)
+            xQueueSend(message_store_results, &stored, 0);
+        else {
+            memcpy(state.welcome_message_request_id, welcome_id, sizeof(state.welcome_message_request_id));
+            memcpy(state.welcome_message_id, job.entry.id, sizeof(state.welcome_message_id));
+            state.welcome_message_saved = stored;
+            ESP_LOGI("welcome", "message id=%s saved=%u result=%u", job.entry.id, (unsigned)stored, (unsigned)store_result);
+        }
+        if (store_result == MESSAGE_ARCHIVE_OK)
             ++state.message_archive_generation;
-        if (result == MESSAGE_ARCHIVE_OK && !job.entry.outgoing) {
+        if (store_result == MESSAGE_ARCHIVE_OK && !job.entry.outgoing) {
             message_scan_at = 0;
             MessageArchiveEntry_t archived;
             if (!message_notice_sequence && MessageArchive_Get(message_directory, job.entry.id, &archived) == MESSAGE_ARCHIVE_OK)
@@ -4718,6 +4954,10 @@ static void AudioTask(void *context)
         ReturnSpeech();
         if (speech_reply_draining && !Codec_OutputPending(&codec)) {
             state.speech_reply_completed = speech_reply_draining;
+            if (speech_reply_draining == WELCOME_VOICE_REQUEST) {
+                state.welcome_voice_played = state.welcome_voice_frames;
+                state.welcome_voice_symbols = welcome_symbol_total;
+            }
             speech_reply_draining = 0;
             ResumeDialogueMusic();
         }
@@ -4737,7 +4977,48 @@ static void AudioTask(void *context)
                 CancelMusicVoice();
         }
 #endif
+        // Отмена владеет очередью и освобождает текущую локальную реплику.
+        if (atomic_exchange(&welcome_voice_cancel, false)) {
+            xQueueReset(welcome_voice_jobs);
+            if (welcome_voice_active)
+                welcome_voice_discard = true;
+            if (speech_reply_request == WELCOME_VOICE_REQUEST || speech_reply_draining == WELCOME_VOICE_REQUEST)
+                Stop();
+            if (!welcome_voice_active) {
+                ESP_LOGI("welcome", "voice canceled before playback");
+                atomic_store(&welcome_voice_busy, false);
+            }
+        }
         PlayGatewayReply();
+        bool welcome_voice_finished = welcome_voice_active && speech_reply_request != WELCOME_VOICE_REQUEST &&
+            speech_reply_draining != WELCOME_VOICE_REQUEST;
+        if (welcome_voice_finished) {
+            state.welcome_voice_ok = state.speech_reply_completed == WELCOME_VOICE_REQUEST && !welcome_voice_discard;
+            ESP_LOGI("welcome", "voice end completed=%u canceled=%u",
+                (unsigned)state.welcome_voice_ok, (unsigned)welcome_voice_discard);
+            welcome_voice_active = false;
+            atomic_store(&welcome_voice_busy, false);
+        }
+        WelcomeVoiceJob_t welcome_job;
+        if (!welcome_voice_active && AudioIdle() && !ActionVoiceBusy() &&
+            state.speech_status == SPEECH_STATUS_IDLE && !state.speech_reply &&
+            xQueueReceive(welcome_voice_jobs, &welcome_job, 0) == pdTRUE) {
+            welcome_voice_discard = false;
+            state.welcome_voice_ok = false;
+            state.welcome_voice_frames = state.welcome_voice_played = state.welcome_voice_symbols = 0;
+            welcome_weight_total = welcome_weight_written = welcome_frames_written = 0;
+            welcome_blocks = welcome_symbol_total = 0;
+            welcome_weight_history[0] = 0;
+            if (state.speech_reply_completed == WELCOME_VOICE_REQUEST)
+                state.speech_reply_completed = 0;
+            if (state.speech_reply_failed == WELCOME_VOICE_REQUEST)
+                state.speech_reply_failed = 0;
+            bool started = StartWelcomeVoice(welcome_job);
+            ESP_LOGI("welcome", "local voice ready=%u line=%u male=%u", (unsigned)started,
+                (unsigned)welcome_job.line, (unsigned)welcome_job.male);
+            if (!started)
+                atomic_store(&welcome_voice_busy, false);
+        }
         if (state.speech_status == SPEECH_STATUS_ANSWER || state.speech_status == SPEECH_STATUS_IDLE)
             ResumeDialogueMusic();
 #ifdef PETBOX_SILENT_DIAG
@@ -5063,6 +5344,8 @@ bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity, Mus
     // Эти очереди обслуживают задачи. Внутренняя память остаётся у Wi-Fi и DMA.
     unsigned psram = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     requests = xQueueCreateWithCaps(16, sizeof(Request_t), psram);
+    welcome_voice_jobs = xQueueCreateWithCaps(1, sizeof(WelcomeVoiceJob_t), psram);
+    welcome_message_jobs = xQueueCreate(1, MESSAGE_ID_BYTES);
     snapshots = xQueueCreateWithCaps(1, sizeof(state), psram);
     track_pages = xQueueCreateWithCaps(1, sizeof(AudioTrackPage_t), psram);
     music_catalog_lock = xSemaphoreCreateMutex();
@@ -5081,7 +5364,7 @@ bool Audio_Init(Board_t *board, int initial_volume, int initial_sensitivity, Mus
     message_delete_jobs = xQueueCreate(1, MESSAGE_ID_BYTES);
     message_delete_results = xQueueCreate(1, sizeof(AudioMessageDeletion_t));
     BackupIo_Init();
-    return requests && snapshots && track_pages && message_store_jobs && message_store_results && message_unheard &&
+    return requests && welcome_voice_jobs && welcome_message_jobs && snapshots && track_pages && message_store_jobs && message_store_results && message_unheard &&
         message_outgoing && message_sent && message_receipt && message_delivered &&
         message_history_jobs && message_history_results &&
         message_delete_jobs && message_delete_results &&
@@ -5186,6 +5469,46 @@ bool Audio_SendMessageEvent(uint32_t serial, MessageEvent_t event)
 {
     Request_t job = { .command = AUDIO_MESSAGE_EVENT, .value = event, .message_attempt = serial };
     return requests && serial && Messages_EventText(event) && xQueueSend(requests, &job, 0) == pdTRUE;
+}
+
+void Audio_SetPetVoiceStyle(int style)
+{
+    int selected = style < 0 ? -1 : style > 0 ? 1 : 0;
+    atomic_store_explicit(&welcome_voice_style, selected, memory_order_release);
+    PetVoice_SetStyle(selected);
+}
+
+void Audio_WelcomeCancel(void)
+{
+    if (atomic_load(&welcome_voice_busy))
+        atomic_store(&welcome_voice_cancel, true);
+}
+
+bool Audio_WelcomeSpeak(WelcomeVoice_t line)
+{
+    if (!welcome_voice_jobs || (unsigned)line <= WELCOME_VOICE_NONE || (unsigned)line >= WELCOME_VOICE_COUNT)
+        return false;
+    bool available = false;
+    if (!atomic_compare_exchange_strong(&welcome_voice_busy, &available, true))
+        return false;
+    WelcomeVoiceJob_t job = {
+        .line = line,
+        .male = atomic_load_explicit(&welcome_voice_style, memory_order_acquire) < 0
+    };
+    if (xQueueSend(welcome_voice_jobs, &job, 0) == pdTRUE)
+        return true;
+    atomic_store(&welcome_voice_busy, false);
+    return false;
+}
+
+bool Audio_WelcomeMessage(const char *id)
+{
+    if (!welcome_message_jobs || !id || strncmp(id, "petbox-welcome-", sizeof("petbox-welcome-") - 1) ||
+        !Messages_ValidId(id, false))
+        return false;
+    char copy[MESSAGE_ID_BYTES] = {0}; // ID с завершающим нулём
+    strlcpy(copy, id, sizeof(copy));
+    return xQueueSend(welcome_message_jobs, copy, 0) == pdTRUE;
 }
 
 bool Audio_StoreMessage(const AudioMessageStore_t *request)

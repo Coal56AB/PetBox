@@ -15,10 +15,7 @@ typedef struct {
 
 static const NameKeys_t pages[] = { // Набор клавиш по позиции страницы
     {"абвгдеёжзийклмнопрст", "АБВГДЕЁЖЗИЙКЛМНОПРСТ", "РУ 1/2"},
-    {"уфхцчшщъыьэюя", "УФХЦЧШЩЪЫЬЭЮЯ", "РУ 2/2"},
-    {"abcdefghijklmnopqrst", "ABCDEFGHIJKLMNOPQRST", "EN 1/2"},
-    {"uvwxyz", "UVWXYZ", "EN 2/2"},
-    {"1234567890", "1234567890", "0-9"}
+    {"уфхцчшщъыьэюя", "УФХЦЧШЩЪЫЬЭЮЯ", "РУ 2/2"}
 };
 
 static Label_t draft_label, page_label;
@@ -30,6 +27,17 @@ static char draft[PET_NAME_BYTES]; // Черновик UTF-8 по индексу
 static unsigned chars, page;
 static bool uppercase;
 
+/* Убирает пробелы в конце черновика перед проверкой и сохранением. */
+static bool NormalizedDraft(char *name)
+{
+    size_t bytes = strlen(draft);
+    while (bytes && draft[bytes - 1] == ' ')
+        --bytes;
+    memcpy(name, draft, bytes);
+    name[bytes] = '\0';
+    return Settings_PetNameEditValid(name);
+}
+
 /* Состояние кнопки показывает, готово ли имя к сохранению. */
 static void RefreshDraft(void)
 {
@@ -38,7 +46,8 @@ static void RefreshDraft(void)
     lv_coord_t width = lv_txt_get_width(draft, strlen(draft), font, 0, LV_TEXT_FLAG_NONE);
     lv_obj_set_style_text_letter_space(draft_label.object, width > 240 ? -2 : 0, 0);
     Ui_Text(&draft_label, "%s", draft);
-    if (Settings_PetNameValid(draft))
+    char name[PET_NAME_BYTES]; // Нормализованное имя для проверки доступности
+    if (NormalizedDraft(name))
         lv_obj_clear_state(done_button, LV_STATE_DISABLED);
     else
         lv_obj_add_state(done_button, LV_STATE_DISABLED);
@@ -55,11 +64,9 @@ static void RefreshKeys(void)
             lv_obj_add_flag(button, LV_OBJ_FLAG_HIDDEN);
             continue;
         }
-        /* Во встроенных наборах русские буквы двубайтные, остальные знаки однобайтные. */
-        char glyph[3] = {0}; // Один знак UTF-8 по индексу байта
-        glyph[0] = *next++;
-        if ((unsigned char)glyph[0] >= 0x80)
-            glyph[1] = *next++;
+        /* Буквы двух русских страниц занимают два байта UTF-8. */
+        char glyph[3] = {next[0], next[1], 0}; // Один знак UTF-8 по индексу байта
+        next += 2;
         lv_label_set_text(label, glyph);
         lv_obj_clear_flag(button, LV_OBJ_FLAG_HIDDEN);
     }
@@ -129,8 +136,9 @@ static void ChangePage(lv_event_t *event)
 static void Done(lv_event_t *event)
 {
     (void)event;
-    if (allows_input && allows_input() && save_name && Settings_PetNameValid(draft))
-        save_name(draft);
+    char name[PET_NAME_BYTES]; // Копия без случайного пробела в конце
+    if (allows_input && allows_input() && save_name && NormalizedDraft(name))
+        save_name(name);
 }
 
 static lv_obj_t *Button(lv_obj_t *root, int x, int y, int width, const char *text, lv_event_cb_t action)
@@ -166,7 +174,7 @@ void PetNameScreen_Open(const char *current)
         return;
     draft[0] = '\0';
     chars = 0;
-    if (Settings_PetNameValid(current)) {
+    if (Settings_PetNameEditValid(current)) {
         strcpy(draft, current);
         for (const unsigned char *byte = (const unsigned char *)draft; *byte; ++byte) {
             if ((*byte & 0xc0) != 0x80)

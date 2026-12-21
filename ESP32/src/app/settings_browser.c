@@ -125,7 +125,7 @@ bool SettingsBrowser_RequestAlarmSlot(unsigned slot, bool used, AlarmConfig_t co
 
 bool SettingsBrowser_RequestPetName(const char *name, uint32_t *serial)
 {
-    if (!Settings_PetNameValid(name))
+    if (!Settings_PetNameEditValid(name))
         return false;
     BrowserChange_t change = { .kind = BROWSER_PET_NAME };
     memcpy(change.change.name, name, strlen(name) + 1);

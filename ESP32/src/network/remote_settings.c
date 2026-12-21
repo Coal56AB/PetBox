@@ -13,6 +13,7 @@
 #include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "mbedtls/sha256.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
@@ -86,6 +87,7 @@ typedef struct {
     bool reported_male; // Последний отправленный пол питомца
     bool complete, saved; // Состояние локального изменения и записи NVS
     bool enabled_stored; // Последнее записанное положение переключателя
+    int64_t pair_check_at; // Срок следующей проверки кода, мс с запуска
     int64_t report_at; // Срок следующего снимка, мс с запуска
     RemoteFirmware_t firmware; // Отчеты и опрос удаленного задания прошивки
     uint8_t *emoji_download; // Неизменяемый ресурс после завершения скачивания
@@ -237,9 +239,54 @@ static void RegisterPair(RemoteSettings_t *remote, const NetworkHttpsAuth_t *aut
         memcpy(pair_code, code, sizeof(pair_code));
         pair_until = now + PAIR_LIFETIME_MS;
         pair_status = REMOTE_PAIR_READY;
+        remote->pair_check_at = 0;
     }
     else if (!retry || finished_at - pair_requested_at >= PAIR_RETRY_MS)
         pair_status = REMOTE_PAIR_FAILED;
+    taskEXIT_CRITICAL(&pair_guard);
+}
+
+/* Пароль устройства и отпечаток кода ограничивают проверку собственной привязкой. */
+static void CheckPair(RemoteSettings_t *remote, const NetworkHttpsAuth_t *auth)
+{
+    char code[REMOTE_PAIR_CODE_BYTES]; // Код текущей регистрации
+    taskENTER_CRITICAL(&pair_guard);
+    bool checking = pair_status == REMOTE_PAIR_READY;
+    unsigned generation = pair_generation;
+    memcpy(code, pair_code, sizeof(code));
+    taskEXIT_CRITICAL(&pair_guard);
+    if (!checking)
+        return;
+
+    int64_t now = esp_timer_get_time() / 1000;
+    if (now < remote->pair_check_at)
+        return;
+    remote->pair_check_at = now + POLL_MS;
+    unsigned char hash[32]; // Двоичный SHA256 кода
+    if (mbedtls_sha256((const unsigned char *)code, strlen(code), hash, 0))
+        return;
+    char digest[65]; // Шестнадцатеричные символы SHA256
+    for (unsigned index = 0; index < sizeof(hash); ++index)
+        snprintf(digest + index * 2, 3, "%02x", hash[index]);
+    char url[URL_BYTES + sizeof(digest) + 10]; // Адрес запроса с отпечатком
+    size_t base = strlen(remote->url) - sizeof("/api/device/settings") + 1;
+    snprintf(url, sizeof(url), "%.*s/api/device/pair?digest=%s", (int)base, remote->url, digest);
+    size_t received;
+    int status;
+    if (NetworkHttps_GetAuthCancelable(url, auth, remote->response, sizeof(remote->response),
+            &received, &status, SETTINGS_HTTP_MS, NULL, NULL) != NETWORK_HTTPS_OK)
+        return;
+    cJSON *root = cJSON_ParseWithOpts(remote->response, NULL, true);
+    bool bound = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "bound"));
+    cJSON_Delete(root);
+    if (!bound)
+        return;
+
+    taskENTER_CRITICAL(&pair_guard);
+    if (generation == pair_generation && pair_status == REMOTE_PAIR_READY && !strcmp(pair_code, code)) {
+        pair_status = REMOTE_PAIR_BOUND;
+        memset(pair_code, 0, sizeof(pair_code));
+    }
     taskEXIT_CRITICAL(&pair_guard);
 }
 
@@ -459,7 +506,7 @@ static bool DecodeJob(RemoteSettings_t *remote, size_t size)
         remote->weather_change = false;
         remote->special = REMOTE_SPECIAL_NONE;
         if (remote->supports_pet_name && !strcmp(name->valuestring, "pet_name") &&
-                cJSON_IsString(value) && Settings_PetNameValid(value->valuestring)) {
+                cJSON_IsString(value) && Settings_PetNameEditValid(value->valuestring)) {
             remote->setting = SET_COUNT;
             strlcpy(remote->name, value->valuestring, sizeof(remote->name));
             remote->complete = false;
@@ -870,6 +917,8 @@ static void RemoteTask(void *context)
                         &size, &status, SETTINGS_HTTP_MS, SettingsDisabled, NULL) == NETWORK_HTTPS_OK)
                     DecodeJob(remote, size);
             }
+            if (RemoteSettings_PairStatus(NULL) == REMOTE_PAIR_READY && !remote->job)
+                CheckPair(remote, &auth);
             // Сначала очередь настроек, затем фоновая проверка прошивки.
             if (!remote->job && !notified && !atomic_load(&queue_hint)) {
                 RemoteFirmware_Poll(&remote->firmware, remote->url, &auth, SettingsPriority);

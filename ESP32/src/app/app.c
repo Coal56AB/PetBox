@@ -99,8 +99,9 @@ static Sound_t HeldVoice(const App_t *app, int64_t now)
         return SOUND_NONE;
     if (TapLaughActive(app, now))
         return SOUND_GIGGLE;
+    unsigned idle_ms = app->pet.mood == PET_LOVE ? TOUCH_STROKE_IDLE_MS : TOUCH_MOTION_IDLE_MS;
     if (!app->pet.tracking || app->pet.touch_expression != PET_TOUCH_HELD ||
-        (uint32_t)now - app->touch_motion_ms >= TOUCH_MOTION_IDLE_MS)
+        (uint32_t)now - app->touch_motion_ms >= idle_ms)
         return SOUND_NONE;
     switch (app->pet.mood) {
     case PET_GIGGLE: return SOUND_GIGGLE;
@@ -158,6 +159,15 @@ static void Contact(App_t *app, PetMood_t mood, Sound_t sound, bool direct)
 void App_Contact(App_t *app, PetMood_t mood, Sound_t sound)
 {
     Contact(app, mood, sound, true);
+}
+
+/* Выбранный характер сразу проявляется разной эмоциональной реакцией. */
+void App_PreviewTemperament(App_t *app)
+{
+    static const PetMood_t moods[TEMPERAMENT_COUNT] = {PET_CURIOUS, PET_HAPPY, PET_GIGGLE}; // Мимика по характеру
+    static const Sound_t sounds[TEMPERAMENT_COUNT] = {SOUND_CURIOSITY, SOUND_JOY, SOUND_GIGGLE}; // Звук по характеру
+    unsigned temperament = Setting_Value(&app->settings, SET_TEMPERAMENT);
+    App_Contact(app, moods[temperament], sounds[temperament]);
 }
 
 void App_TapLaugh(App_t *app)
@@ -240,11 +250,12 @@ void App_ApplyPetProfile(const App_t *app)
     WakeWord_SetName(app->settings.pet_name);
     SpeechGateway_SetName(app->settings.pet_name);
     SpeechGateway_SetPetMale(app->settings.pet_male);
+    Audio_SetPetVoiceStyle(Services_WelcomePending() ? 0 : app->settings.pet_male ? -1 : 1);
 }
 
 bool App_SetPetName(App_t *app, const char *name, uint32_t *write_serial)
 {
-    if (!Settings_PetNameValid(name))
+    if (!Settings_PetNameEditValid(name))
         return false;
     uint32_t written = 0;
     if (strcmp(app->settings.pet_name, name)) {
@@ -261,6 +272,7 @@ bool App_SetPetName(App_t *app, const char *name, uint32_t *write_serial)
 /* Пол меняет голос последующих ответов и сохраняется вместе с настройками. */
 void App_SetPetMale(App_t *app, bool male)
 {
+    Audio_SetPetVoiceStyle(male ? -1 : 1);
     if (male == app->settings.pet_male)
         return;
     app->settings.pet_male = male;
@@ -639,7 +651,7 @@ bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button, boo
 {
     if (OtaUpdate_Busy())
         return false;
-    uint32_t request = app->speech_serial == INT32_MAX ? 1 : app->speech_serial + 1;
+    uint32_t request = app->speech_serial >= INT32_MAX - 1 ? 1 : app->speech_serial + 1;
     AudioWakeMusic_t music = music_button || wake_over_music ? AUDIO_WAKE_DUCK_MUSIC : AUDIO_WAKE_QUIET;
     bool ready = app->audio.mode == AUDIO_QUIET || (music != AUDIO_WAKE_QUIET && app->audio.mode == AUDIO_MUSIC);
     bool sounds = PetSounds(app);
@@ -719,7 +731,7 @@ void App_SendSpeech(App_t *app)
         Audio_DraftMessage(app->speech_kind, app->message_reply_to);
         return;
     }
-    app->speech_serial = app->speech_serial == INT32_MAX ? 1 : app->speech_serial + 1;
+    app->speech_serial = app->speech_serial >= INT32_MAX - 1 ? 1 : app->speech_serial + 1;
     app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
     app->speech_pending = Audio_SendSpeech(app->speech_serial, app->speech_kind);
     app->speech_report = app->speech_pending ? SPEECH_STATUS_SENDING : SPEECH_STATUS_GATEWAY_ERROR;

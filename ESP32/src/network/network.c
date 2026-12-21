@@ -897,7 +897,12 @@ bool Network_SetupNetwork(unsigned slot, const char *ssid, const char *password,
         return false;
     size_t name_bytes = strnlen(ssid, SSID_BYTES + 1);
     size_t key_bytes = strnlen(password, PASSWORD_BYTES + 1);
-    if (!name_bytes || name_bytes > SSID_BYTES || key_bytes > PASSWORD_BYTES || (key_bytes && key_bytes < 8))
+    if (name_bytes > SSID_BYTES || key_bytes > PASSWORD_BYTES || (key_bytes && key_bytes < 8))
+        return false;
+    // Случайные пробелы в конце имени не входят в параметры подключения.
+    while (name_bytes && ssid[name_bytes - 1] == ' ')
+        --name_bytes;
+    if (!name_bytes)
         return false;
     if (key_bytes == PASSWORD_BYTES && strspn(password, "0123456789ABCDEFabcdef") != PASSWORD_BYTES)
         return false;
