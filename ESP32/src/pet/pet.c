@@ -2,7 +2,7 @@
 
 #include <math.h>
 
-enum { ACTIVITY_NORMAL = 100 };
+enum { ACTIVITY_NORMAL = 100, DANCE_TRANSITION_MS = 300 };
 
 /* Повторное событие продлевает контакт */
 void Pet_React(Pet_t *pet, PetMood_t mood, int64_t now_ms, bool contact)
@@ -135,9 +135,9 @@ static void Dance(const Pet_t *pet, Face_t *face, int64_t now_ms, float dt)
     }
     face->dance_phase -= 2.0f * floorf(face->dance_phase * 0.5f);
     if (locked)
-        face->dance_amount = fminf(1.0f, face->dance_amount + dt / 420.0f);
+        face->dance_amount = fminf(1.0f, face->dance_amount + dt / DANCE_TRANSITION_MS);
     else
-        face->dance_amount = fmaxf(0.0f, face->dance_amount - dt / 320.0f);
+        face->dance_amount = fmaxf(0.0f, face->dance_amount - dt / DANCE_TRANSITION_MS);
 }
 
 /* Параметры позы сглаживаются одинаково при любой частоте вызовов */

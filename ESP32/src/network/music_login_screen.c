@@ -3,6 +3,7 @@
 #include <string.h>
 #include "hosted_music.h"
 #include "ui/media_layout.h"
+#include "ui/motion.h"
 #include "ui/widgets.h"
 #include "ui/player_source_art.inc"
 
@@ -17,12 +18,12 @@ static MusicOrigin_t provider;
 static HostedMusicLoginStatus_t rendered;
 static bool rendered_once;
 static bool confirming, disconnecting; // Подтверждение и выполнение отключения
-static bool closing; // Экран входа затухает перед возвратом к сервисам
-static lv_opa_t fade_progress; // Положение перехода между сервисами и входом
+static bool closing; // Экран входа возвращается к сервисам
+static int32_t slide_progress; // Горизонтальное смещение выбора сервисов, пиксели
 static char rendered_url[HOSTED_MUSIC_LOGIN_URL_BYTES]; // Последняя ссылка визуализированного QR
 enum {
     LOGIN_QR_FRAME = 220, LOGIN_QR_SIZE = 196, // Белая область и QR, пикс.
-    LOGIN_FADE_MS = 180, // Длительность перехода, мс
+    LOGIN_WIDTH = 360, // Ширина группы, пиксели
     WAIT_DOT_MS = 500, WAIT_DOT_STEPS = 3, // Время фазы, мс, и количество фаз
     LOGIN_DIGITS = 6, // Длина кода VK, цифр
     KEY_DELETE = 10, KEY_SEND, KEY_COUNT,
@@ -143,12 +144,13 @@ static void BuildKeypad(void)
     }
 }
 
-static void SetFadeProgress(void *object, int32_t progress)
+/* Группы движутся рядом, их общая граница сохраняется на всём пути. */
+static void SetSlideProgress(void *object, int32_t progress)
 {
     (void)object;
-    fade_progress = progress;
-    lv_obj_set_style_opa(chooser, LV_MAX(0, LV_OPA_COVER - 2 * progress), 0);
-    lv_obj_set_style_opa(details, LV_MAX(0, 2 * progress - LV_OPA_COVER), 0);
+    slide_progress = progress;
+    lv_obj_set_x(chooser, -progress);
+    lv_obj_set_x(details, LOGIN_WIDTH - progress);
 }
 
 static void SetChecking(bool visible)
@@ -208,8 +210,8 @@ static void HideDetails(void)
     closing = false;
 }
 
-/* Общий фон остается видимым между затуханием и появлением содержимого. */
-static void FadeReady(lv_anim_t *animation)
+/* После перехода удаляется скрытое содержимое входа. */
+static void SlideReady(lv_anim_t *animation)
 {
     (void)animation;
     if (closing)
@@ -218,16 +220,17 @@ static void FadeReady(lv_anim_t *animation)
         Show(chooser, false);
 }
 
-static void FadeDetails(lv_opa_t from, lv_opa_t to)
+static void SlideDetails(int32_t from, int32_t to)
 {
+    lv_anim_del(details, SetSlideProgress);
     lv_anim_t animation;
     lv_anim_init(&animation);
     lv_anim_set_var(&animation, details);
-    lv_anim_set_exec_cb(&animation, SetFadeProgress);
+    lv_anim_set_exec_cb(&animation, SetSlideProgress);
     lv_anim_set_values(&animation, from, to);
-    lv_anim_set_time(&animation, LOGIN_FADE_MS);
+    lv_anim_set_time(&animation, UI_MOTION_PAGE_MS);
     lv_anim_set_path_cb(&animation, lv_anim_path_ease_in_out);
-    lv_anim_set_ready_cb(&animation, FadeReady);
+    lv_anim_set_ready_cb(&animation, SlideReady);
     lv_anim_start(&animation);
 }
 
@@ -269,7 +272,7 @@ static void Begin(lv_event_t *event)
         lv_img_set_src(brand, ProviderIcon(provider));
         lv_label_set_text_static(provider_name, ProviderName(provider));
         Show(details, true);
-        FadeDetails(LV_OPA_TRANSP, LV_OPA_COVER);
+        SlideDetails(0, LOGIN_WIDTH);
     }
     HostedMusic_LoginStart(provider);
     rendered_once = false;
@@ -327,7 +330,7 @@ void MusicLoginScreen_Build(lv_obj_t *screen)
     Show(welcome_skip, false);
     Show(welcome_next, false);
 
-    details = MediaShape(screen, 0, 0, 360, 360, 0, MEDIA_BACKGROUND);
+    details = MediaShape(screen, LOGIN_WIDTH, 0, LOGIN_WIDTH, 360, 0, MEDIA_BACKGROUND);
     lv_obj_add_flag(details, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_t *header = MediaShape(details, 48, 30, 264, 28, 0, MEDIA_BACKGROUND);
     Brand(header, MUSIC_ORIGIN_YANDEX, &brand, &provider_name);
@@ -507,7 +510,7 @@ bool MusicLoginScreen_Back(void)
     disconnecting = false;
     closing = true;
     Show(chooser, true);
-    FadeDetails(fade_progress, LV_OPA_TRANSP);
+    SlideDetails(slide_progress, 0);
     return true;
 }
 
@@ -516,8 +519,8 @@ void MusicLoginScreen_Leave(void)
     if (!closing && (!disconnecting || rendered != HOSTED_LOGIN_LOADING))
         HostedMusic_LoginCancel();
     confirming = disconnecting = false;
-    lv_anim_del(details, SetFadeProgress);
-    SetFadeProgress(details, LV_OPA_TRANSP);
+    lv_anim_del(details, SetSlideProgress);
+    SetSlideProgress(details, 0);
     HideDetails();
     Show(chooser, true);
 }

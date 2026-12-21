@@ -1,6 +1,7 @@
 #include "game_screen.h"
 #include "games.h"
 #include "ui/widgets.h"
+#include "ui/motion.h"
 
 #include <stdlib.h>
 
@@ -62,8 +63,8 @@ static void SelectGame(int index, bool animate)
     lv_anim_set_var(&slide, game_strip);
     lv_anim_set_exec_cb(&slide, StripPosition);
     lv_anim_set_values(&slide, lv_obj_get_y(game_strip), y);
-    lv_anim_set_path_cb(&slide, lv_anim_path_ease_out);
-    lv_anim_set_time(&slide, 130);
+    lv_anim_set_path_cb(&slide, lv_anim_path_ease_in_out);
+    lv_anim_set_time(&slide, UI_MOTION_PAGE_MS);
     lv_anim_start(&slide);
 }
 

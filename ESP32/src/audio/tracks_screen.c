@@ -1,20 +1,22 @@
 #include "tracks_screen.h"
 
 #include <string.h>
+#include "esp_heap_caps.h"
 
 #include "ui/widgets.h"
 #include "ui/media_layout.h"
+#include "ui/motion.h"
 #include "tracks_assets.inc"
 
 enum { TRACK_MAX_WIDTH = 300, TRACK_MIN_WIDTH = 88, TRACK_LABEL_X = 44, TRACK_LABEL_PAD = 12,
     TRACK_RADIUS = 17, SCREEN_CENTER = 180, SCREEN_INNER_RADIUS = 174 };
 enum { TRACK_FADE_START = 60, TRACK_FADE_STEP = 6, TRACK_FADE_STEPS = 16 }; // Расстояние от центра и шаг, пиксели
 enum { TITLE_Y = 35, TAB_TOP = 59, TAB_STRIP_WIDTH = 242, TAB_HEIGHT = 40,
-    TAB_SLIDE_MS = 190, LIST_SLIDE_PX = 26, LIST_TOP = TAB_TOP + TAB_HEIGHT + 9, LIST_BOTTOM = 360,
+    LIST_WIDTH = 360, LIST_TOP = TAB_TOP + TAB_HEIGHT + 9, LIST_BOTTOM = 360,
     LIST_HEIGHT = LIST_BOTTOM - LIST_TOP, LIST_READABLE_HEIGHT = 310 - LIST_TOP };
 enum { ROW_STEP = 45, ROW_HEIGHT = 39, SPACIOUS_STEP = 57, SPACIOUS_HEIGHT = 50,
     TRACK_ROW_COUNT = (LIST_HEIGHT + ROW_STEP - 1) / ROW_STEP + 1 };
-enum { SCROLL_X = 336, SCROLL_Y = LIST_TOP + 2 };
+enum { SCROLL_X = 336, SCROLL_Y = 2 };
 enum { FLING_MIN_PX_S = 480, FLING_MAX_PX_S = 5800, FLING_MIN_MS = 320, FLING_MAX_MS = 1400 };
 
 typedef struct {
@@ -29,7 +31,10 @@ typedef struct {
 static TrackRow_t rows[TRACK_ROW_COUNT]; // Карточки по позиции в видимой области
 static lv_obj_t *retry_button, *scroll_thumb, *track_scroll, *list_spacer;
 static lv_obj_t *tab_strip, *saved_tab_button, *playlists_tab_button, *saved_mask, *playlists_mask;
-static lv_obj_t *track_list; // Общая область со сдвигом при смене вкладки
+static lv_obj_t *list_window, *track_list; // Неподвижная рамка и подвижный список
+static lv_obj_t *outgoing_list; // Снимок уходящего содержимого списка
+static lv_img_dsc_t outgoing_snapshot;
+static uint8_t *outgoing_pixels; // Пиксели снимка в PSRAM
 static Label_t title_label, status_label;
 static void (*report_visible)(unsigned first, unsigned last);
 static void (*select_track)(unsigned number);
@@ -41,9 +46,10 @@ static unsigned first_visible, last_visible; // Предыдущая видим�
 static int last_scroll; // Предыдущее вертикальное смещение, пиксели
 static TracksView_t current_view;
 static int32_t list_x; // Положение общего списка по горизонтали, пиксели
+static int32_t list_start; // Смещение входящего списка в начале перехода, пиксели
 static bool brake_touch; // Первое касание гасит инерцию без выбора строки
 
-static void RefreshRows(bool force, bool shifted);
+static void RefreshRows(bool force);
 
 /* Цвет сближается с подложкой без изменения непрозрачности. */
 static lv_color_t FadeColor(lv_color_t source, lv_color_t background, unsigned fade)
@@ -85,11 +91,10 @@ static void DrawTrackFill(lv_event_t *event)
 
 static void PlaceList(void *object, int32_t x)
 {
-    bool shifted = list_x != x;
     list_x = x;
     lv_obj_set_x(object, (lv_coord_t)x);
-    if (shifted)
-        RefreshRows(false, true);
+    if (outgoing_pixels)
+        lv_obj_set_x(outgoing_list, x - list_start);
 }
 
 /* Прокрутка переиспользует карточку, поэтому нажатие запоминает номер строки. */
@@ -120,28 +125,75 @@ static void Visible(lv_obj_t *object, bool visible)
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
 
-/* Обратный жест берет фактическую позицию незавершенного перехода. */
-static void Slide(lv_obj_t *object, lv_anim_exec_xcb_t place, int32_t from, int32_t to)
+/* Скрытое изображение больше не ссылается на освобождённый буфер. */
+static void ReleaseSnapshot(void)
 {
-    lv_anim_del(object, place);
-    if (from == to) {
-        place(object, to);
+    Visible(outgoing_list, false);
+    if (!outgoing_pixels)
         return;
+    lv_img_set_src(outgoing_list, NULL);
+    lv_img_cache_invalidate_src(&outgoing_snapshot);
+    heap_caps_free(outgoing_pixels);
+    outgoing_pixels = NULL;
+}
+
+static void FinishSlide(lv_anim_t *animation)
+{
+    (void)animation;
+    ReleaseSnapshot();
+    PlaceList(track_list, 0);
+    lv_obj_add_flag(track_scroll, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+static void StopSlide(void)
+{
+    lv_anim_del(track_list, PlaceList);
+    FinishSlide(NULL);
+}
+
+/* При повторном действии снимок содержит текущую видимую композицию обеих областей. */
+static bool CaptureList(void)
+{
+    lv_img_dsc_t snapshot = {0};
+    uint32_t size = lv_snapshot_buf_size_needed(list_window, LV_IMG_CF_TRUE_COLOR);
+    uint8_t *pixels = size ? heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+    if (!pixels)
+        return false;
+    if (lv_snapshot_take_to_buf(list_window, LV_IMG_CF_TRUE_COLOR, &snapshot, pixels, size) != LV_RES_OK ||
+        snapshot.header.w != LIST_WIDTH || snapshot.header.h != LIST_HEIGHT) {
+        heap_caps_free(pixels);
+        return false;
     }
+    StopSlide();
+    outgoing_snapshot = snapshot;
+    outgoing_snapshot.data_size = size;
+    outgoing_pixels = pixels;
+    lv_img_set_src(outgoing_list, &outgoing_snapshot);
+    lv_obj_set_size(outgoing_list, LIST_WIDTH, LIST_HEIGHT);
+    Visible(outgoing_list, true);
+    return true;
+}
+
+/* Исходная и следующая области движутся рядом внутри неподвижной рамки. */
+static void SlideList(int32_t from)
+{
+    list_start = from;
+    lv_obj_clear_flag(track_scroll, LV_OBJ_FLAG_SCROLLABLE);
     lv_anim_t movement;
     lv_anim_init(&movement);
-    lv_anim_set_var(&movement, object);
-    lv_anim_set_exec_cb(&movement, place);
-    lv_anim_set_values(&movement, from, to);
-    lv_anim_set_time(&movement, TAB_SLIDE_MS);
+    lv_anim_set_var(&movement, track_list);
+    lv_anim_set_exec_cb(&movement, PlaceList);
+    lv_anim_set_values(&movement, from, 0);
+    lv_anim_set_time(&movement, UI_MOTION_PAGE_MS);
     lv_anim_set_path_cb(&movement, lv_anim_path_ease_in_out);
+    lv_anim_set_ready_cb(&movement, FinishSlide);
     lv_anim_start(&movement);
 }
 
 static void Retry(lv_event_t *event)
 {
     (void)event;
-    if (retry_page)
+    if (!list_x && retry_page)
         retry_page();
 }
 
@@ -176,14 +228,13 @@ void TracksScreen_Build(lv_obj_t *root, void (*visible)(unsigned first, unsigned
     MediaStyle(playlists_mask, MEDIA_TEXT, LV_STYLE_IMG_RECOLOR, LV_STATE_CHECKED);
     lv_obj_add_event_cb(saved_tab_button, Tab, LV_EVENT_CLICKED, (void *)(uintptr_t)TRACKS_SAVED);
     lv_obj_add_event_cb(playlists_tab_button, Tab, LV_EVENT_CLICKED, (void *)(uintptr_t)TRACKS_PLAYLISTS);
-    lv_obj_t *list_window = lv_obj_create(root);
-    lv_obj_remove_style_all(list_window);
-    lv_obj_set_size(list_window, 360, LIST_HEIGHT);
-    lv_obj_set_pos(list_window, 0, LIST_TOP);
-    lv_obj_clear_flag(list_window, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    list_window = MediaShape(root, 0, LIST_TOP, LIST_WIDTH, LIST_HEIGHT, 0, MEDIA_BACKGROUND);
+    outgoing_list = lv_img_create(list_window);
+    lv_obj_clear_flag(outgoing_list, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    Visible(outgoing_list, false);
     track_list = lv_obj_create(list_window);
     lv_obj_remove_style_all(track_list);
-    lv_obj_set_size(track_list, 360, LIST_HEIGHT);
+    lv_obj_set_size(track_list, LIST_WIDTH, LIST_HEIGHT);
     lv_obj_clear_flag(track_list, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     track_scroll = lv_obj_create(track_list);
     lv_obj_remove_style_all(track_scroll);
@@ -228,7 +279,7 @@ void TracksScreen_Build(lv_obj_t *root, void (*visible)(unsigned first, unsigned
         lv_obj_add_event_cb(button, DrawTrackFill, LV_EVENT_DRAW_PART_BEGIN, row);
         row->title.object = label;
     }
-    scroll_thumb = MediaScrollIndicator(root, SCROLL_X, SCROLL_Y);
+    scroll_thumb = MediaScrollIndicator(track_list, SCROLL_X, SCROLL_Y);
     current_view = TRACKS_LOCAL;
     TracksScreen_View(current_view, "", false);
 }
@@ -239,6 +290,11 @@ void TracksScreen_View(TracksView_t view, const char *name, bool animate)
     TracksScreen_StopFling();
     bool tabs = view == TRACKS_SAVED || view == TRACKS_PLAYLISTS;
     bool previous_tabs = current_view == TRACKS_SAVED || current_view == TRACKS_PLAYLISTS;
+    bool sliding = animate && view != current_view && (tabs || view == TRACKS_PLAYLIST) &&
+        (previous_tabs || current_view == TRACKS_PLAYLIST) && CaptureList();
+    if (!sliding)
+        StopSlide();
+    int32_t incoming = view > current_view ? LIST_WIDTH : -LIST_WIDTH;
     Visible(tab_strip, tabs);
     Visible(title_label.object, !tabs);
     bool saved = view == TRACKS_SAVED;
@@ -251,17 +307,11 @@ void TracksScreen_View(TracksView_t view, const char *name, bool animate)
         lv_obj_clear_state(saved_mask, LV_STATE_CHECKED);
         lv_obj_add_state(playlists_mask, LV_STATE_CHECKED);
     }
-    if (animate && tabs && previous_tabs && view != current_view) {
-        int32_t incoming = view == TRACKS_PLAYLISTS ? LIST_SLIDE_PX : -LIST_SLIDE_PX;
-        Slide(track_list, PlaceList, list_x ? list_x : incoming, 0);
-    }
-    else {
-        lv_anim_del(track_list, PlaceList);
-        PlaceList(track_list, 0);
-    }
     current_view = view;
     TracksScreen_Show(0, 0, NULL);
     Ui_Text(&title_label, "%s", view == TRACKS_LOCAL ? "" : *name ? name : "Плейлист");
+    if (sliding)
+        SlideList(incoming);
 }
 
 /* Состояние пустого списка не перекрывает строки. */
@@ -344,8 +394,7 @@ static int RowWidth(int y, int height)
     int distance = LV_ABS(y + height / 2 - SCREEN_CENTER) + height / 2 - TRACK_RADIUS;
     lv_sqrt_res_t chord;
     lv_sqrt(LV_MAX(0, radius * radius - distance * distance), &chord, 0x800);
-    /* При смене вкладки запас на стороне движения уменьшается на смещение. */
-    return LV_CLAMP(TRACK_MIN_WIDTH, 2 * (chord.i + TRACK_RADIUS - LV_ABS(list_x)), TRACK_MAX_WIDTH);
+    return LV_CLAMP(TRACK_MIN_WIDTH, 2 * (chord.i + TRACK_RADIUS), TRACK_MAX_WIDTH);
 }
 
 static void BindRow(TrackRow_t *row, unsigned number, int step, int height, int scroll, bool force)
@@ -405,7 +454,7 @@ static void BindRow(TrackRow_t *row, unsigned number, int step, int height, int 
 }
 
 /* Карточки сопоставляются с абсолютными строками без выделения памяти при прокрутке. */
-static void RefreshRows(bool force, bool shifted)
+static void RefreshRows(bool force)
 {
     int content = ContentHeight();
     int scroll = LV_CLAMP(0, lv_obj_get_scroll_y(track_scroll), LV_MAX(0, content - LIST_HEIGHT));
@@ -417,7 +466,7 @@ static void RefreshRows(bool force, bool shifted)
     last_scroll = scroll;
     first_visible = first;
     last_visible = last;
-    if (changed || moved || shifted || force) {
+    if (changed || moved || force) {
         for (unsigned index = 0; index < TRACK_ROW_COUNT; ++index) {
             unsigned number = first && first + index <= last ? first + index : 0;
             BindRow(&rows[index], number, step, height, scroll, force);
@@ -431,7 +480,7 @@ static void RefreshRows(bool force, bool shifted)
 static void Scrolled(lv_event_t *event)
 {
     (void)event;
-    RefreshRows(false, false);
+    RefreshRows(false);
 }
 
 void TracksScreen_Show(unsigned total, unsigned selected, const char *(*title)(unsigned number))
@@ -449,7 +498,7 @@ void TracksScreen_Show(unsigned total, unsigned selected, const char *(*title)(u
         if (lv_obj_get_scroll_y(track_scroll) > end)
             lv_obj_scroll_to_y(track_scroll, end, LV_ANIM_OFF);
     }
-    RefreshRows(true, false);
+    RefreshRows(true);
 }
 
 /* Возврат в плейлисты восстанавливает выбранную карточку внутри окна. */
@@ -462,7 +511,7 @@ void TracksScreen_ScrollTo(unsigned number)
     int end = LV_MAX(0, ContentHeight() - LIST_HEIGHT);
     if (y < current || y + RowHeight() > current + LIST_READABLE_HEIGHT) {
         lv_obj_scroll_to_y(track_scroll, LV_MIN(y, end), LV_ANIM_OFF);
-        RefreshRows(false, false);
+        RefreshRows(false);
     }
 }
 
@@ -493,6 +542,12 @@ void TracksScreen_StopFling(void)
 {
     lv_anim_del(track_scroll, PlaceFling);
     brake_touch = false;
+}
+
+void TracksScreen_Leave(void)
+{
+    TracksScreen_StopFling();
+    StopSlide();
 }
 
 void TracksScreen_PointerDown(int x, int y)

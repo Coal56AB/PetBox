@@ -55,30 +55,18 @@ static bool panel_showing = true; // Состояние выдачи изобр�
 static atomic_bool transferred;
 static bool direct_active; // Полосами дисплея владеет прямой вывод
 
-enum { SLIDE_FRAME_US = 14000, REVERSE_FRAME_US = 16000 }; // Минимальные интервалы кадров, мкс
-static lv_color_t *slide_pixels;      // RGB565 входящего экрана по индексу y * WIDTH + x
-static lv_indev_t *slide_pointer;     // Устройство ввода на время прямого вывода
-static int64_t slide_started_us;      // Начало движения, мкс
-static int64_t slide_next_us;         // Ближайшее обновление, мкс
-static int64_t slide_duration_us;     // Длительность движения, мкс
-static unsigned slide_width;          // Видимая ширина входящего экрана, пиксели
-
-static lv_color_t *reverse_cache; // Переданные пиксели сохраняемой страницы по индексу y * WIDTH + x
-static lv_obj_t *cache_screen;    // Источник сохранённого растра и его штатных обновлений
-static lv_obj_t *reverse_target;  // Неподвижная страница под уходящим растром
+enum { PUSH_FRAME_US = 14000 }; // Минимальный интервал кадров, мкс
+static lv_indev_t *push_pointer; // Устройство ввода на время прямого вывода
+static lv_color_t *push_incoming; // RGB565 входящего экрана по индексу y * WIDTH + x
 static lv_color_t *push_outgoing; // RGB565 уходящего экрана по индексу y * WIDTH + x
-static lv_obj_t *slide_dots;       // Неподвижные точки входящей вкладки
-static bool push_left;           // Направление движения экранов
+static lv_obj_t *push_dots; // Неподвижные точки карусели
+static DisplayPushDirection_t push_direction; // Направление движения экранов
+static int64_t push_started_us; // Начало движения, мкс
+static int64_t push_next_us; // Ближайшее обновление, мкс
+static unsigned push_duration_ms; // Длительность движения, мс
+static unsigned push_distance; // Пройденное расстояние, пиксели
 static lv_color_t *push_prepared; // RGB565 предварительно снятого экрана по индексу y * WIDTH + x
 static lv_obj_t *push_prepared_screen; // Источник предварительного растра
-
-void Display_ForgetSlide(void)
-{
-    if (reverse_cache)
-        heap_caps_free(reverse_cache);
-    reverse_cache = NULL;
-    cache_screen = NULL;
-}
 
 #ifdef PETBOX_AUDIO_DIAG
 typedef struct {
@@ -165,7 +153,7 @@ void Display_ProbePoll(void)
     if (state == SHADOW_BEGIN || state == SHADOW_END) {
         heap_caps_free(shadow_pixels);
         shadow_pixels = NULL;
-        if (state == SHADOW_BEGIN && panel_showing && !slide_pixels && !direct_active &&
+        if (state == SHADOW_BEGIN && panel_showing && !push_incoming && !direct_active &&
             lv_disp_is_invalidation_enabled(NULL)) {
             if (!shadow_lock)
                 shadow_lock = xSemaphoreCreateMutexStatic(&shadow_lock_storage);
@@ -190,7 +178,7 @@ void Display_ProbePoll(void)
         atomic_compare_exchange_strong(&shadow_state, &state, result);
     }
     // Полный снимок ждёт возврата инвалидирования и загрузки конечного экрана.
-    if (slide_pixels || direct_active)
+    if (push_incoming || direct_active)
         return;
     probe_render = atomic_load(&probe_frame);
     if (!probe_render)
@@ -338,7 +326,7 @@ static bool QueueStripe(const lv_area_t *area, size_t count, unsigned state, boo
 
 bool Display_DirectBegin(void)
 {
-    if (!panel_showing || direct_active || slide_pixels || !lv_disp_is_invalidation_enabled(NULL))
+    if (!panel_showing || direct_active || push_incoming || !lv_disp_is_invalidation_enabled(NULL))
         return false;
     while (atomic_load(&dma_state) != DMA_IDLE)
         WaitFlush(&display);
@@ -432,38 +420,6 @@ void Display_DirectEnd(void)
     }
 }
 
-/* На время сдвига задача графики владеет полосой, а LVGL ждёт загрузки конечной страницы. */
-static void StartSlide(lv_color_t *pixels, unsigned duration_ms)
-{
-    while (atomic_load(&dma_state) != DMA_IDLE)
-        WaitFlush(&display);
-    _lv_inv_area(NULL, NULL);
-    lv_disp_enable_invalidation(NULL, false);
-    lv_indev_enable(slide_pointer, false);
-    slide_pixels = pixels;
-    slide_started_us = esp_timer_get_time();
-    slide_next_us = slide_started_us;
-    slide_duration_us = (int64_t)duration_ms * 1000;
-    slide_width = 0;
-}
-
-bool Display_SlideBegin(lv_obj_t *incoming, unsigned duration_ms)
-{
-    if (!incoming || !duration_ms || !panel_showing || slide_pixels || !lv_disp_is_invalidation_enabled(NULL))
-        return false;
-    unsigned bytes = WIDTH * WIDTH * sizeof(lv_color_t);
-    lv_color_t *pixels = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    lv_img_dsc_t image;
-    if (!pixels || lv_snapshot_take_to_buf(incoming, LV_IMG_CF_TRUE_COLOR, &image, pixels, bytes) != LV_RES_OK ||
-        image.header.w != WIDTH || image.header.h != WIDTH) {
-        heap_caps_free(pixels);
-        return false;
-    }
-    cache_screen = incoming;
-    StartSlide(pixels, duration_ms);
-    return true;
-}
-
 /* Непрозрачный экран заполняет растр целиком без предварительной очистки. */
 static lv_color_t *CapturePush(lv_obj_t *screen)
 {
@@ -513,7 +469,7 @@ void Display_DiscardPush(void)
 bool Display_PreparePush(lv_obj_t *screen)
 {
     Display_DiscardPush();
-    if (!screen || !panel_showing || slide_pixels || !lv_disp_is_invalidation_enabled(NULL))
+    if (!screen || !panel_showing || push_incoming || direct_active || !lv_disp_is_invalidation_enabled(NULL))
         return false;
     push_prepared = CapturePush(screen);
     if (push_prepared)
@@ -532,22 +488,36 @@ static lv_color_t *TakePush(lv_obj_t *screen)
 }
 
 bool Display_PushBegin(lv_obj_t *outgoing, lv_obj_t *incoming, lv_obj_t *dots,
-    unsigned duration_ms, bool left)
+    unsigned duration_ms, DisplayPushDirection_t direction)
 {
-    if (!outgoing || !incoming || !duration_ms || !panel_showing || slide_pixels ||
-        !lv_disp_is_invalidation_enabled(NULL))
+    if (!outgoing || !incoming || !duration_ms || !panel_showing || push_incoming ||
+        direct_active || !lv_disp_is_invalidation_enabled(NULL) || (unsigned)direction > DISPLAY_PUSH_DOWN)
         return false;
     lv_color_t *pixels = TakePush(incoming);
-    if (!pixels)
+    if (!pixels) {
+        Display_DiscardPush();
         return false;
+    }
     push_outgoing = TakePush(outgoing);
+    Display_DiscardPush();
     if (!push_outgoing) {
         heap_caps_free(pixels);
         return false;
     }
-    slide_dots = dots;
-    push_left = left;
-    StartSlide(pixels, duration_ms);
+
+    // Задача графики владеет полосой, а LVGL ждёт загрузки конечной страницы.
+    while (atomic_load(&dma_state) != DMA_IDLE)
+        WaitFlush(&display);
+    _lv_inv_area(NULL, NULL);
+    lv_disp_enable_invalidation(NULL, false);
+    lv_indev_enable(push_pointer, false);
+    push_incoming = pixels;
+    push_dots = dots;
+    push_direction = direction;
+    push_started_us = esp_timer_get_time();
+    push_next_us = push_started_us;
+    push_duration_ms = duration_ms;
+    push_distance = 0;
     return true;
 }
 
@@ -583,11 +553,13 @@ void Display_DrawPushDots(lv_draw_ctx_t *context, lv_obj_t *dots, int width)
 }
 
 /* Два растра делят полосу. Индикатор карусели сохраняет координаты. */
-static bool DrawPushFrame(unsigned width)
+static bool DrawPushFrame(unsigned distance)
 {
-    unsigned left_count = push_left ? WIDTH - width : width;
-    const lv_color_t *left = push_left ? push_outgoing + width : slide_pixels + WIDTH - width;
-    const lv_color_t *right = push_left ? slide_pixels : push_outgoing;
+    bool horizontal = push_direction == DISPLAY_PUSH_LEFT || push_direction == DISPLAY_PUSH_RIGHT;
+    bool negative = push_direction == DISPLAY_PUSH_LEFT || push_direction == DISPLAY_PUSH_UP;
+    unsigned split = negative ? WIDTH - distance : distance;
+    const lv_color_t *first = negative ? push_outgoing : push_incoming;
+    const lv_color_t *second = negative ? push_incoming : push_outgoing;
     lv_draw_ctx_t *context = display.draw_ctx;
     void *saved_buf = context->buf;
     lv_area_t *saved_area = context->buf_area;
@@ -603,20 +575,33 @@ static bool DrawPushFrame(unsigned width)
         unsigned rows = LV_MIN(DMA_ROWS, WIDTH - y);
         while (atomic_load(&dma_state) != DMA_IDLE)
             WaitFlush(&display);
-        for (unsigned row = 0; row < rows; ++row) {
-            unsigned offset = (y + row) * WIDTH;
-            lv_color_t *dest = dma_pixels + row * WIDTH;
-            if (left_count)
-                memcpy(dest, left + offset, left_count * sizeof(*dest));
-            if (left_count < WIDTH)
-                memcpy(dest + left_count, right + offset, (WIDTH - left_count) * sizeof(*dest));
+        if (horizontal) {
+            // Каждая строка содержит конец первого и начало второго растра.
+            for (unsigned row = 0; row < rows; ++row) {
+                unsigned offset = (y + row) * WIDTH;
+                lv_color_t *dest = dma_pixels + row * WIDTH;
+                if (split)
+                    memcpy(dest, first + offset + WIDTH - split, split * sizeof(*dest));
+                if (split < WIDTH)
+                    memcpy(dest + split, second + offset, (WIDTH - split) * sizeof(*dest));
+            }
+        }
+        else {
+            // Вертикальная граница делит полосу по строкам, целые строки копируются подряд.
+            unsigned top_rows = y < split ? LV_MIN(rows, split - y) : 0;
+            if (top_rows)
+                memcpy(dma_pixels, first + (y + WIDTH - split) * WIDTH,
+                    top_rows * WIDTH * sizeof(*dma_pixels));
+            if (top_rows < rows)
+                memcpy(dma_pixels + top_rows * WIDTH, second + (y + top_rows - split) * WIDTH,
+                    (rows - top_rows) * WIDTH * sizeof(*dma_pixels));
         }
         lv_area_t stripe = {0, y, WIDTH - 1, y + rows - 1};
-        if (slide_dots) {
+        if (push_dots) {
             context->buf = dma_pixels;
             context->buf_area = &stripe;
             context->clip_area = &stripe;
-            Display_DrawPushDots(context, slide_dots, left_count);
+            Display_DrawPushDots(context, push_dots, horizontal ? split : WIDTH);
         }
 #ifdef PETBOX_AUDIO_DIAG
         if (capture)
@@ -639,191 +624,48 @@ static bool DrawPushFrame(unsigned width)
     return ok;
 }
 
-bool Display_ReverseSlideBegin(lv_obj_t *incoming, lv_obj_t *dots, unsigned duration_ms)
+bool Display_PushStep(bool cancel)
 {
-    if (!incoming || !duration_ms || incoming == lv_scr_act() || slide_pixels || !panel_showing ||
-        !lv_disp_is_invalidation_enabled(NULL))
-        return false;
-    // После вложенного перехода родительская страница могла остаться вне экрана.
-    lv_obj_set_pos(incoming, 0, 0);
-    lv_obj_update_layout(incoming);
-    lv_area_t bounds;
-    lv_obj_get_coords(incoming, &bounds);
-    if (bounds.x1 || bounds.y1 || bounds.x2 != WIDTH - 1 || bounds.y2 != WIDTH - 1)
-        return false;
-    lv_refr_now(NULL);
-    if (!reverse_cache || cache_screen != lv_scr_act()) {
-        // Уход во вложенный экран расходует прежний растр. Снимок нужен только при возврате.
-        Display_ForgetSlide();
-        reverse_cache = CapturePush(lv_scr_act());
-        if (!reverse_cache)
-            return false;
-    }
-    StartSlide(reverse_cache, duration_ms);
-    reverse_cache = NULL;
-    cache_screen = NULL;
-    reverse_target = incoming;
-    slide_dots = dots;
-    if (dots) {
-        // Верхний слой появляется только после выдачи соответствующей части страницы.
-        lv_obj_set_style_opa(dots, LV_OPA_TRANSP, 0);
-        lv_obj_clear_flag(dots, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_update_layout(dots);
-    }
-    return true;
-}
-
-/* Неизменившаяся левая часть уже в панели. LVGL рисует только новую вертикальную полосу. */
-static bool DrawReverseFrame(unsigned from, unsigned to)
-{
-    lv_area_t dots;
-    bool show_dots = false;
-    if (slide_dots) {
-        lv_obj_get_coords(slide_dots, &dots);
-        show_dots = dots.x1 >= 0 && dots.x1 < WIDTH && to > (unsigned)dots.x1;
-        if (show_dots) {
-            // Ранее раскрытая часть индикатора тоже обновляется при изменении яркости.
-            from = LV_MIN(from, (unsigned)dots.x1 & ~1u);
-            lv_obj_set_style_opa(slide_dots, LV_OPA_COVER * (to - dots.x1) / (WIDTH - dots.x1), 0);
-        }
-    }
-    unsigned reveal = to - from;
-    unsigned width = WIDTH - from;
-    lv_color_t *patch = draw_buffer.buf1;
-    lv_draw_ctx_t *ctx = display.draw_ctx;
-    void *saved_buf = ctx->buf;
-    lv_area_t *saved_area = ctx->buf_area;
-    const lv_area_t *saved_clip = ctx->clip_area;
-    lv_disp_t *saved_display = _lv_refr_get_disp_refreshing();
-    _lv_refr_set_disp_refreshing(lv_disp_get_default());
-    bool ok = true;
-    bool continuous = ContinueFrame();
-    for (unsigned y = 0; y < WIDTH && ok;) {
-        unsigned rows = LV_MIN(WIDTH - y, WIDTH * DRAW_ROWS / reveal);
-        lv_area_t area = {from, y, to - 1, y + rows - 1};
-        ctx->buf = patch;
-        ctx->buf_area = &area;
-        ctx->clip_area = &area;
-        lv_obj_redraw(ctx, reverse_target);
-        lv_area_t dot_clip;
-        if (show_dots && _lv_area_intersect(&dot_clip, &area, &dots)) {
-            ctx->clip_area = &dot_clip;
-            lv_obj_redraw(ctx, slide_dots);
-        }
-        lv_draw_wait_for_finish(ctx);
-        for (unsigned start = 0; start < rows;) {
-            unsigned count = LV_MIN(rows - start, WIDTH * DMA_ROWS / width);
-            while (atomic_load(&dma_state) != DMA_IDLE)
-                WaitFlush(&display);
-            for (unsigned row = 0; row < count; ++row) {
-                lv_color_t *dest = dma_pixels + row * width;
-                memcpy(dest, patch + (start + row) * reveal, reveal * sizeof(*dest));
-                memcpy(dest + reveal, slide_pixels + (y + start + row) * WIDTH, (WIDTH - to) * sizeof(*dest));
-            }
-            lv_area_t stripe = {from, y + start, WIDTH - 1, y + start + count - 1};
-            if (!QueueStripe(&stripe, count * width, DMA_PART, stripe.y2 == WIDTH - 1,
-                !continuous || stripe.y1 == 0, continuous ? WIDTH - 1 : -1)) {
-                ok = false;
-                break;
-            }
-            start += count;
-        }
-        y += rows;
-    }
-    ctx->buf = saved_buf;
-    ctx->buf_area = saved_area;
-    ctx->clip_area = saved_clip;
-    _lv_refr_set_disp_refreshing(saved_display);
-    return ok;
-}
-
-bool Display_SlideStep(bool cancel)
-{
-    if (!slide_pixels)
+    if (!push_incoming)
         return false;
     int64_t now = esp_timer_get_time();
-    if (cancel || !panel_showing) {
-        Display_ForgetSlide();
-        slide_width = WIDTH;
-    }
-    if (slide_width < WIDTH) {
-        if (now < slide_next_us || atomic_load(&dma_state) != DMA_IDLE)
+    if (!cancel && panel_showing && push_distance < WIDTH) {
+        if (now < push_next_us || atomic_load(&dma_state) != DMA_IDLE)
             return true;
-        int64_t elapsed = LV_MIN(now - slide_started_us, slide_duration_us);
-        unsigned width = (unsigned)(WIDTH * elapsed / slide_duration_us) & ~1u;
-        if (reverse_target && slide_dots) {
-            // Замедление оставляет время для плавного появления индикатора справа.
-            lv_anim_t position = {
-                .start_value = 0, .end_value = WIDTH,
-                .time = slide_duration_us / 1000, .act_time = elapsed / 1000,
-            };
-            width = (unsigned)lv_anim_path_ease_out(&position) & ~1u;
-            if (elapsed < slide_duration_us && width >= WIDTH)
-                width = WIDTH - 2;
-        }
-        if (push_outgoing) {
-            lv_anim_t position = {
-                .start_value = 0, .end_value = push_left ? -WIDTH : WIDTH,
-                .time = slide_duration_us / 1000, .act_time = elapsed / 1000,
-            };
-            int32_t offset = lv_anim_path_linear(&position);
-            width = push_left ? -offset : offset;
-        }
-        if (width == slide_width)
+        unsigned elapsed = LV_MIN((now - push_started_us) / 1000, push_duration_ms);
+        lv_anim_t position = {
+            .start_value = 0, .end_value = WIDTH,
+            .time = push_duration_ms, .act_time = elapsed,
+        };
+        unsigned distance = lv_anim_path_ease_in_out(&position);
+        // Конечный кадр соответствует полной длительности движения.
+        if (elapsed < push_duration_ms && distance >= WIDTH)
+            distance = WIDTH - 1;
+        if (distance == push_distance && !Display_DirectPending())
             return true;
-        slide_next_us = now + (reverse_target ? REVERSE_FRAME_US : SLIDE_FRAME_US);
-        if (push_outgoing) {
-            Performance_Start(&display);
-            if (!DrawPushFrame(width))
-                goto finish;
-            slide_width = width;
-            return true;
-        }
-        if (reverse_target) {
-            Performance_Start(&display);
-            if (!DrawReverseFrame(slide_width, width))
-                goto finish;
-            slide_width = width;
-            return true;
-        }
-        slide_width = width;
-        unsigned capacity = WIDTH * DMA_ROWS / width;
+        push_next_us = now + PUSH_FRAME_US;
         Performance_Start(&display);
-        // Буфер содержит целые строки видимой части. Левая подложка уже в памяти дисплея.
-        bool continuous = ContinueFrame();
-        for (unsigned y = 0; y < WIDTH; y += capacity) {
-            unsigned rows = LV_MIN(capacity, WIDTH - y);
-            while (atomic_load(&dma_state) != DMA_IDLE)
-                WaitFlush(&display);
-            for (unsigned row = 0; row < rows; ++row)
-                memcpy(dma_pixels + row * width, slide_pixels + (y + row) * WIDTH, width * sizeof(*dma_pixels));
-            lv_area_t stripe = {WIDTH - width, y, WIDTH - 1, y + rows - 1};
-            if (!QueueStripe(&stripe, width * rows, DMA_PART, y + rows == WIDTH, !continuous || y == 0, continuous ? WIDTH - 1 : -1))
-                goto finish;
+        if (DrawPushFrame(distance)) {
+            push_distance = distance;
+            return true;
         }
-        return true;
     }
-    if (atomic_load(&dma_state) != DMA_IDLE)
-        return true;
-    if (cache_screen) {
-        reverse_cache = slide_pixels;
-        slide_pixels = NULL;
-    }
-finish:
+
+    // Отмена и ошибка возвращают владение дисплеем после завершения передачи.
+    while (atomic_load(&dma_state) != DMA_IDLE)
+        WaitFlush(&display);
     heap_caps_free(push_outgoing);
     push_outgoing = NULL;
-    if (slide_dots)
-        lv_obj_remove_local_style_prop(slide_dots, LV_STYLE_OPA, 0);
-    slide_dots = NULL;
-    reverse_target = NULL;
-    if (!reverse_cache)
-        cache_screen = NULL;
-    heap_caps_free(slide_pixels);
-    slide_pixels = NULL;
-    lv_disp_enable_invalidation(NULL, true);
-    lv_indev_wait_release(slide_pointer);
-    lv_indev_enable(slide_pointer, true);
-    lv_obj_invalidate(lv_scr_act());
+    heap_caps_free(push_incoming);
+    push_incoming = NULL;
+    push_dots = NULL;
+    lv_indev_wait_release(push_pointer);
+    lv_indev_enable(push_pointer, true);
+    if (panel_showing) {
+        lv_disp_enable_invalidation(NULL, true);
+        lv_obj_invalidate(lv_scr_act());
+        lv_obj_invalidate(lv_layer_top());
+    }
     return false;
 }
 
@@ -863,14 +705,9 @@ static void Flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixe
         memcpy(dma_pixels, pixels, count * sizeof(*pixels));
         if (!QueueStripe(&stripe, count, last ? DMA_LAST : DMA_PART, last && lv_disp_flush_is_last(driver),
             !continuous || first == area->y1, continuous ? area->y2 : -1)) {
-            Display_ForgetSlide();
             lv_disp_flush_ready(driver);
             return;
         }
-        if (reverse_cache && lv_scr_act() == cache_screen)
-            for (int row = stripe.y1; row <= stripe.y2; ++row)
-                memcpy(reverse_cache + row * WIDTH + stripe.x1, dma_pixels + (row - stripe.y1) * width,
-                    width * sizeof(*pixels));
         pixels += count;
     }
 }
@@ -1059,8 +896,8 @@ esp_err_t Display_Init(TouchSample_t sample)
     lv_indev_drv_init(&pointer);
     pointer.type = LV_INDEV_TYPE_POINTER;
     pointer.read_cb = ReadTouch;
-    slide_pointer = lv_indev_drv_register(&pointer);
-    if (slide_pointer)
+    push_pointer = lv_indev_drv_register(&pointer);
+    if (push_pointer)
         return ESP_OK;
 
 lvgl_failed:
@@ -1094,8 +931,11 @@ void Display_Brightness(unsigned percent)
         ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, percent * 4095 / 100) == ESP_OK &&
         ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0) == ESP_OK)
         previous = percent;
-    if (!percent && !previous)
+    if (!percent && !previous) {
+        Display_PushStep(true);
+        Display_DiscardPush();
         Display_DirectEnd();
+    }
     if (!percent && !previous && panel_showing && esp_lcd_panel_disp_on_off(panel, false) == ESP_OK) {
         panel_showing = false;
         lv_disp_enable_invalidation(NULL, false);

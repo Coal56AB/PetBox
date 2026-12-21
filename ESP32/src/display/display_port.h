@@ -12,22 +12,21 @@ bool Display_HasTransfer(void);
 /* Меняет подсветку в процентах. Нулевой уровень останавливает выдачу изображения. */
 void Display_Brightness(unsigned percent);
 
-/* Сдвигает непрозрачный экран влево. retain сохраняет его растр для возврата, длительность в мс. */
-bool Display_SlideBegin(lv_obj_t *incoming, unsigned duration_ms);
-/* Выдаёт очередную позицию. После false владелец загружает конечный экран. */
-bool Display_SlideStep(bool cancel);
-
-/* Освобождает растр, когда маршрут или верхний слой изменился. */
-void Display_ForgetSlide(void);
-/* Открывает неподвижный экран слева под сохранённым уходящим растром. */
-bool Display_ReverseSlideBegin(lv_obj_t *incoming, lv_obj_t *dots, unsigned duration_ms);
+typedef enum {
+    DISPLAY_PUSH_LEFT,
+    DISPLAY_PUSH_RIGHT,
+    DISPLAY_PUSH_UP,
+    DISPLAY_PUSH_DOWN,
+} DisplayPushDirection_t;
 
 /* Готовит растр страницы во время жеста и освобождает его при отмене. */
 bool Display_PreparePush(lv_obj_t *screen);
 void Display_DiscardPush(void);
-/* Две непрозрачные страницы движутся вместе, индикатор остаётся на месте. */
+/* Две непрозрачные страницы движутся вместе, индикатор сохраняет координаты. */
 bool Display_PushBegin(lv_obj_t *outgoing, lv_obj_t *incoming, lv_obj_t *dots,
-    unsigned duration_ms, bool left);
+    unsigned duration_ms, DisplayPushDirection_t direction);
+/* Выдаёт очередную позицию. После false владелец загружает конечный экран. */
+bool Display_PushStep(bool cancel);
 /* Рисует закреплённые точки только в видимой части левой страницы шириной width, пиксели. */
 void Display_DrawPushDots(lv_draw_ctx_t *context, lv_obj_t *dots, int width);
 

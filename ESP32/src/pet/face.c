@@ -1,6 +1,7 @@
 #include "face.h"
 #include "face_curve.h"
 #include "ui/widgets.h"
+#include "ui/motion.h"
 #include "src/draw/sw/lv_draw_sw_blend.h"
 #include "esp_heap_caps.h"
 
@@ -58,7 +59,7 @@ static Label_t face_charge;
 static lv_obj_t *menu_hints[2]; // Утилиты слева, сообщения справа
 static lv_opa_t hint_opacity;
 static int hint_inset;
-enum { CHARGE_TOP_PX = 10, HINT_LIFETIME_MS = 3400, HINT_ENTER_MS = 240, HINT_FADE_MS = 400,
+enum { CHARGE_TOP_PX = 10, HINT_LIFETIME_MS = 3400, HINT_ENTER_MS = UI_MOTION_FEEDBACK_MS, HINT_FADE_MS = UI_MOTION_FEEDBACK_MS,
     HINT_INITIAL_OPACITY = LV_OPA_TRANSP, HINT_INITIAL_INSET = 18, HINT_FINAL_INSET = 30,
     HINT_WIDTH = 112, HINT_HEIGHT = 360, HINT_CENTER_Y = 180, HINT_GLOW_OPACITY = 76,
     HINT_GLOW_CENTER_X = 12, HINT_GLOW_SIGMA_X = 34, HINT_GLOW_SIGMA_Y = 80, HINT_GLOW_SCALE = 1024,
@@ -653,15 +654,13 @@ static void FadeMenuHints(int64_t now_ms)
     lv_opa_t opacity = LV_OPA_COVER;
     int inset = HINT_FINAL_INSET;
     if (remaining > HINT_LIFETIME_MS - HINT_ENTER_MS) {
-        int entrance_left = (int)(remaining - (HINT_LIFETIME_MS - HINT_ENTER_MS));
-        int fraction = entrance_left * entrance_left;
-        int scale = HINT_ENTER_MS * HINT_ENTER_MS;
-        inset -= (HINT_FINAL_INSET - HINT_INITIAL_INSET) * fraction / scale;
-        opacity -= (LV_OPA_COVER - HINT_INITIAL_OPACITY) * fraction / scale;
+        unsigned elapsed = (unsigned)LV_MAX(0, HINT_LIFETIME_MS - remaining);
+        inset = UiMotion_Value(HINT_INITIAL_INSET, HINT_FINAL_INSET, elapsed, HINT_ENTER_MS);
+        opacity = UiMotion_Value(HINT_INITIAL_OPACITY, LV_OPA_COVER, elapsed, HINT_ENTER_MS);
     }
     else if (remaining < HINT_FADE_MS)
-        opacity = remaining > 0 ? (lv_opa_t)lroundf(LV_OPA_COVER *
-            (1 - cosf(3.14159265f * remaining / HINT_FADE_MS)) * 0.5f) : LV_OPA_TRANSP;
+        opacity = UiMotion_Value(LV_OPA_COVER, LV_OPA_TRANSP,
+            (unsigned)LV_CLAMP(0, HINT_FADE_MS - remaining, HINT_FADE_MS), HINT_FADE_MS);
 
     if (opacity == hint_opacity && inset == hint_inset)
         return;

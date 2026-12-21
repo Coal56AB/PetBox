@@ -21,3 +21,5 @@ bool TracksScreen_DragAt(int x, int y, bool horizontal);
 void TracksScreen_PointerDown(int x, int y);
 void TracksScreen_Fling(int speed);
 void TracksScreen_StopFling(void);
+/* Освобождает временный снимок и завершает движение при уходе с экрана. */
+void TracksScreen_Leave(void);

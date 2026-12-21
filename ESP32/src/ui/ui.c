@@ -19,6 +19,7 @@
 #include "audio/recordings_screen.h"
 #include "audio/speech_screen.h"
 #include "message_history.h"
+#include "motion.h"
 #include "network/message_service.h"
 #include "network/setup_portal.h"
 #include "audio/tracks_screen.h"
@@ -127,7 +128,7 @@ static Page_t page, target;
 static Page_t last_carousel_page = CLOCK; // Последняя вкладка после выхода к питомцу
 enum {
     CLOCK_PUSH_DISTANCE_PX = 96, // Горизонтальное смещение до подготовки кадра, пиксели
-    CLOCK_MORPH_MS = 420,        // Длительность смены часов и погоды, мс
+    CLOCK_MORPH_MS = UI_MOTION_PAGE_MS, // Длительность смены часов и погоды, мс
 };
 static struct {
     int64_t contact_ms;  // Начало жеста, мс
@@ -316,8 +317,8 @@ static lv_obj_t *memory_names[MEMORY_COUNT]; // Подпись пула по Mem
 static lv_obj_t *device_details, *device_backup, *device_personal;
 static lv_obj_t *player_repeat_one;
 static Label_t player_elapsed, player_duration;
-enum { PLAYER_SEEK_IDLE_MS = 1000, PLAYER_SEEK_CONFIRM_MS = 2000, PLAYER_SEEK_FADE_IN_MS = 140, PLAYER_SEEK_FADE_OUT_MS = 180,
-    PLAYER_SEEK_STEP_FADE_MS = 100, PLAYER_SEEK_CUE_WIDTH = 70, PLAYER_SEEK_STEP_S = 10 };
+enum { PLAYER_SEEK_IDLE_MS = 1000, PLAYER_SEEK_CONFIRM_MS = 2000,
+    PLAYER_SEEK_CUE_WIDTH = 70, PLAYER_SEEK_STEP_S = 10 };
 static lv_obj_t *player_seek_cue; // Сторона и накопленный шаг перемотки
 static lv_obj_t *player_seek_previous_cue; // Предыдущее число на время перехода
 static struct {
@@ -396,25 +397,32 @@ static bool IsUtility(Page_t id)
     return id == CLOCK || id == PLAYER || id == SETTINGS_HOME;
 }
 
-/* Прямая выдача сохраняет подложку на проверенных входах в непрозрачные дочерние экраны. */
-static bool UsesDirectSlide(Page_t from, Page_t to)
-{
-    return (from == CLOCK && (to == ALARMS || to == TIMER || to == CLOCK_PREFS_PAGE)) ||
-        (from == PLAYER && (to == TRACKS_PAGE || to == PLAYER_SOUND)) ||
-        (from == SETTINGS_HOME && (to == SETTINGS_PET || to == SETTINGS_SOUND ||
-                                  to == CONNECTIONS || to == SETTINGS_DEVICE)) ||
-        (from == CONNECTIONS && (to == NETWORK_PAGE || to == NETWORK_SETUP_PAGE ||
-                                 to == MUSIC_LOGIN_PAGE || to == REMOTE_ACCESS_PAGE)) ||
-        (from == SETTINGS_PET && (to == PET_NAME_PAGE || to == PALETTE)) ||
-        (from == SETTINGS_SOUND && to == NIGHT_PAGE) ||
-        (from == SETTINGS_DEVICE && (to == EDITOR || to == DIAGNOSTICS)) ||
-        (from == DIAGNOSTICS && to == BACKUP_PAGE) ||
-        (from == CLOCK_PREFS_PAGE && (to == CLOCK_MODE_PAGE || to == CLOCK_INTERVAL_PAGE || to == WEATHER_PAGE));
-}
-
 static lv_obj_t *PageScreen(Page_t id)
 {
     return pages[id].screen ? pages[id].screen : pages[id].root;
+}
+
+/* При отказе захвата LVGL двигает те же две страницы с той же кривой. */
+static void LoadPageAnimated(lv_obj_t *incoming, lv_scr_load_anim_t transition)
+{
+    lv_obj_t *outgoing = lv_scr_act();
+    lv_scr_load_anim(incoming, transition, UI_MOTION_PAGE_MS, 0, false);
+    lv_anim_t *animation = lv_anim_get(incoming, NULL);
+    if (animation)
+        lv_anim_set_path_cb(animation, lv_anim_path_ease_in_out);
+    animation = lv_anim_get(outgoing, NULL);
+    if (animation)
+        lv_anim_set_path_cb(animation, lv_anim_path_ease_in_out);
+}
+
+static DisplayPushDirection_t PushDirection(lv_scr_load_anim_t transition)
+{
+    switch (transition) {
+    case LV_SCR_LOAD_ANIM_MOVE_RIGHT: return DISPLAY_PUSH_RIGHT;
+    case LV_SCR_LOAD_ANIM_MOVE_TOP: return DISPLAY_PUSH_UP;
+    case LV_SCR_LOAD_ANIM_MOVE_BOTTOM: return DISPLAY_PUSH_DOWN;
+    default: return DISPLAY_PUSH_LEFT;
+    }
 }
 
 /* Кольцевой порядок дает доступ к настройкам и системе также от часов вниз */
@@ -999,7 +1007,7 @@ static void ChooseTrackTab(TracksView_t view)
 static void BackFromTracks(void)
 {
     if (track_playlist && track_playlist != HOSTED_MUSIC_PLAYLISTS)
-        ShowTrackView(TRACKS_PLAYLISTS, HOSTED_MUSIC_PLAYLISTS, track_catalog_row, "", false);
+        ShowTrackView(TRACKS_PLAYLISTS, HOSTED_MUSIC_PLAYLISTS, track_catalog_row, "", true);
     else
         target = PLAYER;
 }
@@ -1013,7 +1021,7 @@ static void ChooseTrack(unsigned number)
         char name[AUDIO_TRACK_TITLE_BYTES];
         strlcpy(name, title, sizeof(name));
         track_catalog_row = track_visible_first;
-        ShowTrackView(TRACKS_PLAYLIST, number, 1, name, false);
+        ShowTrackView(TRACKS_PLAYLIST, number, 1, name, true);
     } else if (track_origin == MUSIC_ORIGIN_LOCAL ? App_SelectTrack(app, number) :
         Audio_PlayHostedTrack(track_origin, number, track_playlist))
         target = PLAYER;
@@ -1448,7 +1456,7 @@ static void DesignDigitsShow(lv_obj_t **digits, int y, unsigned a, unsigned b)
     DesignDigitsScale(digits, y, a, b, 256);
 }
 
-enum { CAROUSEL_TRANSITION_MS = 170, CAROUSEL_HEIGHT = 360,
+enum { CAROUSEL_HEIGHT = 360,
     CAROUSEL_DRAG_SLOP = 14, CAROUSEL_COMMIT_PX = CAROUSEL_HEIGHT / 3,
     CAROUSEL_FLING_MIN_PX = 46, CAROUSEL_FLING_PX_S = 580, CAROUSEL_SPEED_WINDOW_MS = 85 };
 typedef struct {
@@ -1523,7 +1531,7 @@ static void CarouselDotsSelect(Page_t destination, bool animate)
         lv_anim_set_var(&fade, dot);
         lv_anim_set_exec_cb(&fade, CarouselGlow);
         lv_anim_set_values(&fade, lv_obj_get_style_bg_opa(dot, 0), opacity);
-        lv_anim_set_time(&fade, CAROUSEL_TRANSITION_MS);
+        lv_anim_set_time(&fade, UI_MOTION_PAGE_MS);
         lv_anim_set_path_cb(&fade, lv_anim_path_ease_in_out);
         lv_anim_start(&fade);
     }
@@ -3273,7 +3281,6 @@ static bool FirmwarePanelUpdate(void)
         Visible(firmware_panel, active);
         if (active) {
             lv_obj_move_foreground(firmware_panel);
-            Display_ForgetSlide();
             lv_obj_set_style_arc_color(firmware_ring, Ui_ThemeTone(UI_TONE_LINE), LV_PART_MAIN);
             lv_obj_set_style_arc_color(firmware_ring, Ui_ThemeTone(UI_TONE_ACCENT), LV_PART_INDICATOR);
         }
@@ -3988,16 +3995,17 @@ static void PlayerSeekCueShow(bool continued)
     lv_anim_set_var(&cue, player_seek_cue);
     lv_anim_set_exec_cb(&cue, PlayerSeekCueOpacity);
     lv_anim_set_ready_cb(&cue, PlayerSeekCueDone);
+    lv_anim_set_path_cb(&cue, lv_anim_path_ease_in_out);
     if (continued) {
         lv_anim_set_values(&cue, LV_OPA_COVER, LV_OPA_TRANSP);
         lv_anim_set_delay(&cue, PLAYER_SEEK_IDLE_MS);
-        lv_anim_set_time(&cue, PLAYER_SEEK_FADE_OUT_MS);
+        lv_anim_set_time(&cue, UI_MOTION_FEEDBACK_MS);
         lv_anim_set_early_apply(&cue, false);
     } else {
         lv_anim_set_values(&cue, LV_OPA_TRANSP, LV_OPA_COVER);
-        lv_anim_set_time(&cue, PLAYER_SEEK_FADE_IN_MS);
-        lv_anim_set_playback_delay(&cue, PLAYER_SEEK_IDLE_MS - PLAYER_SEEK_FADE_IN_MS);
-        lv_anim_set_playback_time(&cue, PLAYER_SEEK_FADE_OUT_MS);
+        lv_anim_set_time(&cue, UI_MOTION_FEEDBACK_MS);
+        lv_anim_set_playback_delay(&cue, PLAYER_SEEK_IDLE_MS - UI_MOTION_FEEDBACK_MS);
+        lv_anim_set_playback_time(&cue, UI_MOTION_FEEDBACK_MS);
     }
     lv_anim_start(&cue);
     if (continued) {
@@ -4006,7 +4014,8 @@ static void PlayerSeekCueShow(bool continued)
         lv_anim_set_var(&blend, player_seek_cue);
         lv_anim_set_exec_cb(&blend, PlayerSeekCueBlend);
         lv_anim_set_values(&blend, LV_OPA_TRANSP, LV_OPA_COVER);
-        lv_anim_set_time(&blend, PLAYER_SEEK_STEP_FADE_MS);
+        lv_anim_set_time(&blend, UI_MOTION_FEEDBACK_MS);
+        lv_anim_set_path_cb(&blend, lv_anim_path_ease_in_out);
         lv_anim_set_ready_cb(&blend, PlayerSeekCueBlendDone);
         lv_anim_start(&blend);
     }
@@ -4127,7 +4136,9 @@ static bool CarouselTouch(bool down, bool released, int x, int y, int64_t now)
     lv_anim_set_ready_cb(&animation, CarouselDragSettled);
     lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
     lv_anim_set_values(&animation, distance, carousel_drag.commit ? CAROUSEL_HEIGHT : 0);
-    lv_anim_set_time(&animation, CAROUSEL_TRANSITION_MS);
+    int remaining = carousel_drag.commit ? CAROUSEL_HEIGHT - distance : distance;
+    lv_anim_set_time(&animation, LV_CLAMP(UI_MOTION_FEEDBACK_MS,
+        UI_MOTION_PAGE_MS * remaining / CAROUSEL_HEIGHT, UI_MOTION_PAGE_MS));
     lv_anim_start(&animation);
     return true;
 }
@@ -4555,7 +4566,7 @@ static void Refresh(Page_t id, int64_t now)
             clock_morph_started = slideshow ? now : 0;
         }
         unsigned blend = !clock_morph_started || now - clock_morph_started >= CLOCK_MORPH_MS ? 255u :
-            (unsigned)((now - clock_morph_started) * 255 / CLOCK_MORPH_MS);
+            (unsigned)UiMotion_Value(0, 255, now - clock_morph_started, CLOCK_MORPH_MS);
         if (!clock_weather_target)
             blend = 255u - blend;
         bool morphing = blend != 0 && blend != 255;
@@ -5165,6 +5176,47 @@ static void RefreshHistory(int64_t now)
         MessageHistory_MarkRead(read->id);
 }
 
+/* Входящая страница использует тот же снимок состояния, что при обычном обновлении. */
+static void RefreshVisiblePage(int64_t now, bool ringing)
+{
+    if (page == FACE)
+        RefreshFace(ringing);
+    else if (page == WELCOME_PAGE) {
+        NetworkSetupInfo_t info;
+        bool connected = welcome_step == WELCOME_NETWORK && Network_SetupInfo(&info) && !info.usb;
+        WelcomeScreen_Show(welcome_step, connected ? &info : NULL, now < welcome_setup_until, welcome_restart);
+    }
+    else if (page == ARCHIVE_PAGE)
+        RecordingsScreen_Refresh();
+    else if (page == MESSAGE_HISTORY)
+        RefreshHistory(now);
+    else if (page == TRACKS_PAGE)
+        RefreshTracks();
+    else if (page == UTILITY_PREFS && prefs_owner == PLAYER)
+        RefreshMusicPrefs();
+    else if (page == PERSONAL_PAGE) {
+        PersonalScreenSnapshot_t snapshot = { .text = Audio_PersonalNote(),
+            .voice_available = app->audio.personal_audio, .playing = app->audio.personal_playing,
+            .playback_allowed = app->audio.ready && app->audio.mode == AUDIO_QUIET && !app->alarms.ringing };
+        PersonalScreen_Update(&snapshot);
+    }
+    else if (page == SPEECH_PAGE) {
+        SpeechMessageKind_t kind = app->speech_reply_kind == SPEECH_MESSAGE_AUTO ?
+            app->speech_kind : app->speech_reply_kind;
+        bool talking = app->audio.speech_reply || app->audio.speech_playing;
+        if (wake_speech && talking && app->pet.mood == PET_LOVE && app->pet.touch_expression != PET_TOUCH_NONE)
+            Pet_React(&app->pet, PET_IDLE, now, false);
+        Face_Speech(true, talking, kind == SPEECH_MESSAGE_WISH, app->audio.speech_output_level);
+        Face_Draw();
+        SpeechScreen_Show(App_SpeechStatus(app), app->audio.speech_playing,
+            App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer, app->speech_kind, wake_speech,
+            app->audio.voice_level, app->audio.speech_output_level, app->message_composing,
+            app->audio.speech_ms);
+    }
+    else
+        Refresh(page, now);
+}
+
 /* Лицо, приборы и диагностика получают снимки с разными периодами */
 void Ui_Update(void)
 {
@@ -5364,7 +5416,7 @@ void Ui_Update(void)
         if (!can_show_sleep || !ready)
             sleep_clock_at_ms = 0;
         else if (!sleep_clock_at_ms)
-            sleep_clock_at_ms = now + UI_SLEEP_LIGHT_FADE_MS;
+            sleep_clock_at_ms = now + UI_MOTION_FEEDBACK_MS;
         sleep_clock_visible = sleep_clock_at_ms && now >= sleep_clock_at_ms;
         if (sleep_clock_visible || (was_sleep_dimming && !can_show_sleep && !ringing && !app->finished && target == page))
             target = FACE;
@@ -5381,9 +5433,7 @@ void Ui_Update(void)
     FacePlayerPoll(now);
     CarouselRasterPoll(now);
     PrepareClockPush(now, overlay || was_sleep_dimming || sleep_clock_at_ms || sleep_face_return);
-    if (overlay)
-        Display_ForgetSlide();
-    if (display_slide && !Display_SlideStep(target != page || overlay)) {
+    if (display_slide && !Display_PushStep(target != page || overlay)) {
         display_slide = false;
         lv_scr_load(PageScreen(page));
     }
@@ -5398,14 +5448,19 @@ void Ui_Update(void)
         lv_obj_t *previous_root = pages[page].root;
         lv_obj_t *previous_screen = PageScreen(page);
         bool carousel_commit = carousel_drag.settling && carousel_drag.commit && target == carousel_drag.next;
+        bool sleep_transition = was_sleep_dimming || was_sleep_clock || sleep_clock_visible || sleep_face_return;
         CarouselDragReset();
         FaceTransitionBackgroundReset();
+        // Снимок уходящей страницы готов до очистки её содержимого и закрытия окон.
+        if (!carousel_commit && !sleep_transition && !overlay && !welcome_active && !clock_push.ready &&
+            !(page == FACE && target == SPEECH_PAGE) && !(page == SPEECH_PAGE && target == FACE))
+            Display_PreparePush(previous_screen);
         if (page == PLAYER) {
             PlayerSeekCancel();
             PlayerLoading(false);
         }
         if (page == TRACKS_PAGE)
-            TracksScreen_StopFling();
+            TracksScreen_Leave();
         if (page == NETWORK_PAGE)
             NetworkScreen_Leave();
         if (page == NETWORK_SETUP_PAGE)
@@ -5447,8 +5502,8 @@ void Ui_Update(void)
         screen_loading = true;
         Gesture_Reset(&touch, true);
         App_ReleaseTouch(app, now, true);
-        // Сдвиг рисует непрозрачный экран без полноэкранного слоя смешивания LVGL.
-        lv_scr_load_anim_t transition = page_back_swipe ? LV_SCR_LOAD_ANIM_OUT_RIGHT : LV_SCR_LOAD_ANIM_OVER_LEFT;
+        // Вход и выход всегда сдвигают обе страницы вместе.
+        lv_scr_load_anim_t transition = page_back_swipe ? LV_SCR_LOAD_ANIM_MOVE_RIGHT : LV_SCR_LOAD_ANIM_MOVE_LEFT;
         page_back_swipe = false;
         if (leaving_wake && target == MESSAGE_HISTORY)
             transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
@@ -5460,11 +5515,6 @@ void Ui_Update(void)
             transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
         else if (IsUtility(page) && IsUtility(target))
             transition = target == NextUtility(page, 1) ? LV_SCR_LOAD_ANIM_MOVE_TOP : LV_SCR_LOAD_ANIM_MOVE_BOTTOM;
-        bool sleep_transition = was_sleep_dimming || was_sleep_clock || sleep_clock_visible || sleep_face_return;
-        bool reverse_slide = transition == LV_SCR_LOAD_ANIM_OUT_RIGHT && UsesDirectSlide(target, page) && !overlay &&
-            !carousel_commit && !sleep_transition;
-        if (!reverse_slide)
-            Display_ForgetSlide();
         CarouselDotsSelect(target, !carousel_commit && IsUtility(page) && IsUtility(target));
         page = target;
         if (page == PLAYER || page == TRACKS_PAGE)
@@ -5557,52 +5607,19 @@ void Ui_Update(void)
             screen_loading = false;
         else if (carousel_commit || sleep_transition)
             lv_scr_load(PageScreen(page));
-        else if (reverse_slide) {
-            lv_obj_t *dots = IsUtility(page) ? carousel_dots : NULL;
-            // Перед последней выдачей исходного экрана индикатор остаётся скрытым.
-            if (dots)
-                Visible(dots, false);
-            Refresh(page, now);
-            display_slide = Display_ReverseSlideBegin(PageScreen(page), dots, CAROUSEL_TRANSITION_MS);
-            if (!display_slide) {
-                if (dots)
-                    Visible(dots, true);
-                Display_ForgetSlide();
-                lv_scr_load_anim(PageScreen(page), transition, CAROUSEL_TRANSITION_MS, 0, false);
-            }
-        }
-        else if (transition == LV_SCR_LOAD_ANIM_OVER_LEFT && UsesDirectSlide(previous_page, page) &&
-                !overlay) {
-            // Скрытые точки карусели удаляются из памяти панели до прямой выдачи полос.
-            if (IsUtility(previous_page))
-                lv_refr_now(NULL);
-            Refresh(page, now);
-            display_slide = Display_SlideBegin(PageScreen(page), CAROUSEL_TRANSITION_MS);
-            if (!display_slide)
-                lv_scr_load_anim(PageScreen(page), transition, CAROUSEL_TRANSITION_MS, 0, false);
-        }
         else {
             bool face_carousel = (previous_page == FACE && IsUtility(page)) ||
                 (IsUtility(previous_page) && page == FACE);
             bool face_player = face_carousel && (page == PLAYER || previous_page == PLAYER);
-            bool face_history = (previous_page == FACE && page == MESSAGE_HISTORY) ||
-                (previous_page == MESSAGE_HISTORY && page == FACE);
-            bool left = transition == LV_SCR_LOAD_ANIM_MOVE_LEFT;
-            if ((face_carousel || face_history) && (left || transition == LV_SCR_LOAD_ANIM_MOVE_RIGHT) &&
-                !overlay && !welcome_active) {
-                if (page == FACE)
-                    RefreshFace(ringing);
-                else if (page == MESSAGE_HISTORY)
-                    RefreshHistory(now);
-                else
-                    Refresh(page, now);
-                // Сообщения двигаются со своим фоном. Утилитам при разных фонах нужно живое смешивание.
-                if (face_history || (!PlayerBackdrop_RasterSource(previous_root) &&
-                    !PlayerBackdrop_RasterSource(pages[page].root) &&
-                    lv_obj_get_style_bg_color(previous_root, 0).full ==
-                        lv_obj_get_style_bg_color(pages[page].root, 0).full))
-                    display_slide = Display_PushBegin(previous_screen, PageScreen(page),
-                        IsUtility(page) || face_player ? carousel_dots : NULL, CAROUSEL_TRANSITION_MS, left);
+            bool live_background = face_carousel && (PlayerBackdrop_RasterSource(previous_root) ||
+                PlayerBackdrop_RasterSource(pages[page].root) ||
+                lv_obj_get_style_bg_color(previous_root, 0).full !=
+                    lv_obj_get_style_bg_color(pages[page].root, 0).full);
+            if (!overlay && !welcome_active && !entering_wake && !returning_wake && !live_background) {
+                RefreshVisiblePage(now, ringing);
+                lv_obj_t *dots = IsUtility(page) || IsUtility(previous_page) ? carousel_dots : NULL;
+                display_slide = Display_PushBegin(previous_screen, PageScreen(page), dots,
+                    UI_MOTION_PAGE_MS, PushDirection(transition));
             }
             if (!display_slide) {
                 if (entering_wake || returning_wake || face_carousel)
@@ -5625,7 +5642,7 @@ void Ui_Update(void)
                     printf("PETFACEPLAYER to_player=%u direct=%u\n", page == PLAYER, face_player_direct);
 #endif
                 }
-                lv_scr_load_anim(PageScreen(page), transition, CAROUSEL_TRANSITION_MS, 0, false);
+                LoadPageAnimated(PageScreen(page), transition);
             }
         }
         DiscardClockPush();
@@ -5648,43 +5665,8 @@ void Ui_Update(void)
         return;
     if (now < next_frame && (page != FACE || drawn_mood == app->pet.mood))
         return;
-    if (page == FACE)
-        RefreshFace(ringing);
-    else if (page == WELCOME_PAGE) {
-        NetworkSetupInfo_t info;
-        bool connected = welcome_step == WELCOME_NETWORK && Network_SetupInfo(&info) && !info.usb;
-        WelcomeScreen_Show(welcome_step, connected ? &info : NULL, now < welcome_setup_until, welcome_restart);
-    }
-    else if (page == ARCHIVE_PAGE)
-        RecordingsScreen_Refresh();
-    else if (page == MESSAGE_HISTORY)
-        RefreshHistory(now);
-    else if (page == TRACKS_PAGE)
-        RefreshTracks();
-    else if (page == UTILITY_PREFS && prefs_owner == PLAYER)
-        RefreshMusicPrefs();
-    else if (page == PERSONAL_PAGE) {
-        PersonalScreenSnapshot_t snapshot = { .text = Audio_PersonalNote(),
-            .voice_available = app->audio.personal_audio, .playing = app->audio.personal_playing,
-            .playback_allowed = app->audio.ready && app->audio.mode == AUDIO_QUIET && !app->alarms.ringing };
-        PersonalScreen_Update(&snapshot);
-    }
-    else if (page == SPEECH_PAGE) {
-        SpeechMessageKind_t kind = app->speech_reply_kind == SPEECH_MESSAGE_AUTO ?
-            app->speech_kind : app->speech_reply_kind;
-        bool talking = app->audio.speech_reply || app->audio.speech_playing;
-        if (wake_speech && talking && app->pet.mood == PET_LOVE && app->pet.touch_expression != PET_TOUCH_NONE)
-            Pet_React(&app->pet, PET_IDLE, now, false);
-        Face_Speech(true, talking, kind == SPEECH_MESSAGE_WISH, app->audio.speech_output_level);
-        Face_Draw();
-        SpeechScreen_Show(App_SpeechStatus(app), app->audio.speech_playing,
-            App_CanSendSpeech(app), app->audio.speech_reply, app->speech_answer, app->speech_kind, wake_speech,
-            app->audio.voice_level, app->audio.speech_output_level, app->message_composing,
-            app->audio.speech_ms);
-    }
-    else
-        Refresh(page, now);
+    RefreshVisiblePage(now, ringing);
     bool animated = page == SPEECH_PAGE ||
         (page == CLOCK && clock_morph_started && now - clock_morph_started < CLOCK_MORPH_MS);
-    next_frame = now + (page == FACE ? 16 : animated ? 25 : page == DIAGNOSTICS ? 500 : 80);
+    next_frame = now + (page == FACE || (page == CLOCK && animated) ? 16 : animated ? 25 : page == DIAGNOSTICS ? 500 : 80);
 }

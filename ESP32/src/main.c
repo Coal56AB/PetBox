@@ -7,6 +7,7 @@
 #include "network/ota_update.h"
 #include "network/weather_service.h"
 #include "ui/ui.h"
+#include "ui/motion.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -61,8 +62,8 @@ static void UpdateBacklight(int64_t now_ms)
     }
     was_dimmed = dimmed;
     int64_t elapsed = now_ms - started_ms;
-    level = !started_ms || elapsed >= UI_SLEEP_LIGHT_FADE_MS ? target :
-        (start * (UI_SLEEP_LIGHT_FADE_MS - elapsed) + target * elapsed) / UI_SLEEP_LIGHT_FADE_MS;
+    level = !started_ms || elapsed >= UI_MOTION_FEEDBACK_MS ? target :
+        UiMotion_Value(start, target, elapsed, UI_MOTION_FEEDBACK_MS);
     Display_Brightness(level);
 }
 

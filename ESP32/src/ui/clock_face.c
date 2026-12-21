@@ -6,6 +6,7 @@
 #include "network/weather_screen.h"
 #include "network/weather_service.h"
 #include "widgets.h"
+#include "motion.h"
 
 LV_FONT_DECLARE(lv_font_montserrat_48);
 LV_FONT_DECLARE(petbox_font);
@@ -20,7 +21,7 @@ enum { CENTER = 180, RIM = 168, WEATHER_Y = 214,
     DETAIL_TEXT_SCALE = 170, COMPACT_TEXT_SCALE = 175, FOCUS_TEXT_SCALE = 40,
     FOCUS_ICON_WIDTH = 100, FOCUS_ICON_HEIGHT = 100, FOCUS_ICON_Y = 100, FOCUS_ICON_SCALE = 135,
     FOCUS_TEMP_WIDTH = 140, FOCUS_TEMP_Y = 123, FOCUS_TIME_Y = 59, FOCUS_ICON_X = 121, FOCUS_TEMP_X = 218 };
-enum { SLIDE_HALF_MS = 210, SLIDE_SHIFT_PX = 12 };
+enum { SLIDE_HALF_MS = UI_MOTION_PAGE_MS / 2, SLIDE_SHIFT_PX = 12 };
 static int shown_minute = -1, shown_second = -1;
 static lv_obj_t *sleep_backdrop; // Фон часов поверх лица
 static lv_obj_t *sleep_content; // Область времени и погоды
@@ -72,10 +73,8 @@ static bool SlideStep(bool enabled, bool weather_focus, ClockAnimation_t animati
     slide_target = enabled && weather_focus;
     bool focus = slide_ms == SLIDE_HALF_MS ? weather_focus : slide_ms > SLIDE_HALF_MS;
     int distance_ms = LV_ABS(slide_ms - SLIDE_HALF_MS);
-    int fraction = 1000 * distance_ms / SLIDE_HALF_MS;
-    int eased = fraction * fraction * (3000 - 2 * fraction) / 1000000;
-    slide_opacity = (lv_opa_t)((LV_OPA_COVER * eased + 500) / 1000);
-    int shift = (SLIDE_SHIFT_PX * (SLIDE_HALF_MS - distance_ms)) / SLIDE_HALF_MS;
+    slide_opacity = (lv_opa_t)UiMotion_Value(LV_OPA_TRANSP, LV_OPA_COVER, distance_ms, SLIDE_HALF_MS);
+    int shift = UiMotion_Value(SLIDE_SHIFT_PX, 0, distance_ms, SLIDE_HALF_MS);
     slide_shift = focus ? -shift : shift;
     return focus;
 }
@@ -268,7 +267,7 @@ void ClockFace_ShowSleep(bool visible, const struct tm *date, bool valid)
 
 static int Ease(int fraction)
 {
-    return fraction * fraction * (3000 - 2 * fraction) / 1000000;
+    return UiMotion_Value(0, 1000, fraction, 1000);
 }
 
 static int Between(int from, int to, int fraction)

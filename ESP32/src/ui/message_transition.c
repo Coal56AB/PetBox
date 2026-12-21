@@ -5,12 +5,12 @@
 #include "esp_timer.h"
 #include "display/display_port.h"
 #include "media_layout.h"
+#include "motion.h"
 #ifdef PETBOX_AUDIO_DIAG
 #include "diagnostics/performance.h"
 #endif
 
 enum {
-    TRANSITION_MS = 340, // Длительность перехода, мс
     SCREEN_SIZE = 360,   // Сторона экрана, пиксели
     PROGRESS_MAX = 256,  // Полностью открытая карточка
     BACKGROUND_END = 152 // Конец проявления однотонного фона
@@ -396,11 +396,9 @@ static void TransitionTick(lv_timer_t *timer)
 {
     (void)timer;
     // Подготовка снимков может занимать заметное время, отсчёт начинается после неё.
-    int elapsed = LV_MIN(TRANSITION_MS, (esp_timer_get_time() - transition_started) / 1000);
-    lv_anim_t motion = {.start_value = opens ? 0 : PROGRESS_MAX, .end_value = opens ? PROGRESS_MAX : 0,
-        .time = TRANSITION_MS, .act_time = elapsed};
-    Animate(lv_anim_path_ease_in_out(&motion));
-    if (elapsed < TRANSITION_MS)
+    unsigned elapsed = (unsigned)LV_MIN(UI_MOTION_PAGE_MS, (esp_timer_get_time() - transition_started) / 1000);
+    Animate(UiMotion_Value(opens ? 0 : PROGRESS_MAX, opens ? PROGRESS_MAX : 0, elapsed, UI_MOTION_PAGE_MS));
+    if (elapsed < UI_MOTION_PAGE_MS)
         return;
     void (*callback)(void) = on_complete;
     Finish();
