@@ -421,7 +421,7 @@ static void BuildList(lv_obj_t *screen)
 {
     schedule_list = Panel(screen, 0, 0, 360, 360, 0);
     MediaColor(schedule_list, MEDIA_BACKGROUND);
-    Mask(schedule_list, 180, 53, &alarms_title, MEDIA_TEXT);
+    Mask(schedule_list, 180, 53, &alarm_title, MEDIA_TEXT);
     list_scroll = Panel(schedule_list, 64, LIST_Y, 232, LIST_HEIGHT, 0);
     lv_obj_add_flag(list_scroll, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_MOMENTUM);
     lv_obj_clear_flag(list_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC);
@@ -501,7 +501,7 @@ static void BuildEditor(lv_obj_t *screen)
 {
     schedule_editor = Panel(screen, 0, 0, 360, 360, 0);
     MediaColor(schedule_editor, MEDIA_BACKGROUND);
-    Mask(schedule_editor, 180, 53, &alarm_editor_title, MEDIA_TEXT);
+    Mask(schedule_editor, 180, 53, &alarm_title, MEDIA_TEXT);
     delete_button = Panel(schedule_editor, 257, 33, 40, 40, 20);
     MediaColor(delete_button, MEDIA_SELECTED);
     lv_obj_add_flag(delete_button, LV_OBJ_FLAG_CLICKABLE);
@@ -610,7 +610,7 @@ void AlarmScreen_BuildNotice(lv_obj_t *face, App_t *app)
     MediaColor(notice, MEDIA_BACKGROUND);
     lv_obj_add_flag(notice, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(notice, Acknowledge, LV_EVENT_CLICKED, (void *)(uintptr_t)true);
-    Mask(notice, 180, 53, &alarm_editor_title, MEDIA_TEXT);
+    Mask(notice, 180, 53, &alarm_title, MEDIA_TEXT);
     lv_obj_t *badge = Panel(notice, 154, 82, 52, 52, 26);
     MediaColor(badge, MEDIA_SELECTED);
     Mask(badge, 26, 26, &alarm_icon, MEDIA_ACCENT);

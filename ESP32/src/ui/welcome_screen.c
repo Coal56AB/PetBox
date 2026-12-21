@@ -6,6 +6,7 @@ static Label_t actions[3]; // Подпись по WelcomeAction_t
 static lv_obj_t *notice; // Пример уведомления на телефоне
 static Label_t notice_network; // Имя сети в примере
 static lv_obj_t *welcome_root, *wifi_dialog; // Экран и открытый QR-код
+static lv_obj_t *greeting; // Приветствие поверх живого лица
 static bool qr_manual, qr_wifi; // Выбор ручного режима и тип открытого кода
 static bool phone_connected; // Подключение на предыдущем кадре
 static void (*choose_action)(WelcomeAction_t action); // Команда контроллеру экрана
@@ -14,6 +15,33 @@ static void (*choose_action)(WelcomeAction_t action); // Команда конт
 static void Choose(lv_event_t *event)
 {
     choose_action((WelcomeAction_t)(intptr_t)lv_event_get_user_data(event));
+}
+
+/* Приветствие оставляет центральную область для мимики питомца. */
+void WelcomeScreen_BuildGreeting(lv_obj_t *face, void (*choose)(WelcomeAction_t action))
+{
+    choose_action = choose;
+    greeting = lv_obj_create(face);
+    lv_obj_remove_style_all(greeting);
+    lv_obj_set_size(greeting, 360, 360);
+    lv_obj_clear_flag(greeting, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    Ui_Label(greeting, 48, 204, "Привет!");
+    Ui_Label(greeting, 76, 254, "Давай меня настроим!");
+    lv_obj_t *button = lv_obj_get_parent(Ui_Button(greeting, 180, 291, 180, "Настроить"));
+    Ui_ThemeStyle(button, UI_TONE_ACCENT, LV_PART_MAIN);
+    lv_obj_set_ext_click_area(button, 3);
+    lv_obj_add_event_cb(button, Choose, LV_EVENT_CLICKED, (void *)(intptr_t)WELCOME_OPEN);
+    WelcomeScreen_ShowGreeting(false);
+}
+
+void WelcomeScreen_ShowGreeting(bool visible)
+{
+    if (lv_obj_has_flag(greeting, LV_OBJ_FLAG_HIDDEN) == !visible)
+        return;
+    if (visible)
+        lv_obj_clear_flag(greeting, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(greeting, LV_OBJ_FLAG_HIDDEN);
 }
 
 void WelcomeScreen_Build(lv_obj_t *screen, void (*choose)(WelcomeAction_t action))
@@ -87,9 +115,6 @@ void WelcomeScreen_Show(WelcomeStep_t step, const NetworkSetupInfo_t *info, bool
         WelcomeScreen_WifiQr(info);
     switch (step) {
     case WELCOME_START:
-        heading = "Привет!";
-        open = "Настроить Wi-Fi";
-        skip = "Позже";
         break;
     case WELCOME_NETWORK:
         heading = connected ? "Нажмите уведомление" : info ? "Подключите телефон" :
@@ -118,7 +143,7 @@ void WelcomeScreen_Show(WelcomeStep_t step, const NetworkSetupInfo_t *info, bool
         break;
     }
     bool connection = step == WELCOME_NETWORK && info && !connected;
-    bool centered = step == WELCOME_START || step == WELCOME_PET || step == WELCOME_SERVICES;
+    bool centered = step == WELCOME_PET || step == WELCOME_SERVICES;
     lv_obj_set_y(title.object, (centered ? 132 : connection ? 69 : 106) - 13);
     lv_obj_set_y(hint.object, (info ? 104 : 147) - 13);
     lv_obj_set_y(network.object, (connected ? 226 : 136) - 13);

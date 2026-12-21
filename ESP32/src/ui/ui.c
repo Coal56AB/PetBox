@@ -150,7 +150,8 @@ static void StartWelcome(void)
     welcome_restart = false;
     welcome_setup_until = 0;
     welcome_step = WELCOME_START;
-    target = WELCOME_PAGE;
+    target = FACE;
+    Face_Greeting(true);
 }
 
 /* Команда запускает временную сеть, а повтор доступен после отказа. */
@@ -191,10 +192,11 @@ static void PracticeWelcome(void)
 /* Кнопка завершает настройку и при необходимости применяет подключения. */
 static void ChooseWelcome(WelcomeAction_t action)
 {
-    if (screen_loading || touch.skip_click || target != WELCOME_PAGE)
+    bool greeting = welcome_active && welcome_step == WELCOME_START && target == FACE;
+    if (screen_loading || touch.skip_click || (!greeting && target != WELCOME_PAGE))
         return;
     if (action == WELCOME_SKIP) {
-        if (welcome_step == WELCOME_START || welcome_step == WELCOME_NETWORK)
+        if (welcome_step == WELCOME_NETWORK)
             OfferWelcomePet();
         else if (welcome_step == WELCOME_PET)
             OfferWelcomeServices();
@@ -208,6 +210,7 @@ static void ChooseWelcome(WelcomeAction_t action)
     }
     else if (action == WELCOME_OPEN && welcome_step == WELCOME_START) {
         welcome_step = WELCOME_NETWORK;
+        target = WELCOME_PAGE;
         StartWelcomeSetup();
     }
     else if (action == WELCOME_OPEN && welcome_step == WELCOME_NETWORK) {
@@ -260,7 +263,7 @@ enum { WAKE_DEFER_MS = 900 }; // Запас на окончание перехо
 
 bool Ui_FaceVisible(void)
 {
-    return page == FACE && target == FACE && !screen_loading && !startup_panel &&
+    return page == FACE && target == FACE && !welcome_active && !screen_loading && !startup_panel &&
         (!firmware_panel || lv_obj_has_flag(firmware_panel, LV_OBJ_FLAG_HIDDEN));
 }
 
@@ -3859,6 +3862,7 @@ bool Ui_Init(App_t *device)
     Visible(face_artist.object, false);
     ClockFace_BuildSleep(pages[FACE].root);
     Face_MessageControls(OpenFaceMessage, StopFaceMessage);
+    WelcomeScreen_BuildGreeting(pages[FACE].root, ChooseWelcome);
     AlarmScreen_BuildNotice(pages[FACE].root, device);
     CarouselDotsBuild(lv_layer_top());
     AlarmScreen_BuildReminder(lv_layer_top());
@@ -4205,7 +4209,7 @@ void Ui_Touch(bool down, int x, int y)
     }
     if (screen_loading || carousel_drag.settling || target != page || app->alarms.ringing)
         return;
-    bool face = page == FACE;
+    bool face = page == FACE && !welcome_active;
     bool wake_face = page == SPEECH_PAGE && wake_speech;
     int64_t now = App_Now();
     bool started = !touch.down && !touch.blocked && down;
@@ -4271,11 +4275,15 @@ void Ui_Touch(bool down, int x, int y)
         (touch.skip_click || action == TOUCH_SWIPE_RIGHT))
         return;
 
+    if (welcome_active && page == FACE)
+        return;
     if (welcome_active && page == WELCOME_PAGE) {
         if (welcome_step == WELCOME_PRACTICE && action == TOUCH_SWIPE_RIGHT)
             target = CLOCK;
-        else if (welcome_step == WELCOME_PET && action == TOUCH_SWIPE_RIGHT)
+        else if (welcome_step == WELCOME_PET && action == TOUCH_SWIPE_RIGHT) {
             welcome_step = WELCOME_START;
+            target = FACE;
+        }
         return;
     }
     if (welcome_active && page == CLOCK) {
@@ -5112,15 +5120,18 @@ static void PrepareClockPush(int64_t now, bool overlay)
 /* Снимок перехода и обычный кадр используют текущее состояние лица. */
 static void RefreshFace(bool ringing)
 {
+    bool greeting = welcome_active && welcome_step == WELCOME_START && !ringing && !app->finished;
+    Face_Greeting(greeting);
+    WelcomeScreen_ShowGreeting(greeting);
     const Message_t *current = Messages_Current(&app->messages);
     bool talking = current && app->audio.message_status == AUDIO_MESSAGE_PLAYING &&
         app->audio.message_attempt == app->messages.attempt;
     Face_Speech(current != NULL, talking, current && current->type == SPEECH_MESSAGE_WISH,
         app->audio.speech_output_level);
-    Face_Messages(!ringing, Messages_Unheard(&app->messages), current != NULL,
+    Face_Messages(!ringing && !greeting, Messages_Unheard(&app->messages), current != NULL,
         App_MessagePlaybackError(app, NULL));
     Face_Draw();
-    bool show_track = app->pet.mood == PET_DANCE && app->audio.mode == AUDIO_MUSIC && *app->audio.title;
+    bool show_track = !greeting && app->pet.mood == PET_DANCE && app->audio.mode == AUDIO_MUSIC && *app->audio.title;
     Visible(face_track.object, show_track);
     char artist[AUDIO_TRACK_TITLE_BYTES]; // Исполнитель по позиции байта UTF-8
     if (show_track) {
@@ -5267,7 +5278,9 @@ void Ui_Update(void)
         if (Network_SetupInfo(&info) && !info.usb)
             OfferWelcomePet();
     }
-    if (welcome_active && !ringing && !app->finished && target == FACE)
+    if (welcome_active && welcome_step == WELCOME_START)
+        App_Activity(app, now);
+    if (welcome_active && welcome_step != WELCOME_START && !ringing && !app->finished && target == FACE)
         target = welcome_step == WELCOME_SERVICES ? MUSIC_LOGIN_PAGE : WELCOME_PAGE;
     if (ringing != was_ringing) {
         if (ringing)

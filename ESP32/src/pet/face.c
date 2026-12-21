@@ -23,6 +23,7 @@ static Shape_t glints[2], tongue, mouth_cover;
 #endif
 static Face_t pose;
 static bool startup_active, startup_waking;
+static bool greeting_active; // Лицо во время первого знакомства
 static Face_t startup_ready_pose; // Положение деталей в момент начала радостной реакции
 static float startup_scale = 1.0f, startup_stretch = 1.0f; // Масштаб и вертикальное растяжение, доли
 static float startup_ready_scale, startup_ready_stretch; // Масштаб в начале радостной реакции, доли
@@ -690,14 +691,29 @@ void Face_Startup(bool active)
     startup_open[0] = startup_open[1] = 1.0f;
     startup_joy = 0.0f;
     startup_curiosity = 0.0f;
-    if (!active && !hint_glows)
+    if (!active && !greeting_active && !hint_glows)
         PrepareHintGlow();
-    hint_until_ms = active ? 0 : App_Now() + HINT_LIFETIME_MS;
+    hint_until_ms = active || greeting_active ? 0 : App_Now() + HINT_LIFETIME_MS;
     hint_opacity = HINT_INITIAL_OPACITY;
     hint_inset = HINT_INITIAL_INSET;
     for (unsigned side = 0; side < 2; ++side) {
-        SetVisible(menu_hints[side], !active);
+        SetVisible(menu_hints[side], !active && !greeting_active);
         lv_obj_invalidate(menu_hints[side]);
+    }
+}
+
+void Face_Greeting(bool active)
+{
+    if (greeting_active == active)
+        return;
+    greeting_active = active;
+    if (active) {
+        hint_until_ms = 0;
+        for (unsigned side = 0; side < 2; ++side)
+            SetVisible(menu_hints[side], false);
+        heap_caps_free(hint_glows);
+        hint_glows = NULL;
+        hint_tones_valid = false;
     }
 }
 
