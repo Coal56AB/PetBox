@@ -30,7 +30,7 @@ idf_component_register(
          "audio/speech_echo_evidence.c"
     INCLUDE_DIRS "."
     EMBED_FILES "audio/pet_voice.pcm" "audio/action_voice.zlib" "audio/welcome_voice.mp3"
-    EMBED_TXTFILES "network/setup_portal.html" "network/portal_theme.js"
+    EMBED_TXTFILES "network/setup_portal.html"
     REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format
              esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi hal
              esp_http_client esp_http_server esp-tls mbedtls json app_update bootloader_support

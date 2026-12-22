@@ -30,7 +30,6 @@
 enum { PORTAL_PORT = 80, PORTAL_CONTROL_PORT = 32769 }; // Порты страницы и ее внутреннего сигнала
 enum { FORM_BYTES = 340, QUERY_BYTES = 320, BODY_US = 2000000 }; // Буферы в байтах, срок чтения в мкс
 extern const char setup_html[] asm("_binary_setup_portal_html_start");
-extern const char portal_theme_js[] asm("_binary_portal_theme_js_start");
 
 static httpd_handle_t server;
 static atomic_bool visible;
@@ -128,16 +127,6 @@ static esp_err_t ShowPage(httpd_req_t *request)
         "style-src 'unsafe-inline'; connect-src 'self' https://photon.komoot.io; img-src data:; "
         "form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
     return httpd_resp_sendstr(request, setup_html);
-}
-
-static esp_err_t ShowTheme(httpd_req_t *request)
-{
-    if (!Allow(request))
-        return ESP_FAIL;
-    httpd_resp_set_type(request, "text/javascript; charset=utf-8");
-    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
-    httpd_resp_set_hdr(request, "X-Content-Type-Options", "nosniff");
-    return httpd_resp_sendstr(request, portal_theme_js);
 }
 
 /* Системная проверка получает ссылку на локальный портал только во временной сети Wi-Fi. */
@@ -786,7 +775,6 @@ bool SetupPortal_Start(esp_netif_t *transport, NetworkSetupInfo_t *info, bool we
         { .uri = "/setup", .method = HTTP_GET, .handler = ShowPage },
         { .uri = "/api/service", .method = HTTP_POST, .handler = SetService },
         { .uri = "/api/setup", .method = HTTP_POST, .handler = FinishSetup },
-        { .uri = "/theme.js", .method = HTTP_GET, .handler = ShowTheme },
         { .uri = "/generate_204", .method = HTTP_GET, .handler = CaptiveProbe },
         { .uri = "/gen_204", .method = HTTP_GET, .handler = CaptiveProbe },
         { .uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = CaptiveProbe },
