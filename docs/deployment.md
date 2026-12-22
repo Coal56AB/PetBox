@@ -298,7 +298,7 @@ location ~ ^/(?:api/device/settings|api/device/pair)$ {
 
 [Server/Web](../Server/Web/README.md) использует ту же SQLite удалённых настроек. Устройство посещает штатные маршруты `/api/device/settings` и `/api/device/pair`. Браузер открывает `/` или `/settings`. Владелец регистрирует учётную запись и сканирует QR с экрана «Удалённый доступ», а администратор видит зарегистрированные устройства и их службы.
 
-Подготовьте `/etc/petbox/web.json`, `/etc/petbox/web.env`, `/etc/petbox/web-voice-profiles.json` и каталог `/var/lib/petbox-web` по инструкции веб-портала. Действующий адрес владельца — `https://194-87-1-82.sslip.io/`.
+Подготовьте `/etc/petbox/web.json`, `/etc/petbox/web.env`, `/etc/petbox/web-voice-profiles.json` и каталог `/var/lib/petbox-web` по инструкции веб-портала. Действующий адрес владельца — [mypetbox.ru](https://mypetbox.ru/).
 
 ```sh
 install -m 0644 /srv/petbox/app/Server/Web/petbox-web.service /etc/systemd/system/
@@ -330,7 +330,20 @@ location = /api/settings { return 404; }
 
 Для удалённого обновления расширьте действующий блок HTTPS-прокси службы настроек маршрутом `/api/device/firmware` на тот же `127.0.0.1:9461`. Путь `/api/device/firmware/image/` направьте туда же отдельным блоком с `proxy_buffering on` и `access_log off`. Вкладка «Прошивка» принимает подписанный `.bin` текущего варианта устройства и передаёт задание колонке. Первая установка приложения с поддержкой удалённого обновления выполняется через USB, последующие выпуски загружаются через веб-портал.
 
-При подключении своего домена настройте DNS, сертификат и основной HTTPS-хост Nginx, затем измените `origin` в конфигурациях веб-портала и удалённых настроек. Адрес удалённого сервиса у колонок должен соответствовать опубликованному адресу, чтобы новые QR открывали портал. Если старый HTTPS-адрес ещё используется устройствами, сохраняйте обработку их запросов до перенастройки.
+На действующем VPS `mypetbox.ru` и `www.mypetbox.ru` направлены на `194.87.1.82`. Сертификат Let's Encrypt для обоих имен выпускается через `certbot certonly --webroot -w /var/www/html --cert-name mypetbox.ru -d mypetbox.ru -d www.mypetbox.ru`. Hook `petbox-domain-tls` перезагружает Nginx при продлении этого сертификата. HTTP и HTTPS для `www` перенаправляются на `https://mypetbox.ru`.
+
+Основной HTTPS-хост и прежний `194-87-1-82.sslip.io` используют общие маршруты из `/etc/nginx/snippets/petbox-routes.conf`. В браузерном маршруте `/web/` заголовок `Origin` передается как `$petbox_web_origin`. В `/etc/nginx/conf.d/petbox-web-origin.conf` проверяется соответствие имени хоста и источника запроса и передается действующий origin приложения:
+
+```nginx
+map_hash_bucket_size 128;
+map "$host:$http_origin" $petbox_web_origin {
+    default "";
+    "194-87-1-82.sslip.io:https://194-87-1-82.sslip.io" https://194-87-1-82.sslip.io;
+    "mypetbox.ru:https://mypetbox.ru" https://194-87-1-82.sslip.io;
+}
+```
+
+Существующие адреса колонок, сертификаты их служб и конфигурация веб-портала сохраняются. Оба адреса портала используют одни учетные записи и устройства.
 
 ### Два голоса Piper
 
