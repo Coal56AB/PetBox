@@ -131,9 +131,11 @@
             width: 100%; min-height: 49px; padding: .45rem .65rem;
             text-align: left; border: 1px solid var(--control-line); border-radius: 9px; background: var(--input); color: var(--text);
         }
-        .result:hover, .result[aria-pressed="true"] { border-color: var(--mint); }
+        .result:hover { border-color: var(--mint); }
+        .result[aria-pressed="true"] { border-color: var(--mint); background: var(--mint); color: var(--primary-ink); }
         .result strong, .result small { display: block; overflow-wrap: anywhere; }
         .result small { color: var(--muted); }
+        .result[aria-pressed="true"] small { color: inherit; }
         .save { width: 100%; margin-top: .67rem; }
         .home { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .16rem .75rem; margin: 0 0 .85rem; font-size: .83rem; }
         .home dt { color: var(--muted); }
@@ -266,7 +268,7 @@
                 <dt>Домашняя сеть</dt><dd id="home-ssid"></dd>
                 <dt id="home-ip-label" hidden>IP-адрес</dt><dd id="home-ip" hidden></dd>
             </dl>
-            <p class="note" id="wifi-help">Укажите сеть домашнего роутера с интернетом (Wi-Fi 2,4 ГГц). Введите её имя и пароль и нажмите «Подключить».</p>
+            <p class="note" id="wifi-help">Введите имя и пароль своего домашнего Wi-Fi, чтобы колонка подключилась к интернету.</p>
             <form id="wifi">
                 <fieldset class="wifi-slots" id="wifi-slots">
                     <legend>Сохраненные сети</legend>
@@ -855,7 +857,7 @@
         if (current && !state.connecting) {
             wifiAttempt = undefined;
             if (state.failed) {
-                note('wifi-note', 'Не удалось подключиться. Проверьте имя и пароль сети Wi-Fi 2,4 ГГц.', 'error');
+                note('wifi-note', 'Не удалось подключиться. Проверьте имя и пароль Wi-Fi.', 'error');
             } else if (state.online && state.homeSsid === ssid) {
                 clearWifiPassword();
                 note('wifi-note', wizard ? '' : 'Колонка подключена к Wi-Fi.', 'success');

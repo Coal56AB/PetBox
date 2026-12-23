@@ -1,5 +1,6 @@
 #include "welcome_screen.h"
 #include "widgets.h"
+#include "edge_hint.h"
 #include "media_layout.h"
 #include <stdio.h>
 #include <string.h>
@@ -14,6 +15,8 @@ static lv_obj_t *recording_dot; // Признак активной записи 
 static Label_t greeting_text, greeting_actions[3]; // Реплика и кнопки по WelcomeAction_t
 static lv_obj_t *practice_root; // Подсказка на штатном экране
 static Label_t practice_text, practice_skip; // Реплика и подтверждение шага
+static lv_obj_t *demo_glow; // Мягкая подсказка входящего соседнего экрана
+static EdgeHint_t demo_edge; // Маска текущего направления демонстрации
 static lv_obj_t *demo_dot; // Прозрачная точка демонстрации касания
 static WelcomeDemo_t demo_kind; // Текущий вид жеста
 static int64_t demo_started_ms; // Начало повторяющейся демонстрации, мс
@@ -145,10 +148,12 @@ void WelcomeScreen_Greeting(const char *text, unsigned symbols, const char *open
         Ui_Text(&greeting_actions[index], "%s", captions[index]);
         bool pair = open && next && index != WELCOME_SKIP;
         int width = index == WELCOME_SKIP ? 120 : pair ? 120 : 180;
-        int center = pair ? (index == WELCOME_OPEN ? 116 : 244) : 180;
+        int center = index == WELCOME_SKIP && (open || next) ? 274 :
+            pair ? (index == WELCOME_OPEN ? 116 : 244) : 180;
         lv_obj_set_width(button, width);
         lv_obj_set_x(button, center - width / 2);
-        lv_obj_set_y(button, index == WELCOME_SKIP && (open || next) ? 309 : 270);
+        lv_obj_set_height(button, 43);
+        lv_obj_set_y(button, index == WELCOME_SKIP && (open || next) ? 222 : 270);
         lv_obj_clear_flag(button, LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -172,9 +177,9 @@ void WelcomeScreen_Practice(lv_obj_t *screen, const char *text, unsigned symbols
         lv_label_set_long_mode(practice_text.object, LV_LABEL_LONG_WRAP);
         lv_label_set_recolor(practice_text.object, true);
         Ui_ThemeStyle(practice_text.object, UI_TONE_TEXT, LV_PART_MAIN);
-        practice_skip.object = Ui_Button(practice_root, 180, 322, 160, "");
+        practice_skip.object = Ui_Button(practice_root, 180, 300, 160, "");
         lv_obj_t *button = lv_obj_get_parent(practice_skip.object);
-        lv_obj_set_height(button, 33);
+        lv_obj_set_height(button, 40);
         lv_obj_add_event_cb(button, Choose, LV_EVENT_CLICKED, (void *)(intptr_t)WELCOME_SKIP);
     }
     if (lv_obj_get_parent(practice_root) != screen)
@@ -232,29 +237,51 @@ static void DrawDemo(lv_event_t *event)
     circle.border_color = lv_color_black();
     circle.border_opa = demo_alpha * 3 / 5;
     circle.border_width = 1;
-    if (demo_kind == WELCOME_DEMO_SWIPE) {
-        // Наконечник внутри движущейся точки показывает направление даже в начале жеста.
-        int dx = (demo_path[2] > demo_path[0]) - (demo_path[2] < demo_path[0]);
-        int dy = (demo_path[3] > demo_path[1]) - (demo_path[3] < demo_path[1]);
-        lv_point_t tip = {x + 6 * dx, y + 6 * dy};
-        lv_point_t base = {x - 6 * dx, y - 6 * dy};
-        lv_point_t first = {x - 6 * dy, y + 6 * dx};
-        lv_point_t second = {x + 6 * dy, y - 6 * dx};
-        lv_draw_line_dsc_t arrow;
-        lv_draw_line_dsc_init(&arrow);
-        arrow.color = lv_color_black();
-        arrow.opa = demo_alpha;
-        arrow.width = 4;
-        lv_draw_line(context, &arrow, &base, &tip);
-        lv_draw_line(context, &arrow, &first, &tip);
-        lv_draw_line(context, &arrow, &second, &tip);
-        arrow.color = lv_color_white();
-        arrow.width = 2;
-        lv_draw_line(context, &arrow, &base, &tip);
-        lv_draw_line(context, &arrow, &first, &tip);
-        lv_draw_line(context, &arrow, &second, &tip);
-    } else
-        lv_draw_rect(context, &circle, &center);
+    lv_draw_rect(context, &circle, &center);
+}
+
+/* Подсветка края остаётся за рабочими элементами в том числе между повторами жеста. */
+static void DrawDemoGlow(lv_event_t *event)
+{
+    lv_obj_t *object = lv_event_get_target(event);
+    lv_area_t box;
+    lv_obj_get_coords(object, &box);
+    lv_color_t background = lv_obj_get_style_bg_color(lv_obj_get_parent(object), LV_PART_MAIN);
+    EdgeHint_Draw(&demo_edge, lv_event_get_draw_ctx(event), &box, 0,
+        Ui_PaletteAccent(background), background, LV_OPA_COVER, false);
+}
+
+static void HideDemoGlow(void)
+{
+    if (demo_glow)
+        lv_obj_add_flag(demo_glow, LV_OBJ_FLAG_HIDDEN);
+    EdgeHint_Release(&demo_edge);
+}
+
+static void ShowDemoGlow(lv_obj_t *screen, int x1, int y1, int x2, int y2)
+{
+    int dx = x2 - x1, dy = y2 - y1; // Направление движения пальца, пиксели
+    EdgeHintSide_t side = LV_ABS(dx) >= LV_ABS(dy) ?
+        (dx > 0 ? EDGE_HINT_LEFT : EDGE_HINT_RIGHT) : (dy < 0 ? EDGE_HINT_BOTTOM : EDGE_HINT_TOP);
+    if (!EdgeHint_Prepare(&demo_edge, side)) {
+        HideDemoGlow();
+        return;
+    }
+    if (!demo_glow) {
+        demo_glow = lv_obj_create(screen);
+        lv_obj_remove_style_all(demo_glow);
+        lv_obj_clear_flag(demo_glow, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(demo_glow, DrawDemoGlow, LV_EVENT_DRAW_MAIN_END, NULL);
+    } else if (lv_obj_get_parent(demo_glow) != screen)
+        lv_obj_set_parent(demo_glow, screen);
+    bool horizontal = side == EDGE_HINT_LEFT || side == EDGE_HINT_RIGHT;
+    lv_obj_set_size(demo_glow, horizontal ? EDGE_HINT_WIDTH : EDGE_HINT_LENGTH,
+        horizontal ? EDGE_HINT_LENGTH : EDGE_HINT_WIDTH);
+    lv_obj_set_pos(demo_glow, side == EDGE_HINT_RIGHT ? EDGE_HINT_LENGTH - EDGE_HINT_WIDTH : 0,
+        side == EDGE_HINT_BOTTOM ? EDGE_HINT_LENGTH - EDGE_HINT_WIDTH : 0);
+    lv_obj_move_background(demo_glow);
+    lv_obj_clear_flag(demo_glow, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_invalidate(demo_glow);
 }
 
 /* Жест начинается точкой, проходит нужное расстояние и исчезает перед повтором. */
@@ -264,6 +291,7 @@ void WelcomeScreen_Demo(lv_obj_t *screen, WelcomeDemo_t demo, int x1, int y1, in
         if (demo_dot)
             lv_obj_add_flag(demo_dot, LV_OBJ_FLAG_HIDDEN);
         demo_kind = WELCOME_DEMO_NONE;
+        HideDemoGlow();
         return;
     }
     bool changed = demo_kind != demo || demo_path[0] != x1 || demo_path[1] != y1 ||
@@ -287,9 +315,13 @@ void WelcomeScreen_Demo(lv_obj_t *screen, WelcomeDemo_t demo, int x1, int y1, in
         demo_path[1] = y1;
         demo_path[2] = x2;
         demo_path[3] = y2;
+        if (demo == WELCOME_DEMO_SWIPE)
+            ShowDemoGlow(screen, x1, y1, x2, y2);
+        else
+            HideDemoGlow();
         lv_obj_move_foreground(demo_dot);
     }
-    static const unsigned duration[] = {0, 320, 3600, 2400, 950, 220}; // Длительность активного жеста, мс
+    static const unsigned duration[] = {0, 320, 950, 220}; // Длительность активного жеста, мс
     unsigned active = duration[demo];
     unsigned elapsed = (unsigned)((now_ms - demo_started_ms) % (active + 800));
     if (elapsed >= active + 300) {
@@ -300,13 +332,7 @@ void WelcomeScreen_Demo(lv_obj_t *screen, WelcomeDemo_t demo, int x1, int y1, in
     unsigned travel = elapsed <= 120 ? 0 : LV_MIN(active, elapsed - 120);
     unsigned progress = travel * 256 / active;
     unsigned radius = 15;
-    if (demo == WELCOME_DEMO_STROKE || demo == WELCOME_DEMO_SCRATCH) {
-        // Поглаживание медленно повторяет три полных цикла, щекотка быстро повторяет двенадцать.
-        unsigned leg_ms = demo == WELCOME_DEMO_STROKE ? 600 : 100; // Длительность одного направления, мс
-        unsigned leg = travel / leg_ms;
-        unsigned position = travel % leg_ms;
-        progress = leg % 2 ? 256 - position * 256 / leg_ms : position * 256 / leg_ms;
-    } else if (demo == WELCOME_DEMO_HOLD || demo == WELCOME_DEMO_TAP) {
+    if (demo == WELCOME_DEMO_HOLD || demo == WELCOME_DEMO_TAP) {
         radius = 11 + progress * 10 / 256;
         progress = 0;
     }

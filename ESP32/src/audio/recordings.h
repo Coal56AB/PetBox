@@ -12,6 +12,8 @@ typedef struct {
 
 /* Возвращает номер имени PB00001.WAV...PB99999.WAV или ноль */
 unsigned RecordingNumber(const char *name);
+/* Удаляет файлы собственных записей при полном сбросе. */
+bool Recordings_ClearHistory(const char *directory);
 /* Отмечает запись и возвращает признак изменения индекса */
 bool RecordingIndex_Mark(RecordingIndex_t *index, unsigned number);
 /* Убирает запись и возвращает признак изменения индекса */

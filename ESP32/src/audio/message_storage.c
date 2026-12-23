@@ -3,9 +3,11 @@
 #include "message_storage.h"
 
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -286,6 +288,75 @@ MessageArchiveResult_t MessageStorage_Delete(const char *directory, const char *
     if ((result == MESSAGE_ARCHIVE_OK || result == MESSAGE_ARCHIVE_DELETED) && WaveformPath(path, directory, id))
         unlink(path);
     return result;
+}
+
+/* Расширения принадлежат архиву, вложениям и очереди сообщений. */
+static bool HistoryFile(const char *name)
+{
+    static const char *const extensions[] = {".msg", ".del", ".heard", ".wav", ".wave", ".tmp", ".route", ".sent", ".receipt"};
+    const char *extension = strrchr(name, '.');
+    if (!extension)
+        return false;
+    if (!strcasecmp(extension, ".part") ||
+        (strlen(extension) == 7 && !strncasecmp(extension, ".part", 5) &&
+            extension[5] >= '0' && extension[5] <= '9' && extension[6] >= '0' && extension[6] <= '9'))
+        return true;
+    for (unsigned index = 0; index < sizeof(extensions) / sizeof(*extensions); ++index)
+        if (!strcasecmp(extension, extensions[index]))
+            return true;
+    return false;
+}
+
+/* После каждого удаления каталог открывается заново: FAT может менять позиции записей. */
+static bool ClearHistoryDirectory(const char *directory)
+{
+    for (;;) {
+        DIR *listing = opendir(directory);
+        if (!listing)
+            return errno == ENOENT;
+        char path[STORAGE_PATH_BYTES] = ""; // Путь найденной записи по позиции символа
+        bool valid = true;
+        struct dirent *entry;
+        errno = 0;
+        while ((entry = readdir(listing))) {
+            if (!HistoryFile(entry->d_name))
+                continue;
+            int length = snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+            valid = length > 0 && (size_t)length < sizeof(path);
+            break;
+        }
+        bool failed = errno != 0;
+        if (closedir(listing) || failed)
+            return false;
+        if (!valid)
+            return false;
+        if (!path[0])
+            return true;
+        if (unlink(path) && errno != ENOENT)
+            return false;
+    }
+}
+
+bool MessageStorage_ClearHistory(const char *directory)
+{
+    if (!directory || !*directory)
+        return false;
+    char outbox[STORAGE_PATH_BYTES]; // Путь исходящей очереди по позиции символа
+    int length = snprintf(outbox, sizeof(outbox), "%s/OUTBOX", directory);
+    if (length <= 0 || (size_t)length >= sizeof(outbox))
+        return false;
+    struct stat status;
+#ifdef ESP_PLATFORM
+    int found = stat(outbox, &status);
+#else
+    int found = lstat(outbox, &status);
+#endif
+    if (!found) {
+        if (!S_ISDIR(status.st_mode) || !ClearHistoryDirectory(outbox))
+            return false;
+    } else if (errno != ENOENT)
+        return false;
+    return ClearHistoryDirectory(directory);
 }
 
 /* ID опубликованного сообщения связывает прежнее вложение с теми же метаданными. */

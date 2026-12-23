@@ -50,6 +50,9 @@ static atomic_bool welcome_restart; // После сохранения прим�
 static const char welcome_key[] = "welcome_ks";
 static const char welcome_progress_key[] = "welcome_step";
 static const char welcome_run_key[] = "welcome_run";
+static const char history_reset_key[] = "history_reset"; // Одноразовая отметка полного сброса
+static atomic_bool history_reset_pending; // При старте требуется очистка локальной истории
+static atomic_bool history_reset_done; // Аудиозадача успешно очистила историю
 
 /* Только отсутствие ключа подтверждает, что знакомство еще не отмечено. */
 static void LoadWelcome(void)
@@ -70,6 +73,21 @@ static void LoadWelcome(void)
             } while (!welcome_run);
         }
     }
+}
+
+/* После подтверждения от владельца карты отметка удаляется с повтором при сбое NVS. */
+static void StoreHistoryReset(void)
+{
+    static int64_t retry_at_us; // Следующая попытка удаления отметки, мкс
+    if (!atomic_load(&history_reset_done) || esp_timer_get_time() < retry_at_us)
+        return;
+    esp_err_t erased = nvs_erase_key(nvs, history_reset_key);
+    if ((erased == ESP_OK || erased == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(nvs) == ESP_OK) {
+        atomic_store(&history_reset_pending, false);
+        atomic_store(&history_reset_done, false);
+        ESP_LOGI("storage", "History reset confirmed");
+    } else
+        retry_at_us = esp_timer_get_time() + WELCOME_RETRY_US;
 }
 
 /* Прогресс следует за сохранением выбранных параметров в той же задаче. */
@@ -253,6 +271,7 @@ static void ServiceTask(void *context)
         OtaBoot_Poll();
         OtaUpdate_Poll();
         PollMessageNvs();
+        StoreHistoryReset();
         SaveRequest_t change;
         if (xQueueReceive(changes, &change, 0)) {
             board_settings = change.settings;
@@ -322,7 +341,21 @@ bool Services_LoadSettings(Settings_t *settings)
     }
     board_settings = *settings;
     LoadWelcome();
+    uint8_t history_reset = 0; // Отметка подтвержденного полного сброса
+    atomic_store(&history_reset_pending,
+        storage_ready && nvs_get_u8(nvs, history_reset_key, &history_reset) == ESP_OK && history_reset == 1);
     return read == ESP_OK || read == ESP_ERR_NVS_NOT_FOUND;
+}
+
+bool Services_HistoryResetPending(void)
+{
+    return atomic_load(&history_reset_pending);
+}
+
+void Services_FinishHistoryReset(void)
+{
+    if (atomic_load(&history_reset_pending))
+        atomic_store(&history_reset_done, true);
 }
 
 bool Services_WelcomePending(void)

@@ -31,6 +31,10 @@ typedef struct {
 
 /* Восстанавливает сохраненные настройки до старта рабочих задач */
 bool Services_LoadSettings(Settings_t *settings);
+/* Явная отметка полного сброса требует очистки локального архива при старте. */
+bool Services_HistoryResetPending(void);
+/* Успешная очистка карты передает удаление отметки владельцу NVS. */
+void Services_FinishHistoryReset(void);
 /* Сообщает о первом знакомстве в подарочной сборке после чтения NVS. */
 bool Services_WelcomePending(void);
 /* Шаг знакомства хранится отдельно от отметки завершения. */

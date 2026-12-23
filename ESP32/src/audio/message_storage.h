@@ -18,3 +18,5 @@ MessageArchiveResult_t MessageStorage_SaveArchived(const char *directory, const 
 void MessageStorage_Waveform(const char *directory, MessageArchiveEntry_t *entry);
 /* Удаляет запись и производный кэш волны. */
 MessageArchiveResult_t MessageStorage_Delete(const char *directory, const char *id);
+/* Удаляет локальную историю и исходящую очередь при полном сбросе. */
+bool MessageStorage_ClearHistory(const char *directory);

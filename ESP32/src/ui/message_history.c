@@ -738,6 +738,8 @@ void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
     history_top = LIST_TOP;
     history_height = LIST_HEIGHT;
     history_scroll = MediaShape(root, 0, LIST_TOP, 360, LIST_HEIGHT, 0, MEDIA_BACKGROUND);
+    /* Прозрачная область прокрутки сохраняет подсветку края за карточками. */
+    lv_obj_set_style_bg_opa(history_scroll, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_add_flag(history_scroll, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(history_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_CHAIN_VER);
     lv_obj_set_scroll_dir(history_scroll, LV_DIR_VER);

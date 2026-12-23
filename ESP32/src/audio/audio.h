@@ -132,7 +132,6 @@ typedef struct {
     unsigned music_period_ms; // Период зафиксированного ритма, мс, ноль без темпа
     uint32_t music_elapsed_s; // Позиция композиции, секунды
     uint32_t music_duration_s; // Длительность композиции, секунды, ноль если неизвестна
-    uint32_t music_finished_serial; // Номер штатного завершения воспроизведения очереди
     bool music_track_error; // Плашка ошибки текущей композиции
     bool music_paused;        // Позиция выбранной композиции сохранена
     bool music_buffering;     // Сетевой поток временно без звуковых данных
@@ -210,6 +209,8 @@ bool Audio_DeleteMessage(const char *id);
 bool Audio_TakeMessageDeletion(AudioMessageDeletion_t *deletion);
 /* Передает актуальное состояние долгой реакции и разрешение звуков питомца */
 void Audio_PetState(Sound_t held, bool enabled, bool sleeping);
+/* Передает последний выбранный образец реакции с заменой текущего звука. */
+void Audio_PreviewPet(Sound_t effect);
 /* Разрешает фоновые вокализации на обычном лице. */
 void Audio_PetFace(bool visible);
 /* Во время заставки доступны только явные стартовые реакции, распознавание ждёт обычного экрана. */

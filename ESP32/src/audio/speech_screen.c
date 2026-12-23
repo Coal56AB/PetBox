@@ -294,7 +294,7 @@ static void ShowPersonal(SpeechStatus_t status, bool playing, bool can_send, uns
 
 void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
     bool replying, const char *answer, SpeechMessageKind_t kind, bool conversation,
-    unsigned microphone_level, unsigned playback_level, bool personal, unsigned duration_ms)
+    unsigned microphone_level, unsigned playback_level, bool personal, unsigned duration_ms, bool complete)
 {
     Visible(overlay, speech_visible && !personal);
     Visible(personal_panel, speech_visible && personal);
@@ -351,7 +351,7 @@ void SpeechScreen_Show(SpeechStatus_t status, bool playing, bool can_send,
     Ui_Text(&caption, "%s", title);
 
     lv_obj_t *capture = lv_obj_get_parent(capture_label.object);
-    Visible(capture, true);
+    Visible(capture, !complete);
     int action_width = can_send ? 90 : failed ? RETRY_WIDTH : PRIMARY_WIDTH;
     lv_obj_set_x(capture, can_send ? 69 : ready ? 157 : 180 - action_width / 2);
     int action_y = answering ? ANSWER_ACTION_Y : can_send ? DRAFT_CONTROL_Y : ready ? READY_Y : PRIMARY_Y;

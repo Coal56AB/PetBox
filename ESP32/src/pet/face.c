@@ -2,8 +2,7 @@
 #include "face_curve.h"
 #include "ui/widgets.h"
 #include "ui/motion.h"
-#include "src/draw/sw/lv_draw_sw_blend.h"
-#include "esp_heap_caps.h"
+#include "ui/edge_hint.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -62,15 +61,8 @@ static lv_opa_t hint_opacity;
 static int hint_inset;
 enum { CHARGE_TOP_PX = 10, HINT_LIFETIME_MS = 3400, HINT_ENTER_MS = UI_MOTION_FEEDBACK_MS, HINT_FADE_MS = UI_MOTION_FEEDBACK_MS,
     HINT_INITIAL_OPACITY = LV_OPA_TRANSP, HINT_INITIAL_INSET = 18, HINT_FINAL_INSET = 30,
-    HINT_WIDTH = 112, HINT_HEIGHT = 360, HINT_CENTER_Y = 180, HINT_GLOW_OPACITY = 76,
-    HINT_GLOW_CENTER_X = 12, HINT_GLOW_SIGMA_X = 34, HINT_GLOW_SIGMA_Y = 80, HINT_GLOW_SCALE = 1024,
-    HINT_GLOW_WIDTH = HINT_WIDTH + HINT_FINAL_INSET - HINT_INITIAL_INSET,
-    HINT_GLOW_PIXELS = HINT_GLOW_WIDTH * HINT_HEIGHT };
-static lv_opa_t *hint_glows; // Маски двух сторон, строка и столбец, в PSRAM до окончания подсказок
-static lv_color_t hint_tones[HINT_GLOW_OPACITY + 1]; // Цвет пикселя по покрытию маски
-static lv_opa_t hint_tones_opacity; // Непрозрачность сохранённой таблицы цветов
-static lv_color_t hint_tones_color, hint_tones_background; // Цвета сохранённой таблицы
-static bool hint_tones_valid;
+    HINT_WIDTH = EDGE_HINT_WIDTH, HINT_HEIGHT = EDGE_HINT_LENGTH, HINT_CENTER_Y = 180 };
+static EdgeHint_t hint_glows[2]; // Маски соседних экранов по стороне
 static lv_obj_t *charge_icon, *charge_fill;
 static int visible_charge = -1;
 static lv_opa_t charge_opacity = LV_OPA_COVER; // Непрозрачность штатного индикатора после пробуждения
@@ -537,91 +529,16 @@ static void HintClock(lv_draw_ctx_t *context, lv_point_t center, lv_color_t colo
     lv_draw_line(context, &hands, &center, &minute);
 }
 
-/* Раздельные гауссовы веса создают вытянутый ореол без очерченной границы. */
 static void PrepareHintGlow(void)
 {
-    if (hint_glows)
-        return;
-    hint_glows = heap_caps_malloc(2 * HINT_GLOW_PIXELS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!hint_glows)
-        return;
-    hint_tones_valid = false;
-    uint16_t horizontal[HINT_GLOW_WIDTH]; // Вес столбца от края, 0..1024
-    for (unsigned x = 0; x < HINT_GLOW_WIDTH; ++x) {
-        float distance = ((float)x - HINT_GLOW_CENTER_X) / HINT_GLOW_SIGMA_X;
-        horizontal[x] = (uint16_t)lroundf(HINT_GLOW_SCALE * expf(-0.5f * distance * distance));
-    }
-    static const uint8_t dither[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6},
-        {3, 11, 1, 9}, {15, 7, 13, 5}}; // Пространственные пороги RGB565 по строке и столбцу
-    for (unsigned y = 0; y < HINT_HEIGHT; ++y) {
-        float distance = ((float)y - HINT_HEIGHT / 2) / HINT_GLOW_SIGMA_Y;
-        unsigned vertical = lroundf(HINT_GLOW_SCALE * expf(-0.5f * distance * distance)) * HINT_GLOW_OPACITY;
-        lv_opa_t *left = hint_glows + y * HINT_GLOW_WIDTH;
-        lv_opa_t *right = left + HINT_GLOW_PIXELS;
-        for (unsigned x = 0; x < HINT_GLOW_WIDTH; ++x) {
-            int alpha = vertical * horizontal[x] / (HINT_GLOW_SCALE * HINT_GLOW_SCALE);
-            // Слабое упорядоченное рассеивание уменьшает видимые полосы на RGB565.
-            int noise = ((int)dither[y & 3][x & 3] - 8) / 2;
-            left[x] = right[HINT_GLOW_WIDTH - 1 - x] = (lv_opa_t)LV_CLAMP(0,
-                alpha + noise * LV_MIN(alpha, 4) / 4, HINT_GLOW_OPACITY);
-        }
-    }
+    EdgeHint_Prepare(&hint_glows[0], EDGE_HINT_LEFT);
+    EdgeHint_Prepare(&hint_glows[1], EDGE_HINT_RIGHT);
 }
 
-/* Таблица готовых цветов обновляется только при изменении палитры или непрозрачности. */
-static void PrepareHintTones(lv_color_t background, lv_color_t color)
+static void ReleaseHintGlow(void)
 {
-    if (hint_tones_valid && hint_tones_opacity == hint_opacity &&
-        hint_tones_color.full == color.full && hint_tones_background.full == background.full)
-        return;
-    for (unsigned alpha = 0; alpha <= HINT_GLOW_OPACITY; ++alpha) {
-        unsigned opacity = hint_opacity == LV_OPA_COVER ? alpha : alpha * hint_opacity >> 8;
-        hint_tones[alpha] = lv_color_mix(color, background, opacity);
-    }
-    hint_tones_opacity = hint_opacity;
-    hint_tones_color = color;
-    hint_tones_background = background;
-    hint_tones_valid = true;
-}
-
-static void DrawHintGlow(lv_draw_ctx_t *context, const lv_area_t *box, bool right, lv_color_t color)
-{
-    lv_area_t clip;
-    if (!hint_glows || !_lv_area_intersect(&clip, context->clip_area, box))
-        return;
-    int shift = HINT_FINAL_INSET - hint_inset;
-    int start = right ? box->x2 + shift - HINT_GLOW_WIDTH + 1 : box->x1 - shift;
-    lv_area_t mask = {start, box->y1, start + HINT_GLOW_WIDTH - 1, box->y2};
-    unsigned offset = right ? HINT_GLOW_PIXELS : 0;
-    lv_color_t background = face_colors[COLOR_BACKGROUND];
-    if (lv_obj_get_style_bg_opa(face_root, LV_PART_MAIN) == LV_OPA_COVER &&
-        lv_obj_get_style_bg_color(face_root, LV_PART_MAIN).full == background.full) {
-        if (!_lv_area_intersect(&clip, &clip, context->buf_area))
-            return;
-        PrepareHintTones(background, color);
-        if (context->wait_for_finish)
-            context->wait_for_finish(context);
-        // На ровном фоне готовые цвета сразу попадают в видимую полосу кадрового буфера.
-        int stride = lv_area_get_width(context->buf_area);
-        int width = lv_area_get_width(&clip);
-        lv_color_t *pixels = (lv_color_t *)context->buf +
-            (clip.y1 - context->buf_area->y1) * stride + clip.x1 - context->buf_area->x1;
-        const lv_opa_t *row = hint_glows + offset +
-            (clip.y1 - mask.y1) * HINT_GLOW_WIDTH + clip.x1 - mask.x1;
-        for (int y = clip.y1; y <= clip.y2; ++y) {
-            for (int x = 0; x < width; ++x)
-                pixels[x] = hint_tones[row[x]];
-            pixels += stride;
-            row += HINT_GLOW_WIDTH;
-        }
-        return;
-    }
-    // При смешении фонов на свайпе маска сохраняет текущий цвет под ореолом.
-    // LVGL смешивает подготовленную маску сразу по всей видимой области.
-    lv_draw_sw_blend_dsc_t blend = {.blend_area = &clip, .mask_area = &mask,
-        .mask_buf = hint_glows + offset, .mask_res = LV_DRAW_MASK_RES_CHANGED,
-        .color = color, .opa = hint_opacity};
-    lv_draw_sw_blend(context, &blend);
+    EdgeHint_Release(&hint_glows[0]);
+    EdgeHint_Release(&hint_glows[1]);
 }
 
 /* Значки показывают соседние экраны, мягкая заливка растворяется внутри лица. */
@@ -635,7 +552,10 @@ static void DrawMenuHint(lv_event_t *event)
     int center_y = box.y1 + HINT_HEIGHT / 2;
     lv_color_t background = face_colors[COLOR_BACKGROUND];
     lv_color_t color = Ui_PaletteAccent(background);
-    DrawHintGlow(context, &box, right, color);
+    bool solid = lv_obj_get_style_bg_opa(face_root, LV_PART_MAIN) == LV_OPA_COVER &&
+        lv_obj_get_style_bg_color(face_root, LV_PART_MAIN).full == background.full;
+    EdgeHint_Draw(&hint_glows[right], context, &box, HINT_FINAL_INSET - hint_inset,
+        color, background, hint_opacity, solid);
     lv_point_t center = {edge + direction * hint_inset, center_y};
     /* Один цвет заливки исключает швы на стыках деталей при затухании. */
     color = lv_color_mix(color, background, hint_opacity);
@@ -676,9 +596,7 @@ static void FadeMenuHints(int64_t now_ms)
     }
     if (!opacity) {
         hint_until_ms = 0;
-        heap_caps_free(hint_glows);
-        hint_glows = NULL;
-        hint_tones_valid = false;
+        ReleaseHintGlow();
     }
 }
 
@@ -691,7 +609,7 @@ void Face_Startup(bool active)
     startup_open[0] = startup_open[1] = 1.0f;
     startup_joy = 0.0f;
     startup_curiosity = 0.0f;
-    if (!active && !greeting_active && !hint_glows)
+    if (!active && !greeting_active && !hint_glows[0].mask)
         PrepareHintGlow();
     hint_until_ms = active || greeting_active ? 0 : App_Now() + HINT_LIFETIME_MS;
     hint_opacity = HINT_INITIAL_OPACITY;
@@ -711,9 +629,7 @@ void Face_Greeting(bool active)
         hint_until_ms = 0;
         for (unsigned side = 0; side < 2; ++side)
             SetVisible(menu_hints[side], false);
-        heap_caps_free(hint_glows);
-        hint_glows = NULL;
-        hint_tones_valid = false;
+        ReleaseHintGlow();
     }
 }
 

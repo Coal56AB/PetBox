@@ -1,7 +1,11 @@
 #include "recordings.h"
 
+#include <dirent.h>
+#include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 unsigned RecordingNumber(const char *name)
 {
@@ -14,6 +18,41 @@ unsigned RecordingNumber(const char *name)
         number = number * 10 + (unsigned)(name[index] - '0');
     }
     return number;
+}
+
+bool Recordings_ClearHistory(const char *directory)
+{
+    if (!directory || !*directory)
+        return false;
+    for (;;) {
+        DIR *listing = opendir(directory);
+        if (!listing)
+            return errno == ENOENT;
+        char path[512] = ""; // Путь записи по позиции символа
+        bool valid = true;
+        struct dirent *entry;
+        errno = 0;
+        while ((entry = readdir(listing))) {
+            char name[12]; // Имя записи с нормализованным расширением по позиции символа
+            if (strlen(entry->d_name) != 11)
+                continue;
+            memcpy(name, entry->d_name, sizeof(name));
+            if (!strcasecmp(name + 7, ".TMP"))
+                memcpy(name + 7, ".WAV", 5);
+            if (!RecordingNumber(name))
+                continue;
+            int length = snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+            valid = length > 0 && (size_t)length < sizeof(path);
+            break;
+        }
+        bool failed = errno != 0;
+        if (closedir(listing) || failed || !valid)
+            return false;
+        if (!path[0])
+            return true;
+        if (unlink(path) && errno != ENOENT)
+            return false;
+    }
 }
 
 /* Повторная команда не меняет ни бит, ни счетчик */

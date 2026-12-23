@@ -419,6 +419,8 @@ static Request_t music_start; // Команда запуска после пос
 static bool music_start_pending; // Динамик ещё выводит подтверждение
 static bool voice_music_starting; // Голосовой запуск ещё ждёт первого блока музыки
 static atomic_int pet_state;
+static atomic_int pet_preview_request; // Последний выбранный образец реакции
+static Sound_t pending_pet_preview; // Образец, ожидающий затухания прежнего звука
 static atomic_bool pet_on_face; // Фоновые реакции звучат только на обычном лице
 static atomic_bool startup_active; // Заставка разрешает только явные стартовые реакции
 static Sound_t startup_chime; // Текущий явный клип запуска
@@ -1426,6 +1428,29 @@ static bool PlaybackBlocked(void)
         atomic_load_explicit(&ring_volume, memory_order_relaxed);
 }
 
+/* Быстрые переключения оставляют только последний образец после короткого затухания. */
+static void ApplyPetPreview(void)
+{
+    Sound_t requested = atomic_exchange(&pet_preview_request, SOUND_NONE);
+    if (requested != SOUND_NONE)
+        pending_pet_preview = requested;
+    if (pending_pet_preview == SOUND_NONE)
+        return;
+    if (!atomic_load(&pet_on_face) || atomic_load(&pet_state) == PET_MUTED || !volume ||
+        PlaybackBlocked() || atomic_load(&welcome_voice_busy) || ActionVoiceBusy() ||
+        music_start_pending || (state.mode != AUDIO_QUIET && !voice.pcm)) {
+        pending_pet_preview = SOUND_NONE;
+        return;
+    }
+    pending_wink = false;
+    if (voice.pcm) {
+        PetVoice_End(&voice, true);
+        return;
+    }
+    StartPet(pending_pet_preview, false);
+    pending_pet_preview = SOUND_NONE;
+}
+
 /* После тихого захвата динамик остаётся свободным для ответа. */
 static bool WaitingQuietReply(void)
 {
@@ -2151,8 +2176,6 @@ static void PollHostedMusic(void)
     }
     if (command.remembered) {
         if (command.queue_reset && state.music_origin == command.origin) {
-            if (hosted_resume_pending && !hosted_recovery.held)
-                ++state.music_finished_serial;
             hosted_resume_pending = false;
             if (hosted_recovery.held)
                 state.music_buffering = false;
@@ -2423,9 +2446,6 @@ static void FinishPlayback(bool error)
         atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
     bool failed_track = error && state.mode == AUDIO_MUSIC;
     bool reset_local = !error && !advance && state.mode == AUDIO_MUSIC && !music.radio;
-    // Успешный конец последней композиции остаётся в снимке даже после освобождения источника.
-    if (!error && !advance && state.mode == AUDIO_MUSIC)
-        ++state.music_finished_serial;
     uint32_t recovery_cursor = hosted ? HostedCursor(position) : 0;
     bool recover = failed_track && hosted &&
         (station.transport_failed || (position && hosted_selection.duration_s &&
@@ -4837,6 +4857,17 @@ static void LoadHostedMusicConfig(void)
 static void AudioTask(void *context)
 {
     state.card = Board_MountCard();
+    /* Полный сброс очищает историю до загрузки архива и индекса записей. */
+    if (state.card && Services_HistoryResetPending()) {
+        bool messages_cleared = MessageStorage_ClearHistory(message_directory);
+        bool recordings_cleared = Recordings_ClearHistory("/sd");
+        if (messages_cleared && recordings_cleared) {
+            ESP_LOGI("audio", "Local history reset complete");
+            Services_FinishHistoryReset();
+        } else
+            ESP_LOGE("audio", "Local history reset failed: messages=%u recordings=%u",
+                (unsigned)messages_cleared, (unsigned)recordings_cleared);
+    }
     if (state.card) {
         LoadMessageConfig();
         LoadRemoteSettingsConfig();
@@ -5044,6 +5075,7 @@ static void AudioTask(void *context)
         if (BackupIo_Poll(state.card, idle_between_replies))
             quiet_until = Now() + 350000;
         ApplyPetState();
+        ApplyPetPreview();
         unsigned ring_level = atomic_load_explicit(&ring_volume, memory_order_relaxed);
         bool timer_signal = alarm_left || (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER);
         bool ringing = ring_level && !timer_signal;
@@ -5619,6 +5651,12 @@ void Audio_PetState(Sound_t held, bool enabled, bool sleeping)
         atomic_store_explicit(&pet_state, desired, memory_order_relaxed);
     if (atomic_load_explicit(&pet_sleeping, memory_order_relaxed) != sleeping)
         atomic_store_explicit(&pet_sleeping, sleeping, memory_order_relaxed);
+}
+
+void Audio_PreviewPet(Sound_t effect)
+{
+    if (effect > SOUND_NONE && effect < SOUND_TIMER)
+        atomic_store(&pet_preview_request, effect);
 }
 
 void Audio_PetFace(bool visible)

@@ -167,7 +167,9 @@ void App_PreviewTemperament(App_t *app)
     static const PetMood_t moods[TEMPERAMENT_COUNT] = {PET_CURIOUS, PET_HAPPY, PET_GIGGLE}; // Мимика по характеру
     static const Sound_t sounds[TEMPERAMENT_COUNT] = {SOUND_CURIOSITY, SOUND_JOY, SOUND_GIGGLE}; // Звук по характеру
     unsigned temperament = Setting_Value(&app->settings, SET_TEMPERAMENT);
-    App_Contact(app, moods[temperament], sounds[temperament]);
+    App_Contact(app, moods[temperament], SOUND_NONE);
+    if (app->pet_face_visible && PetSounds(app))
+        Audio_PreviewPet(sounds[temperament]);
 }
 
 void App_TapLaugh(App_t *app)
