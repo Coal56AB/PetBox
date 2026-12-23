@@ -211,7 +211,7 @@ server {
         proxy_send_timeout 200s;
     }
 
-    location ~ ^/(pair$|messages(?:/|$)) {
+    location ~ ^/(pair$|diagnostics$|messages(?:/|$)) {
         proxy_pass https://127.0.0.1:9443;
         proxy_ssl_name petbox-messages.internal;
         proxy_ssl_trusted_certificate /etc/petbox/messages-ca.pem;
@@ -448,6 +448,8 @@ journalctl -u petbox-voice -u petbox-messages -u mosquitto -b --no-pager -n 50
 ```
 
 Из внешней сети запросы `POST /speech` и `GET /pair` без паролей должны вернуть 401, а путь `/monitor` — 404. Страницу журнала откройте через `ssh -L 8765:127.0.0.1:8765 user@petbox.example.net` и локальный адрес `http://127.0.0.1:8765/`. Проверяйте время распознавания, переход на резервную модель и доступность озвучки по журналу. После перезагрузки VPS ещё раз проверьте состояния служб и короткую реплику. [systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
+
+Авторизованный `POST /diagnostics` принимает технические журналы устройств. В каталоге `/var/lib/petbox-messages/diagnostics/<device>/` файлы `*.log` с порядковыми номерами содержат последние 1 ГиБ журнала и индекса. Чтение выполняется администратором непосредственно с VPS. Для гостевой проверки маршрут должен возвращать 401. Журнал голосовых запросов доступен через `journalctl -u petbox-voice -u petbox-profile@musya --grep=voice_trace`, при этом долговременное сохранение выполняет обычный постоянный архив journald.
 
 ## Архив и восстановление
 

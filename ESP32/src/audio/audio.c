@@ -29,6 +29,7 @@
 #include "network/network.h"
 #include "network/network_clock.h"
 #include "network/remote_settings.h"
+#include "diagnostics/diagnostic_log.h"
 #include "network/ota_update.h"
 
 #include <dirent.h>
@@ -1534,6 +1535,9 @@ static void StartSpeech(bool wake, bool announce, bool personal, bool duck_music
 /* Выход со страницы освобождает временную фразу. */
 static void CancelSpeech(void)
 {
+    if (state.mode == AUDIO_SPEECH || streaming_speech || state.speech_sent)
+        ESP_LOGI("dialogue", "Capture cancel request=%lu status=%u ms=%u stream=%lu",
+            (unsigned long)state.speech_request, (unsigned)state.speech_status, state.speech_ms, (unsigned long)streaming_speech);
     atomic_store_explicit(&reply_barged, false, memory_order_release);
     if (state.speech_sent && !state.speech_reply)
         SpeechGateway_Cancel(state.speech_request);
@@ -3204,6 +3208,7 @@ static void CaptureSpeech(AcousticBlock_t block, bool voice)
 {
     bool gap = codec.rx_overruns != speech_overruns;
     if ((gap && !speech_from_wake) || (!streaming_speech && speech.blocks >= SPEECH_SESSION_BLOCKS)) {
+        ESP_LOGW("dialogue", "Capture failed gap=%u blocks=%u", (unsigned)gap, speech.blocks);
         state.speech_status = SPEECH_STATUS_ERROR;
         FinishSpeechCapture(false);
         return;
@@ -3251,6 +3256,7 @@ static void CaptureSpeech(AcousticBlock_t block, bool voice)
     else if (!streaming_speech)
         memcpy(destination, mono, sizeof(mono));
     if (streaming_speech && !SpeechGateway_FeedStream(streaming_speech, destination, BLOCK)) {
+        ESP_LOGW("dialogue", "Stream feed failed request=%lu blocks=%u", (unsigned long)streaming_speech, speech.blocks);
         FinishSpeechCapture(false);
         state.speech_status = SPEECH_STATUS_ERROR;
         return;
@@ -3265,6 +3271,8 @@ static void CaptureSpeech(AcousticBlock_t block, bool voice)
             uint32_t request = wake_stream_candidate;
             wake_stream_candidate = 0;
             if (SpeechGateway_BeginStream(speech_url, speech_ca, speech_key, request, speech_entry_reason)) {
+                ESP_LOGI("dialogue", "Stream begin request=%lu preroll_blocks=%u", (unsigned long)request,
+                    speech.blocks - speech.begin);
                 streaming_speech = request;
                 state.speech_request = state.speech_stream_request = request;
                 state.speech_sent = true;
@@ -3282,6 +3290,8 @@ static void CaptureSpeech(AcousticBlock_t block, bool voice)
         }
         break;
     case SPEECH_READY:
+        ESP_LOGI("dialogue", "Capture ready request=%lu stream=%lu audio_ms=%u", (unsigned long)state.speech_request,
+            (unsigned long)streaming_speech, (unsigned)((speech.end - speech.begin) * BLOCK / (RATE / 1000)));
 #ifdef PETBOX_AUDIO_DIAG
         ESP_LOGI("voice_latency", "capture_ready_ms=%u audio_ms=%u", (unsigned)(Now() / 1000),
             (unsigned)((speech.end - speech.begin) * 10));
@@ -3301,6 +3311,7 @@ static void CaptureSpeech(AcousticBlock_t block, bool voice)
         state.speech_ms = (speech.end - speech.begin) * BLOCK / (RATE / 1000);
         break;
     case SPEECH_NO_SPEECH:
+        ESP_LOGI("dialogue", "Capture empty request=%lu", (unsigned long)state.speech_request);
         state.speech_status = SPEECH_STATUS_EMPTY;
         FinishSpeechCapture(false);
         break;
@@ -4762,18 +4773,19 @@ static void LoadMessageConfig(void)
 {
     ServiceProfile_t profile;
     if (ServiceProfile_Load(SERVICE_PROFILE_MESSAGES, &profile)) {
-        if (mkdir("/sd/PETBOX", 0777) == 0 || errno == EEXIST) {
-            if (mkdir(message_directory, 0777) == 0 || errno == EEXIST)
-                MessageService_Configure(profile.address, profile.ca);
-        }
+        bool archive = state.card && (mkdir("/sd/PETBOX", 0777) == 0 || errno == EEXIST) &&
+            (mkdir(message_directory, 0777) == 0 || errno == EEXIST);
+        MessageService_Configure(profile.address, profile.ca, archive);
         ServiceProfile_Free(&profile);
         return;
     }
+    if (!state.card)
+        return;
     char *config = ReadServiceConfig("/sd/PETBOX/MESSAGES/PAIR.JSON", 2048);
     if (!config)
         return;
     char *ca = ReadServiceConfig("/sd/PETBOX/MESSAGES/PAIR.CRT", 8192);
-    MessageService_Configure(config, ca);
+    MessageService_Configure(config, ca, true);
     heap_caps_free(ca);
     heap_caps_free(config);
 }
@@ -4868,8 +4880,8 @@ static void AudioTask(void *context)
             ESP_LOGE("audio", "Local history reset failed: messages=%u recordings=%u",
                 (unsigned)messages_cleared, (unsigned)recordings_cleared);
     }
+    LoadMessageConfig();
     if (state.card) {
-        LoadMessageConfig();
         LoadRemoteSettingsConfig();
         LoadPersonalMedia();
         tracks = heap_caps_calloc(MAX_TRACKS, PATH_BYTES, MALLOC_CAP_SPIRAM);
@@ -4887,13 +4899,14 @@ static void AudioTask(void *context)
         state.startup_ready = true;
         PublishAudio();
         /* Доступная карта обслуживает копии и при отказе кодека. */
-        while (state.card) {
-            BackupIo_Poll(true, true);
-            EmojiAsset_Poll(!OtaUpdate_Busy() && !SettingsBrowser_Busy());
+        for (;;) {
+            DiagnosticLog_Poll(state.card, !OtaUpdate_Busy());
+            if (state.card) {
+                BackupIo_Poll(true, true);
+                EmojiAsset_Poll(!OtaUpdate_Busy() && !SettingsBrowser_Busy());
+            }
             vTaskDelay(pdMS_TO_TICKS(40));
         }
-        vTaskDelete(NULL);
-        return;
     }
     LoadHostedMusicConfig();
 
@@ -5067,6 +5080,8 @@ static void AudioTask(void *context)
         /* Пока идёт запрос из тихого диалога, запись архива может задержать чтение PCM ответа. */
         bool idle_between_replies = AudioIdle() && !ActionVoiceBusy() && !music_start_pending &&
             !music_speech_until && !cue_left && !alarm_left;
+        DiagnosticLog_Poll(state.card, idle_between_replies && !WaitingQuietReply() && !SpeechGateway_Busy() &&
+            !OtaUpdate_Busy() && !uxQueueMessagesWaiting(requests));
         if (idle_between_replies && !WaitingQuietReply()) {
             PollMessageArchive();
             PollMessageOutbox();

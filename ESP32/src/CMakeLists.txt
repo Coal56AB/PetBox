@@ -22,7 +22,7 @@ idf_component_register(
          "network/remote_settings.c"
          "network/ota_https.c" "network/ota_image.c" "network/ota_update.c" "network/remote_firmware.c"
          "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c" "display/ui_font.c" "display/emoji_font.c" "display/emoji_asset.c"
-         "diagnostics/audio_probe.c" "diagnostics/ota_boot.c"
+         "diagnostics/audio_probe.c" "diagnostics/ota_boot.c" "diagnostics/diagnostic_log.c" "diagnostics/diagnostic_spool.c"
          "audio/wake_word.c" "audio/speech_interrupt.c" "audio/speech_echo_fit.c" "audio/speech_afe_probe.c"
          "audio/name_model/name_wake.c" "audio/name_model/vendor/pww_engine.c" "audio/name_model/vendor/pww_frontend.c"
          "audio/speech_echo_spectrum.c"

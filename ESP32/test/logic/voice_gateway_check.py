@@ -23,10 +23,23 @@ import voice_gateway as gateway
 import voice_llm
 from voice_piper import PiperSynthesizer
 from voice_silero import GenderSynthesizer, synthesis_input
+from voice_monitor import technical_trace
 from voice_music import ACCOUNTS_HEADER, VoiceDecision, VoiceStep, command_from_model, correct_music_service, model_result
 
 
 class SpeechStreamTest(unittest.TestCase):
+    def test_persistent_voice_trace_contains_only_technical_fields(self):
+        event = {"id": 7, "time": "2026-12-23T12:00:00Z", "dialogue_entry": "quiet_wake",
+                 "request_bytes": 75776, "response_status": 408, "error": "speech_stream_timeout",
+                 "timings": {"upload_ms": 15438}, "transcript": "private", "device_facts": {"name": "private"},
+                 "model_raw": "private", "spoken_answer": "private"}
+        trace = technical_trace(event)
+        self.assertEqual(trace["request_bytes"], 75776)
+        self.assertEqual(trace["error"], "speech_stream_timeout")
+        self.assertEqual(trace["timings"], {"upload_ms": 15438})
+        self.assertNotIn("private", json.dumps(trace))
+        self.assertEqual(technical_trace({"error": "some secret detail"})["error"], "other")
+
     def setUp(self):
         self.started_recognition = threading.Event()
         self.chunks = []

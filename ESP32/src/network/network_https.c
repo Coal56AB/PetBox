@@ -345,17 +345,13 @@ static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, char *f
             return result;
     }
     int64_t idle = Now() + VOICE_WRITE_IDLE_MS;
-#ifdef PETBOX_AUDIO_DIAG
     size_t pcm_written = 0; // Уже отправленные байты PCM
-#endif
     for (;;) {
         int64_t window = idle < deadline ? idle : deadline;
         NetworkHttpsResult_t result = CheckWindow(window, payload);
         if (result != NETWORK_HTTPS_OK) {
-#ifdef PETBOX_AUDIO_DIAG
             if (payload->voice && result == NETWORK_HTTPS_TIMEOUT)
-                ESP_LOGI("voice_https", "Stream deadline expired after %u PCM bytes", (unsigned)pcm_written);
-#endif
+                ESP_LOGW("voice_https", "Stream wait timeout after %u PCM bytes", (unsigned)pcm_written);
             return result;
         }
 
@@ -367,19 +363,24 @@ static NetworkHttpsResult_t WriteStream(esp_http_client_handle_t client, char *f
             vTaskDelay(pause ? pause : 1);
             continue;
         }
-        if (next == NETWORK_HTTPS_STREAM_END)
-            return WritePart(client, "0\r\n\r\n", sizeof("0\r\n\r\n") - 1, window, payload);
+        if (next == NETWORK_HTTPS_STREAM_END) {
+            result = WritePart(client, "0\r\n\r\n", sizeof("0\r\n\r\n") - 1, window, payload);
+            if (payload->voice && result != NETWORK_HTTPS_OK && result != NETWORK_HTTPS_CANCELED)
+                ESP_LOGW("voice_https", "Stream end failed result=%d after %u PCM bytes", result, (unsigned)pcm_written);
+            return result;
+        }
         if (next != NETWORK_HTTPS_STREAM_DATA)
             return Canceled(payload) ? NETWORK_HTTPS_CANCELED : NETWORK_HTTPS_TRANSPORT_ERROR;
         if (!data || !size || size > NETWORK_HTTPS_STREAM_CHUNK_BYTES || size % 2)
             return NETWORK_HTTPS_INVALID_ARGUMENT;
 
         result = WriteChunk(client, frame, data, size, window, payload);
-        if (result != NETWORK_HTTPS_OK)
+        if (result != NETWORK_HTTPS_OK) {
+            if (payload->voice && result != NETWORK_HTTPS_CANCELED)
+                ESP_LOGW("voice_https", "Stream send failed result=%d after %u PCM bytes", result, (unsigned)pcm_written);
             return result;
-#ifdef PETBOX_AUDIO_DIAG
+        }
         pcm_written += size;
-#endif
         idle = Now() + VOICE_WRITE_IDLE_MS;
     }
 }

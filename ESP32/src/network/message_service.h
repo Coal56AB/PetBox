@@ -6,7 +6,7 @@
 /* Проверка приглашения не запускает обмен и не меняет текущую пару. */
 bool MessageService_ConfigValid(const char *json);
 /* Владелец аудиозадачи передает профиль пары при запуске. */
-bool MessageService_Configure(const char *json, const char *ca_pem);
+bool MessageService_Configure(const char *json, const char *ca_pem, bool archive_available);
 /* Долгоживущая пара опубликована после успешного старта сетевого владельца. */
 bool MessageService_CopyPair(char device[MESSAGE_ID_BYTES], char peer[MESSAGE_ID_BYTES]);
 /* Пользовательский снимок взаимного согласия и доступности сервера. */

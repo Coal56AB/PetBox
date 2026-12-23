@@ -17,6 +17,7 @@
 #include "network_clock.h"
 #include "network_https.h"
 #include "remote_settings.h"
+#include "diagnostics/diagnostic_log.h"
 #include "freertos/idf_additions.h"
 #include "sensors/services.h"
 #include "mbedtls/platform_util.h"
@@ -469,7 +470,7 @@ bool MessageService_ConfigValid(const char *json)
     return valid;
 }
 
-bool MessageService_Configure(const char *json, const char *ca_pem)
+bool MessageService_Configure(const char *json, const char *ca_pem, bool archive_available)
 {
     if (!json || atomic_load_explicit(&configured, memory_order_acquire))
         return false;
@@ -483,11 +484,13 @@ bool MessageService_Configure(const char *json, const char *ca_pem)
         if (config->ca)
             memcpy(config->ca, ca_pem, length);
     }
-    if ((!ca_pem || config->ca) && ParseConfig(json, config) &&
-        xTaskCreateWithCaps(MessageTask, "message_net", 8192, work, 3, NULL,
-            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
-        atomic_store_explicit(&configured, config, memory_order_release);
-        return true;
+    if ((!ca_pem || config->ca) && ParseConfig(json, config)) {
+        DiagnosticLog_Configure(config->https_base, config->device, config->api_token, config->ca);
+        if (archive_available && xTaskCreateWithCaps(MessageTask, "message_net", 8192, work, 3, NULL,
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
+            atomic_store_explicit(&configured, config, memory_order_release);
+            return true;
+        }
     }
     free(config->ca);
     free(work);

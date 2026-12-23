@@ -2,6 +2,7 @@
 #include "display/display_port.h"
 #include "diagnostics/performance.h"
 #include "diagnostics/audio_probe.h"
+#include "diagnostics/diagnostic_log.h"
 #include "diagnostics/ota_boot.h"
 #include "network/network.h"
 #include "network/ota_update.h"
@@ -115,6 +116,8 @@ static void UiTask(void *unused)
 /* Готовит общие ресурсы до запуска их владельцев */
 void app_main(void)
 {
+    if (!DiagnosticLog_Init())
+        ESP_LOGW("diagnostic", "Log queue unavailable");
     OtaBoot_Begin();
     OtaUpdate_Init();
     bool board_ready = Board_Init(&board) == ESP_OK;

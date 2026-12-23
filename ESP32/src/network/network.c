@@ -696,6 +696,7 @@ static void HandleMessage(Message_t message)
         local_disconnect = false;
         if (expected)
             return;
+        ESP_LOGW("net", "Station disconnected reason=%lu", (unsigned long)message.value);
     }
 
     bool station_ip = message.type == IP_READY && station && station == (esp_netif_t *)message.value;
@@ -799,14 +800,29 @@ static void NetworkTask(void *unused)
     status.initialized = true;
     if (status.enabled)
         StartStation();
+    NetworkPhase_t previous_phase = NETWORK_OFF;
+    int64_t next_signal_report = 0;
     for (;;) {
         UpdateWifiPower();
         int64_t clock_retry_at = NetworkClock_Update(status.phase == NETWORK_ONLINE, Now());
         HomeSnapshot();
         xQueueOverwrite(snapshots, &status);
+        if (previous_phase != status.phase) {
+            ESP_LOGI("net", "Phase %u -> %u", (unsigned)previous_phase, (unsigned)status.phase);
+            previous_phase = status.phase;
+            next_signal_report = 0;
+        }
+        if (status.phase == NETWORK_ONLINE && Now() >= next_signal_report) {
+            wifi_ap_record_t ap;
+            if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK)
+                ESP_LOGI("net", "Station signal RSSI=%d dBm channel=%u", (int)ap.rssi, (unsigned)ap.primary);
+            next_signal_report = Now() + 60000;
+        }
         int64_t deadline = setup_until && (!connect_at || setup_until < connect_at) ? setup_until : connect_at;
         if (clock_retry_at && (!deadline || clock_retry_at < deadline))
             deadline = clock_retry_at;
+        if (status.phase == NETWORK_ONLINE && (!deadline || next_signal_report < deadline))
+            deadline = next_signal_report;
         int64_t remaining = deadline - Now();
         TickType_t wait = !deadline ? portMAX_DELAY : remaining <= 0 ? 0 : pdMS_TO_TICKS(remaining);
         if (status.setup_active && access_point && wait > pdMS_TO_TICKS(100))
