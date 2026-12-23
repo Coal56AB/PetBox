@@ -440,7 +440,7 @@ class RemoteSettingsCheck(unittest.TestCase):
             self.assertEqual(self.request("owner-one", "GET", "/api/settings")[0], 401)
             self.assertEqual(self.register_pair("owner-one", code)[0], 401)
             self.assertEqual(self.register_pair("device-one", code, ORIGIN)[0], 403)
-            self.assertEqual(self.register_pair("device-one", code)[0], 200)
+            self.assertEqual(self.register_pair("device-one", code), (200, {"origin": ORIGIN}))
             self.assertEqual(self.register_pair("device-two", code)[0], 409)
             self.assertEqual(self.register_pair("device-two", other_code)[0], 200)
             self.assertEqual(self.pair(code, "https://example.net"), (403, None))

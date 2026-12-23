@@ -553,7 +553,7 @@ class Handler(BaseHTTPRequestHandler):
                 fail(400, "bad_code")
             if self.path == "/api/device/pair":
                 store.register_pair(device, code)
-                return self.respond(200, {})
+                return self.respond(200, {"origin": self.server.origin})
             session = store.pair_browser(code, self.server.accounts.tokens)
             return self.respond(200, {}, session=session)
         if self.path == "/api/settings":

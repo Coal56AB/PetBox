@@ -98,13 +98,13 @@ typedef struct {
 static portMUX_TYPE pair_guard = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t remote_task; // Задача получает уведомление от экрана
 static atomic_bool queue_hint; // MQTT сообщил о возможном изменении очереди
-static const char *remote_url; // Неизменный адрес из конфигурации задачи
 static bool remote_enabled; // Запрошенное положение переключателя
 static RemotePairStatus_t pair_status; // Состояние запроса в снимке экрана
 static unsigned pair_generation; // Номер запроса допускает отбрасывание позднего результата
 static int64_t pair_requested_at; // Метка запроса кода, мс с запуска
 static int64_t pair_until; // Время истечения кода, мс с запуска
 static char pair_code[REMOTE_PAIR_CODE_BYTES]; // Код по позиции символа
+static char pair_link[REMOTE_PAIR_LINK_BYTES]; // Ссылка подтвержденного кода по позиции байта
 
 bool RemoteSettings_Available(void)
 {
@@ -185,18 +185,36 @@ bool RemoteSettings_PairLink(char *url, size_t capacity)
     if (!url || !capacity)
         return false;
     url[0] = '\0';
-    char code[REMOTE_PAIR_CODE_BYTES]; // Код по позиции символа
-    if (RemoteSettings_PairStatus(code) != REMOTE_PAIR_READY)
-        return false;
-
-    // Адрес неизменен с момента запуска задачи.
-    size_t base = strlen(remote_url) - (sizeof("/api/device/settings") - 1);
-    int bytes = snprintf(url, capacity, "%.*s/settings#pair=%s", (int)base, remote_url, code);
-    if (bytes < 0 || (size_t)bytes >= capacity) {
+    RemoteSettings_PairStatus(NULL);
+    taskENTER_CRITICAL(&pair_guard);
+    bool ready = pair_status == REMOTE_PAIR_READY && strlcpy(url, pair_link, capacity) < capacity;
+    taskEXIT_CRITICAL(&pair_guard);
+    if (!ready) {
         url[0] = '\0';
         return false;
     }
     return true;
+}
+
+/* Сервер сообщает публичный адрес, прежний сервер использует адрес из конфигурации. */
+static bool PairLink(const RemoteSettings_t *remote, const char *code, char *link)
+{
+    cJSON *root = cJSON_ParseWithOpts(remote->response, NULL, true);
+    const cJSON *origin = cJSON_GetObjectItemCaseSensitive(root, "origin");
+    const char *base = remote->url;
+    size_t length = strlen(base) - (sizeof("/api/device/settings") - 1);
+    if (origin) {
+        if (!cJSON_IsString(origin) || strncmp(origin->valuestring, "https://", 8) ||
+                !origin->valuestring[8] || strpbrk(origin->valuestring + 8, "/?#@\r\n \t")) {
+            cJSON_Delete(root);
+            return false;
+        }
+        base = origin->valuestring;
+        length = strlen(base);
+    }
+    int bytes = snprintf(link, REMOTE_PAIR_LINK_BYTES, "%.*s/settings#pair=%s", (int)length, base, code);
+    cJSON_Delete(root);
+    return bytes > 0 && bytes < REMOTE_PAIR_LINK_BYTES;
 }
 
 /* Код становится видимым после подтверждения от сервера. */
@@ -227,6 +245,8 @@ static void RegisterPair(RemoteSettings_t *remote, const NetworkHttpsAuth_t *aut
     int64_t now = esp_timer_get_time() / 1000;
     NetworkHttpsResult_t reply = NetworkHttps_SendAuth(url, false, auth, &payload,
         remote->response, sizeof(remote->response), &received, &status);
+    char link[REMOTE_PAIR_LINK_BYTES]; // Ссылка для текущего кода по позиции байта
+    bool ready = reply == NETWORK_HTTPS_OK && PairLink(remote, code, link);
     bool retry = reply == NETWORK_HTTPS_CLOCK_UNAVAILABLE || reply == NETWORK_HTTPS_TRANSPORT_ERROR ||
         reply == NETWORK_HTTPS_TIMEOUT || (reply == NETWORK_HTTPS_HTTP_ERROR && status >= 500);
     int64_t finished_at = esp_timer_get_time() / 1000;
@@ -235,8 +255,9 @@ static void RegisterPair(RemoteSettings_t *remote, const NetworkHttpsAuth_t *aut
         taskEXIT_CRITICAL(&pair_guard);
         return;
     }
-    if (reply == NETWORK_HTTPS_OK) {
+    if (ready) {
         memcpy(pair_code, code, sizeof(pair_code));
+        strlcpy(pair_link, link, sizeof(pair_link));
         pair_until = now + PAIR_LIFETIME_MS;
         pair_status = REMOTE_PAIR_READY;
         remote->pair_check_at = 0;
@@ -951,7 +972,6 @@ bool RemoteSettings_Configure(const char *json, const char *ca_pem)
             xTaskCreateWithCaps(RemoteTask, "remote_settings", 8192, remote, 3, &task,
                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
         taskENTER_CRITICAL(&pair_guard);
-        remote_url = remote->url;
         remote_task = task;
         remote_enabled = remote->enabled_stored;
         pair_status = remote_enabled ? REMOTE_PAIR_IDLE : REMOTE_PAIR_DISABLED;

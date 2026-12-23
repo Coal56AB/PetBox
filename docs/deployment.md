@@ -332,18 +332,18 @@ location = /api/settings { return 404; }
 
 На действующем VPS `mypetbox.ru` и `www.mypetbox.ru` направлены на `194.87.1.82`. Сертификат Let's Encrypt для обоих имен выпускается через `certbot certonly --webroot -w /var/www/html --cert-name mypetbox.ru -d mypetbox.ru -d www.mypetbox.ru`. Hook `petbox-domain-tls` перезагружает Nginx при продлении этого сертификата. HTTP и HTTPS для `www` перенаправляются на `https://mypetbox.ru`.
 
-Основной HTTPS-хост и прежний `194-87-1-82.sslip.io` используют общие маршруты из `/etc/nginx/snippets/petbox-routes.conf`. В браузерном маршруте `/web/` заголовок `Origin` передается как `$petbox_web_origin`. В `/etc/nginx/conf.d/petbox-web-origin.conf` проверяется соответствие имени хоста и источника запроса и передается действующий origin приложения:
+Основной HTTPS-хост и прежний `194-87-1-82.sslip.io` используют общие маршруты из `/etc/nginx/snippets/petbox-routes.conf`. В конфигурациях `/etc/petbox/settings/config.json` и `/etc/petbox/web.json` задан `origin` `https://mypetbox.ru`. Регистрация кода возвращает этот публичный адрес, из которого колонка формирует QR. Запросы к страницам `/` и `/settings` на прежнем домене перенаправляются на `https://mypetbox.ru` с сохранением пути. В браузерном маршруте `/web/` заголовок `Origin` передается как `$petbox_web_origin`. В `/etc/nginx/conf.d/petbox-web-origin.conf` проверяется соответствие имени хоста и источника запроса и передается действующий origin приложения:
 
 ```nginx
 map_hash_bucket_size 128;
 map "$host:$http_origin" $petbox_web_origin {
     default "";
-    "194-87-1-82.sslip.io:https://194-87-1-82.sslip.io" https://194-87-1-82.sslip.io;
-    "mypetbox.ru:https://mypetbox.ru" https://194-87-1-82.sslip.io;
+    "194-87-1-82.sslip.io:https://194-87-1-82.sslip.io" https://mypetbox.ru;
+    "mypetbox.ru:https://mypetbox.ru" https://mypetbox.ru;
 }
 ```
 
-Существующие адреса колонок, сертификаты их служб и конфигурация веб-портала сохраняются. Оба адреса портала используют одни учетные записи и устройства.
+Существующие адреса API колонок и сертификаты их служб сохраняются. Учетные записи и устройства используют единый публичный портал.
 
 ### Два голоса Piper
 
