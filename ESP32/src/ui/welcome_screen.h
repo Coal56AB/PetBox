@@ -16,6 +16,7 @@ typedef enum { WELCOME_OPEN, WELCOME_NEXT, WELCOME_SKIP } WelcomeAction_t;
 void WelcomeScreen_BuildGreeting(lv_obj_t *face, void (*choose)(WelcomeAction_t action));
 void WelcomeScreen_ShowGreeting(bool visible);
 void WelcomeScreen_Greeting(const char *text, unsigned symbols, const char *open, const char *next, const char *skip);
+void WelcomeScreen_GreetingVoice(bool primary, bool listening);
 void WelcomeScreen_Practice(lv_obj_t *screen, const char *text, unsigned symbols, const char *skip);
 void WelcomeScreen_PracticeTextPosition(bool bottom);
 typedef enum { WELCOME_DEMO_NONE, WELCOME_DEMO_SWIPE, WELCOME_DEMO_STROKE,

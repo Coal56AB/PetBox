@@ -598,6 +598,7 @@ static void ClearSpeech(App_t *app, bool end_conversation, bool cue)
     app->speech_retry_used = false;
     app->voice_schedule_write = 0;
     app->speech_auto_send = false;
+    app->speech_name_input = false;
     app->speech_report = SPEECH_STATUS_IDLE;
     app->speech_answer[0] = 0;
     app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
@@ -607,7 +608,9 @@ static void ClearSpeech(App_t *app, bool end_conversation, bool cue)
 
 void App_CancelSpeech(App_t *app)
 {
-    if (app->audio.speech_reply) {
+    if (app->speech_name_input)
+        ClearSpeech(app, false, false);
+    else if (app->audio.speech_reply) {
         ClearSpeech(app, false, false);
         app->speech_report = SPEECH_STATUS_ANSWER;
     } else
@@ -644,6 +647,40 @@ void App_ToggleSpeech(App_t *app)
         app->speech_reply_kind = SPEECH_MESSAGE_AUTO;
         App_Audio(app, app->message_composing ? AUDIO_MESSAGE_RECORD : AUDIO_SPEECH_START);
     }
+}
+
+/* Явный голосовой ввод имени использует штатный сегментатор речи. */
+bool App_BeginNameInput(App_t *app)
+{
+    if (OtaUpdate_Busy() || !app->audio.speech_gateway || app->audio.mode != AUDIO_QUIET ||
+        app->audio.speech_status == SPEECH_STATUS_READY || app->speech_pending || app->speech_action_request ||
+        app->message_composing || app->alarms.ringing || SpeechGateway_Busy())
+        return false;
+    uint32_t request = app->speech_serial >= INT32_MAX - 1 ? 1 : app->speech_serial + 1;
+    if (!Audio_WakeSpeech(false, request, AUDIO_WAKE_QUIET, "name_input"))
+        return false;
+    app->speech_serial = request;
+    app->speech_name_input = true;
+    app->speech_auto_send = true;
+    app->speech_kind = SPEECH_MESSAGE_AUTO;
+    app->speech_answer[0] = 0;
+    app->speech_report = SPEECH_STATUS_IDLE;
+    app->speech_clock_until_ms = 0;
+    return true;
+}
+
+/* Завершённый снимок имени передаётся графике. Ошибка даёт пустой результат. */
+bool App_NameInputResult(App_t *app, char *name, size_t capacity)
+{
+    if (!app->speech_name_input || app->speech_pending || app->speech_auto_send)
+        return false;
+    SpeechStatus_t status = App_SpeechStatus(app);
+    if (status == SPEECH_STATUS_IDLE || status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE ||
+        status == SPEECH_STATUS_SENDING || status == SPEECH_STATUS_READY)
+        return false;
+    strlcpy(name, app->speech_answer, capacity);
+    App_CancelSpeech(app);
+    return true;
 }
 
 /* Голосовая активация открывает штатный захват и разрешает одну отправку. */
@@ -1337,6 +1374,19 @@ static void UpdateSpeech(App_t *app)
     }
     if (received && !response.music_only && app->speech_pending && response.request == app->speech_serial) {
         app->speech_pending = false;
+        if (app->speech_name_input) {
+            Audio_SpeechResolved(response.request);
+            app->speech_report = SPEECH_STATUS_ERROR;
+            if (response.result == NETWORK_HTTPS_OK && !response.audio &&
+                !strncmp(response.text, "NAME ", sizeof("NAME ") - 1)) {
+                const char *name = response.text + sizeof("NAME ") - 1;
+                if (Settings_PetNameEditValid(name)) {
+                    strlcpy(app->speech_answer, name, sizeof(app->speech_answer));
+                    app->speech_report = SPEECH_STATUS_ANSWER;
+                }
+            }
+            return;
+        }
         // Молчаливый ответ на перебивание и «Слушаю» возвращают пользователя к захвату.
         app->speech_listen_requested = !app->message_composing && response.result == NETWORK_HTTPS_OK &&
             (!strcmp(response.text, "ANSWER Слушаю.") ||
@@ -1416,7 +1466,7 @@ static void UpdateSpeech(App_t *app)
         app->audio.speech_reply_completed != app->speech_serial && app->audio.speech_reply_failed != app->speech_serial) {
         app->speech_pending = false;
         app->speech_report = SPEECH_STATUS_GATEWAY_ERROR;
-        if (PetSounds(app))
+        if (!app->speech_name_input && PetSounds(app))
             Audio_Command(AUDIO_SPEECH_REPLY, app->speech_report);
     }
     CompleteVoiceAction(app);

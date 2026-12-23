@@ -16,7 +16,8 @@ enum {
     NAME_STATES = 2 * NAME_TARGET + 1,
     NAME_PCM_BLOCK = 512,    // Отсчёты PCM в одном блоке владельца WakeNet
     NAME_QUIET_BLOCKS = 20,   // Блоки PCM по 32 мс до окончания обращения в тишине
-    NAME_QUIET_WORD_GAP = 10, // Пауза между частями однословного имени, блоки по 32 мс
+    NAME_QUIET_WORD_GAP = 10, // Пауза между частями короткого имени, блоки по 32 мс
+    NAME_QUIET_LONG_WORD_GAP = 15, // Допуск провала между слогами длинного имени, блоки по 32 мс
     NAME_QUIET_SHORT_LETTERS = 4, // Длина короткого имени с проверкой различимых букв
     NAME_QUIET_SHORT_MIN_BLOCKS = 6, // Минимум активных блоков по 32 мс для короткого имени
     NAME_QUIET_WEAK_BLOCKS = 16, // Граница короткого слабого совпадения, блоки по 32 мс
@@ -352,7 +353,9 @@ bool NameWake_Feed(const int16_t *samples, unsigned count, bool music, int near_
     bool voice = analog ? near_blocks >= NAME_WAKE_ANALOG_NEAR_BLOCKS : mean >= gate;
     if (voice) {
         // Пауза в конце только завершает фразу. Разрыв учитывается при возобновлении голоса.
-        if (!music && !analog && detector->active && detector->quiet >= NAME_QUIET_WORD_GAP)
+        // Тихий согласный в длинном имени может разделить последовательность активных блоков.
+        unsigned word_gap = detector->target.count / 2 >= 5 ? NAME_QUIET_LONG_WORD_GAP : NAME_QUIET_WORD_GAP;
+        if (!music && !analog && detector->active && detector->quiet >= word_gap)
             detector->separated = true;
         detector->quiet = 0;
     }

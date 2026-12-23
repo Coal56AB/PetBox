@@ -2151,6 +2151,8 @@ static void PollHostedMusic(void)
     }
     if (command.remembered) {
         if (command.queue_reset && state.music_origin == command.origin) {
+            if (hosted_resume_pending && !hosted_recovery.held)
+                ++state.music_finished_serial;
             hosted_resume_pending = false;
             if (hosted_recovery.held)
                 state.music_buffering = false;
@@ -2421,6 +2423,9 @@ static void FinishPlayback(bool error)
         atomic_load_explicit(&pet_state, memory_order_relaxed) != PET_MUTED;
     bool failed_track = error && state.mode == AUDIO_MUSIC;
     bool reset_local = !error && !advance && state.mode == AUDIO_MUSIC && !music.radio;
+    // Успешный конец последней композиции остаётся в снимке даже после освобождения источника.
+    if (!error && !advance && state.mode == AUDIO_MUSIC)
+        ++state.music_finished_serial;
     uint32_t recovery_cursor = hosted ? HostedCursor(position) : 0;
     bool recover = failed_track && hosted &&
         (station.transport_failed || (position && hosted_selection.duration_s &&
@@ -2669,7 +2674,11 @@ static void Command(Request_t request)
         StartSpeech(request.command == AUDIO_SPEECH_WAKE, request.command == AUDIO_SPEECH_WAKE && request.value,
             request.command == AUDIO_MESSAGE_RECORD, state.mode == AUDIO_MUSIC && request.wake_music == AUDIO_WAKE_DUCK_MUSIC);
         if (request.command == AUDIO_SPEECH_WAKE && (state.mode == AUDIO_SPEECH || music_speech_until)) {
-            wake_stream_candidate = request.wake_request;
+            // Короткое имя отправляется отдельным WAV без контекста разговора.
+            if (!strcmp(speech_entry_reason, "name_input"))
+                speech.active_limit = 400; // Имя занимает до четырёх секунд речи, блоки по 10 мс
+            else
+                wake_stream_candidate = request.wake_request;
             ESP_LOGI("dialogue", "Capture reason=%s request=%lu", speech_entry_reason,
                 (unsigned long)wake_stream_candidate);
         }

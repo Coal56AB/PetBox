@@ -132,6 +132,7 @@ typedef struct {
     unsigned music_period_ms; // Период зафиксированного ритма, мс, ноль без темпа
     uint32_t music_elapsed_s; // Позиция композиции, секунды
     uint32_t music_duration_s; // Длительность композиции, секунды, ноль если неизвестна
+    uint32_t music_finished_serial; // Номер штатного завершения воспроизведения очереди
     bool music_track_error; // Плашка ошибки текущей композиции
     bool music_paused;        // Позиция выбранной композиции сохранена
     bool music_buffering;     // Сетевой поток временно без звуковых данных

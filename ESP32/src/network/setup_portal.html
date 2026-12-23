@@ -266,6 +266,7 @@
                 <dt>Домашняя сеть</dt><dd id="home-ssid"></dd>
                 <dt id="home-ip-label" hidden>IP-адрес</dt><dd id="home-ip" hidden></dd>
             </dl>
+            <p class="note" id="wifi-help">Укажите сеть домашнего роутера с интернетом (Wi-Fi 2,4 ГГц). Введите её имя и пароль и нажмите «Подключить».</p>
             <form id="wifi">
                 <fieldset class="wifi-slots" id="wifi-slots">
                     <legend>Сохраненные сети</legend>
@@ -298,6 +299,7 @@
                     <p class="note" id="saved-place"></p>
                 </div>
             </header>
+            <p class="note">Для времени и прогноза найдём ваш город или район. Введите название, нажмите «Найти», выберите место из списка с учётом региона и нажмите «Сохранить».</p>
             <form id="place">
                 <div>
                     <label for="country">Страна</label>
@@ -689,6 +691,7 @@
         const titles = [wifiConnected ? 'Wi-Fi' : 'Подключите Wi-Fi', 'Где мы будем жить?'];
         const weatherStep = wizardStep === 1;
         wifi.hidden = element('wifi-note').hidden = !!wifiConnected;
+        element('wifi-help').hidden = !!wifiConnected;
         const wifiStatus = element('wizard-wifi-connected');
         wifiStatus.hidden = !wifiConnected;
         note(wifiStatus.id, !wifiConnected ? '' : latest.homeSsid ?
@@ -1221,7 +1224,7 @@
                 const code = typeof match.country_code === 'string' ? match.country_code.toUpperCase() : '';
                 selected = {...match, country_code: codes.includes(code) ? code : countryCode};
                 save.hidden = false;
-                note('place-note', '');
+                note('place-note', 'Место выбрано. Нажмите «Сохранить» под списком');
             });
             row.append(button);
             results.append(row);
@@ -1275,11 +1278,11 @@
         placeDrafted = true;
         searching = true;
         controls();
-        note('place-note', 'Поиск');
+        note('place-note', 'Ищем подходящие места…');
         try {
             const countryCode = country.value;
             showResults(await findPlaces(query, countryCode), countryCode);
-            note('place-note', results.children.length ? '' : 'Место не найдено');
+            note('place-note', results.children.length ? 'Выберите подходящее место из списка' : 'Место не найдено. Измените запрос и попробуйте снова');
         } catch (error) {
             note('place-note', error.name === 'AbortError' ? 'Поиск занял слишком много времени' : error.message, 'error');
         } finally {
@@ -1315,7 +1318,7 @@
             if (!confirmed) throw new Error('Нет подтверждения');
             placeDrafted = false;
             showSavedPlace(latest);
-            note('place-note', 'Место сохранено', 'success');
+            note('place-note', wizard ? 'Место сохранено. Нажмите «Готово»' : 'Место сохранено', 'success');
             savedCity = true;
             results.replaceChildren();
             selected = undefined;

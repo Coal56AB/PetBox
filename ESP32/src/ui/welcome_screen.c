@@ -1,5 +1,6 @@
 #include "welcome_screen.h"
 #include "widgets.h"
+#include "media_layout.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -9,6 +10,7 @@ static lv_obj_t *notice; // Пример уведомления на телеф�
 static Label_t notice_network; // Имя сети в примере
 static lv_obj_t *welcome_root, *wifi_dialog; // Экран и открытый QR-код
 static lv_obj_t *greeting; // Приветствие поверх живого лица
+static lv_obj_t *recording_dot; // Признак активной записи имени
 static Label_t greeting_text, greeting_actions[3]; // Реплика и кнопки по WelcomeAction_t
 static lv_obj_t *practice_root; // Подсказка на штатном экране
 static Label_t practice_text, practice_skip; // Реплика и подтверждение шага
@@ -38,6 +40,8 @@ void WelcomeScreen_BuildGreeting(lv_obj_t *face, void (*choose)(WelcomeAction_t 
     greeting_text.object = Ui_Label(greeting, 43, 254, "");
     lv_label_set_long_mode(greeting_text.object, LV_LABEL_LONG_WRAP);
     lv_label_set_recolor(greeting_text.object, true);
+    recording_dot = MediaShape(greeting, 175, 86, 10, 10, 5, MEDIA_RECORDING);
+    lv_obj_add_flag(recording_dot, LV_OBJ_FLAG_HIDDEN);
     for (unsigned index = 0; index < 3; ++index) {
         greeting_actions[index].object = Ui_Button(greeting, 180, 291, 180, "");
         lv_obj_t *button = lv_obj_get_parent(greeting_actions[index].object);
@@ -47,8 +51,23 @@ void WelcomeScreen_BuildGreeting(lv_obj_t *face, void (*choose)(WelcomeAction_t 
             lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, LV_PART_MAIN);
         lv_obj_add_event_cb(button, Choose, LV_EVENT_CLICKED, (void *)(intptr_t)index);
     }
+    Ui_ThemeStyle(lv_obj_get_parent(greeting_actions[WELCOME_NEXT].object), UI_TONE_CARD, LV_STATE_USER_1);
     WelcomeScreen_Greeting("Привет!\nДавай меня настроим!", 0, "Настроить", NULL, NULL);
     WelcomeScreen_ShowGreeting(false);
+}
+
+/* Голосовой ввод выделяет основное действие и показывает готовность микрофона. */
+void WelcomeScreen_GreetingVoice(bool primary, bool listening)
+{
+    lv_obj_t *manual = lv_obj_get_parent(greeting_actions[WELCOME_NEXT].object);
+    if (primary)
+        lv_obj_add_state(manual, LV_STATE_USER_1);
+    else
+        lv_obj_clear_state(manual, LV_STATE_USER_1);
+    if (listening)
+        lv_obj_clear_flag(recording_dot, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(recording_dot, LV_OBJ_FLAG_HIDDEN);
 }
 
 void WelcomeScreen_ShowGreeting(bool visible)
@@ -153,7 +172,7 @@ void WelcomeScreen_Practice(lv_obj_t *screen, const char *text, unsigned symbols
         lv_label_set_long_mode(practice_text.object, LV_LABEL_LONG_WRAP);
         lv_label_set_recolor(practice_text.object, true);
         Ui_ThemeStyle(practice_text.object, UI_TONE_TEXT, LV_PART_MAIN);
-        practice_skip.object = Ui_Button(practice_root, 180, 322, 128, "");
+        practice_skip.object = Ui_Button(practice_root, 180, 322, 160, "");
         lv_obj_t *button = lv_obj_get_parent(practice_skip.object);
         lv_obj_set_height(button, 33);
         lv_obj_add_event_cb(button, Choose, LV_EVENT_CLICKED, (void *)(intptr_t)WELCOME_SKIP);
@@ -213,7 +232,29 @@ static void DrawDemo(lv_event_t *event)
     circle.border_color = lv_color_black();
     circle.border_opa = demo_alpha * 3 / 5;
     circle.border_width = 1;
-    lv_draw_rect(context, &circle, &center);
+    if (demo_kind == WELCOME_DEMO_SWIPE) {
+        // Наконечник внутри движущейся точки показывает направление даже в начале жеста.
+        int dx = (demo_path[2] > demo_path[0]) - (demo_path[2] < demo_path[0]);
+        int dy = (demo_path[3] > demo_path[1]) - (demo_path[3] < demo_path[1]);
+        lv_point_t tip = {x + 6 * dx, y + 6 * dy};
+        lv_point_t base = {x - 6 * dx, y - 6 * dy};
+        lv_point_t first = {x - 6 * dy, y + 6 * dx};
+        lv_point_t second = {x + 6 * dy, y - 6 * dx};
+        lv_draw_line_dsc_t arrow;
+        lv_draw_line_dsc_init(&arrow);
+        arrow.color = lv_color_black();
+        arrow.opa = demo_alpha;
+        arrow.width = 4;
+        lv_draw_line(context, &arrow, &base, &tip);
+        lv_draw_line(context, &arrow, &first, &tip);
+        lv_draw_line(context, &arrow, &second, &tip);
+        arrow.color = lv_color_white();
+        arrow.width = 2;
+        lv_draw_line(context, &arrow, &base, &tip);
+        lv_draw_line(context, &arrow, &first, &tip);
+        lv_draw_line(context, &arrow, &second, &tip);
+    } else
+        lv_draw_rect(context, &circle, &center);
 }
 
 /* Жест начинается точкой, проходит нужное расстояние и исчезает перед повтором. */
@@ -416,8 +457,10 @@ void WelcomeScreen_WifiQr(const NetworkSetupInfo_t *info)
     lv_obj_clear_flag(wifi_dialog, LV_OBJ_FLAG_SCROLLABLE);
     Ui_ThemeStyle(wifi_dialog, UI_TONE_SCREEN, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(wifi_dialog, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_t *label = Ui_Label(wifi_dialog, 66, 248,
-        qr_wifi ? "Подключитесь к Wi-Fi" : "Откройте настройки");
+    lv_obj_t *label = Ui_Label(wifi_dialog, qr_wifi ? 46 : 66, 248,
+        qr_wifi ? "QR для Wi-Fi" : "Откройте настройки");
+    if (qr_wifi)
+        Ui_Label(wifi_dialog, 70, 250, "Сканируйте камерой");
     lv_obj_t *frame = lv_obj_create(wifi_dialog);
     lv_obj_remove_style_all(frame);
     lv_obj_clear_flag(frame, LV_OBJ_FLAG_SCROLLABLE);

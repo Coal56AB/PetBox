@@ -25,6 +25,7 @@ typedef struct {
     char speech_action[SPEECH_GATEWAY_TEXT_BYTES]; // Команда после голосового подтверждения, UTF-8 по позиции байта
     uint32_t music_action_request; // Номер фоновой команды, ожидающей конца подтверждения
     char music_action[SPEECH_GATEWAY_TEXT_BYTES]; // Текст фоновой команды после озвучки
+    bool speech_name_input;    // Захват и ответ относятся к явному вводу имени
     bool speech_auto_send;     // Слово активации разрешило отправку одного вопроса
     bool speech_listen_requested; // После перебивания или короткого подтверждения диалог продолжает слушать
     bool speech_retry_used; // Диалог уже предлагал повтор нераспознанной реплики
@@ -151,6 +152,8 @@ bool App_SelectTrack(const App_t *app, unsigned number);
 bool App_SeekMusic(const App_t *app, int seconds);
 /* Явные действия на экране ручного голосового ввода. */
 void App_ToggleSpeech(App_t *app);
+bool App_BeginNameInput(App_t *app);
+bool App_NameInputResult(App_t *app, char *name, size_t capacity);
 bool App_BeginWakeSpeech(App_t *app, bool first_question, bool music_button, bool wake_over_music);
 void App_ContinueAfterBarge(App_t *app);
 void App_FinishWakeSpeech(App_t *app, bool cue);

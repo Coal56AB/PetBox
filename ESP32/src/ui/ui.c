@@ -120,6 +120,10 @@ static unsigned StartupEaseOut(unsigned elapsed, unsigned duration)
     unsigned t = STARTUP_FRACTION - LV_MIN(elapsed, duration) * STARTUP_FRACTION / duration;
     return STARTUP_FRACTION - t * t * t / (STARTUP_FRACTION * STARTUP_FRACTION);
 }
+static bool welcome_name_request; // Ожидается результат голосового ввода имени
+static int64_t welcome_name_until; // Срок ожидания произнесённого имени, мс
+static char welcome_name_candidate[PET_NAME_BYTES]; // Предложенное имя до подтверждения по байту UTF-8
+static bool welcome_name_retry; // Предыдущая попытка не дала подходящего имени
 static bool welcome_active; // Пользователь выполняет шаги знакомства
 static bool welcome_restart; // Новые подключения применяются после перезапуска
 static bool welcome_close_setup; // Сетевой задаче еще нужна команда закрытия
@@ -151,10 +155,16 @@ static int64_t welcome_reaction_at; // Начало звукового откл�
 static bool welcome_play_pending; // Нажатие на воспроизведение ожидает конца реплики
 static int64_t welcome_music_requested_at; // Момент отправки запроса пуска, мс
 static int64_t welcome_music_audible_since; // Начало непрерывного воспроизведения, мс
+static uint32_t welcome_music_finished_serial; // Номер конца очереди до упражнения
 static bool welcome_pause_requested; // Пользователь нажал паузу в упражнении
 static bool welcome_read_pending; // Открытие письма ожидает конца реплики
 static MessageArchiveEntry_t welcome_read_entry; // Выбранное письмо
 static bool welcome_resume; // Вкладка сохранённого упражнения откроется после заставки
+enum { WELCOME_EXPLORE_IDLE_MS = 8000, WELCOME_REMIND_MS = 18000,
+    WELCOME_RETURN_NOTICE_MS = 1500 }; // Сроки показа и повторения подсказок, мс
+static bool welcome_exploring; // Пользователь открыл экран вне текущего упражнения
+static bool welcome_returning; // Питомец объявляет возврат к упражнению
+static int64_t welcome_remind_at; // Срок повторения задания без действий, мс
 static Page_t welcome_resume_page; // Вкладка, к которой привязан сохранённый шаг
 static char welcome_message_id[MESSAGE_ID_BYTES]; // ID приветствия текущего знакомства
 static lv_obj_t *settings_welcome; // Повтор знакомства в дополнительных настройках
@@ -208,6 +218,8 @@ static bool WelcomePractice(void)
         welcome_step == WELCOME_CALL || welcome_step == WELCOME_TALK);
 }
 
+static Page_t WelcomeExercisePage(void);
+
 static bool WelcomeGreeting(void)
 {
     return welcome_active && !WelcomePractice() && welcome_step != WELCOME_NETWORK;
@@ -254,7 +266,12 @@ static void WelcomeStep(WelcomeStep_t step, Page_t destination)
     welcome_play_pending = welcome_read_pending = false;
     welcome_music_requested_at = welcome_music_audible_since = 0;
     welcome_pause_requested = false;
+    if (step == WELCOME_MUSIC_PLAY)
+        welcome_music_finished_serial = app->audio.music_finished_serial;
     welcome_step = step;
+    welcome_exploring = false;
+    welcome_returning = false;
+    welcome_remind_at = now + WELCOME_REMIND_MS;
     if (WelcomeNeutralVoice(step))
         Audio_SetPetVoiceStyle(0);
     welcome_since = App_Now();
@@ -355,7 +372,14 @@ static void WelcomeBackLinear(void)
         WelcomeStep(WELCOME_NETWORK, WELCOME_PAGE);
         StartWelcomeSetup();
         break;
-    case WELCOME_NAME: WelcomeStep(WELCOME_CITY_DONE, FACE); break;
+    case WELCOME_NAME:
+        if (welcome_name_request)
+            App_CancelSpeech(app);
+        welcome_name_request = 0;
+        welcome_name_candidate[0] = 0;
+        welcome_name_retry = false;
+        WelcomeStep(WELCOME_CITY_DONE, FACE);
+        break;
     case WELCOME_NAMED: WelcomeStep(WELCOME_NAME, FACE); break;
     case WELCOME_GENDER: WelcomeStep(WELCOME_NAMED, FACE); break;
     case WELCOME_CHARACTER: WelcomeStep(WELCOME_GENDER, FACE); break;
@@ -410,8 +434,12 @@ static void ChooseWelcome(WelcomeAction_t action)
     if (!welcome_active || screen_loading || touch.skip_click || target != page)
         return;
     if (WelcomePractice()) {
-        // «Далее» доступна только при недоступности конкретной возможности.
         if (action == WELCOME_SKIP) {
+            if (welcome_exploring) {
+                target = WelcomeExercisePage();
+                return;
+            }
+            // «Далее» доступна при недоступности конкретной возможности.
             switch (welcome_step) {
             case WELCOME_MUSIC_PLAY: WelcomeStep(WELCOME_SETTINGS, PLAYER); break;
             case WELCOME_MESSAGE: case WELCOME_MESSAGE_READ: WelcomeStep(WELCOME_CALL, FACE); break;
@@ -441,8 +469,25 @@ static void ChooseWelcome(WelcomeAction_t action)
         WelcomeStep(WELCOME_NAME, FACE);
         break;
     case WELCOME_NAME:
-        if (action == WELCOME_OPEN)
+        if (action == WELCOME_NEXT) {
+            if (welcome_name_request)
+                App_CancelSpeech(app);
+            welcome_name_request = 0;
+            welcome_name_candidate[0] = 0;
             target = PET_NAME_PAGE;
+        } else if (action == WELCOME_OPEN && welcome_name_candidate[0]) {
+            if (App_SetPetName(app, welcome_name_candidate, NULL)) {
+                welcome_name_candidate[0] = 0;
+                welcome_name_retry = false;
+                WelcomeStep(WELCOME_NAMED, FACE);
+                App_Contact(app, PET_HAPPY, SOUND_JOY);
+            }
+        } else {
+            welcome_name_candidate[0] = 0;
+            welcome_name_request = App_BeginNameInput(app);
+            welcome_name_until = App_Now() + 40000;
+            welcome_name_retry = !welcome_name_request;
+        }
         break;
     case WELCOME_NAMED:
         WelcomeStep(WELCOME_GENDER, FACE);
@@ -1466,6 +1511,7 @@ static bool SavePetName(const char *name)
     if (!NameInputAllowed() || !App_SetPetName(app, name, NULL))
         return false;
     if (welcome_active && welcome_step == WELCOME_NAME) {
+        welcome_name_retry = false;
         WelcomeStep(WELCOME_NAMED, FACE);
         App_Contact(app, PET_HAPPY, SOUND_JOY);
     } else
@@ -4510,6 +4556,8 @@ void Ui_Touch(bool down, int x, int y)
     if (down) {
         int64_t now = App_Now();
         App_Activity(app, now);
+        if (WelcomePractice() && !welcome_returning)
+            welcome_remind_at = now + (welcome_exploring ? WELCOME_EXPLORE_IDLE_MS : WELCOME_REMIND_MS);
         if (page == PLAYER || page == TRACKS_PAGE)
             player_activity_ms = now;
     }
@@ -4603,9 +4651,13 @@ void Ui_Touch(bool down, int x, int y)
         target = FACE;
         return;
     }
-    if (welcome_active && page == PALETTE && action == TOUCH_SWIPE_RIGHT) {
-        App_Contact(app, PET_HAPPY, SOUND_NONE);
-        WelcomeStep(WELCOME_PALETTE_DONE, FACE);
+    if (welcome_active && page == PALETTE && welcome_step == WELCOME_PALETTE &&
+        (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
+        if (action == TOUCH_SWIPE_LEFT) {
+            App_Contact(app, PET_HAPPY, SOUND_NONE);
+            WelcomeStep(WELCOME_PALETTE_DONE, FACE);
+        } else
+            target = FACE;
         return;
     }
     bool welcome_contact = welcome_active && page == FACE &&
@@ -4683,8 +4735,6 @@ void Ui_Touch(bool down, int x, int y)
     if (face_touch && (released || action == TOUCH_TRACK))
         App_ReleaseTouch(app, now, action == TOUCH_TRACK || now - touch.start_ms >= TOUCH_SETTLE_MS);
     if ((face || wake_face) && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
-        if (welcome_contact)
-            return;
         if (action == TOUCH_SWIPE_LEFT)
             target = MESSAGE_HISTORY;
         else
@@ -5551,7 +5601,7 @@ static bool WelcomeTrackAvailable(void)
     return HostedMusic_Account(app->settings.music_origin, &connected) && connected;
 }
 
-/* Ошибочный жест возвращает к текущему упражнению, сохраняя штатную навигацию. */
+/* Экраны текущего задания и страница возврата после свободной навигации. */
 static Page_t WelcomeExercisePage(void)
 {
     switch (welcome_step) {
@@ -5589,7 +5639,37 @@ static void WelcomeRefreshGreeting(int64_t now)
         break;
     }
     case WELCOME_NAME:
-        text = "Как меня\nбудешь называть?"; open = "Имя"; break;
+        if (welcome_name_request) {
+            if (App_NameInputResult(app, welcome_name_candidate, sizeof(welcome_name_candidate))) {
+                welcome_name_request = 0;
+                if (!Settings_PetNameEditValid(welcome_name_candidate)) {
+                    welcome_name_candidate[0] = 0;
+                    welcome_name_retry = true;
+                }
+            } else if (now >= welcome_name_until) {
+                App_CancelSpeech(app);
+                welcome_name_request = false;
+                welcome_name_retry = true;
+            }
+        }
+        if (welcome_name_request) {
+            SpeechStatus_t status = App_SpeechStatus(app);
+            if (status == SPEECH_STATUS_SENDING || status == SPEECH_STATUS_READY)
+                text = "Распознаю имя...";
+            else if (status == SPEECH_STATUS_WAITING || status == SPEECH_STATUS_ACTIVE)
+                text = "Слушаю. Скажи\nтолько имя.";
+            else
+                text = "Готовлю\nмикрофон...";
+            next = "Вручную";
+        } else if (welcome_name_candidate[0]) {
+            snprintf(phrase, sizeof(phrase), "Моё имя\n%s?", welcome_name_candidate);
+            text = phrase;
+            open = "Да"; next = "Вручную"; skip = "Повторить";
+        } else {
+            text = welcome_name_retry ? "Имя не распознано.\nПопробуем ещё?" : "Как меня\nбудешь называть?";
+            open = "Сказать"; next = "Вручную";
+        }
+        break;
     case WELCOME_NAMED:
         snprintf(phrase, sizeof(phrase), "Теперь меня зовут\n%s!", app->settings.pet_name);
         text = phrase; next = "Далее";
@@ -5650,14 +5730,28 @@ static void WelcomeRefreshGreeting(int64_t now)
         text = WelcomeVoice_Text(line);
     if (text && welcome_reveal_text[0] && WelcomeVoicePending(now))
         text = welcome_reveal_text;
-    unsigned symbols = WelcomeTextProgress(text, line, now, &ready);
+    // Во время голосового ввода печать и щелчки уступают чистой записи микрофона.
+    unsigned symbols;
+    if (welcome_step == WELCOME_NAME && welcome_name_request) {
+        ready = true;
+        symbols = WelcomeSymbols(text);
+    } else
+        symbols = WelcomeTextProgress(text, line, now, &ready);
     WelcomeScreen_Greeting(text, symbols, ready ? open : NULL, ready ? next : NULL, ready ? skip : NULL);
+    SpeechStatus_t name_status = App_SpeechStatus(app);
+    WelcomeScreen_GreetingVoice(welcome_step == WELCOME_NAME, welcome_step == WELCOME_NAME && welcome_name_request &&
+        (name_status == SPEECH_STATUS_WAITING || name_status == SPEECH_STATUS_ACTIVE));
     WelcomeScreen_Demo(pages[page].root, WELCOME_DEMO_NONE, 0, 0, 0, 0, now);
 }
 
 /* Каждое упражнение продвигается по результату штатного действия. */
 static void WelcomeUpdate(int64_t now, bool ringing)
 {
+    if (welcome_name_request && (ringing || app->finished || !welcome_active || welcome_step != WELCOME_NAME)) {
+        App_CancelSpeech(app);
+        welcome_name_request = false;
+        welcome_name_retry = true;
+    }
     if (!welcome_active || ringing || app->finished || target != page || carousel_drag.active)
         return;
     // Печать приветствия продолжается при входе на лицо, действия ждут конца перехода.
@@ -5723,7 +5817,44 @@ static void WelcomeUpdate(int64_t now, bool ringing)
     if (exercise != page) {
         if (welcome_step == WELCOME_CLOCK)
             last_carousel_page = CLOCK;
-        target = exercise;
+        if (!welcome_exploring) {
+            welcome_exploring = true;
+            welcome_remind_at = now + WELCOME_EXPLORE_IDLE_MS;
+        }
+        // После свободного просмотра питомец заранее объясняет переход.
+        if (!welcome_returning && !touch.down && now >= welcome_remind_at && !WelcomeVoicePending(now) &&
+            (!app->audio.ready || app->audio.mode == AUDIO_QUIET)) {
+            welcome_voice_requested = app->audio.ready && Audio_WelcomeSpeak(WELCOME_VOICE_RETURN);
+            if (welcome_voice_requested || !app->audio.ready) {
+                welcome_returning = true;
+                welcome_remind_at = now + WELCOME_RETURN_NOTICE_MS;
+                welcome_voice_request_at = now;
+            }
+        }
+        if (welcome_returning && !touch.down && now >= welcome_remind_at && !WelcomeVoicePending(now)) {
+            target = exercise;
+            return;
+        }
+        WelcomeScreen_Practice(pages[page].root, NULL, 0, welcome_returning ? "Возвращаюсь" : "К заданию");
+        WelcomeScreen_Demo(NULL, WELCOME_DEMO_NONE, 0, 0, 0, 0, now);
+        return;
+    }
+    // Возвращение к заданию повторяет объяснение после окончания предыдущей реплики.
+    if (welcome_exploring) {
+        if (WelcomeVoicePending(now)) {
+            WelcomeScreen_Practice(NULL, NULL, 0, NULL);
+            return;
+        }
+        welcome_exploring = false;
+        welcome_returning = false;
+        welcome_spoken = false;
+        welcome_voice_requested = false;
+        welcome_remind_at = now + WELCOME_REMIND_MS;
+    }
+    // Самостоятельное окончание музыки завершает упражнение, в том числе для короткого трека.
+    if ((welcome_step == WELCOME_MUSIC_PLAY || welcome_step == WELCOME_MUSIC_PAUSE) &&
+        app->audio.music_finished_serial != welcome_music_finished_serial) {
+        WelcomeStep(WELCOME_SETTINGS, PLAYER);
         return;
     }
     switch (welcome_step) {
@@ -5913,6 +6044,14 @@ static void WelcomeUpdate(int64_t now, bool ringing)
     bool ready;
     if (line != WELCOME_VOICE_NONE)
         text = WelcomeVoice_Text(line);
+    // После паузы без действий питомец ещё раз произносит задание.
+    if (line != WELCOME_VOICE_NONE && line != WELCOME_VOICE_MUSIC_UNAVAILABLE &&
+        welcome_spoken && !welcome_touch_done && !touch.down && !WelcomeVoicePending(now) &&
+        app->audio.mode == AUDIO_QUIET && now >= welcome_remind_at) {
+        welcome_spoken = false;
+        welcome_voice_requested = false;
+        welcome_remind_at = now + WELCOME_REMIND_MS;
+    }
     if (text && welcome_reveal_text[0] && WelcomeVoicePending(now))
         text = welcome_reveal_text;
     unsigned symbols = WelcomeTextProgress(text, line, now, &ready);
@@ -6418,6 +6557,8 @@ void Ui_Update(void)
         else if (returning_wake || ((page == FACE || leaving_wake) && IsUtility(target)) ||
             (page == MESSAGE_HISTORY && target == FACE))
             transition = LV_SCR_LOAD_ANIM_MOVE_RIGHT;
+        else if (welcome_active && page == PALETTE && target == FACE && welcome_step == WELCOME_PALETTE)
+            transition = LV_SCR_LOAD_ANIM_MOVE_RIGHT;
         else if (target == FACE || entering_wake ||
             (page == FACE && target == MESSAGE_HISTORY))
             transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
@@ -6470,7 +6611,7 @@ void Ui_Update(void)
         if (page == WEATHER_PAGE)
             WeatherScreen_SetCompact((app->settings.utility_flags & UTILITY_WEATHER_COMPACT) != 0);
         if (page == PALETTE) {
-            Ui_Text(&palette_title, "Палитра");
+            Ui_Text(&palette_title, "%s", welcome_active && welcome_step == WELCOME_PALETTE ? "<  Смахни влево" : "Палитра");
             Settings_GetPalette(&app->settings, draft_colors);
             ShowPalette();
         }

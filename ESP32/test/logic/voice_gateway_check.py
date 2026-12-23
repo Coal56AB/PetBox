@@ -76,6 +76,32 @@ class SpeechStreamTest(unittest.TestCase):
                      headers + b"\r\n" + body)
         return link
 
+    def test_name_wav_is_recognition_only(self):
+        self.server.recognizer_factory.return_value.FinalResult.return_value = '{"text":"какаха."}'
+        link = http.client.HTTPConnection(*self.server.server_address, timeout=4)
+        self.addCleanup(link.close)
+        pcm = gateway.pcm_wav(b"\x10\x00" * 16000)
+        link.request("POST", "/speech", pcm, {"Content-Type": "application/vnd.petbox.name-wav"})
+        response = link.getresponse()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.read().decode(), "NAME какаха")
+        self.assertIsNone(response.getheader(gateway.CONVERSATION_HEADER))
+        self.assertFalse(self.server.conversations.active)
+
+    def test_name_wav_rejects_empty_or_invalid_name(self):
+        for candidate in ("", "hello", "слишком длинное имя", "имя 123"):
+            with self.subTest(candidate=candidate):
+                self.server.recognizer_factory.return_value.FinalResult.return_value = json.dumps({"text": candidate})
+                link = http.client.HTTPConnection(*self.server.server_address, timeout=4)
+                try:
+                    link.request("POST", "/speech", gateway.pcm_wav(b"\x10\x00" * 16000),
+                                 {"Content-Type": "application/vnd.petbox.name-wav"})
+                    response = link.getresponse()
+                    self.assertEqual(response.status, 422)
+                    response.read()
+                finally:
+                    link.close()
+
     def test_recognition_starts_before_end_and_reply_keeps_command(self):
         link = self.request(b"X-PetBox-Reply: pcm16\r\n")
         link.sendall(b"4\r\n\x01\x00\x02\x00\r\n")

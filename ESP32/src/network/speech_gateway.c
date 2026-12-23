@@ -512,6 +512,42 @@ static unsigned SessionRenewAt(const NetworkHttpsSession_t *session)
     return session->fresh_at_s + (session->renew_after_s ? session->renew_after_s : PROBE_RENEW_S);
 }
 
+/* Явный ввод имени отправляет только WAV, без контекста и режима диалога. */
+static SpeechGatewayResponse_t RecognizeName(SpeechJob_t *job, NetworkHttpsSession_t *session)
+{
+    SpeechGatewayResponse_t result = { .request = job->request, .kind = SPEECH_MESSAGE_MESSAGE,
+        .result = NETWORK_HTTPS_INVALID_ARGUMENT };
+    uint8_t header[WAV_HEADER_BYTES]; // Заголовок записи по позиции байта
+    if (!job->streaming && Wav_MakeHeader(header, job->samples)) {
+        const NetworkHttpsPayload_t payload = {
+            .content_type = "application/vnd.petbox.name-wav",
+            .prefix = header,
+            .prefix_size = sizeof(header),
+            .data = job->allocation + job->offset,
+            .data_size = job->samples * sizeof(*job->allocation),
+            .canceled = Canceled,
+            .context = job,
+            .response_wait_ms = SPEECH_GATEWAY_RESPONSE_WAIT_MS,
+            .retry_connect = true,
+            .ca_pem = job->ca_pem,
+            .session = session,
+        };
+        size_t received = 0;
+        int status = 0;
+        Network_SpeechActive(true);
+        result.result = PostSpeech(job, &payload, result.text, sizeof(result.text), &received, &status);
+        Network_SpeechActive(false);
+        if (result.result == NETWORK_HTTPS_OK && (status != 200 || received >= sizeof(result.text) ||
+            memchr(result.text, 0, received) || strncmp(result.text, "NAME ", sizeof("NAME ") - 1)))
+            result.result = NETWORK_HTTPS_INVALID_ARGUMENT;
+        if (Canceled(job))
+            result.result = NETWORK_HTTPS_CANCELED;
+    }
+    if (result.result != NETWORK_HTTPS_OK)
+        result.text[0] = 0;
+    return result;
+}
+
 /* Сетевой поток собирает WAV и необязательный снимок плеера. */
 static void SpeechTask(void *context)
 {
@@ -548,6 +584,18 @@ static void SpeechTask(void *context)
             } else {
                 atomic_store_explicit(&probe_state, PROBE_IDLE, memory_order_release);
             }
+            continue;
+        }
+        if (job.entry_reason && !strcmp(job.entry_reason, "name_input")) {
+            SpeechGatewayResponse_t result = RecognizeName(&job, &session);
+            if (session.client) {
+                probe_attempts = 0;
+                SetProbeDeadline(SessionRenewAt(&session));
+            } else
+                atomic_store_explicit(&probe_state, PROBE_IDLE, memory_order_release);
+            heap_caps_free(job.allocation);
+            xQueueOverwrite(atomic_load_explicit(&responses, memory_order_acquire), &result);
+            atomic_store_explicit(&active, 0, memory_order_release);
             continue;
         }
         uint8_t header[WAV_HEADER_BYTES];
