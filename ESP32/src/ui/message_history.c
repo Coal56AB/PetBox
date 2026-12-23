@@ -941,6 +941,13 @@ bool MessageHistory_Back(void)
     return true;
 }
 
+MessageHistoryView_t MessageHistory_View(void)
+{
+    if (transitioning)
+        return MESSAGE_HISTORY_TRANSITION;
+    return text_open || reaction_open || voice_open ? MESSAGE_HISTORY_DETAIL : MESSAGE_HISTORY_LIST;
+}
+
 void MessageHistory_VoiceActions(void (*stop)(void), void (*reply)(void))
 {
     stop_voice_action = stop;

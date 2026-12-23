@@ -148,6 +148,8 @@ static bool welcome_read_pending; // Открытие письма ожидае�
 static MessageArchiveEntry_t welcome_read_entry; // Выбранное письмо
 static bool welcome_resume; // Вкладка сохранённого упражнения откроется после заставки
 enum { WELCOME_EXPLORE_IDLE_MS = 500 }; // Время свободного просмотра после касания, мс
+enum { WELCOME_LETTER_READ_MS = 5000 }; // Время чтения раскрытого письма, мс
+static int64_t welcome_letter_until; // Срок первой подсказки возврата из письма, мс
 static bool welcome_exploring; // Пользователь открыл экран вне текущего упражнения
 static int64_t welcome_explore_until; // Срок автоматического возврата, мс
 static WelcomeVoice_t welcome_instruction; // Последняя конкретная инструкция упражнения
@@ -250,6 +252,7 @@ static void WelcomeStep(WelcomeStep_t step, Page_t destination)
     welcome_exploring = false;
     welcome_instruction = WELCOME_VOICE_NONE;
     welcome_reminding = false;
+    welcome_letter_until = 0;
     if (WelcomeNeutralVoice(step))
         Audio_SetPetVoiceStyle(0);
     welcome_since = App_Now();
@@ -5846,14 +5849,23 @@ static void WelcomeUpdate(int64_t now, bool ringing)
             line = WELCOME_VOICE_MESSAGE_READ;
         }
         break;
-    case WELCOME_MESSAGE_BACK:
+    case WELCOME_MESSAGE_BACK: {
         if (page == FACE) {
             WelcomeStep(WELCOME_CALL, FACE);
             return;
         }
+        MessageHistoryView_t view = MessageHistory_View();
+        if (view == MESSAGE_HISTORY_TRANSITION)
+            break;
+        if (!welcome_letter_until)
+            welcome_letter_until = now + WELCOME_LETTER_READ_MS;
+        if (now < welcome_letter_until)
+            break;
         demo = WELCOME_DEMO_SWIPE; x1 = 65; x2 = 295;
-        line = WELCOME_VOICE_MESSAGE_BACK;
+        line = welcome_instruction != WELCOME_VOICE_NONE ? welcome_instruction :
+            view == MESSAGE_HISTORY_DETAIL ? WELCOME_VOICE_MESSAGE_BACK : WELCOME_VOICE_MESSAGE_RETURN;
         break;
+    }
     case WELCOME_CALL:
         NetworkStatus_t network;
         Network_Status(&network);

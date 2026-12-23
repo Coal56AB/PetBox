@@ -4559,7 +4559,11 @@ static void PollMessageArchive(void)
     MessageArchiveResult_t store_result = MESSAGE_ARCHIVE_IO;
     if (local) {
         job.entry = (Message_t){ .sender_id = "petbox",
+#ifdef PETBOX_FACE_GIFT
+            .text = "Надеюсь тебе понравится подарок 😊\nЯ тебя люблю ❤️",
+#else
             .text = "Привет! Теперь мы друзья! Добро пожаловать в PetBox!",
+#endif
             .type = SPEECH_MESSAGE_MESSAGE };
         memcpy(job.entry.id, welcome_id, sizeof(job.entry.id));
         // Возобновление знакомства сохраняет первоначальное время и отметку о прочтении.

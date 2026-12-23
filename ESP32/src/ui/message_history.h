@@ -5,6 +5,7 @@
 #include "network/message_service.h"
 
 enum { MESSAGE_HISTORY_PAGE_COUNT = 4 }; // Число видимых записей истории
+typedef enum { MESSAGE_HISTORY_LIST, MESSAGE_HISTORY_DETAIL, MESSAGE_HISTORY_TRANSITION } MessageHistoryView_t;
 
 /* Вызывает только графический владелец. Действия передают команды приложению. */
 void MessageHistory_Build(lv_obj_t *root, void (*new_message)(void),
@@ -20,6 +21,8 @@ void MessageHistory_Storage(bool checked, bool available);
 void MessageHistory_Leave(void);
 /* Закрывает вложенный диалог, если он открыт. */
 bool MessageHistory_Back(void);
+/* Состояние раскрытия письма определяет момент учебной подсказки. */
+MessageHistoryView_t MessageHistory_View(void);
 /* Действия над открытой голосовой записью остаются у координатора. */
 void MessageHistory_VoiceActions(void (*stop)(void), void (*reply)(void));
 /* ID удерживается до закрытия открытой записи. */

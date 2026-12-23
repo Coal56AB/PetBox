@@ -11,6 +11,7 @@
 #include "display/emoji_asset.h"
 #include "cJSON.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "mbedtls/sha256.h"
@@ -120,6 +121,13 @@ bool RemoteSettings_Enabled(void)
     bool enabled = remote_enabled;
     taskEXIT_CRITICAL(&pair_guard);
     return enabled;
+}
+
+/* Отключение доступа отменяет текущий сетевой запрос настроек. */
+static bool SettingsDisabled(void *context)
+{
+    (void)context;
+    return !RemoteSettings_Enabled();
 }
 
 void RemoteSettings_Notify(void)
@@ -293,10 +301,14 @@ static void CheckPair(RemoteSettings_t *remote, const NetworkHttpsAuth_t *auth)
     size_t base = strlen(remote->url) - sizeof("/api/device/settings") + 1;
     snprintf(url, sizeof(url), "%.*s/api/device/pair?digest=%s", (int)base, remote->url, digest);
     size_t received;
-    int status;
-    if (NetworkHttps_GetAuthCancelable(url, auth, remote->response, sizeof(remote->response),
-            &received, &status, SETTINGS_HTTP_MS, NULL, NULL) != NETWORK_HTTPS_OK)
+    int status = 0;
+    NetworkHttpsResult_t reply = NetworkHttps_GetAuthCancelable(url, auth, remote->response, sizeof(remote->response),
+        &received, &status, SETTINGS_HTTP_MS, SettingsDisabled, NULL);
+    if (reply != NETWORK_HTTPS_OK) {
+        if (reply != NETWORK_HTTPS_CANCELED)
+            ESP_LOGW("remote", "Pair check failed result=%d http=%d", reply, status);
         return;
+    }
     cJSON *root = cJSON_ParseWithOpts(remote->response, NULL, true);
     bool bound = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "bound"));
     cJSON_Delete(root);
@@ -304,11 +316,14 @@ static void CheckPair(RemoteSettings_t *remote, const NetworkHttpsAuth_t *auth)
         return;
 
     taskENTER_CRITICAL(&pair_guard);
-    if (generation == pair_generation && pair_status == REMOTE_PAIR_READY && !strcmp(pair_code, code)) {
+    bool accepted = generation == pair_generation && pair_status == REMOTE_PAIR_READY && !strcmp(pair_code, code);
+    if (accepted) {
         pair_status = REMOTE_PAIR_BOUND;
         memset(pair_code, 0, sizeof(pair_code));
     }
     taskEXIT_CRITICAL(&pair_guard);
+    if (accepted)
+        ESP_LOGI("remote", "Pair confirmed");
 }
 
 static bool CopyString(const cJSON *object, const char *key, char *out, size_t capacity)
@@ -784,12 +799,6 @@ static void ResetEmojiDownload(RemoteSettings_t *remote)
 }
 
 /* Настройки, прошивка и звуковой тракт прерывают фоновую передачу ресурса. */
-static bool SettingsDisabled(void *context)
-{
-    (void)context;
-    return !RemoteSettings_Enabled();
-}
-
 static bool SettingsPriority(void *context)
 {
     return SettingsDisabled(context) || atomic_load(&queue_hint);
