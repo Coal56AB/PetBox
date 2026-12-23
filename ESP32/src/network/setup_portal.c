@@ -14,6 +14,8 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "mbedtls/platform_util.h"
 #include "mdns.h"
@@ -349,12 +351,21 @@ static esp_err_t ShowState(httpd_req_t *request)
             cJSON_AddNumberToObject(root, "longitude", weather.longitude_cdeg);
     ok = ok && AddSettings(root) && AddMusic(root, &audio) && AddDiagnostics(root, sensors.battery_mv) &&
         AddUpdate(root) && AddServices(root, &audio);
-    char body[1276 + 6 * AUDIO_TRACK_TITLE_BYTES + 1088 + NETWORK_HOME_SLOTS * (6 * 32 + 3) + 18];
-    ok = ok && cJSON_PrintPreallocated(root, body, sizeof(body), false);
+    const size_t body_size = 1276 + 6 * AUDIO_TRACK_TITLE_BYTES + 1088 + NETWORK_HOME_SLOTS * (6 * 32 + 3) + 18;
+    char *body = heap_caps_malloc(body_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ok = ok && body && cJSON_PrintPreallocated(root, body, body_size, false);
     cJSON_Delete(root);
-    if (!ok)
+    if (!ok) {
+        heap_caps_free(body);
         return Json(request, "503 Service Unavailable", "{\"error\":\"busy\"}");
+    }
     esp_err_t sent = Json(request, "200 OK", body);
+    heap_caps_free(body);
+    static bool stack_reported;
+    if (!stack_reported) {
+        ESP_LOGI("setup", "HTTP state stack remaining=%u B", (unsigned)uxTaskGetStackHighWaterMark(NULL));
+        stack_reported = true;
+    }
     if (sent == ESP_OK && !browser_ready && setup_known && !usb && setup.phone_connected)
         browser_ready = Network_Request(NETWORK_SETUP_BROWSER_READY);
     return sent;
@@ -693,6 +704,11 @@ static esp_err_t FindPlaces(httpd_req_t *request)
         return Json(request, "503 Service Unavailable", "{\"error\":\"search\"}");
     esp_err_t sent = Json(request, "200 OK", result);
     cJSON_free(result);
+    static bool stack_reported;
+    if (!stack_reported) {
+        ESP_LOGI("setup", "HTTP search stack remaining=%u B", (unsigned)uxTaskGetStackHighWaterMark(NULL));
+        stack_reported = true;
+    }
     return sent;
 }
 
@@ -767,7 +783,7 @@ bool SetupPortal_Start(esp_netif_t *transport, NetworkSetupInfo_t *info, bool we
     config.ctrl_port = PORTAL_CONTROL_PORT;
     config.open_fn = AcceptLocal;
     config.max_open_sockets = 3;
-    config.stack_size = 7168;
+    config.stack_size = 12288;
     config.recv_wait_timeout = 2;
     config.lru_purge_enable = true;
     static const httpd_uri_t routes[] = {

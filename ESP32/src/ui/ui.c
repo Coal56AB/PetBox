@@ -268,6 +268,8 @@ static void WelcomeStep(WelcomeStep_t step, Page_t destination)
         App_PreviewTemperament(app);
 }
 
+static void StartWelcomeSetup(void);
+
 /* Первый запуск и повтор используют одну последовательность экранов. */
 static void StartWelcome(void)
 {
@@ -288,6 +290,7 @@ static void StartWelcome(void)
     welcome_resume = false;
     welcome_resume_page = FACE;
     switch (saved) {
+    case WELCOME_NETWORK: break;
     case WELCOME_NAME: case WELCOME_GENDER: case WELCOME_CHARACTER: case WELCOME_VOICE:
     case WELCOME_SERVICES: case WELCOME_REMOTE: case WELCOME_INTRO:
     case WELCOME_NAMED: case WELCOME_REMOTE_DONE: case WELCOME_CITY_DONE:
@@ -311,7 +314,9 @@ static void StartWelcome(void)
     default: saved = WELCOME_START; break;
     }
     welcome_resume = welcome_resume_page != FACE;
-    WelcomeStep(saved, FACE);
+    WelcomeStep(saved, saved == WELCOME_NETWORK ? WELCOME_PAGE : FACE);
+    if (saved == WELCOME_NETWORK)
+        StartWelcomeSetup();
     Audio_SetPetVoiceStyle(WelcomeNeutralVoice(saved) ? 0 : app->settings.pet_male ? -1 : 1);
     Face_Greeting(true);
 }

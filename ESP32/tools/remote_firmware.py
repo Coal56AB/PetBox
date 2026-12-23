@@ -16,7 +16,8 @@ IMAGE_ROUTE = "/api/device/firmware/image/"
 CAPABILITY = re.compile(r"[A-Za-z0-9_-]{43}")
 VARIANTS = {"petbox", "petbox_gift"}
 ACTIVE = ("waiting", "downloading", "restarting")
-TERMINAL = ("installed", "failed", "rollback")
+REPORT_TERMINAL = ("installed", "failed", "rollback")
+TERMINAL = REPORT_TERMINAL + ("canceled",)
 
 
 class FirmwareError(Exception):
@@ -107,17 +108,31 @@ class FirmwareStore:
                 return {"id": 0}
             return {"id": job["id"], "url": origin + IMAGE_ROUTE + job["capability"]}
 
+    def cancel(self, device, id):
+        if type(id) is not int or not 1 <= id <= MAX_JOB:
+            raise FirmwareError(400, "bad_firmware_job")
+        # Отмена и начало отдачи образа имеют одну транзакционную границу.
+        with self.database(write=True) as db:
+            cursor = db.execute("""
+                UPDATE firmware_jobs SET status='canceled',image=NULL
+                WHERE device=? AND id=? AND status='waiting'""", (device, id))
+            if cursor.rowcount != 1:
+                raise FirmwareError(409, "firmware_cancel_unavailable")
+
     def image(self, capability):
         if not CAPABILITY.fullmatch(capability):
             raise FirmwareError(404, "not_found")
-        with self.database() as db:
+        with self.database(write=True) as db:
             row = db.execute("SELECT image,status FROM firmware_jobs WHERE capability=?", (capability,)).fetchone()
             if not row or row["status"] not in ACTIVE or row["image"] is None:
                 raise FirmwareError(404, "not_found")
+            # После выдачи первых байтов отмена уже недоступна, даже до отчёта колонки.
+            if row["status"] == "waiting":
+                db.execute("UPDATE firmware_jobs SET status='downloading' WHERE capability=?", (capability,))
             return row["image"]
 
     def report(self, device, id, status, progress, version, failure, variant):
-        if (type(id) is not int or not 0 <= id <= MAX_JOB or status not in ACTIVE + TERMINAL or
+        if (type(id) is not int or not 0 <= id <= MAX_JOB or status not in ACTIVE + REPORT_TERMINAL or
                 type(progress) is not int or not 0 <= progress <= 100 or
                 not isinstance(version, str) or not 0 < len(version) <= 96 or not version.isascii() or
                 not version.isprintable() or not isinstance(variant, str) or variant not in VARIANTS or
@@ -132,6 +147,7 @@ class FirmwareStore:
             # Запоздавший отчёт предыдущего задания не меняет ни новое задание, ни версию устройства.
             if id and (not job or job["id"] != id):
                 return
+            keep_installed = False
             if id:
                 previous = job["status"]
                 # Повторный отчёт после обрыва допустим. Подтверждённая установка может позднее откатиться.
@@ -141,13 +157,18 @@ class FirmwareStore:
                         ACTIVE.index(status) < ACTIVE.index(previous) or
                         status == previous and progress < job["progress"]):
                     return
-                if status == "installed" and (version, variant) != (job["version"], job["variant"]):
+                if previous == status == "installed":
+                    if progress != 100:
+                        return
+                    # Отчёт сохранённого идентификатора после USB сообщает текущую версию устройства.
+                    keep_installed = True
+                if status == "installed" and not keep_installed and (version, variant) != (job["version"], job["variant"]):
                     status, failure = "failed", "version_mismatch"
             db.execute("""
                 INSERT INTO firmware_devices(device,version,variant,reported_at) VALUES(?,?,?,?)
                 ON CONFLICT(device) DO UPDATE SET version=excluded.version,variant=excluded.variant,
                     reported_at=excluded.reported_at""", (device, version, variant, now))
-            if not id:
+            if not id or keep_installed:
                 return
             db.execute("""
                 UPDATE firmware_jobs SET status=?,progress=?,failure=?,reported_at=?,
