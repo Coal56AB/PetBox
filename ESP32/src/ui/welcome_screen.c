@@ -139,6 +139,16 @@ void WelcomeScreen_Greeting(const char *text, unsigned symbols, const char *open
     } else
         lv_obj_add_flag(greeting_text.object, LV_OBJ_FLAG_HIDDEN);
     const char *captions[3] = {open, next, skip}; // Подпись по WelcomeAction_t
+    int pair_open_width = 120; // Ширина первой кнопки при общей ширине ряда 240 px
+    if (open && next) {
+        const lv_font_t *font = lv_obj_get_style_text_font(greeting_actions[WELCOME_OPEN].object, LV_PART_MAIN);
+        int first = lv_txt_get_width(open, strlen(open), font, 0, LV_TEXT_FLAG_NONE) + 16;
+        int second = lv_txt_get_width(next, strlen(next), font, 0, LV_TEXT_FLAG_NONE) + 16;
+        if (first > 120 && second <= 96)
+            pair_open_width = 144;
+        else if (second > 120 && first <= 96)
+            pair_open_width = 96;
+    }
     for (unsigned index = 0; index < 3; ++index) {
         lv_obj_t *button = lv_obj_get_parent(greeting_actions[index].object);
         if (!captions[index]) {
@@ -147,9 +157,10 @@ void WelcomeScreen_Greeting(const char *text, unsigned symbols, const char *open
         }
         Ui_Text(&greeting_actions[index], "%s", captions[index]);
         bool pair = open && next && index != WELCOME_SKIP;
-        int width = index == WELCOME_SKIP ? 120 : pair ? 120 : 180;
+        int width = index == WELCOME_SKIP ? 120 : pair ?
+            (index == WELCOME_OPEN ? pair_open_width : 240 - pair_open_width) : 180;
         int center = index == WELCOME_SKIP && (open || next) ? 274 :
-            pair ? (index == WELCOME_OPEN ? 116 : 244) : 180;
+            pair ? (index == WELCOME_OPEN ? 56 + width / 2 : 304 - width / 2) : 180;
         lv_obj_set_width(button, width);
         lv_obj_set_x(button, center - width / 2);
         lv_obj_set_height(button, 43);

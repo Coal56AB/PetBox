@@ -184,7 +184,7 @@ static void Controls(void)
     Visible(pair_cancel, !modal && managing && !reading_error && CanRevoke());
     Ui_Text(&empty_label, "%s", !card_checked ? "Проверка microSD" :
         !card_available ? "Вставьте microSD\nи перезапустите" :
-        pending ? "Чтение архива" : reading_error ?
+        pending ? "Загрузка..." : reading_error ?
         "Архив недоступен" : "Нет сообщений");
     Visible(empty_label.object, row_count == 0 && !modal);
     Visible(history_scroll, !modal && row_count > 0);

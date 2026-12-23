@@ -20,7 +20,6 @@
 #include "freertos/task.h"
 #include "network.h"
 #include "network_https.h"
-#include "nvs.h"
 #include "remote_firmware.h"
 #include "speech_gateway.h"
 #include "weather_service.h"
@@ -87,7 +86,6 @@ typedef struct {
     uint32_t reported_palette[PET_COLOR_COUNT]; // Последняя отправленная палитра по роли
     bool reported_male; // Последний отправленный пол питомца
     bool complete, saved; // Состояние локального изменения и записи NVS
-    bool enabled_stored; // Последнее записанное положение переключателя
     int64_t pair_check_at; // Срок следующей проверки кода, мс с запуска
     int64_t report_at; // Срок следующего снимка, мс с запуска
     RemoteFirmware_t firmware; // Отчеты и опрос удаленного задания прошивки
@@ -99,7 +97,6 @@ typedef struct {
 static portMUX_TYPE pair_guard = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t remote_task; // Задача получает уведомление от экрана
 static atomic_bool queue_hint; // MQTT сообщил о возможном изменении очереди
-static bool remote_enabled; // Запрошенное положение переключателя
 static RemotePairStatus_t pair_status; // Состояние запроса в снимке экрана
 static unsigned pair_generation; // Номер запроса допускает отбрасывание позднего результата
 static int64_t pair_requested_at; // Метка запроса кода, мс с запуска
@@ -115,25 +112,19 @@ bool RemoteSettings_Available(void)
     return available;
 }
 
-bool RemoteSettings_Enabled(void)
-{
-    taskENTER_CRITICAL(&pair_guard);
-    bool enabled = remote_enabled;
-    taskEXIT_CRITICAL(&pair_guard);
-    return enabled;
-}
-
-/* Отключение доступа отменяет текущий сетевой запрос настроек. */
-static bool SettingsDisabled(void *context)
+/* При потере домашней сети текущий запрос освобождает соединение. */
+static bool SettingsOffline(void *context)
 {
     (void)context;
-    return !RemoteSettings_Enabled();
+    NetworkStatus_t network;
+    Network_Status(&network);
+    return network.phase != NETWORK_ONLINE || network.setup_active;
 }
 
 void RemoteSettings_Notify(void)
 {
     taskENTER_CRITICAL(&pair_guard);
-    TaskHandle_t task = remote_enabled ? remote_task : NULL;
+    TaskHandle_t task = remote_task;
     taskEXIT_CRITICAL(&pair_guard);
     if (task) {
         atomic_store(&queue_hint, true);
@@ -141,27 +132,11 @@ void RemoteSettings_Notify(void)
     }
 }
 
-void RemoteSettings_SetEnabled(bool enabled)
-{
-    taskENTER_CRITICAL(&pair_guard);
-    TaskHandle_t notify = NULL;
-    if (remote_task && remote_enabled != enabled) {
-        remote_enabled = enabled;
-        pair_status = enabled ? REMOTE_PAIR_IDLE : REMOTE_PAIR_DISABLED;
-        ++pair_generation;
-        memset(pair_code, 0, sizeof(pair_code));
-        notify = remote_task;
-    }
-    taskEXIT_CRITICAL(&pair_guard);
-    if (notify)
-        xTaskNotifyGive(notify);
-}
-
 void RemoteSettings_RequestPair(void)
 {
     int64_t now = esp_timer_get_time() / 1000;
     taskENTER_CRITICAL(&pair_guard);
-    if (pair_status != REMOTE_PAIR_DISABLED && pair_status != REMOTE_PAIR_WAIT) {
+    if (remote_task && pair_status != REMOTE_PAIR_WAIT) {
         pair_status = REMOTE_PAIR_WAIT;
         ++pair_generation;
         pair_requested_at = now;
@@ -303,7 +278,7 @@ static void CheckPair(RemoteSettings_t *remote, const NetworkHttpsAuth_t *auth)
     size_t received;
     int status = 0;
     NetworkHttpsResult_t reply = NetworkHttps_GetAuthCancelable(url, auth, remote->response, sizeof(remote->response),
-        &received, &status, SETTINGS_HTTP_MS, SettingsDisabled, NULL);
+        &received, &status, SETTINGS_HTTP_MS, SettingsOffline, NULL);
     if (reply != NETWORK_HTTPS_OK) {
         if (reply != NETWORK_HTTPS_CANCELED)
             ESP_LOGW("remote", "Pair check failed result=%d http=%d", reply, status);
@@ -770,27 +745,6 @@ static void Apply(RemoteSettings_t *remote, Settings_t *settings, const WeatherS
     remote->complete = true;
 }
 
-static bool LoadEnabled(void)
-{
-    uint8_t enabled = 1; // Прежняя конфигурация сохраняет доступ по умолчанию.
-    nvs_handle_t handle;
-    if (nvs_open("petboxremote", NVS_READONLY, &handle) == ESP_OK) {
-        nvs_get_u8(handle, "enabled", &enabled);
-        nvs_close(handle);
-    }
-    return enabled != 0;
-}
-
-static bool StoreEnabled(bool enabled)
-{
-    nvs_handle_t handle;
-    if (nvs_open("petboxremote", NVS_READWRITE, &handle) != ESP_OK)
-        return false;
-    bool saved = nvs_set_u8(handle, "enabled", enabled) == ESP_OK && nvs_commit(handle) == ESP_OK;
-    nvs_close(handle);
-    return saved;
-}
-
 static void ResetEmojiDownload(RemoteSettings_t *remote)
 {
     heap_caps_free(remote->emoji_download);
@@ -801,7 +755,7 @@ static void ResetEmojiDownload(RemoteSettings_t *remote)
 /* Настройки, прошивка и звуковой тракт прерывают фоновую передачу ресурса. */
 static bool SettingsPriority(void *context)
 {
-    return SettingsDisabled(context) || atomic_load(&queue_hint);
+    return SettingsOffline(context) || atomic_load(&queue_hint);
 }
 
 static bool EmojiDownloadCanceled(void *context)
@@ -809,7 +763,7 @@ static bool EmojiDownloadCanceled(void *context)
     RemoteSettings_t *remote = context;
     AudioStatus_t audio = {0};
     Audio_Status(&audio);
-    return !RemoteSettings_Enabled() || remote->job || atomic_load(&queue_hint) || SettingsBrowser_Busy() ||
+    return SettingsOffline(context) || remote->job || atomic_load(&queue_hint) || SettingsBrowser_Busy() ||
         OtaUpdate_Busy() || !audio.card || !audio.startup_ready || audio.mode != AUDIO_QUIET ||
         audio.speech_reply || audio.speech_playing || audio.speech_action_pending || SpeechGateway_Busy();
 }
@@ -877,15 +831,6 @@ static void RemoteTask(void *context)
     // Задача начинает работу после публикации конфигурации для экрана.
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     for (;;) {
-        bool enabled = RemoteSettings_Enabled();
-        if (enabled != remote->enabled_stored && StoreEnabled(enabled))
-            remote->enabled_stored = enabled;
-        if (!RemoteSettings_Enabled()) {
-            ResetEmojiDownload(remote);
-            NetworkHttps_ClearSession(&session);
-            ulTaskNotifyTake(pdTRUE, remote->enabled_stored ? pdMS_TO_TICKS(POLL_MS) : portMAX_DELAY);
-            continue;
-        }
         Settings_t settings;
         NetworkStatus_t network;
         Network_Status(&network);
@@ -903,7 +848,7 @@ static void RemoteTask(void *context)
                 taskEXIT_CRITICAL(&pair_guard);
             }
         }
-        if (online && RemoteSettings_Enabled() && SettingsBrowser_Snapshot(&settings)) {
+        if (online && SettingsBrowser_Snapshot(&settings)) {
             bool notified = atomic_exchange(&queue_hint, false);
             if (OtaUpdate_Busy()) {
                 ResetEmojiDownload(remote);
@@ -915,7 +860,7 @@ static void RemoteTask(void *context)
             WeatherStatus_t weather = {0};
             if (remote->supports_weather)
                 Weather_Status(&weather);
-            if (remote->job && !remote->complete && RemoteSettings_Enabled())
+            if (remote->job && !remote->complete)
                 Apply(remote, &settings, &weather);
             uint32_t background = Settings_Color(&settings, COLOR_BACKGROUND);
             uint32_t colors[PET_COLOR_COUNT]; // Текущая палитра по роли
@@ -923,8 +868,7 @@ static void RemoteTask(void *context)
             bool theme_changed = (remote->supports_background && background != remote->reported_background) ||
                 (remote->supports_palette && memcmp(colors, remote->reported_palette, sizeof(colors))) ||
                 (remote->supports_pet_gender && settings.pet_male != remote->reported_male);
-            if (RemoteSettings_Enabled() &&
-                    (remote->complete || (!remote->job && !notified && (now >= remote->report_at || theme_changed)))) {
+            if (remote->complete || (!remote->job && !notified && (now >= remote->report_at || theme_changed))) {
                 Sensors_t sensors;
                 Services_Read(&sensors);
                 if (remote->saved)
@@ -940,11 +884,11 @@ static void RemoteTask(void *context)
                 }
                 remote->report_at = now + (sent ? SNAPSHOT_MS : POLL_MS);
             }
-            if (!remote->job && RemoteSettings_Enabled()) {
+            if (!remote->job) {
                 int status;
                 size_t size;
                 if (NetworkHttps_GetAuthCancelable(remote->url, &auth, remote->response, sizeof(remote->response),
-                        &size, &status, SETTINGS_HTTP_MS, SettingsDisabled, NULL) == NETWORK_HTTPS_OK)
+                        &size, &status, SETTINGS_HTTP_MS, SettingsOffline, NULL) == NETWORK_HTTPS_OK)
                     DecodeJob(remote, size);
             }
             if (RemoteSettings_PairStatus(NULL) == REMOTE_PAIR_READY && !remote->job)
@@ -969,7 +913,6 @@ bool RemoteSettings_Configure(const char *json, const char *ca_pem)
     if (!remote)
         return false;
     remote->report_at = INT64_MAX; /* Первый ответ сервера сообщает состав снимка. */
-    remote->enabled_stored = LoadEnabled();
     if (ca_pem) {
         size_t length = strlen(ca_pem) + 1;
         remote->ca = heap_caps_malloc(length, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -982,8 +925,7 @@ bool RemoteSettings_Configure(const char *json, const char *ca_pem)
                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
         taskENTER_CRITICAL(&pair_guard);
         remote_task = task;
-        remote_enabled = remote->enabled_stored;
-        pair_status = remote_enabled ? REMOTE_PAIR_IDLE : REMOTE_PAIR_DISABLED;
+        pair_status = REMOTE_PAIR_IDLE;
         taskEXIT_CRITICAL(&pair_guard);
         xTaskNotifyGive(task);
         return true;

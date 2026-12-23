@@ -502,7 +502,7 @@ static void ChooseWelcome(WelcomeAction_t action)
     case WELCOME_REMOTE:
         if (action == WELCOME_OPEN)
             target = REMOTE_ACCESS_PAGE;
-        else if (action == WELCOME_SKIP)
+        else if (action == WELCOME_NEXT || action == WELCOME_SKIP)
             WelcomeStep(WELCOME_INTRO, FACE);
         break;
     case WELCOME_REMOTE_DONE:
@@ -5615,8 +5615,7 @@ static void WelcomeRefreshGreeting(int64_t now)
         break;
     case WELCOME_REMOTE:
         line = WELCOME_VOICE_REMOTE;
-        open = "Подключить";
-        skip = "Позже";
+        open = "Подключить"; next = "Позже";
         break;
     case WELCOME_REMOTE_DONE:
         line = WELCOME_VOICE_REMOTE_DONE;
