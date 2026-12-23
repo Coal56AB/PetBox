@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "Server" / "VoiceGa
 import voice_gateway as gateway
 import voice_llm
 from voice_piper import PiperSynthesizer
+from voice_silero import GenderSynthesizer, synthesis_input
 from voice_music import ACCOUNTS_HEADER, VoiceDecision, VoiceStep, command_from_model, correct_music_service, model_result
 
 
@@ -101,6 +102,60 @@ class SpeechStreamTest(unittest.TestCase):
                     response.read()
                 finally:
                     link.close()
+
+    def test_silero_expressive_temperament_tts_is_opt_in(self):
+        wav = gateway.pcm_wav(b"\x10\x00" * 16000)
+        for enabled in (False, True):
+            for gender in ("male", "female"):
+                with self.subTest(enabled=enabled, gender=gender):
+                    male, female = Mock(), Mock()
+                    voice = male if gender == "male" else female
+                    voice.synthesize.return_value = wav
+                    self.server.piper = GenderSynthesizer(female, male, expressive_temperament=enabled)
+                    link = http.client.HTTPConnection(*self.server.server_address, timeout=4)
+                    self.addCleanup(link.close)
+                    link.request("POST", "/speech", "Привет!".encode("utf-8"), {
+                        "Content-Type": "application/vnd.petbox.tts", gateway.GENDER_HEADER: gender,
+                        gateway.TEMPERAMENT_HEADER: "2"})
+                    response = link.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.read(), wav)
+                    options = {"temperament": 2} if enabled and gender == "male" else {}
+                    voice.synthesize.assert_called_once_with("Привет!", gender, **options)
+
+    def test_silero_expressive_temperament_streamed_reply(self):
+        self.server.cloud = Mock()
+        self.server.cloud.chat.return_value = b'{"choices":[{"message":{"content":"Hello. Welcome."}}]}'
+        self.server.llama_endpoint = None
+        self.server.llama_model = "cloud-chat"
+        self.server.recognizer_factory.return_value.FinalResult.return_value = '{"text":"расскажи короткую сказку"}'
+        male, female = Mock(), Mock()
+        pcm = b"\x01\x00" * 100
+        male.stream_pcm.side_effect = lambda *args, **kwargs: iter([pcm])
+        self.server.piper = GenderSynthesizer(female, male, expressive_temperament=True)
+        link = self.request(b"X-PetBox-Gender: male\r\nX-PetBox-Temperament: 0\r\n"
+                            b"X-PetBox-Reply: pcm16\r\nX-PetBox-Reply-Limit: 60\r\nX-PetBox-Reply-Stream: pcm16\r\n")
+        link.sendall(b"4\r\n\x01\x00\x02\x00\r\n0\r\n\r\n")
+        response, payload = self.response(link)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(payload, pcm + bytes(4160) + pcm)
+        self.assertEqual([call.kwargs for call in male.stream_pcm.call_args_list],
+                         [{"temperament": 0}, {"temperament": 0}])
+        female.stream_pcm.assert_not_called()
+
+    def test_silero_expressive_temperament_preserves_rate(self):
+        phrase = "Привет! Как здорово встретиться."
+        normal = synthesis_input(phrase, 0.85)["ssml_text"]
+        self.assertEqual(normal, '<speak><prosody rate="85%">Привет! Как здорово встретиться.</prosody></speak>')
+        dry = synthesis_input(phrase, 0.85, 0)["ssml_text"]
+        self.assertIn('rate="85%" pitch="-5%"', dry)
+        self.assertIn('Привет.', dry)
+        lively = synthesis_input(phrase, 0.85, 2)
+        self.assertIn('rate="85%" pitch="+5%"', lively["ssml_text"])
+        self.assertIn('*встретиться*', lively["ssml_text"])
+        self.assertNotIn('**', lively["ssml_text"])
+        self.assertEqual(lively["ssml_text"].count("*"), 2)
+        self.assertEqual(lively["intensity"], 2)
 
     def test_recognition_starts_before_end_and_reply_keeps_command(self):
         link = self.request(b"X-PetBox-Reply: pcm16\r\n")
