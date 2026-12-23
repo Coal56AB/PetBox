@@ -170,7 +170,7 @@ void RecordingsScreen_Refresh(void)
         Ui_Text(&selection_label, "%s", audio->card && audio->archive_count ? "Выберите запись" : "Нет записей");
         Ui_Text(&duration_label, "");
     }
-    const char *status = !audio->ready ? "Звук недоступен" : audio->error ? "Ошибка аудио" :
+    const char *status = !audio->ready ? "Звук недоступен" : audio->error ? "Запись недоступна" :
         audio->archive_playing || usable ? "" : audio->mode == AUDIO_RECORD ? "Идет запись" : "Звук занят";
     Ui_Text(&status_label, "%s", status);
 }

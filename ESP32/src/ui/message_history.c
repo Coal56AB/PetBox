@@ -182,10 +182,10 @@ static void Controls(void)
     Visible(new_button, !modal && !managing && !reading_error && CanCompose());
     Visible(pair_accept, !modal && !managing && !reading_error && pair_state == MESSAGE_PAIR_AVAILABLE);
     Visible(pair_cancel, !modal && managing && !reading_error && CanRevoke());
-    Ui_Text(&empty_label, "%s", !card_checked ? "Проверка microSD" :
-        !card_available ? "Вставьте microSD\nи перезапустите" :
+    Ui_Text(&empty_label, "%s", !card_checked ? "Загрузка..." :
+        !card_available ? "Вставьте карту памяти\nи перезапустите" :
         pending ? "Загрузка..." : reading_error ?
-        "Архив недоступен" : "Нет сообщений");
+        "Не удалось загрузить\nсообщения" : "Нет сообщений");
     Visible(empty_label.object, row_count == 0 && !modal);
     Visible(history_scroll, !modal && row_count > 0);
     for (unsigned index = 0; index < ROW_COUNT; ++index)

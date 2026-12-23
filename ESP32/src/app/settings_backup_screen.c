@@ -5,6 +5,7 @@
 static Label_t caption, restart_label, restore_label;
 static lv_obj_t *save_button, *restore_button, *reset_button, *cancel_button;
 static SettingsBackupStatus_t shown;
+static SettingsBackupStatus_t last_operation; // Последняя выполнявшаяся операция копии
 static bool (*allowed)(void);
 static void (*save_action)(void), (*load_action)(void), (*apply_action)(void), (*prepare_reset_action)(void),
     (*cancel_action)(void);
@@ -96,16 +97,21 @@ void SettingsBackupScreen_Build(lv_obj_t *root, bool (*input_allowed)(void),
 /* Готовая копия требует отдельного действия перед изменением памяти. */
 void SettingsBackupScreen_Show(SettingsBackupStatus_t status, bool card)
 {
+    if (status == BACKUP_SAVING || status == BACKUP_READING || status == BACKUP_APPLYING)
+        last_operation = status;
+    bool saving_failed = status == BACKUP_ERROR && last_operation == BACKUP_SAVING;
     shown = status == BACKUP_IDLE && !card ? BACKUP_NO_CARD : status;
     static const char *const labels[] = { // Подпись по этапу операции
-        [BACKUP_IDLE] = "", [BACKUP_SAVING] = "Сохранение", [BACKUP_READING] = "Чтение",
+        [BACKUP_IDLE] = "", [BACKUP_SAVING] = "Сохранение", [BACKUP_READING] = "Загрузка...",
         [BACKUP_SAVED] = "Копия сохранена", [BACKUP_FOUND] = "С перезапуском",
         [BACKUP_APPLYING] = "Восстановление", [BACKUP_BUSY] = "Устройство занято",
-        [BACKUP_NO_CARD] = "Нет microSD", [BACKUP_MISSING] = "Копия не найдена",
-        [BACKUP_INVALID] = "Копия повреждена", [BACKUP_ERROR] = "Ошибка копии",
+        [BACKUP_NO_CARD] = "Нет карты памяти", [BACKUP_MISSING] = "Копия не найдена",
+        [BACKUP_INVALID] = "Копия повреждена", [BACKUP_ERROR] = "Не удалось выполнить",
         [BACKUP_BROWSER_FOUND] = "Из браузера", [BACKUP_RESET_READY] = "Исходные настройки"
     };
-    Ui_Text(&caption, "%s", labels[shown]);
+    Ui_Text(&caption, "%s", status == BACKUP_ERROR ?
+        (saving_failed ? "Не сохранено" : last_operation == BACKUP_APPLYING ?
+            "Не восстановлено" : "Копия недоступна") : labels[shown]);
     bool reset_ready = shown == BACKUP_RESET_READY;
     bool two_lines = shown == BACKUP_BROWSER_FOUND || reset_ready;
     lv_obj_set_y(caption.object, (shown == BACKUP_FOUND ? 193 : 180) - 13);

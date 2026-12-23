@@ -810,10 +810,10 @@ const char *App_MessagePlaybackError(const App_t *app, const char *id)
     switch (app->message_error) {
     case AUDIO_MESSAGE_ERROR_VOLUME: return "Громкость 0. Увеличьте громкость";
     case AUDIO_MESSAGE_ERROR_CARD: return "Карта памяти недоступна";
-    case AUDIO_MESSAGE_ERROR_FILE: return "Аудиофайл отсутствует или повреждён";
+    case AUDIO_MESSAGE_ERROR_FILE: return "Не удалось открыть запись";
     case AUDIO_MESSAGE_ERROR_BUSY: return "Звук занят. Попробуйте ещё раз";
     case AUDIO_MESSAGE_ERROR_SIGNAL: return "Звучит будильник или таймер";
-    case AUDIO_MESSAGE_ERROR_READ: return "Ошибка чтения аудио";
+    case AUDIO_MESSAGE_ERROR_READ: return "Не удалось воспроизвести запись";
     case AUDIO_MESSAGE_ERROR_UNAVAILABLE: return "Звук недоступен";
     default: return NULL;
     }

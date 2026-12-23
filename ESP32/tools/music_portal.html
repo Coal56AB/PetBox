@@ -73,11 +73,11 @@
   let timer;
 
   const errors = {
-    yandex_oauth_not_configured: 'Вход Яндекса ещё не настроен на сервере.',
+    yandex_oauth_not_configured: 'Вход в Яндекс Музыку пока недоступен.',
     yandex_login_failed: 'Яндекс не выдал код подключения.',
     music_access_denied: 'Яндекс не предоставил доступ к медиатеке.',
     yandex_connection_failed: 'Не удалось подключиться к Яндексу.',
-    full_mp3_not_available: 'Яндекс не выдал полный MP3 для этой композиции.',
+    full_mp3_not_available: 'Эта композиция недоступна целиком.',
     yandex_library_failed: 'Не удалось загрузить медиатеку.',
     yandex_search_failed: 'Не удалось выполнить поиск в Яндекс Музыке.',
     yandex_stream_failed: 'Не удалось открыть композицию.',
@@ -85,9 +85,9 @@
     invalid_vk_token: 'Проверьте токен доступа.',
     vk_access_denied: 'VK не предоставил этому подключению доступ к аудиозаписям.',
     vk_connection_failed: 'Не удалось подключиться к VK.',
-    vk_request_failed: 'VK не выполнил запрос.',
-    vk_track_unavailable: 'VK не предоставил поток для этой композиции.',
-    vk_hls_not_configured: 'На сервере ещё не настроено воспроизведение HLS.',
+    vk_request_failed: 'Не удалось выполнить действие в VK Музыке.',
+    vk_track_unavailable: 'Эта композиция недоступна в VK Музыке.',
+    vk_hls_not_configured: 'Эта композиция пока недоступна.',
     vk_player_busy: 'PetBox уже получает композицию.'
   };
 
@@ -98,12 +98,12 @@
     const response = await fetch('/api/' + provider + '/' + endpoint, options);
     if (response.status === 204) return null;
     const result = await response.json();
-    if (!response.ok) throw new Error(errors[result.error] || 'Запрос не выполнен.');
+    if (!response.ok) throw new Error(errors[result.error] || 'Не удалось выполнить действие.');
     return result;
   }
 
   function showError(error) {
-    status.textContent = error.message || 'Связь с сервером потеряна.';
+    status.textContent = error.message || 'Связь потеряна. Попробуйте ещё раз.';
   }
 
   async function state() {

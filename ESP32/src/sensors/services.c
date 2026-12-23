@@ -1,6 +1,7 @@
 #include "services.h"
 #include "diagnostics/audio_probe.h"
 #include "diagnostics/ota_boot.h"
+#include "diagnostics/diagnostic_log.h"
 #include "network/ota_update.h"
 
 #include <math.h>
@@ -260,8 +261,11 @@ bool Services_MessageNvs(MessageNvs_t *state)
 static void ServiceTask(void *context)
 {
     Board_t *board = context;
-    Sensors_t sensors = { .battery_mv = -1, .chip_c = NAN, .storage_error = !storage_ready };
+    Sensors_t sensors = { .battery_mv = -1, .battery_min_mv = -1, .battery_max_mv = -1,
+        .chip_c = NAN, .storage_error = !storage_ready };
     int64_t next_read = 0;
+    int64_t next_power_read = 0;
+    int power_min = -1, power_max = -1, power_last = -1; // Отсчёты BAT_OUT за секунду, мВ
     for (;;) {
         if (AudioProbe_Paused()) {
             vTaskDelay(pdMS_TO_TICKS(10));
@@ -284,6 +288,7 @@ static void ServiceTask(void *context)
         if (progress_saved && atomic_load(&welcome) != WELCOME_WRITE &&
             atomic_exchange_explicit(&welcome_restart, false, memory_order_relaxed)) {
             OtaBoot_PrepareRestart();
+            DiagnosticLog_Restart("welcome_progress");
             esp_restart();
         }
         RestoreRequest_t restore;
@@ -291,6 +296,7 @@ static void ServiceTask(void *context)
             if (StoreSettings(&restore.settings)) {
                 StoreWelcome(true);
                 OtaBoot_PrepareRestart();
+                DiagnosticLog_Restart("restore_settings");
                 esp_restart();
             }
             sensors.restore_failed = restore.request;
@@ -302,20 +308,35 @@ static void ServiceTask(void *context)
             sensors.clock_result = Board_SetClock(board, date) ? 1 : -1;
             next_read = 0;
         }
-        if (esp_timer_get_time() >= next_read) {
+        int64_t now = esp_timer_get_time();
+        if (now >= next_power_read) {
+            next_power_read = now + 100000;
+            power_last = Board_BatteryMv();
+            if (power_last >= 0) {
+                if (power_min < 0 || power_last < power_min)
+                    power_min = power_last;
+                if (power_max < 0 || power_last > power_max)
+                    power_max = power_last;
+            }
+        }
+        if (now >= next_read) {
             sensors.clock_valid = Board_ReadClock(board, &sensors.date);
-            sensors.battery_mv = Board_BatteryMv();
+            sensors.battery_mv = power_last;
+            sensors.battery_min_mv = power_min;
+            sensors.battery_max_mv = power_max;
+            power_min = power_max = -1;
             BatteryMode_t previous_mode = sensors.battery.mode;
             Battery_Update(&sensors.battery, sensors.battery_mv,
                 board_settings.values[SET_EMPTY_MV], board_settings.values[SET_FULL_MV]);
             if (previous_mode != sensors.battery.mode)
-                ESP_LOGI("power", "BAT_OUT=%d mV, mode=%s, estimate=%d%%", sensors.battery_mv,
-                    sensors.battery.mode == BAT_CONNECTED ? "battery" :
-                    sensors.battery.mode == BAT_USB_ONLY ? "USB" : "unknown", sensors.battery.percent);
+                ESP_LOGI("power", "BAT_OUT=%d mV min=%d max=%d battery=%s estimate=%d%%", sensors.battery_mv,
+                    sensors.battery_min_mv, sensors.battery_max_mv, sensors.battery.mode == BAT_CONNECTED ? "present" :
+                    sensors.battery.mode == BAT_USB_ONLY ? "absent" : "unknown", sensors.battery.percent);
             sensors.chip_c = Board_ChipTemperature();
             next_read = esp_timer_get_time() + 1000000;
         }
         xQueueOverwrite(readings, &sensors);
+        DiagnosticLog_Service();
         vTaskDelay(pdMS_TO_TICKS(8));
     }
 }

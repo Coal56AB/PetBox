@@ -22,7 +22,7 @@ idf_component_register(
          "network/remote_settings.c"
          "network/ota_https.c" "network/ota_image.c" "network/ota_update.c" "network/remote_firmware.c"
          "display/display_port.c" "display/esp_lcd_st77916.c" "display/font.c" "display/ui_font.c" "display/emoji_font.c" "display/emoji_asset.c"
-         "diagnostics/audio_probe.c" "diagnostics/ota_boot.c" "diagnostics/diagnostic_log.c" "diagnostics/diagnostic_spool.c"
+         "diagnostics/audio_probe.c" "diagnostics/ota_boot.c" "diagnostics/diagnostic_log.c" "diagnostics/diagnostic_spool.c" "diagnostics/diagnostic_crash.c"
          "audio/wake_word.c" "audio/speech_interrupt.c" "audio/speech_echo_fit.c" "audio/speech_afe_probe.c"
          "audio/name_model/name_wake.c" "audio/name_model/vendor/pww_engine.c" "audio/name_model/vendor/pww_frontend.c"
          "audio/speech_echo_spectrum.c"
@@ -34,7 +34,7 @@ idf_component_register(
     REQUIRES driver esp_lcd esp_adc esp_timer nvs_flash fatfs sdmmc esp_app_format
              esp_driver_usb_serial_jtag esp_event esp_netif esp_wifi hal
              esp_http_client esp_http_server esp-tls mbedtls json app_update bootloader_support
-    PRIV_REQUIRES spi_flash mqtt espressif__mdns espressif__esp_audio_codec wake_model espressif__dl_fft)
+    PRIV_REQUIRES spi_flash esp_partition espcoredump mqtt espressif__mdns espressif__esp_audio_codec wake_model espressif__dl_fft)
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE PETBOX_MUSIC_VOICE)
 target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=sdmmc_read_sectors" "LINKER:--wrap=sdmmc_write_sectors"

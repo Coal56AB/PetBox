@@ -488,7 +488,7 @@ void NetworkSetupScreen_Refresh(void)
 
     ClearSetup();
     lv_obj_set_y(setup_status.object, 89 - 13);
-    Ui_Text(&setup_status, status.setup_conflict ? "Повторите USB" : status.setup_failed ? "Ошибка" : "");
+    Ui_Text(&setup_status, status.setup_conflict ? "Переподключите USB" : status.setup_failed ? "Ошибка" : "");
     lv_obj_clear_flag(ap_button, LV_OBJ_FLAG_HIDDEN);
     if (usb_button)
         lv_obj_clear_flag(usb_button, LV_OBJ_FLAG_HIDDEN);

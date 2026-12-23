@@ -14,6 +14,7 @@
 #include "utility_art.h"
 #include "welcome_screen.h"
 #include "startup_ring.h"
+#include "diagnostics/diagnostic_log.h"
 #include "app/alarm_screen.h"
 #include "app/settings_backup_screen.h"
 #include "audio/recordings_screen.h"
@@ -3245,7 +3246,7 @@ static void Build(Page_t id)
         clock_period_plus = lv_obj_get_parent(Button(view, 277, 219, 44, "+", MORE));
         clock_period_value.object = Ui_Label(view->root, 208, 100, "");
         lv_obj_add_event_cb(lv_obj_get_parent(prefs_second.object), DrawPreference, LV_EVENT_DRAW_MAIN_END, (void *)1);
-        music_sources[MUSIC_ORIGIN_LOCAL] = lv_obj_get_parent(Button(view, 180, 93, 196, "Локально", MUSIC_LOCAL));
+        music_sources[MUSIC_ORIGIN_LOCAL] = lv_obj_get_parent(Button(view, 180, 93, 196, "С карты памяти", MUSIC_LOCAL));
         music_sources[MUSIC_ORIGIN_YANDEX] = lv_obj_get_parent(Button(view, 180, 136, 196, "Яндекс Музыка", MUSIC_YANDEX));
         music_sources[MUSIC_ORIGIN_VK] = lv_obj_get_parent(Button(view, 180, 179, 196, "VK Музыка", MUSIC_VK));
         music_source_status.object = Ui_Label(view->root, 215, 260, "");
@@ -3505,7 +3506,7 @@ static void Build(Page_t id)
         DesignTextButton(view->root, 180, 142, 228, "Wi-Fi", GO_NETWORK);
         DesignTextButton(view->root, 180, 190, 228, "Сервисы", GO_MUSIC_LOGIN);
         DesignTextButton(view->root, 180, 238, 228, "Удалённый доступ", GO_REMOTE_ACCESS);
-        DesignTextButton(view->root, 180, 286, 238, "Локальное подключение", GO_NETWORK_SETUP);
+        DesignTextButton(view->root, 180, 286, 238, "Настроить подключение", GO_NETWORK_SETUP);
     }
     else if (id == DIAGNOSTICS) {
         UtilityArt_Attach(view->root, ART_DEVICE);
@@ -5131,7 +5132,7 @@ static void Refresh(Page_t id, int64_t now, bool first_frame)
             Ui_Text(&view->value, "%u:%02u", app->audio.recorded_ms / 60000, app->audio.recorded_ms / 1000 % 60);
         else
             Ui_Text(&view->value, "");
-        Ui_Text(&view->detail, "%s", app->audio.error ? "Ошибка записи или чтения" :
+        Ui_Text(&view->detail, "%s", app->audio.error ? "Запись недоступна" :
             !app->audio.ready ? "Звук недоступен" : app->audio.card ? "" : "Память до 30 с");
         Ui_Text(&view->action, "%s", app->audio.mode == AUDIO_RECORD ? "Стоп" : "Запись");
         break;
@@ -5227,7 +5228,7 @@ static void Refresh(Page_t id, int64_t now, bool first_frame)
         break;
     case PLAYER_SOUND: {
         static const char *const source_names[MUSIC_ORIGIN_COUNT] = {
-            [MUSIC_ORIGIN_LOCAL] = "Локально", [MUSIC_ORIGIN_YANDEX] = "Яндекс Музыка", [MUSIC_ORIGIN_VK] = "VK Музыка"
+            [MUSIC_ORIGIN_LOCAL] = "С карты памяти", [MUSIC_ORIGIN_YANDEX] = "Яндекс Музыка", [MUSIC_ORIGIN_VK] = "VK Музыка"
         };
         static const lv_img_dsc_t *const source_icons[MUSIC_ORIGIN_COUNT] = {
             [MUSIC_ORIGIN_LOCAL] = &player_sd, [MUSIC_ORIGIN_YANDEX] = &player_yandex, [MUSIC_ORIGIN_VK] = &player_vk
@@ -5818,7 +5819,7 @@ static void WelcomeUpdate(int64_t now, bool ringing)
             demo = WELCOME_DEMO_TAP; y1 = y2 = 69;
             line = WELCOME_VOICE_MESSAGE;
         } else if (app->audio.card_checked && !app->audio.card) {
-            text = "Для сообщений\nнужна microSD";
+            text = "Для сообщений\nнужна карта памяти";
             skip = "Далее";
         } else if (WelcomeMessageResolved() && !app->audio.welcome_message_saved) {
             text = "Сообщение\nне сохранилось";
@@ -6077,6 +6078,14 @@ static void PrepareIncomingPage(int64_t now, bool ringing)
 /* Лицо, приборы и диагностика получают снимки с разными периодами */
 void Ui_Update(void)
 {
+    static unsigned logged_page = UINT_MAX, logged_target = UINT_MAX, logged_welcome = UINT_MAX;
+    unsigned welcome = welcome_active ? (unsigned)welcome_step : UINT_MAX;
+    if (logged_page != (unsigned)page || logged_target != (unsigned)target || logged_welcome != welcome) {
+        logged_page = (unsigned)page;
+        logged_target = (unsigned)target;
+        logged_welcome = welcome;
+        DiagnosticLog_Ui(logged_page, logged_target, logged_welcome);
+    }
     Ui_ThemeSet(Settings_Color(&app->settings, COLOR_BACKGROUND));
     if (FirmwarePanelUpdate())
         return;
@@ -6383,7 +6392,9 @@ void Ui_Update(void)
         page_back_swipe = false;
         if (leaving_wake && target == MESSAGE_HISTORY)
             transition = LV_SCR_LOAD_ANIM_MOVE_LEFT;
-        else if (returning_wake || ((page == FACE || leaving_wake) && IsUtility(target)) ||
+        else if (returning_wake || (welcome_active && target == FACE &&
+            (page == MUSIC_LOGIN_PAGE || page == REMOTE_ACCESS_PAGE)) ||
+            ((page == FACE || leaving_wake) && IsUtility(target)) ||
             (page == MESSAGE_HISTORY && target == FACE))
             transition = LV_SCR_LOAD_ANIM_MOVE_RIGHT;
         else if (target == FACE || entering_wake ||

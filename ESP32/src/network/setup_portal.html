@@ -301,8 +301,8 @@
                     <p class="note" id="saved-place"></p>
                 </div>
             </header>
-            <p class="note">Для времени и прогноза найдём ваш город или район. Введите название, нажмите «Найти», выберите место из списка с учётом региона и нажмите «Сохранить».</p>
-            <form id="place">
+            <p class="note">Введите город или район. После поиска выберите нужное место и сохраните.</p>
+            <form id="place" novalidate>
                 <div>
                     <label for="country">Страна</label>
                     <select id="country" name="country" disabled><option value="">Любая</option></select>
@@ -611,7 +611,7 @@
                 const errors = {wifi: 'Проверьте имя и пароль сети', search: 'Поиск недоступен',
                     busy: 'Попробуйте ещё раз', form: 'Проверьте введённые данные', closed: 'Сеанс настройки закрыт',
                     backup: 'Копия недоступна', invalid: 'Неверный файл копии'};
-                const error = new Error(errors[payload.error] || 'Запрос не выполнен');
+                const error = new Error(errors[payload.error] || 'Не удалось выполнить действие');
                 error.code = payload.error;
                 throw error;
             }
@@ -895,7 +895,7 @@
         if (!settingsBusy && !alarmDrafts.has(Number(alarmSlot.value))) showAlarm();
         const playback = state.music;
         const musicStates = {stopped: 'Остановлено', playing: 'Воспроизведение', loading: 'Ожидание',
-            paused: 'Пауза', occupied: 'Аудиотракт занят', unavailable: 'Звук недоступен'};
+            paused: 'Пауза', occupied: 'Звук занят', unavailable: 'Звук недоступен'};
         element('music-track').textContent = playback?.title || '';
         note('music-state', musicStates[playback?.state] || '');
         showSavedPlace(state);
@@ -903,7 +903,7 @@
             element('device-state').hidden = false;
             element('battery').textContent = state.battery;
             element('audio').textContent = state.audio ? 'Звук готов' : 'Звук недоступен';
-            element('card').textContent = state.card ? 'microSD' : 'Без microSD';
+            element('card').textContent = state.card ? 'Карта памяти' : 'Нет карты памяти';
         }
         showDiagnostics(state.diagnostics);
         const phase = state.update?.phase;
@@ -987,7 +987,7 @@
             const action = musicCommands[0];
             try { await request('/api/music', {action}, 3000); }
             catch (error) {
-                const text = error.name === 'AbortError' ? 'Ответ не получен' : error.code ? error.message : 'Запрос не выполнен';
+                const text = error.name === 'AbortError' ? 'Ответ не получен' : error.code ? error.message : 'Не удалось выполнить действие';
                 note('music-note', text, 'error');
             }
             musicCommands.shift();
@@ -1004,7 +1004,7 @@
         const button = event.target.closest('button');
         if (!button || button.disabled) return;
         if (musicCommands.length >= 12) {
-            note('music-note', 'Очередь команд заполнена', 'error');
+            note('music-note', 'Попробуйте ещё раз', 'error');
             return;
         }
         musicCommands.push(button.dataset.action);
@@ -1273,10 +1273,14 @@
         event.preventDefault();
         if (search.disabled) return;
         const query = city.value.trim();
-        if (query.length < 2) { note('place-note', 'Введите хотя бы два символа'); return; }
         results.replaceChildren();
         save.hidden = true;
         selected = undefined;
+        if (query.length < 2) {
+            note('place-note', query ? 'Введите хотя бы две буквы' : 'Введите город или район');
+            city.focus();
+            return;
+        }
         placeDrafted = true;
         searching = true;
         controls();
@@ -1367,7 +1371,7 @@
                 note(feedback.id, 'Сервис запустится после перезапуска колонки.', 'success');
                 await readState();
             } catch (error) {
-                note(feedback.id, error.code === 'storage' ? 'Не хватает места для сохранения профиля' : error.message, 'error');
+                note(feedback.id, error.code === 'storage' ? 'Не хватает памяти для настроек' : error.message, 'error');
             } finally {
                 serviceSending = false;
                 controls();

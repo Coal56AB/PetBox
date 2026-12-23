@@ -4,6 +4,7 @@
 #include "setup_portal.h"
 #include "usb_setup.h"
 #include "diagnostics/ota_boot.h"
+#include "diagnostics/diagnostic_log.h"
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -680,6 +681,7 @@ static void HandleMessage(Message_t message)
     if (message.type == RESTART) {
         EndSetup();
         OtaBoot_PrepareRestart();
+        DiagnosticLog_Restart("network_restart");
         esp_restart();
     }
     if (message.type == TRAFFIC_WAKE)
@@ -881,6 +883,7 @@ void Network_Restart(void)
     const Message_t message = {RESTART, 0};
     if (!messages || xQueueSendToFront(messages, &message, portMAX_DELAY) != pdTRUE) {
         OtaBoot_PrepareRestart();
+        DiagnosticLog_Restart("network_restart_fallback");
         esp_restart();
     }
 }

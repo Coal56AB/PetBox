@@ -225,7 +225,7 @@ static void ClickWeather(lv_event_t *event)
     WeatherAction_t action = (WeatherAction_t)(uintptr_t)lv_event_get_user_data(event);
     switch (action) {
     case WEATHER_UPDATE:
-        request_error = Weather_Refresh() ? NULL : "Очередь занята";
+        request_error = Weather_Refresh() ? NULL : "Попробуйте ещё раз";
         request_error_at = lv_tick_get();
         break;
     case WEATHER_LOCATION: {
@@ -360,7 +360,7 @@ void WeatherScreen_Refresh(void)
     if (pending_serial && status.location_serial == pending_serial) {
         pending_serial = 0;
         if (!status.location_saved) {
-            request_error = "Ошибка памяти";
+            request_error = "Не удалось сохранить город";
             request_error_at = lv_tick_get();
         }
     }
@@ -399,19 +399,19 @@ void WeatherScreen_Refresh(void)
     }
 
     static const char *const phases[] = {
-        [WEATHER_READY] = "", [WEATHER_OFFLINE] = "Нет сети", [WEATHER_WAIT_CLOCK] = "Нет времени",
-        [WEATHER_FETCHING] = "Обновление", [WEATHER_ERROR] = "Ошибка запроса"
+        [WEATHER_READY] = "", [WEATHER_OFFLINE] = "Нет сети", [WEATHER_WAIT_CLOCK] = "Настраиваю время...",
+        [WEATHER_FETCHING] = "Обновление", [WEATHER_ERROR] = "Не удалось обновить погоду"
     };
     if (request_error && lv_tick_elaps(request_error_at) >= REQUEST_ERROR_MS)
         request_error = NULL;
     const char *message = pending_serial ? "Сохраняется место" :
         request_error ? request_error : !status.configured ? "Выберите место" : phases[status.phase];
-    if (!compact_forecast && available && status.received_utc > 0 && status.received_utc <= INT64_C(253402300799)) {
+    if (!compact_forecast && available && !*message && status.received_utc > 0 && status.received_utc <= INT64_C(253402300799)) {
         time_t local = status.received_utc + status.forecast.utc_offset_seconds;
         struct tm date;
         if (gmtime_r(&local, &date)) {
-            Ui_Text(&summary, "%02d.%02d %02d:%02d%s%s", date.tm_mday, date.tm_mon + 1,
-                date.tm_hour, date.tm_min, *message ? "  " : "", message);
+            Ui_Text(&summary, "%02d.%02d %02d:%02d", date.tm_mday, date.tm_mon + 1,
+                date.tm_hour, date.tm_min);
             return;
         }
     }

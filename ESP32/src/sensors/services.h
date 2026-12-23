@@ -11,6 +11,7 @@ typedef struct {
     bool clock_valid;       // Достоверность даты
     Battery_t battery;      // Состояние питания и оценка заряда
     int battery_mv;         // Напряжение BAT_OUT, мВ, при ошибке -1
+    int battery_min_mv, battery_max_mv; // Границы измерений BAT_OUT за секунду, мВ
     float chip_c;           // Температура кристалла, градусы C
     int clock_result;       // Результат записи RTC, 0 до первого запроса
     uint32_t settings_write; // Номер последней завершенной записи настроек

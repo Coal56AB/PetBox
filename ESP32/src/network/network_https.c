@@ -1,4 +1,5 @@
 #include "network_https.h"
+#include "diagnostics/diagnostic_log.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -823,8 +824,41 @@ static NetworkHttpsResult_t Request(const char *url, esp_http_client_method_t me
             return NETWORK_HTTPS_TRANSPORT_ERROR;
         }
 #endif
+        /* Общий номер связывает попытку с серверным журналом. Путь исключает параметры и данные запроса. */
+        char trace[DIAGNOSTIC_TRACE_BYTES]; // ID загрузки и номер запроса, ASCII
+        bool traced = DiagnosticLog_TraceId(trace);
+        const char *path = strchr(url + sizeof("https://") - 1, '/');
+        size_t path_length = path ? strcspn(path, "?#") : 0;
+        if (path_length > 64)
+            path_length = 64;
+        /* В журнал попадают только известные имена маршрутов, без произвольных данных URL. */
+        if (path_length > 1) {
+            const char *slash = memchr(path + 1, '/', path_length - 1);
+            if (slash)
+                path_length = slash - path;
+        }
+        static const char *const routes[] = { "/speech", "/api", "/diagnostics", "/pair", "/settings", "/messages",
+            "/firmware", "/music", "/v1", "/first", "/second" };
+        const char *route = "other";
+        for (unsigned index = 0; index < sizeof(routes) / sizeof(*routes); ++index) {
+            if (path && strlen(routes[index]) == path_length && !memcmp(path, routes[index], path_length)) {
+                route = routes[index];
+                break;
+            }
+        }
+        const char *verb = method == HTTP_METHOD_GET ? "GET" : method == HTTP_METHOD_PUT ? "PUT" : "POST";
+        int64_t trace_at = Now();
+        if (traced) {
+            if (esp_http_client_set_header(client, "X-PetBox-Trace-ID", trace) != ESP_OK)
+                traced = false;
+            else
+                ESP_LOGI("https_trace", "id=%s method=%s path=%s begin", trace, verb, route);
+        }
         result = Exchange(client, payload, body, capacity, received, http_status, &deadline, &connect_timeout,
             &error_body_complete, &cancel_reusable);
+        if (traced)
+            ESP_LOGI("https_trace", "id=%s result=%d http=%d elapsed_ms=%lld bytes=%u", trace, result,
+                *http_status, (long long)(Now() - trace_at), (unsigned)*received);
 #ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
         bool keep_error_body = voice_session && error_body_complete;
         bool keep_canceled = auth_session && cancel_reusable && result == NETWORK_HTTPS_CANCELED;

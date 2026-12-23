@@ -428,8 +428,8 @@ void MusicLoginScreen_Refresh(void)
         hint = "Проверьте подключение";
         action = "Повторить";
         if (finish_welcome && !HostedMusic_Configured()) {
-            caption = "Нужен музыкальный сервер";
-            hint = "В локальной настройке";
+            caption = "Сервис пока недоступен";
+            hint = "Откройте настройки";
             action = "К сервисам";
         }
         break;

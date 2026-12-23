@@ -1,4 +1,5 @@
 #include "ota_boot.h"
+#include "diagnostic_log.h"
 #include "sdkconfig.h"
 
 #ifdef CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
@@ -96,6 +97,7 @@ static void Rollback(void)
     ESP_LOGE(tag, "First boot not confirmed");
     if (esp_ota_check_rollback_is_possible())
         StoreReport(true);
+    DiagnosticLog_Restart("ota_boot_unconfirmed");
     esp_restart();
 }
 
@@ -141,6 +143,7 @@ void OtaBoot_Begin(void)
         if (result == ESP_OK) {
             StoreReport(true);
             ESP_LOGE(tag, "Firmware rolled back after %u early crashes", resets);
+            DiagnosticLog_Restart("ota_rollback_early_crashes");
             esp_restart();
         }
         ESP_LOGE(tag, "Rollback unavailable: %s", esp_err_to_name(result));
