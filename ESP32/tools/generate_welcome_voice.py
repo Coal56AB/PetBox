@@ -27,7 +27,7 @@ def phrases(path):
         additional = json.loads(additional)
         if additional:
             text += (" " if text[-1] in ".!?" else ". ") + additional
-        yield name, text
+        yield name, text.replace("ВК Музыку", "вэ ка Музыку")
 
 
 def generate(args):

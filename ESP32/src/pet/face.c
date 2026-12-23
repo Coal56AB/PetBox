@@ -19,6 +19,8 @@ static int64_t hint_until_ms;
 static Shape_t eyes[2], cheeks[2], brows[2], pupils[2], mouth;
 #ifndef PETBOX_FACE_GIFT
 static Shape_t glints[2], tongue, mouth_cover;
+#else
+static float gift_startled; // Доля испуганного выражения, 0..1
 #endif
 static Face_t pose;
 static bool startup_active, startup_waking;
@@ -268,11 +270,11 @@ static void Gift_PlaceEye(unsigned side, int head_x, int head_y, PetMood_t mood)
     int x = 180 + sign * 49 + head_x, y = 158 + head_y + (int)lroundf(sign * pose.dance_lean);
     EyeKind_t kind = EyeKind(mood, side);
     bool laughing = mood == PET_GIGGLE;
-    bool startled = mood == PET_SURPRISED || mood == PET_LOUD;
+    float startled = startup_active ? 0.0f : gift_startled * gift_startled * (3.0f - 2.0f * gift_startled);
     int height = 46, width = 54;
     if (kind == OPEN_EYE || speech_wish) {
-        height = fmaxf(mood == PET_LOUD ? 47 : 6, fminf(startled ? 81 : 76, pose.eye * 2.60f));
-        width = 53 + (int)(pose.width - 24) + (startled ? 4 : 0);
+        height = fmaxf(mood == PET_LOUD ? 47 : 6, fminf(76 + 5 * startled, pose.eye * 2.60f));
+        width = 53 + (int)(pose.width - 24) + (int)lroundf(4 * startled);
     }
     else if (mood == PET_SLEEP || startup_active)
         height = 22;
@@ -286,8 +288,8 @@ static void Gift_PlaceEye(unsigned side, int head_x, int head_y, PetMood_t mood)
     if (kind == OPEN_EYE && height >= 19) {
         int dx = LV_CLAMP(-width / 4, (int)lroundf(pose.x * 0.9f), width / 4);
         int dy = LV_CLAMP(-height / 7, (int)lroundf(pose.y * 0.85f), height / 7);
-        int pupil_height = LV_MIN(startled ? 13 : 21, height / 2);
-        Place(&pupils[side], x + dx, y + dy, LV_MIN(startled ? 10 : 15, pupil_height), pupil_height);
+        int pupil_height = LV_MIN((int)lroundf(21 - 8 * startled), height / 2);
+        Place(&pupils[side], x + dx, y + dy, LV_MIN((int)lroundf(15 - 5 * startled), pupil_height), pupil_height);
         if (lv_obj_has_flag(pupils[side].object, LV_OBJ_FLAG_HIDDEN))
             lv_obj_clear_flag(pupils[side].object, LV_OBJ_FLAG_HIDDEN);
     }
@@ -295,9 +297,9 @@ static void Gift_PlaceEye(unsigned side, int head_x, int head_y, PetMood_t mood)
         lv_obj_add_flag(pupils[side].object, LV_OBJ_FLAG_HIDDEN);
     Place(&cheeks[side], x + sign * 13, y + 52, laughing ? 44 : 40, laughing ? 20 : 18);
     float brow_tilt = startup_active ? pose.tilt * 0.65f : pose.tilt / 5;
-    Place(&brows[side], x - sign * 2, y - 46 + sign * brow_tilt - (startled ? 12 : 0) -
+    Place(&brows[side], x - sign * 2, y - 46 + sign * brow_tilt - 12 * startled -
         5 * startup_curiosity,
-        startled ? 34 : 29, startled ? 19 : 15);
+        (int)lroundf(29 + 5 * startled), (int)lroundf(15 + 4 * startled));
 }
 #endif
 
@@ -735,6 +737,10 @@ void Face_Draw(void)
     if (startup_active)
         return;
     int64_t now_ms = App_Now();
+#ifdef PETBOX_FACE_GIFT
+    enum { GIFT_STARTLED_TRANSITION_MS = 240 };
+    float dt = fmaxf(0.0f, now_ms - pose.last_ms) / GIFT_STARTLED_TRANSITION_MS;
+#endif
     Pet_t face_pet = app->pet;
     enum { DANCE_DISPLAY_LEAD_MS = 17 }; // Упреждение для подготовки кадра и передачи на дисплей, мс
     face_pet.music_beat_ms = app->audio.music_beat_ms ? app->audio.music_beat_ms - DANCE_DISPLAY_LEAD_MS : 0;
@@ -747,6 +753,13 @@ void Face_Draw(void)
         !speech_active && !face_pet.tracking &&
         face_pet.touch_expression == PET_TOUCH_NONE && face_pet.mood != PET_SLEEP;
     PetMood_t mood = notice || speech_wish ? PET_LOVE : face_pet.mood;
+#ifdef PETBOX_FACE_GIFT
+    /* Размер зрачков и положение бровей возвращаются вместе с основной позой. */
+    if (mood == PET_SURPRISED || mood == PET_LOUD)
+        gift_startled = fminf(1.0f, gift_startled + dt);
+    else
+        gift_startled = fmaxf(0.0f, gift_startled - dt);
+#endif
     DrawFacePose(mood, notice);
 }
 
