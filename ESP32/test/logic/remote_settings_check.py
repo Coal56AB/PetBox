@@ -108,21 +108,33 @@ class RemoteSettingsCheck(unittest.TestCase):
             self.assertEqual(self.request(None, "POST", "/theme.js")[0], 405)
 
     def test_emoji_asset_ranges_require_device_auth(self):
-        asset = self.directory / "emoji.bin"
-        data = bytes(range(256)) * 300
-        asset.write_bytes(data)
-        route = "/api/device/emoji"
-        with patch.dict(SERVICE["Handler"].execute.__globals__, {"EMOJI_ATLAS": asset}), self.server():
-            self.assertEqual(self.request(None, "GET", route)[0], 401)
-            self.assertEqual(self.request("owner-one", "GET", route)[0], 401)
-            self.assertEqual(self.request("device-one", "GET", route, origin=ORIGIN)[0], 403)
-            self.assertEqual(self.request("device-one", "GET", route), (200, data))
-            self.assertEqual(self.request("device-one", "GET", route + "?offset=123&length=32768"),
-                             (200, data[123:32891]))
-            self.assertEqual(self.request("device-one", "GET", route + "?offset=0&length=0")[0], 416)
-            self.assertEqual(self.request("device-one", "GET", route + "?offset=0&length=65537")[0], 416)
-            self.assertEqual(self.request("device-one", "GET", route + "?offset=90000&length=1")[0], 416)
-            self.assertEqual(self.request("device-one", "GET", route + "?offset=-1&length=2")[0], 400)
+        route_data = {
+            "/api/device/emoji": bytes(range(256)) * 300,
+            "/api/device/emoji-v2": bytes(reversed(range(256))) * 320,
+        }
+        assets = {}
+        for route, data in route_data.items():
+            assets[route] = self.directory / (route.rsplit("/", 1)[1] + ".bin")
+            assets[route].write_bytes(data)
+        with patch.dict(SERVICE["Handler"].execute.__globals__, {"EMOJI_ATLASES": assets}), self.server():
+            for route, data in route_data.items():
+                with self.subTest(route=route):
+                    self.assertEqual(self.request(None, "GET", route)[0], 401)
+                    self.assertEqual(self.request("owner-one", "GET", route)[0], 401)
+                    self.assertEqual(self.request("device-one", "GET", route, origin=ORIGIN)[0], 403)
+                    self.assertEqual(self.request("device-one", "POST", route)[0], 405)
+                    self.assertEqual(self.request("device-one", "GET", route), (200, data))
+                    self.assertEqual(self.request("device-one", "GET", route + "?offset=123&length=32768"),
+                                     (200, data[123:32891]))
+                    self.assertEqual(self.request("device-one", "GET", route + "?offset=0&length=0")[0], 416)
+                    self.assertEqual(self.request("device-one", "GET", route + "?offset=0&length=65537")[0], 416)
+                    self.assertEqual(self.request("device-one", "GET", route + "?offset=90000&length=1")[0], 416)
+                    self.assertEqual(self.request("device-one", "GET", route + "?offset=-1&length=2")[0], 400)
+            self.assertEqual(self.request("device-one", "GET", "/api/device/emoji-v3")[0], 404)
+            assets["/api/device/emoji-v2"].unlink()
+            self.assertEqual(self.request("device-one", "GET", "/api/device/emoji-v2")[0], 503)
+            self.assertEqual(self.request("device-one", "GET", "/api/device/emoji"),
+                             (200, route_data["/api/device/emoji"]))
 
     def test_incomplete_client_does_not_create_unbounded_workers(self):
         entered = threading.Event()

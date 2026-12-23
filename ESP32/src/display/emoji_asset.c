@@ -14,8 +14,8 @@ typedef enum { ASSET_NO_CARD, ASSET_CHECKING, ASSET_MISSING, ASSET_READY } Asset
 static atomic_int asset_state;      // Сетевой запрос разрешается после проверки карты
 static _Atomic(uint8_t *) pending;  // Переданный сетевой задачей проверенный буфер
 static _Atomic(uint8_t *) published; // Неизменяемый буфер графической задачи
-static const char cache_path[] = "/sd/PETBOX/emoji18-v1.bin";
-static const char temp_path[] = "/sd/PETBOX/emoji18-v1.tmp";
+static const char cache_path[] = "/sd/PETBOX/emoji18-v2.bin";
+static const char temp_path[] = "/sd/PETBOX/emoji18-v2.tmp";
 static const uint8_t expected_hash[32] = { EMOJI_COLOR_SHA256_BYTES };
 static FILE *file;                 // Открытый кэш, владелец аудиозадача
 static uint8_t *reading;            // Временный буфер проверяемого кэша

@@ -23,8 +23,11 @@ from remote_firmware import FirmwareStore, FirmwareError, IMAGE_ROUTE
 
 
 PORTAL_THEME = Path(__file__).resolve().parents[1] / "src" / "network" / "portal_theme.js"
-EMOJI_ATLAS = Path(__file__).resolve().parents[1] / "src" / "display" / "emoji18-v1.bin"
-EMOJI_ROUTE = "/api/device/emoji"
+EMOJI_DIRECTORY = Path(__file__).resolve().parents[1] / "src" / "display"
+EMOJI_ATLASES = {
+    "/api/device/emoji": EMOJI_DIRECTORY / "emoji18-v1.bin",
+    "/api/device/emoji-v2": EMOJI_DIRECTORY / "emoji18-v2.bin",
+}
 
 
 SETTING_RANGES = {
@@ -496,17 +499,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def execute(self, method, device):
         store = self.server.store
-        if self.path == EMOJI_ROUTE or self.path.startswith(EMOJI_ROUTE + "?"):
+        route = self.path.partition("?")[0]
+        if route in EMOJI_ATLASES:
             if self.headers.get_all("Origin"):
                 fail(403, "device_origin")
             if method != "GET":
                 fail(405, "method")
-            query = self.path[len(EMOJI_ROUTE):]
+            query = self.path[len(route):]
             part = re.fullmatch(r"\?offset=([0-9]{1,10})&length=([0-9]{1,5})", query)
             if query and not part:
                 fail(400, "bad_range")
             try:
-                with EMOJI_ATLAS.open("rb") as file:
+                with EMOJI_ATLASES[route].open("rb") as file:
                     file.seek(0, 2)
                     size = file.tell()
                     offset, length = (int(part[1]), int(part[2])) if part else (0, size)
@@ -604,10 +608,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self, method):
         roles = {"/settings": None, "/theme.js": None, "/api/settings": "owner", "/api/device/settings": "device",
-                 "/api/pair": None, "/api/device/pair": "device", "/api/device/firmware": "device",
-                 EMOJI_ROUTE: "device"}
+                 "/api/pair": None, "/api/device/pair": "device", "/api/device/firmware": "device"}
+        roles.update(dict.fromkeys(EMOJI_ATLASES, "device"))
         path = self.path
-        for route in (EMOJI_ROUTE, "/api/device/pair"):
+        for route in (*EMOJI_ATLASES, "/api/device/pair"):
             if path.startswith(route + "?"):
                 path = route
                 break

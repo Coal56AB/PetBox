@@ -282,7 +282,7 @@ WantedBy=multi-user.target
 В существующем HTTPS `server` Nginx добавьте маршрут перед обработчиком `location /`. Upstream тоже HTTPS, сертификат проверяется по системному хранилищу доверия:
 
 ```nginx
-location ~ ^/(?:api/device/settings|api/device/pair)$ {
+location ~ ^/(?:api/device/settings|api/device/pair|api/device/emoji|api/device/emoji-v2)$ {
     proxy_pass https://127.0.0.1:9461;
     proxy_ssl_name petbox.example.net;
     proxy_ssl_server_name on;

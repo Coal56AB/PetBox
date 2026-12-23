@@ -14,7 +14,7 @@ DISPLAY = Path(__file__).resolve().parents[2] / "src" / "display"
 class EmojiAssetCheck(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.data = (DISPLAY / "emoji18-v1.bin").read_bytes()
+        cls.data = (DISPLAY / "emoji18-v2.bin").read_bytes()
         (cls.magic, cls.version, cls.pixels, cls.glyphs, cls.nodes, tree_size,
          index_size, bitmap_size) = struct.unpack_from("<8s7I", cls.data)
         cls.tree = cls.data[36:36 + tree_size]
@@ -74,6 +74,21 @@ class EmojiAssetCheck(unittest.TestCase):
         self.assertIsNotNone(self.glyph("1️⃣"))
         self.assertIsNone(self.glyph("А"))
         self.assertIsNotNone(self.glyph("🫫"))  # Новая пиктограмма Emoji 18.0.
+
+    def test_builtins_match_atlas(self):
+        source = (DISPLAY / "emoji_gift_color.inc").read_text(encoding="utf-8")
+        for name, sequence in (("heart", "❤"), ("smile", "😊")):
+            encoded = re.search(rf"{name}_compressed\[\] = \{{(.*?)\}};", source, re.S).group(1)
+            compressed = bytes(int(value, 16) for value in re.findall(r"0x[0-9a-f]{2}", encoded))
+            self.assertEqual(zlib.decompress(compressed), self.raw(self.glyph(sequence)))
+
+    def test_smile_outline_has_no_stray_pixels(self):
+        raw = self.raw(self.glyph("😊"))
+        for x, y in ((1, 3), (0, 18), (1, 18), (22, 18), (17, 22)):
+            pixel = y * self.pixels + x
+            packed = raw[48 + pixel // 2]
+            color = packed & 15 if pixel % 2 else packed >> 4
+            self.assertEqual(raw[color * 3 + 2], 0, (x, y))
 
 
 if __name__ == "__main__":

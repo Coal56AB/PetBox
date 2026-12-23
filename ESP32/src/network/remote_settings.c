@@ -790,7 +790,7 @@ static bool DownloadEmoji(RemoteSettings_t *remote, const NetworkHttpsAuth_t *au
         bytes = EMOJI_DOWNLOAD_BYTES;
     char url[URL_BYTES + 48]; // Адрес порции ресурса по позиции байта
     size_t base = strlen(remote->url) - strlen("settings");
-    int length = snprintf(url, sizeof(url), "%.*semoji?offset=%u&length=%u", (int)base, remote->url,
+    int length = snprintf(url, sizeof(url), "%.*semoji-v2?offset=%u&length=%u", (int)base, remote->url,
         (unsigned)remote->emoji_offset, (unsigned)bytes);
     if (length <= 0 || (size_t)length >= sizeof(url)) {
         ResetEmojiDownload(remote);
