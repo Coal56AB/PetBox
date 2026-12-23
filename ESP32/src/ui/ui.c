@@ -4528,7 +4528,8 @@ void Ui_Touch(bool down, int x, int y)
     }
     if (screen_loading || carousel_drag.settling || target != page || app->alarms.ringing)
         return;
-    bool face = page == FACE && (!welcome_active || WelcomePractice());
+    bool face = page == FACE;
+    bool linear_welcome = welcome_active && !WelcomePractice() && (face || page == WELCOME_PAGE);
     bool wake_face = page == SPEECH_PAGE && wake_speech;
     int64_t now = App_Now();
     bool started = !touch.down && !touch.blocked && down;
@@ -4537,8 +4538,10 @@ void Ui_Touch(bool down, int x, int y)
         face_control_touch = true;
         return;
     }
-    // Прокрутка ответа сохраняет владение контактом до его конца.
-    bool face_touch = face || (wake_face && (touch.down ? touch.face : !SpeechScreen_AnswerAt(x, y)));
+    // Кнопки знакомства и прокрутка ответа сохраняют владение контактом до его конца.
+    bool face_touch = (face && (touch.down ? touch.face : !welcome_active ||
+        !WelcomeScreen_ControlAt(pages[FACE].root, x, y))) ||
+        (wake_face && (touch.down ? touch.face : !SpeechScreen_AnswerAt(x, y)));
     EyeHit_t eye = face_touch && started ? Face_EyeAt(x, y) : EYE_OUTSIDE;
     TouchAction_t action = Gesture_Sample(&touch, face_touch, down, x, y, eye, now);
     QueueClockPush(down, released, x, now, action);
@@ -4594,10 +4597,18 @@ void Ui_Touch(bool down, int x, int y)
         (touch.skip_click || action == TOUCH_SWIPE_RIGHT))
         return;
 
-    if (welcome_active && ((page == FACE && !WelcomePractice()) || page == WELCOME_PAGE)) {
-        if (action == TOUCH_SWIPE_RIGHT)
+    if (face_touch && (released || action == TOUCH_TRACK))
+        App_ReleaseTouch(app, now, action == TOUCH_TRACK || now - touch.start_ms >= TOUCH_SETTLE_MS);
+    if (linear_welcome) {
+        if (action == TOUCH_SWIPE_RIGHT) {
+            app->pet.tracking = false;
             WelcomeBackLinear();
-        return;
+            return;
+        }
+        if (!face || action == TOUCH_SWIPE_LEFT) {
+            app->pet.tracking = false;
+            return;
+        }
     }
     if (welcome_active && page == PET_NAME_PAGE && action == TOUCH_SWIPE_RIGHT) {
         target = FACE;
@@ -4647,9 +4658,7 @@ void Ui_Touch(bool down, int x, int y)
         }
         return;
     }
-    if (face_touch && (released || action == TOUCH_TRACK))
-        App_ReleaseTouch(app, now, action == TOUCH_TRACK || now - touch.start_ms >= TOUCH_SETTLE_MS);
-    if ((face || wake_face) && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
+    if (!linear_welcome && (face || wake_face) && (action == TOUCH_SWIPE_LEFT || action == TOUCH_SWIPE_RIGHT)) {
         if (action == TOUCH_SWIPE_LEFT)
             target = MESSAGE_HISTORY;
         else
@@ -4748,7 +4757,7 @@ void Ui_Touch(bool down, int x, int y)
     if (!face_touch)
         return;
     /* Короткое касание лица открывает плеер во время музыки, в том числе между танцевальными движениями. */
-    if (face && app->audio.mode == AUDIO_MUSIC &&
+    if (face && !linear_welcome && app->audio.mode == AUDIO_MUSIC &&
         (action == TOUCH_TAP || action == TOUCH_TAP_BURST || action == TOUCH_WINK_LEFT || action == TOUCH_WINK_RIGHT)) {
         target = PLAYER;
         app->pet.tracking = false;

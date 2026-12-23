@@ -83,6 +83,24 @@ void WelcomeScreen_ShowGreeting(bool visible)
         lv_obj_add_flag(greeting, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* Касания кнопок знакомства остаются у интерфейса, свободная мордочка принимает жесты. */
+bool WelcomeScreen_ControlAt(lv_obj_t *screen, int x, int y)
+{
+    lv_point_t point = { .x = x, .y = y };
+    if (greeting && lv_obj_get_parent(greeting) == screen && !lv_obj_has_flag(greeting, LV_OBJ_FLAG_HIDDEN)) {
+        for (unsigned index = 0; index < 3; ++index) {
+            lv_obj_t *button = lv_obj_get_parent(greeting_actions[index].object);
+            if (!lv_obj_has_flag(button, LV_OBJ_FLAG_HIDDEN) && lv_obj_hit_test(button, &point))
+                return true;
+        }
+    }
+    if (practice_root && lv_obj_get_parent(practice_root) == screen && !lv_obj_has_flag(practice_root, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_t *button = lv_obj_get_parent(practice_skip.object);
+        return !lv_obj_has_flag(button, LV_OBJ_FLAG_HIDDEN) && lv_obj_hit_test(button, &point);
+    }
+    return false;
+}
+
 /* Невидимый остаток занимает исходную ширину, поэтому буквы не сдвигаются. */
 static void RevealText(Label_t *label, const char *text, unsigned symbols, lv_color_t background)
 {
