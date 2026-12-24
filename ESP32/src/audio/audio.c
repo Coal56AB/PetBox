@@ -703,8 +703,6 @@ static unsigned WelcomeVoiceLineSymbols(WelcomeVoice_t line)
 /* Локальный MP3 становится штатным PCM-ответом только после полной подготовки. */
 static bool StartWelcomeVoice(WelcomeVoiceJob_t job)
 {
-    if (!volume)
-        return false;
     unsigned samples = 0;
     int16_t *pcm = DecodeWelcomeVoice(job.line, job.male, &samples);
     if (!pcm)
@@ -1082,8 +1080,6 @@ static void StartMessage(const Request_t *request)
         state.message_error_reason = AUDIO_MESSAGE_ERROR_UNAVAILABLE;
     else if (!state.card)
         state.message_error_reason = AUDIO_MESSAGE_ERROR_CARD;
-    else if (!volume)
-        state.message_error_reason = AUDIO_MESSAGE_ERROR_VOLUME;
     else if (alarm_left || atomic_load_explicit(&ring_volume, memory_order_relaxed) ||
             (state.mode == AUDIO_EFFECT && sound == SOUND_TIMER))
         state.message_error_reason = AUDIO_MESSAGE_ERROR_SIGNAL;
@@ -5132,12 +5128,13 @@ static void AudioTask(void *context)
                 FinishSpeechCapture(false);
             }
         }
-        if (state.message_status == AUDIO_MESSAGE_PLAYING && (ringing || timer_signal || !volume)) {
+        // Нулевая громкость глушит выход в WritePlayback, позиция записи продолжает меняться.
+        if (state.message_status == AUDIO_MESSAGE_PLAYING && (ringing || timer_signal)) {
             Stop();
             state.message_status = AUDIO_MESSAGE_ERROR;
-            state.message_error_reason = ringing || timer_signal ? AUDIO_MESSAGE_ERROR_SIGNAL : AUDIO_MESSAGE_ERROR_VOLUME;
+            state.message_error_reason = AUDIO_MESSAGE_ERROR_SIGNAL;
         }
-        if (state.speech_reply && (!volume || atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED))
+        if (state.speech_reply && atomic_load_explicit(&pet_state, memory_order_relaxed) == PET_MUTED)
             Stop();
         if (ringing || timer_signal || state.mode == AUDIO_RECORD || state.mode == AUDIO_SPEECH)
             cue_left = 0;

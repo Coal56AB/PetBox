@@ -808,7 +808,6 @@ const char *App_MessagePlaybackError(const App_t *app, const char *id)
             (id ? strcmp(id, app->message_error_id) : app->message_error_from_archive))
         return NULL;
     switch (app->message_error) {
-    case AUDIO_MESSAGE_ERROR_VOLUME: return "Громкость 0. Увеличьте громкость";
     case AUDIO_MESSAGE_ERROR_CARD: return "Карта памяти недоступна";
     case AUDIO_MESSAGE_ERROR_FILE: return "Не удалось открыть запись";
     case AUDIO_MESSAGE_ERROR_BUSY: return "Звук занят. Попробуйте ещё раз";
@@ -831,8 +830,6 @@ static bool PlayMessageEntry(App_t *app, const Message_t *entry, bool archive)
     if (entry->audio_id[0]) {
         if (!app->audio.card)
             return MessagePlaybackFailure(app, entry->id, archive, AUDIO_MESSAGE_ERROR_CARD);
-        if (!Setting_Value(&app->settings, SET_VOLUME))
-            return MessagePlaybackFailure(app, entry->id, archive, AUDIO_MESSAGE_ERROR_VOLUME);
         if (app->alarms.ringing || app->finished)
             return MessagePlaybackFailure(app, entry->id, archive, AUDIO_MESSAGE_ERROR_SIGNAL);
     }
