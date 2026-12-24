@@ -6,7 +6,7 @@
 #include "audio/speech_message.h"
 
 #ifdef PETBOX_FACE_GIFT
-#define GIFT_GREETING "С новым годом! 🎉🎉🎉"
+#define GIFT_GREETING "С наступающим! 🎉🎉🎉"
 #endif
 
 enum {

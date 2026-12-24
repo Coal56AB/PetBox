@@ -4872,6 +4872,8 @@ static void LoadHostedMusicConfig(void)
 
 static void AudioTask(void *context)
 {
+    enum { WELCOME_PAUSE_US = 1000000 }; // Интервал между репликами знакомства, мкс
+    int64_t welcome_ready_us = 0; // Ближайший старт после окончания вывода предыдущей фразы, мкс
     state.card = Board_MountCard();
     /* Полный сброс очищает историю до загрузки архива и индекса записей. */
     if (state.card && Services_HistoryResetPending()) {
@@ -5051,13 +5053,16 @@ static void AudioTask(void *context)
             speech_reply_draining != WELCOME_VOICE_REQUEST;
         if (welcome_voice_finished) {
             state.welcome_voice_ok = state.speech_reply_completed == WELCOME_VOICE_REQUEST && !welcome_voice_discard;
+            if (state.welcome_voice_ok)
+                welcome_ready_us = Now() + WELCOME_PAUSE_US;
             ESP_LOGI("welcome", "voice end completed=%u canceled=%u",
                 (unsigned)state.welcome_voice_ok, (unsigned)welcome_voice_discard);
             welcome_voice_active = false;
             atomic_store(&welcome_voice_busy, false);
         }
         WelcomeVoiceJob_t welcome_job;
-        if (!welcome_voice_active && AudioIdle() && !ActionVoiceBusy() &&
+        // Во время паузы очередь сохраняет подсказку, аудиозадача обслуживает остальные команды.
+        if (!welcome_voice_active && Now() >= welcome_ready_us && AudioIdle() && !ActionVoiceBusy() &&
             state.speech_status == SPEECH_STATUS_IDLE && !state.speech_reply &&
             xQueueReceive(welcome_voice_jobs, &welcome_job, 0) == pdTRUE) {
             welcome_voice_discard = false;
