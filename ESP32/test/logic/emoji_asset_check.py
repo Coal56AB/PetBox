@@ -77,7 +77,7 @@ class EmojiAssetCheck(unittest.TestCase):
 
     def test_builtins_match_atlas(self):
         source = (DISPLAY / "emoji_gift_color.inc").read_text(encoding="utf-8")
-        for name, sequence in (("heart", "❤"), ("smile", "😊")):
+        for name, sequence in (("heart", "❤"), ("smile", "😊"), ("party", "🎉")):
             encoded = re.search(rf"{name}_compressed\[\] = \{{(.*?)\}};", source, re.S).group(1)
             compressed = bytes(int(value, 16) for value in re.findall(r"0x[0-9a-f]{2}", encoded))
             self.assertEqual(zlib.decompress(compressed), self.raw(self.glyph(sequence)))

@@ -54,6 +54,10 @@ static lv_obj_t *reaction_caption, *reaction_mark; // Фраза и малень
 static bool reaction_open; // Реакция занимает экран истории
 static lv_obj_t *text_page, *text_scroll, *text_body; // Полноэкранное чтение короткого сообщения
 static bool text_open; // Текст остаётся открытым при обновлении архива
+#ifdef PETBOX_FACE_GIFT
+static bool gift_open; // Открыто локальное письмо знакомства
+static const char gift_letter[] = GIFT_GREETING "\nНадеюсь тебе\nпонравится\nподарок 😊\nЯ тебя люблю ❤️";
+#endif
 static char text_source[MESSAGE_TEXT_BYTES]; // Исходный UTF-8 открытого сообщения
 static bool emoji_color_ready; // Последний вид эмодзи в показанной истории
 static lv_img_dsc_t themed_art[3], themed_mark[3]; // Изображения в текущей палитре
@@ -342,15 +346,29 @@ static void CloseVoice(void)
 /* Пересчитывает строку и высоту после открытия или появления цветного атласа. */
 static void RenderText(int scroll)
 {
+    const char *source = text_source;
+    int area_height = 180; // Высота области чтения, пиксели
+    int spacing = 3; // Межстрочный интервал, пиксели
+#ifdef PETBOX_FACE_GIFT
+    // В архиве хранится короткое поздравление, полный текст письма входит в образ.
+    if (gift_open) {
+        source = gift_letter;
+        area_height = 224;
+        spacing = 2;
+    }
+    lv_obj_set_y(text_scroll, gift_open ? 78 : 90);
+    lv_obj_set_height(text_scroll, area_height);
+    lv_obj_set_style_text_line_space(text_body, spacing, 0);
+#endif
     char formatted[4 * MESSAGE_TEXT_BYTES]; // UTF-8 после объединения последовательностей эмодзи
-    EmojiFont_Format(text_source, formatted, sizeof(formatted));
+    EmojiFont_Format(source, formatted, sizeof(formatted));
     const lv_font_t *sizes[] = {EmojiFont_LargeFont(), EmojiFont_TitleFont(), EmojiFont_ReadFont(), EmojiFont_Font()};
     lv_point_t bounds;
     unsigned index = 0;
     int width = 252;
     do {
-        lv_txt_get_size(&bounds, formatted, sizes[index], 0, 3, width, LV_TEXT_FLAG_NONE);
-        if (bounds.y <= 180 || index == 3)
+        lv_txt_get_size(&bounds, formatted, sizes[index], 0, spacing, width, LV_TEXT_FLAG_NONE);
+        if (bounds.y <= area_height || index == 3)
             break;
         ++index;
     } while (true);
@@ -363,13 +381,17 @@ static void RenderText(int scroll)
     lv_obj_update_layout(text_body);
     int height = lv_obj_get_height(text_body);
     lv_obj_set_style_text_align(text_body, index < 2 || bounds.y <= sizes[index]->line_height ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_set_y(text_body, LV_MAX(0, (180 - height) / 2));
-    lv_obj_scroll_to_y(text_scroll, LV_MIN(scroll, LV_MAX(0, height - 180)), LV_ANIM_OFF);
+    lv_obj_set_y(text_body, LV_MAX(0, (area_height - height) / 2));
+    lv_obj_scroll_to_y(text_scroll, LV_MIN(scroll, LV_MAX(0, height - area_height)), LV_ANIM_OFF);
 }
 
 /* Текст занимает центральную читаемую область круга без лица питомца. */
 static void OpenText(const MessageArchiveEntry_t *entry)
 {
+#ifdef PETBOX_FACE_GIFT
+    gift_open = !strcmp(entry->message.sender_id, "petbox") && !strcmp(entry->message.text, GIFT_GREETING) &&
+        !strncmp(entry->message.id, "petbox-welcome-", sizeof("petbox-welcome-") - 1);
+#endif
     strlcpy(text_source, entry->message.text, sizeof(text_source));
     text_open = true;
     Visible(text_page, true);

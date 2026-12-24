@@ -5,6 +5,10 @@
 #include <stdint.h>
 #include "audio/speech_message.h"
 
+#ifdef PETBOX_FACE_GIFT
+#define GIFT_GREETING "С новым годом! 🎉🎉🎉"
+#endif
+
 enum {
     MESSAGE_ID_BYTES = 37, // Емкость идентификатора с завершающим нулем, байты
     MESSAGE_TEXT_BYTES = 97, // Емкость короткого текста с завершающим нулем, байты

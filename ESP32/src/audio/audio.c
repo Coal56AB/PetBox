@@ -4560,7 +4560,7 @@ static void PollMessageArchive(void)
     if (local) {
         job.entry = (Message_t){ .sender_id = "petbox",
 #ifdef PETBOX_FACE_GIFT
-            .text = "Надеюсь тебе понравится подарок 😊\nЯ тебя люблю ❤️",
+            .text = GIFT_GREETING,
 #else
             .text = "Привет! Теперь мы друзья! Добро пожаловать в PetBox!",
 #endif

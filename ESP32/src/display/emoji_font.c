@@ -18,9 +18,9 @@ _Static_assert(EMOJI_BPP == 1, "Emoji reading glyphs use one bit per pixel");
 enum { EMOJI_FIRST = 0xe000, EMOJI_COLOR_FIRST = 0xe900, EMOJI_READING_PIXELS = 24, EMOJI_LARGE_PIXELS = 36,
        EMOJI_LIST_PIXELS = 20, COLOR_CACHE_SLOTS = 8, LARGE_BITMAP_BYTES = 4096 }; // Диапазоны и размеры глифов, пиксели и байты
 enum { EMOJI_HEART_FALLBACK = EMOJI_COLOR_FIRST + EMOJI_COLOR_GLYPHS,
-       EMOJI_SMILE_FALLBACK }; // Цветные глифы письма без загруженного ресурса
+       EMOJI_SMILE_FALLBACK, EMOJI_PARTY_FALLBACK }; // Цветные глифы письма без загруженного ресурса
 _Static_assert(EMOJI_FIRST + EMOJI_GLYPHS <= EMOJI_COLOR_FIRST &&
-               EMOJI_SMILE_FALLBACK < 0xf900, "Emoji PUA ranges");
+               EMOJI_PARTY_FALLBACK < 0xf900, "Emoji PUA ranges");
 static uint8_t *atlas;           // Таблица последовательностей и битовые карты в PSRAM
 static bool attempted;           // Распаковка выполняется единожды в задаче интерфейса
 typedef struct {
@@ -144,7 +144,7 @@ static bool Glyph(const lv_font_t *font, lv_font_glyph_dsc_t *dsc, uint32_t lett
 {
     (void)next;
     if ((letter >= EMOJI_COLOR_FIRST && letter < EMOJI_COLOR_FIRST + EMOJI_COLOR_GLYPHS && EmojiFont_ColorReady()) ||
-            ((letter == EMOJI_HEART_FALLBACK || letter == EMOJI_SMILE_FALLBACK) && ColorSlotsReady())) {
+            ((letter >= EMOJI_HEART_FALLBACK && letter <= EMOJI_PARTY_FALLBACK) && ColorSlotsReady())) {
         unsigned size = EmojiSize(font, EMOJI_LIST_PIXELS);
         *dsc = (lv_font_glyph_dsc_t){.adv_w = size + 2, .box_w = size,
             .box_h = size, .ofs_x = 1, .ofs_y = -2, .bpp = LV_IMGFONT_BPP};
@@ -218,6 +218,9 @@ static const uint8_t *Bitmap(const lv_font_t *font, uint32_t letter)
     if (letter == EMOJI_HEART_FALLBACK && ColorSlotsReady())
         return DecodeColorBitmap(EMOJI_COLOR_GLYPHS + 1, EmojiSize(font, EMOJI_LIST_PIXELS),
             heart_compressed, sizeof(heart_compressed));
+    if (letter == EMOJI_PARTY_FALLBACK && ColorSlotsReady())
+        return DecodeColorBitmap(EMOJI_COLOR_GLYPHS + 3, EmojiSize(font, EMOJI_LIST_PIXELS),
+            party_compressed, sizeof(party_compressed));
     if (letter == EMOJI_SMILE_FALLBACK && ColorSlotsReady())
         return DecodeColorBitmap(EMOJI_COLOR_GLYPHS + 2, EmojiSize(font, EMOJI_LIST_PIXELS),
             smile_compressed, sizeof(smile_compressed));
@@ -359,9 +362,10 @@ void EmojiFont_Format(const char *text, char *out, size_t capacity)
             uint32_t value = (color ? EMOJI_COLOR_FIRST : EMOJI_FIRST) + glyph - 1;
             const char *first = text;
             uint32_t codepoint = Next(&first);
-            if (!color && (codepoint == 0x2764 || codepoint == 0x1f60a) && (first == end ||
+            if (!color && (codepoint == 0x2764 || codepoint == 0x1f60a || codepoint == 0x1f389) && (first == end ||
                     (first < end && Next(&first) == 0xfe0f && first == end)) && ColorSlotsReady()) {
-                value = codepoint == 0x2764 ? EMOJI_HEART_FALLBACK : EMOJI_SMILE_FALLBACK;
+                value = codepoint == 0x2764 ? EMOJI_HEART_FALLBACK :
+                    codepoint == 0x1f60a ? EMOJI_SMILE_FALLBACK : EMOJI_PARTY_FALLBACK;
             }
             if (capacity - written < 4)
                 break;

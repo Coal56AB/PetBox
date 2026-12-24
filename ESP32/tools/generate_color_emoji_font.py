@@ -150,7 +150,7 @@ def generate(args):
             encoding="utf-8")
     if args.builtins:
         lines = ["/* Цветные глифы подарочного письма из текущего атласа. */"]
-        for name, sequence in (("heart", (0x2764,)), ("smile", (0x1f60a,))):
+        for name, sequence in (("heart", (0x2764,)), ("smile", (0x1f60a,)), ("party", (0x1f389,))):
             compressed = bitmaps[mapping[sequence]]
             lines.append(f"static const uint8_t {name}_compressed[] = {{")
             for start in range(0, len(compressed), 12):
